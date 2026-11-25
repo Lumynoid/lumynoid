@@ -260,7 +260,9 @@ class TaskRunner(
             when (result) {
                 is SliceResult.Finished -> withContext(NonCancellable) {
                     recordProviderSwitch(task, result.providerSwitch)
-                    append(task, TaskEvent.AssistantMessage(ids.next(), task.taskId, clock.nowMillis(), result.text))
+                    append(task, TaskEvent.AssistantMessage(
+                        ids.next(), task.taskId, clock.nowMillis(), result.text, textOnlyFallback = result.textOnlyFallback,
+                    ))
                     append(task, TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis()))
                 }
                 is SliceResult.Failed -> withContext(NonCancellable) { fail(task, result.reason) }
@@ -424,6 +426,7 @@ class TaskRunner(
         val fragments: TreeMap<Int, ToolFragments>?,
         val terminal: LlmChunk?,
         val providerSwitch: ProviderSwitch?,
+        val textOnlyFallback: Boolean = false,
     )
 
     private suspend fun readReply(task: Task, request: LlmRequest): Reply {
@@ -431,6 +434,7 @@ class TaskRunner(
         if (remaining <= 0) return Reply("", null, LlmChunk.Failed(LlmError.BudgetExhausted), null)
         var routed = false
         var providerSwitch: ProviderSwitch? = null
+        var textOnlyFallback = false
         val text = StringBuilder()
         var fragments: TreeMap<Int, ToolFragments>? = null
         val terminal = llm.stream(request.copy(maxAttempts = remaining)).firstOrNull { chunk ->
@@ -442,7 +446,7 @@ class TaskRunner(
                     }
                 }
                 is LlmChunk.ToolCallDelta -> {
-                    if (request.requireCompleteText) return@firstOrNull true
+                    if (request.requireCompleteText || textOnlyFallback) return@firstOrNull true
                     val calls = fragments ?: TreeMap<Int, ToolFragments>().also { fragments = it }
                     val call = calls.getOrPut(chunk.index, ::ToolFragments)
                     chunk.nameFragment?.let(call.name::append)
@@ -453,6 +457,7 @@ class TaskRunner(
                     routed = true
                     task.llmCalls++
                     providerSwitch = chunk.providerSwitch
+                    textOnlyFallback = chunk.textOnlyFallback
                 }
                 is LlmChunk.Usage -> Unit
             }
@@ -461,7 +466,9 @@ class TaskRunner(
         val error = (terminal as? LlmChunk.Failed)?.error
         // Direct ports can omit routing metadata; the typed terminal signals can also mean no attempt ran.
         if (!routed && error != LlmError.RouteExhausted && error != LlmError.BudgetExhausted) task.llmCalls++
-        return Reply(text.toString(), fragments, terminal, providerSwitch.takeIf { terminal == LlmChunk.Done })
+        return Reply(
+            text.toString(), fragments, terminal, providerSwitch.takeIf { terminal == LlmChunk.Done }, textOnlyFallback,
+        )
     }
 
     private data class PreparedCall(
@@ -500,7 +507,11 @@ class TaskRunner(
     )
 
     private sealed interface SliceResult {
-        data class Finished(val text: String, val providerSwitch: ProviderSwitch?) : SliceResult
+        data class Finished(
+            val text: String,
+            val providerSwitch: ProviderSwitch?,
+            val textOnlyFallback: Boolean = false,
+        ) : SliceResult
         data class Failed(val reason: FailureReason) : SliceResult
         data class Paused(
             val call: TaskEvent.RequestedToolCall,
@@ -544,6 +555,12 @@ class TaskRunner(
                 val reply = readReply(task, sent)
                 val failure = (reply.terminal as? LlmChunk.Failed)?.error
                 if (failure != null && failure != LlmError.MalformedToolCall) return SliceResult.Failed(failure.toReason())
+                if (reply.textOnlyFallback) {
+                    if (reply.terminal != LlmChunk.Done || reply.fragments != null || reply.text.isBlank()) {
+                        return SliceResult.Failed(FailureReason.SERVER)
+                    }
+                    return SliceResult.Finished(reply.text, reply.providerSwitch, textOnlyFallback = true)
+                }
                 val fragments = reply.fragments
                 val calls = if (fragments != null && reply.terminal == LlmChunk.Done) prepareCalls(fragments, registry) else null
                 if (failure == LlmError.MalformedToolCall || (fragments != null && calls == null)) {

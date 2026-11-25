@@ -4,10 +4,15 @@ import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
+import dev.lusalhi.lumynoid.core.LlmMessage
+import dev.lusalhi.lumynoid.core.ModelProfile
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderSwitch
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
+import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.ToolCall
+import dev.lusalhi.lumynoid.core.ToolDefinition
 import com.sun.net.httpserver.HttpServer
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -20,6 +25,9 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.InetSocketAddress
 import java.time.Instant
@@ -397,6 +405,213 @@ class LlmRouterTest {
         assertFalse(switched.toString().contains("primary.test"))
         assertFalse(switched.toString().contains("second.test"))
     }
+
+    @Test
+    fun openRouterCatalogFiltersToolRequestsButNotTextRequests() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { sent ->
+            if (sent.url.encodedPath.endsWith("/models")) {
+                respond("""{"data":[{"id":"text","supported_parameters":[],"context_length":8000}]}""")
+            } else {
+                respond(okStream)
+            }
+        }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val admin = ProviderAdmin(adapters, store, store, router, CountingIds())
+        val primary = draft(url = "https://openrouter.ai/api/v1", name = "OpenRouter", model = "text")
+        admin.save(primary)
+        admin.save(draft(url = "https://backup.test/v1", name = "Backup", model = "unknown"))
+        admin.setBackups(listOf(BackupModel("p2", "unknown")))
+        admin.listModels(primary.copy(id = "p1", apiKey = ""))
+
+        val chunks = router.stream(toolRequest).toList()
+        assertEquals(
+            LlmChunk.Routed("p2", "unknown", ProviderSwitch("OpenRouter", "Backup", ProviderSwitchReason.TOOLS_UNSUPPORTED)),
+            chunks.first(),
+        )
+        assertEquals(LlmChunk.Done, chunks.last())
+        assertEquals(LlmChunk.Done, router.stream(request).toList().last())
+        assertEquals(listOf("openrouter.ai", "backup.test", "openrouter.ai"), engine.requestHistory.map { it.url.host })
+        assertTrue("tools" in engine.requestJson(1))
+        assertFalse("tools" in engine.requestJson(2))
+        assertEquals(ModelProfile("p1", "text", false, 8000), store.model("p1", "text"))
+    }
+
+    @Test
+    fun rejectionIsLearnedForTheModelAcrossRepliesAndRouterInstances() = runTest {
+        val fixture = Fixture(MockEngine { sent ->
+            if (sent.url.host == "primary.test") respond(toolRejectionBody, HttpStatusCode.NotFound) else respond(okStream)
+        })
+        fixture.configure()
+
+        val first = fixture.router.stream(toolRequest).toList()
+        val reloaded = LlmRouter(adaptersFor(fixture.engine), fixture.store, fixture.store)
+        val second = reloaded.stream(toolRequest).toList()
+        val routed = LlmChunk.Routed("p3", "second-model", switch(ProviderSwitchReason.TOOLS_UNSUPPORTED, "Second"))
+        assertEquals(listOf(LlmChunk.Routed("p1", "primary-model"), routed), first.filterIsInstance<LlmChunk.Routed>())
+        assertEquals(listOf(routed, LlmChunk.TextDelta("ok"), LlmChunk.Done), second)
+        assertEquals(listOf("primary.test", "second.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
+        assertEquals(false, fixture.store.model("p1", "primary-model")?.supportsTools)
+        assertTrue(reloaded.state.value.blocks.isEmpty())
+    }
+
+    @Test
+    fun allTextModelsReplyWithPersistedNoticeAndCleanTranscript() = runTest {
+        val fixture = Fixture(MockEngine { respond(okStream) })
+        fixture.configure()
+        fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
+        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", supportsTools = false))
+        fixture.store.updateModelMetadata(ModelProfile("p3", "second-model", supportsTools = false))
+
+        val log = ToolRunnerFixture(backgroundScope, fixture.router).run("hello")
+        val answer = assertIs<TaskEvent.AssistantMessage>(log[log.size - 2])
+        assertEquals("ok", answer.text)
+        assertTrue(answer.textOnlyFallback)
+        assertIs<TaskEvent.TaskFinished>(log.last())
+        assertFalse("tools" in fixture.engine.requestJson(0))
+
+        val history = listOf(
+            LlmMessage(Role.USER, "find a result"),
+            LlmMessage(Role.ASSISTANT, "checking", toolCalls = listOf(ToolCall("call", "lookup", """{"n":2}"""))),
+            LlmMessage(Role.TOOL, "fixture result", toolCallId = "call"),
+        )
+        val chunks = fixture.router.stream(toolRequest.copy(messages = history, maxAttempts = 1)).toList()
+        assertEquals(LlmChunk.Routed("p1", "primary-model", textOnlyFallback = true), chunks.first())
+        assertEquals(LlmChunk.Done, chunks.last())
+        val body = fixture.engine.requestJson(1)
+        val messages = body.getValue("messages").jsonArray.map { it.jsonObject }
+        assertFalse("tools" in body)
+        assertEquals(listOf("user", "assistant", "user"), messages.map { it.getValue("role").jsonPrimitive.content })
+        assertTrue(messages.none { "tool_calls" in it || "tool_call_id" in it })
+        assertTrue(messages[1].getValue("content").jsonPrimitive.content.contains("lookup"))
+        assertTrue(messages[2].getValue("content").jsonPrimitive.content.contains("fixture result"))
+        assertEquals(listOf("primary.test", "primary.test"), fixture.engine.requestHistory.map { it.url.host })
+    }
+
+    @Test
+    fun rejectionConsumesBudgetBeforeTextFallback() = runTest {
+        val fixture = Fixture(MockEngine { sent ->
+            if ("\"tools\"" in sent.body.toByteArray().decodeToString()) respond(toolRejectionBody, HttpStatusCode.NotFound)
+            else respond(okStream)
+        })
+        fixture.configure()
+        fixture.admin.setBackups(emptyList())
+        val limited = fixture.router.stream(toolRequest.copy(maxAttempts = 1)).toList()
+        assertEquals(LlmChunk.Failed(LlmError.BudgetExhausted), limited.last())
+        assertEquals(1, fixture.engine.requestHistory.size)
+
+        val fallback = fixture.router.stream(toolRequest.copy(maxAttempts = 1)).toList()
+        assertEquals(listOf(LlmChunk.Routed("p1", "primary-model", textOnlyFallback = true),
+            LlmChunk.TextDelta("ok"), LlmChunk.Done), fallback)
+        assertFalse("tools" in fixture.engine.requestJson(1))
+    }
+
+    @Test
+    fun toolRejectionAfterADeltaIsNotReplayed() = runTest {
+        val textChoice = """{"delta":{"content":"partial"}}"""
+        val toolChoice = """{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"{}"}}]}}"""
+        val error = toolRejectionBody.removePrefix("{").removeSuffix("}")
+        val partialStreams = listOf(
+            sse("""data: {"choices":[$textChoice]}""", "data: $toolRejectionBody") to LlmChunk.TextDelta("partial"),
+            sse("""data: {"choices":[$textChoice],$error}""") to LlmChunk.TextDelta("partial"),
+            sse("""data: {"choices":[$toolChoice],$error}""") to LlmChunk.ToolCallDelta(0, "lookup", "{}"),
+        )
+        for ((stream, delta) in partialStreams) {
+            val fixture = Fixture(MockEngine { respond(stream) })
+            fixture.configure()
+            assertEquals(
+                listOf(LlmChunk.Routed("p1", "primary-model"), delta, LlmChunk.Failed(LlmError.ToolsUnsupported)),
+                fixture.router.stream(toolRequest).toList(),
+            )
+            assertEquals(1, fixture.engine.requestHistory.size)
+            assertEquals(false, fixture.store.model("p1", "primary-model")?.supportsTools)
+        }
+    }
+
+    @Test
+    fun changedProviderDoesNotInheritAnInflightToolRejection() = runTest {
+        val fixture = Fixture(MockEngine { sent ->
+            if (sent.headers[HttpHeaders.Authorization] == "Bearer $SECRET") {
+                respond(toolRejectionBody, HttpStatusCode.NotFound)
+            } else {
+                respond(okStream)
+            }
+        })
+        fixture.configure()
+        fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
+
+        fixture.router.stream(toolRequest).collect { chunk ->
+            if (chunk is LlmChunk.Routed && chunk.providerId == "p1") {
+                fixture.admin.save(draft(
+                    url = "https://primary.test/v1", name = "Primary", model = "primary-model",
+                    id = "p1", key = "replacement-key",
+                ))
+            }
+        }
+
+        val next = fixture.router.stream(toolRequest).toList()
+        assertEquals(LlmChunk.Routed("p1", "primary-model"), next.first())
+        assertEquals(LlmChunk.Done, next.last())
+        assertTrue("tools" in fixture.engine.requestJson(2))
+        assertEquals(null, fixture.store.model("p1", "primary-model")?.supportsTools)
+    }
+
+    @Test
+    fun renamingAProviderDoesNotDiscardAnInflightToolRejection() = runTest {
+        val fixture = Fixture(MockEngine { sent ->
+            if (sent.url.host == "primary.test") respond(toolRejectionBody, HttpStatusCode.NotFound) else respond(okStream)
+        })
+        fixture.configure()
+
+        fixture.router.stream(toolRequest).collect { chunk ->
+            if (chunk is LlmChunk.Routed && chunk.providerId == "p1") {
+                fixture.admin.save(draft(
+                    url = "https://primary.test/v1", name = "Renamed", model = "primary-model", id = "p1", key = "",
+                ))
+            }
+        }
+
+        val next = fixture.router.stream(toolRequest).toList()
+        assertEquals(LlmChunk.Routed(
+            "p3", "second-model", ProviderSwitch("Renamed", "Second", ProviderSwitchReason.TOOLS_UNSUPPORTED),
+        ), next.first())
+        assertEquals(LlmChunk.Done, next.last())
+        assertEquals(listOf("primary.test", "second.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
+    }
+
+    @Test
+    fun truncatedTextFallbackDoesNotRecordAnAssistantReply() = runTest {
+        val fixture = Fixture(MockEngine {
+            respond(sse(
+                """data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}""",
+                "data: [DONE]",
+            ))
+        })
+        fixture.configure()
+        fixture.admin.setBackups(emptyList())
+        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", supportsTools = false))
+
+        val log = ToolRunnerFixture(backgroundScope, fixture.router).run("hello")
+        assertIs<TaskEvent.TaskFailed>(log.last())
+        assertTrue(log.none { it is TaskEvent.AssistantMessage })
+        assertFalse("tools" in fixture.engine.requestJson(0))
+    }
+
+    @Test
+    fun rateLimitedUnknownModelDoesNotJustifyTextFallback() = runTest {
+        val fixture = Fixture(MockEngine { respond("", HttpStatusCode.TooManyRequests) })
+        fixture.configure()
+        fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
+        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", supportsTools = false))
+
+        assertEquals(LlmChunk.Failed(LlmError.RouteExhausted), fixture.router.stream(toolRequest).toList().last())
+        assertEquals(listOf("second.test"), fixture.engine.requestHistory.map { it.url.host })
+        assertEquals(null, fixture.store.model("p3", "second-model")?.supportsTools)
+    }
+
+    private val toolRequest = request.copy(tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap()))))
+    private val toolRejectionBody = """{"error":{"message":"No endpoints found that support tool use."}}"""
 
     private class Fixture(val engine: MockEngine, elapsedMillis: () -> Long = { 0L }) {
         val store = MemoryStore()

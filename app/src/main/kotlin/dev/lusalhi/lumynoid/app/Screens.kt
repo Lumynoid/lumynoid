@@ -131,6 +131,11 @@ internal fun ChatScreen(
                     items(rows, key = { it.key }) { row ->
                         when (row) {
                             is ChatRow.Event -> EventRow(row.event)
+                            is ChatRow.TextOnlyFallback -> Text(
+                                stringResource(R.string.chat_text_only_fallback),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
                             is ChatRow.Activity -> ActivityCard(row, state.conversationId, onOpenArtifact)
                             is ChatRow.Approval -> ApprovalCard(row, state.approvalDeadlines[row.event.id]) {
                                 onApprovalDecision(row.event.id, it)
@@ -246,6 +251,7 @@ internal fun ProviderSwitchReason.messageRes(): Int = when (this) {
     ProviderSwitchReason.RATE_LIMITED -> R.string.chat_switch_rate_limited
     ProviderSwitchReason.QUOTA_EXHAUSTED -> R.string.chat_switch_quota_exhausted
     ProviderSwitchReason.AUTH_FAILED -> R.string.chat_switch_auth_failed
+    ProviderSwitchReason.TOOLS_UNSUPPORTED -> R.string.chat_switch_tools_unsupported
 }
 
 /** Offers the saved crash report. Shown above every screen, so a crash during first-run setup can be shared too. */

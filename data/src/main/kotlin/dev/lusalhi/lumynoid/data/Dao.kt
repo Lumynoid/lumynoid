@@ -182,11 +182,27 @@ internal interface LumynoidDao {
         val previous = savedModel(model.providerId, model.modelId)
         upsertModel(
             model.copy(
-                supportsTools = model.supportsTools ?: previous?.supportsTools,
+                supportsTools = if (previous?.supportsTools == TOOLS_REJECTED) TOOLS_REJECTED
+                    else model.supportsTools ?: previous?.supportsTools,
                 contextLimit = model.contextLimit ?: previous?.contextLimit,
             ),
         )
     }
+
+    @Query(
+        """UPDATE model_profile
+           SET supports_tools = CASE WHEN supports_tools = $TOOLS_REJECTED THEN supports_tools
+                                     ELSE COALESCE(:toolSupport, supports_tools) END,
+               context_limit = COALESCE(:contextLimit, context_limit)
+           WHERE provider_id = :providerId AND model_id = :modelId""",
+    )
+    suspend fun updateModelMetadata(providerId: String, modelId: String, toolSupport: Int?, contextLimit: Int?)
+
+    @Query("UPDATE model_profile SET supports_tools = $TOOLS_REJECTED WHERE provider_id = :providerId AND model_id = :modelId")
+    suspend fun rejectTools(providerId: String, modelId: String)
+
+    @Query("UPDATE model_profile SET supports_tools = NULL, context_limit = NULL WHERE provider_id = :providerId")
+    suspend fun clearModelMetadata(providerId: String)
 
     @Query("SELECT * FROM model_profile WHERE provider_id = :providerId ORDER BY rowid")
     suspend fun models(providerId: String): List<ModelProfileEntity>

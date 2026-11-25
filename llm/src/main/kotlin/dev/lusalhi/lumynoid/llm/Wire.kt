@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.llm
 
+import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmRequest
@@ -24,10 +25,13 @@ import io.ktor.utils.io.readLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import java.io.IOException
 import java.security.MessageDigest
 import java.text.ParsePosition
@@ -142,6 +146,7 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
     client: HttpClient,
     url: String,
     body: String,
+    offersTools: Boolean,
     auth: HttpRequestBuilder.() -> Unit,
     readStream: suspend FlowCollector<LlmChunk>.(HttpResponse) -> Unit,
 ) {
@@ -169,7 +174,8 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
             })
         }.execute { response ->
             if (!response.status.isSuccess()) {
-                guarded.emit(LlmChunk.Failed(response.toLlmError()))
+                val error = if (offersTools && response.isToolRejection()) LlmError.ToolsUnsupported else response.toLlmError()
+                guarded.emit(LlmChunk.Failed(error))
             } else {
                 guarded.readStream(response)
             }
@@ -199,13 +205,30 @@ internal suspend inline fun HttpResponse.readDataLines(onData: (String) -> Boole
 private class ModelList(val data: List<ModelEntry> = emptyList())
 
 @Serializable
-private class ModelEntry(val id: String)
+private class ModelEntry(
+    val id: String,
+    @SerialName("supported_parameters") val supportedParameters: JsonElement? = null,
+    @SerialName("context_length") val contextLength: JsonElement? = null,
+) {
+    fun toCatalogModel(readOpenRouterMetadata: Boolean): CatalogModel {
+        if (!readOpenRouterMetadata) return CatalogModel(id)
+        val supportsTools = (supportedParameters as? JsonArray)?.any { it.wireStringOrNull() == "tools" }
+        val contextLimit = (contextLength as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
+        return CatalogModel(id, supportsTools, contextLimit)
+    }
+}
+
+private class CatalogEntries(override val entries: List<CatalogModel>) : ModelListResult.Models
 
 /**
- * `GET [url]` with the caller's auth headers, reading `data[].id`. Any failure, an unreadable body or an
- * empty list is [ModelListResult.Unavailable] so the caller can fall back to typing the model.
+ * `GET [url]` with the caller's auth headers. Any failure, an unreadable body or an empty list is
+ * [ModelListResult.Unavailable] so the caller can fall back to typing the model.
  */
-internal suspend fun HttpClient.listModelIds(url: String, auth: HttpRequestBuilder.() -> Unit): ModelListResult = try {
+internal suspend fun HttpClient.listModelCatalog(
+    url: String,
+    readOpenRouterMetadata: Boolean = false,
+    auth: HttpRequestBuilder.() -> Unit,
+): ModelListResult = try {
     val response = get(url) {
         auth()
         accept(ContentType.Application.Json)
@@ -213,8 +236,9 @@ internal suspend fun HttpClient.listModelIds(url: String, auth: HttpRequestBuild
     if (!response.status.isSuccess()) {
         ModelListResult.Unavailable(response.toLlmError())
     } else {
-        val ids = wireJson.decodeFromString(ModelList.serializer(), response.bodyAsText()).data.map { it.id }.distinct()
-        if (ids.isEmpty()) ModelListResult.Unavailable(null) else ModelListResult.Models(ids)
+        val data = wireJson.decodeFromString(ModelList.serializer(), response.bodyAsText()).data
+        val entries = data.distinctBy { it.id }.map { it.toCatalogModel(readOpenRouterMetadata) }
+        if (entries.isEmpty()) ModelListResult.Unavailable(null) else CatalogEntries(entries)
     }
 } catch (e: CancellationException) {
     throw e

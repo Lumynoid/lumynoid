@@ -46,6 +46,31 @@ class ToolCardsTest {
         assertEquals(listOf(switch, reply, failure).map { ChatRow.Event(it) }, chatRows(events))
         assertEquals(R.string.chat_switch_quota_exhausted, switch.reason.messageRes())
         assertEquals(R.string.chat_failure_route_exhausted, failure.reason.messageRes())
+        val unsupported = switch.copy(reason = ProviderSwitchReason.TOOLS_UNSUPPORTED)
+        val encoded = TaskEventJson.encode(unsupported)
+        assertTrue(encoded.contains("\"reason\":\"tools_unsupported\""))
+        assertEquals(unsupported, TaskEventJson.decode(encoded))
+        assertEquals(R.string.chat_switch_tools_unsupported, unsupported.reason.messageRes())
+    }
+
+    @Test
+    fun reopeningChatProjectsOneFallbackNoticeImmediatelyBeforeItsSavedReply() {
+        val ordinary = TaskEventJson.decode(
+            """{"type":"assistant_message","id":"ordinary","taskId":"a","at":1,"text":"Hello."}""",
+        )
+        val fallback = TaskEvent.AssistantMessage("fallback", "b", 2L, "Text alternative", textOnlyFallback = true)
+        val failure = TaskEvent.TaskFailed("failure", "c", 4L, FailureReason.SERVER)
+        val events = listOf(ordinary, fallback, TaskEvent.TaskFinished("finished", "b", 3L), failure)
+        val reopened = events.map { TaskEventJson.decode(TaskEventJson.encode(it)) }
+
+        val rows = chatRows(reopened)
+        assertEquals(listOf(
+            ChatRow.Event(ordinary),
+            ChatRow.TextOnlyFallback(fallback.id),
+            ChatRow.Event(fallback),
+            ChatRow.Event(failure),
+        ), rows)
+        assertEquals(listOf("ordinary", "fallback:text_only_fallback", "fallback", "failure"), rows.map { it.key })
     }
 
     @Test

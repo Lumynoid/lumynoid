@@ -347,7 +347,7 @@ private fun ProviderFormScreen(
         )
         OutlinedTextField(
             value = form.baseUrl,
-            onValueChange = { v -> onEdit { it.copy(baseUrl = v, models = ModelsState.Idle) } },
+            onValueChange = { v -> onEdit { it.copy(baseUrl = v) } },
             label = { Text(stringResource(R.string.provider_base_url)) },
             placeholder = { Text(stringResource(R.string.provider_base_url_hint)) },
             singleLine = true,
@@ -360,7 +360,7 @@ private fun ProviderFormScreen(
         )
         OutlinedTextField(
             value = form.apiKey,
-            onValueChange = { v -> onEdit { it.copy(apiKey = v, models = ModelsState.Idle) } },
+            onValueChange = { v -> onEdit { it.copy(apiKey = v) } },
             label = { Text(stringResource(R.string.provider_api_key)) },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
@@ -440,16 +440,18 @@ private fun ProviderFormScreen(
 private fun ModelChoices(form: ProviderFormState, onLoad: () -> Unit, onPick: (String) -> Unit) {
     when (val models = form.models) {
         ModelsState.Idle -> TextButton(onClick = onLoad) { Text(stringResource(R.string.provider_load_models)) }
-        ModelsState.Loading -> CircularProgressIndicator(Modifier.size(24.dp))
+        is ModelsState.Loading -> CircularProgressIndicator(Modifier.size(24.dp))
         is ModelsState.Unavailable -> Column {
             Text(stringResource(R.string.provider_models_unavailable), style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = onLoad) { Text(stringResource(R.string.provider_load_models_again)) }
         }
         is ModelsState.Loaded -> {
             val query = form.model.trim()
-            val matches = models.ids.filter { it.contains(query, ignoreCase = true) && it != query }.take(MAX_SUGGESTIONS)
+            val entries = models.catalog.entries
+            val matches = entries.asSequence().map { it.id }.filter { it.contains(query, ignoreCase = true) && it != query }
+                .take(MAX_SUGGESTIONS)
             Column {
-                Text(stringResource(R.string.provider_models_loaded, models.ids.size), style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.provider_models_loaded, entries.size), style = MaterialTheme.typography.bodySmall)
                 matches.forEach { id -> TextButton(onClick = { onPick(id) }) { Text(id) } }
             }
         }

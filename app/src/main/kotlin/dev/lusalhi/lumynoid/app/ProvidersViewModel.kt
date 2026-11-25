@@ -34,8 +34,8 @@ sealed interface TestState {
 
 sealed interface ModelsState {
     data object Idle : ModelsState
-    data object Loading : ModelsState
-    data class Loaded(val ids: List<String>) : ModelsState
+    class Loading : ModelsState
+    data class Loaded(val catalog: ModelListResult.Models) : ModelsState
 
     /** The provider gave no usable list; the user types the model name instead. */
     data class Unavailable(val error: LlmError?) : ModelsState
@@ -64,7 +64,9 @@ data class ProviderFormState(
     val complete get() = !baseUrlMissing && !apiKeyMissing && !modelMissing
     val canListModels get() = !baseUrlMissing && !apiKeyMissing
 
-    fun toDraft() = ProviderDraft(id, presetId, name, baseUrl, apiKey, model, makeActive, kind)
+    fun toDraft() = ProviderDraft(
+        id, presetId, name, baseUrl, apiKey, model, makeActive, kind, catalog = (models as? ModelsState.Loaded)?.catalog,
+    )
 }
 
 data class CallLimitState(
@@ -194,7 +196,16 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
     fun closeForm() = _state.update { it.copy(form = null) }
 
     /** A user edit: it makes an earlier test result stale. */
-    fun edit(transform: (ProviderFormState) -> ProviderFormState) = patch { transform(it).copy(test = TestState.Idle) }
+    fun edit(transform: (ProviderFormState) -> ProviderFormState) = patch { previous ->
+        val updated = transform(previous)
+        updated.copy(
+            test = TestState.Idle,
+            models = if (updated.hasSameCatalogSettings(previous)) updated.models else ModelsState.Idle,
+        )
+    }
+
+    private fun ProviderFormState.hasSameCatalogSettings(other: ProviderFormState) =
+        id == other.id && kind == other.kind && baseUrl == other.baseUrl && apiKey == other.apiKey
 
     private fun patch(transform: (ProviderFormState) -> ProviderFormState) =
         _state.update { s -> s.copy(form = s.form?.let(transform)) }
@@ -219,26 +230,19 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val sent = form.toDraft()
-        patch { it.copy(models = ModelsState.Loading) }
+        val loading = ModelsState.Loading()
+        patch { it.copy(models = loading) }
         viewModelScope.launch {
             val result = admin.listModels(sent)
             _state.update { s ->
                 val current = s.form ?: return@update s
-                // Only the form that asked still wants the answer; an edit of URL or key, a switch of kind, or another provider makes it stale.
-                val fresh = current.id == sent.id && current.kind == sent.kind &&
-                    current.baseUrl == sent.baseUrl && current.apiKey == sent.apiKey
-                s.copy(
-                    form = when {
-                        fresh -> current.copy(
-                            models = when (result) {
-                                is ModelListResult.Models -> ModelsState.Loaded(result.ids)
-                                is ModelListResult.Unavailable -> ModelsState.Unavailable(result.error)
-                            },
-                        )
-                        current.models == ModelsState.Loading -> current.copy(models = ModelsState.Idle)
-                        else -> current
-                    },
-                )
+                // A new request or form, or an edit to the connection, supersedes this result.
+                if (current.models !== loading) return@update s
+                val models = when (result) {
+                    is ModelListResult.Models -> ModelsState.Loaded(result)
+                    is ModelListResult.Unavailable -> ModelsState.Unavailable(result.error)
+                }
+                s.copy(form = current.copy(models = models))
             }
         }
     }
@@ -275,7 +279,7 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** A result belongs to the settings that were sent; a name or "use for chat" edit does not change what was tested. */
     private fun isFresh(current: ProviderFormState, sent: ProviderDraft) =
-        current.toDraft().copy(makeActive = sent.makeActive, name = sent.name) == sent
+        current.toDraft().copy(makeActive = sent.makeActive, name = sent.name, catalog = sent.catalog) == sent
 
     /**
      * First run: tests the connection and saves only when it works, then [onStarted] runs. With a key but no model yet,
@@ -296,10 +300,18 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
                 ConnectOutcome.Started -> {
                     // The tested settings are saved. If the user edited the form while the test ran, keep it open
                     // with those edits, tied to the saved provider so a later Save updates it instead of adding another.
-                    val edited = _state.value.form?.let { it.toDraft() != sent } == true
+                    val edited = _state.value.form?.let { it.toDraft().copy(catalog = sent.catalog) != sent } == true
                     val overview = reloadOverview(closeForm = !edited)
                     if (edited) {
-                        patch { it.copy(test = TestState.Idle, busy = false, id = it.id ?: overview.providers.singleOrNull()?.id) }
+                        patch {
+                            val id = it.id ?: overview.providers.singleOrNull()?.id
+                            it.copy(
+                                test = TestState.Idle,
+                                busy = false,
+                                id = id,
+                                models = if (id == it.id) it.models else ModelsState.Idle,
+                            )
+                        }
                     } else if (overview.active != null) {
                         onStarted()
                     }

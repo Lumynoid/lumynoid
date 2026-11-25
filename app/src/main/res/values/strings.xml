@@ -75,6 +75,8 @@
     <string name="chat_switch_rate_limited">rate limit reached</string>
     <string name="chat_switch_quota_exhausted">quota exhausted</string>
     <string name="chat_switch_auth_failed">key rejected</string>
+    <string name="chat_switch_tools_unsupported">model does not support tools</string>
+    <string name="chat_text_only_fallback">This reply is text only because none of the configured models support tools.</string>
     <string name="chat_failure_route_exhausted">No configured provider is available.</string>
 
     <string name="notification_channel_task_running">Answer in progress</string>

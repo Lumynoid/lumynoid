@@ -294,11 +294,21 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
     }
 
     override suspend fun models(providerId: String): List<ModelProfile> =
-        dao.models(providerId).map { ModelProfile(it.providerId, it.modelId, it.supportsTools, it.contextLimit) }
+        dao.models(providerId).map { it.toProfile() }
+
+    override suspend fun model(providerId: String, modelId: String): ModelProfile? =
+        dao.savedModel(providerId, modelId)?.toProfile()
 
     override suspend fun saveModel(model: ModelProfile) {
-        dao.saveModel(ModelProfileEntity(model.providerId, model.modelId, model.supportsTools, model.contextLimit))
+        dao.saveModel(ModelProfileEntity(model.providerId, model.modelId, model.toolSupport(), model.contextLimit))
     }
+
+    override suspend fun updateModelMetadata(model: ModelProfile) =
+        dao.updateModelMetadata(model.providerId, model.modelId, model.toolSupport(), model.contextLimit)
+
+    override suspend fun rejectTools(providerId: String, modelId: String) = dao.rejectTools(providerId, modelId)
+
+    override suspend fun clearModelMetadata(providerId: String) = dao.clearModelMetadata(providerId)
 
     override suspend fun active(): ActiveModel? = dao.active()?.let { ActiveModel(it.providerId, it.modelId) }
 
@@ -307,6 +317,10 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
     override suspend fun setActive(active: ActiveModel) {
         dao.upsertActive(ActiveModelEntity(providerId = active.providerId, modelId = active.modelId))
     }
+
+    private fun ModelProfile.toolSupport() = supportsTools?.let { if (it) 1 else 0 }
+
+    private fun ModelProfileEntity.toProfile() = ModelProfile(providerId, modelId, supportsTools?.let { it > 0 }, contextLimit)
 
     private fun ProviderConfigEntity.toConfig() = ProviderConfig(
         id, name, presetId, baseUrl, SecretRef(secretRef), ProviderKind.fromWireName(kind), backupRank, backupModelId,

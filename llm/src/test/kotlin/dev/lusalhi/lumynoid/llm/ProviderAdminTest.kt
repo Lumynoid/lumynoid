@@ -2,14 +2,18 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.ModelListResult
+import dev.lusalhi.lumynoid.core.ModelProfile
 import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderSaveResult
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
+import dev.lusalhi.lumynoid.core.SecretPort
+import dev.lusalhi.lumynoid.core.SecretRef
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
@@ -24,9 +28,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class ProviderAdminTest {
+    private val openRouter = "https://openrouter.ai/api/v1"
+
     @Test
     fun theFirstSavedProviderBecomesActiveAndLaterOnesDoNotTakeOver() = runTest {
         val store = MemoryStore()
@@ -283,7 +290,8 @@ class ProviderAdminTest {
         val admin = admin(store, engine)
         val anthropic = draft(url = "https://api.anthropic.com/v1", model = "claude-a", key = "sk-ant", presetId = "anthropic", kind = ProviderKind.ANTHROPIC)
 
-        assertEquals(ModelListResult.Models(listOf("claude-a")), admin.listModels(anthropic))
+        val catalog = assertIs<ModelListResult.Models>(admin.listModels(anthropic))
+        assertEquals(listOf(CatalogModel("claude-a")), catalog.entries)
         assertEquals(ConnectionTestResult.Success, admin.testConnection(anthropic))
         admin.save(anthropic)
 
@@ -301,14 +309,211 @@ class ProviderAdminTest {
 
     @Test
     fun listModelsParsesTheProvidersModelIdsUsingTheKey() = runTest {
-        val engine = MockEngine { respond("""{"data":[{"id":"a/one"},{"id":"b/two"},{"id":"a/one"}]}""") }
+        val engine = MockEngine {
+            respond("""{"data":[{"id":"a/one","supported_parameters":["tools"],"context_length":8192},{"id":"b/two"},{"id":"a/one"}]}""")
+        }
 
-        val result = admin(MemoryStore(), engine).listModels(draft(url = "x.test/v1"))
+        val result = admin(MemoryStore(), engine).listModels(draft(url = "x.test/v1", presetId = "openrouter"))
 
-        assertEquals(ModelListResult.Models(listOf("a/one", "b/two")), result)
+        assertEquals(listOf(CatalogModel("a/one"), CatalogModel("b/two")), assertIs<ModelListResult.Models>(result).entries)
         val sent = engine.requestHistory.single()
         assertEquals("https://x.test/v1/models", sent.url.toString())
         assertEquals("Bearer $SECRET", sent.headers[HttpHeaders.Authorization])
+    }
+
+    @Test
+    fun anOpenRouterCatalogSavesOnlyTheSelectedModelIncludingItsMetadata() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine {
+            respond(
+                """{"data":[
+                    {"id":"tools","supported_parameters":["temperature","tools"],"context_length":8192},
+                    {"id":"text","supported_parameters":["temperature"],"context_length":16384},
+                    {"id":"empty","supported_parameters":[],"context_length":0},
+                    {"id":"unknown","context_length":-1},
+                    {"id":"context-only","context_length":2048}
+                ]}""",
+            )
+        }
+        val settings = admin(store, engine)
+        val form = draft(url = "openrouter.ai/api/v1/", model = "text")
+
+        val catalog = assertIs<ModelListResult.Models>(settings.listModels(form))
+        assertEquals(
+            listOf(
+                CatalogModel("tools", true, 8192),
+                CatalogModel("text", false, 16384),
+                CatalogModel("empty", false),
+                CatalogModel("unknown"),
+                CatalogModel("context-only", contextLimit = 2048),
+            ),
+            catalog.entries,
+        )
+        assertTrue(store.modelRows.isEmpty())
+        assertEquals(ProviderSaveResult.SAVED, settings.save(form.copy(catalog = catalog)))
+        assertEquals(listOf(ModelProfile("p1", "text", false, 16384)), store.models("p1"))
+        assertEquals(ActiveModel("p1", "text"), settings.overview().active)
+        assertTrue(settings.overview().backups.isEmpty())
+        assertFailsWith<IllegalArgumentException> { settings.setBackups(listOf(BackupModel("p1", "tools"))) }
+        assertEquals("https://openrouter.ai/api/v1/models", engine.requestHistory.single().url.toString())
+    }
+
+    @Test
+    fun refreshingSavedModelsPreservesSelectionsOrderAndLearnedRejections() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine {
+            respond(
+                """{"data":[
+                    {"id":"second","supported_parameters":["tools"],"context_length":2048},
+                    {"id":"first","supported_parameters":["tools"],"context_length":4096},
+                    {"id":"unselected","supported_parameters":["tools"]}
+                ]}""",
+            )
+        }
+        val settings = admin(store, engine)
+        settings.save(draft())
+        settings.save(draft(url = openRouter, model = "first"))
+        val saved = draft(url = openRouter, id = "p2", key = "", model = "second")
+        settings.save(saved)
+        settings.setBackups(listOf(BackupModel("p2", "first")))
+        store.rejectTools("p2", "first")
+        store.updateModelMetadata(ModelProfile("p2", "second", supportsTools = false))
+        val before = settings.overview()
+
+        val catalog = assertIs<ModelListResult.Models>(settings.listModels(saved))
+        assertEquals(true, catalog.entries.single { it.id == "first" }.supportsTools)
+        assertEquals(before, settings.overview())
+        assertEquals(
+            listOf(ModelProfile("p2", "first", false, 4096), ModelProfile("p2", "second", true, 2048)),
+            store.models("p2"),
+        )
+        settings.save(saved.copy(model = "first", catalog = catalog))
+        assertEquals(ModelProfile("p2", "first", false, 4096), store.model("p2", "first"))
+        assertEquals(before.backups, settings.overview().backups)
+        assertEquals("Bearer $SECRET", engine.requestHistory.single().headers[HttpHeaders.Authorization])
+    }
+
+    @Test
+    fun savingIgnoresCatalogMetadataForDifferentDraftEndpointKeyOrFormat() = runTest {
+        val original = draft(url = openRouter)
+        for (changed in listOf(
+            original.copy(baseUrl = "https://openrouter.ai.example.test/api/v1"),
+            original.copy(apiKey = "rotated"),
+            original.copy(kind = ProviderKind.ANTHROPIC),
+        )) {
+            val store = MemoryStore()
+            val settings = admin(store, MockEngine { respond("""{"data":[{"id":"m","supported_parameters":[],"context_length":4096}]}""") })
+            val catalog = assertIs<ModelListResult.Models>(settings.listModels(original))
+            assertEquals(listOf(CatalogModel("m", false, 4096)), catalog.entries)
+
+            settings.save(changed.copy(catalog = catalog))
+            assertEquals(ModelProfile("p1", "m"), store.model("p1", "m"))
+        }
+    }
+
+    @Test
+    fun catalogForAnEditedConnectionAppliesOnlyAfterItIsSaved() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { respond("""{"data":[{"id":"m","supported_parameters":["tools"],"context_length":4096}]}""") }
+        val settings = admin(store, engine)
+        val original = draft(url = openRouter)
+        settings.save(original)
+        store.updateModelMetadata(ModelProfile("p1", "m", false, 2048))
+        val edited = original.copy(id = "p1", apiKey = "rotated", model = "other")
+
+        val catalog = assertIs<ModelListResult.Models>(settings.listModels(edited))
+        assertEquals(ModelProfile("p1", "m", false, 2048), store.model("p1", "m"))
+        settings.save(edited.copy(catalog = catalog))
+        assertEquals(listOf(ModelProfile("p1", "m", true, 4096), ModelProfile("p1", "other")), store.models("p1"))
+        assertEquals("Bearer rotated", engine.requestHistory.single().headers[HttpHeaders.Authorization])
+    }
+
+    @Test
+    fun anOldCatalogCannotUpdateOrBeResavedAfterTheEndpointOrKeyChanges() = runTest {
+        val original = draft(url = openRouter)
+        for (changed in listOf(original.copy(baseUrl = "https://other.test/v1"), original.copy(apiKey = "rotated"))) {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val store = MemoryStore()
+            var pauseResponse = false
+            val engine = MockEngine {
+                if (pauseResponse) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                respond("""{"data":[{"id":"m","supported_parameters":["tools"],"context_length":4096}]}""")
+            }
+            val settings = admin(store, engine)
+            settings.save(original)
+            val saved = original.copy(id = "p1", apiKey = "")
+            store.updateModelMetadata(ModelProfile("p1", "m", contextLimit = 2048))
+            store.rejectTools("p1", "m")
+            val oldCatalog = assertIs<ModelListResult.Models>(settings.listModels(saved))
+            assertEquals(ModelProfile("p1", "m", false, 4096), store.model("p1", "m"))
+            pauseResponse = true
+
+            val pending = async { settings.listModels(saved) }
+            entered.await()
+            settings.save(changed.copy(id = "p1"))
+            assertEquals(ModelProfile("p1", "m"), store.model("p1", "m"))
+            // Returning to the same connection still must not resurrect the old request.
+            settings.save(original.copy(id = "p1"))
+            release.complete(Unit)
+
+            assertEquals(ModelListResult.Unavailable(null), pending.await())
+            settings.save(saved.copy(catalog = oldCatalog))
+            assertEquals(ModelProfile("p1", "m"), store.model("p1", "m"))
+        }
+    }
+
+    @Test
+    fun aLateResponseCannotReplaceANewerCatalogForTheSameConnection() = runTest {
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = MemoryStore()
+        val engine = MockEngine {
+            if (waiting.complete(Unit)) {
+                release.await()
+                respond("""{"data":[{"id":"m","supported_parameters":[],"context_length":2048}]}""")
+            } else {
+                respond("""{"data":[{"id":"m","supported_parameters":["tools"],"context_length":4096}]}""")
+            }
+        }
+        val settings = admin(store, engine)
+        val original = draft(url = openRouter)
+        settings.save(original)
+        val saved = original.copy(id = "p1", apiKey = "")
+
+        val older = async { settings.listModels(saved) }
+        waiting.await()
+        assertIs<ModelListResult.Models>(settings.listModels(saved))
+        release.complete(Unit)
+
+        assertEquals(ModelListResult.Unavailable(null), older.await())
+        assertEquals(ModelProfile("p1", "m", true, 4096), store.model("p1", "m"))
+    }
+
+    @Test
+    fun aFailedKeyRotationDoesNotForgetTheModelsCapabilityAndLimit() = runTest {
+        val store = MemoryStore()
+        val secrets = object : SecretPort by store {
+            override suspend fun put(ref: SecretRef, secret: String) {
+                check(secret != "replacement") { "Key store rejected the write" }
+                store.put(ref, secret)
+            }
+        }
+        val adapters = adaptersFor(MockEngine { respond(okStream) })
+        val router = LlmRouter(adapters, store, secrets)
+        val settings = ProviderAdmin(adapters, store, secrets, router, CountingIds())
+        val original = draft(url = openRouter)
+        settings.save(original)
+        store.updateModelMetadata(ModelProfile("p1", "m", true, 4096))
+        store.rejectTools("p1", "m")
+
+        assertFailsWith<IllegalStateException> { settings.save(original.copy(id = "p1", apiKey = "replacement")) }
+
+        assertEquals(ModelProfile("p1", "m", false, 4096), store.model("p1", "m"))
+        assertEquals(SECRET, secrets.get(store.configs.getValue("p1").apiKey))
     }
 
     @Test

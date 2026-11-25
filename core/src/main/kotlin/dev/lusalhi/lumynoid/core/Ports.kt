@@ -57,7 +57,20 @@ interface ProviderConfigStore {
 
     /** Models of [providerId] in the order they were last saved, oldest first. */
     suspend fun models(providerId: String): List<ModelProfile>
+    suspend fun model(providerId: String, modelId: String): ModelProfile?
+
+    /** Saves or re-saves a selection without forgetting existing metadata or a learned rejection. */
     suspend fun saveModel(model: ModelProfile)
+
+    /** Refreshes non-null catalog metadata without replacing learned rejections or changing saved selections. */
+    suspend fun updateModelMetadata(model: ModelProfile)
+
+    /** Records a provider rejection for one saved model without changing its context limit. */
+    suspend fun rejectTools(providerId: String, modelId: String)
+
+    /** Clears metadata tied to a previous connection, without changing the saved selections. */
+    suspend fun clearModelMetadata(providerId: String)
+
     suspend fun active(): ActiveModel?
     suspend fun setActive(active: ActiveModel)
 
@@ -65,7 +78,10 @@ interface ProviderConfigStore {
     suspend fun setBackups(backups: List<BackupModel>)
 }
 
-/** What the user typed on the provider form. A blank [apiKey] on a saved provider means "keep the stored key". */
+/**
+ * What the user typed on the provider form. A blank [apiKey] on a saved provider means "keep the stored key".
+ * The optional [catalog] is the result that offered the current choices for this connection.
+ */
 data class ProviderDraft(
     val id: String?,
     val presetId: String?,
@@ -75,6 +91,7 @@ data class ProviderDraft(
     val model: String,
     val makeActive: Boolean = false,
     val kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE,
+    val catalog: ModelListResult.Models? = null,
 )
 
 /** A saved provider as the UI may see it: never the key. */
@@ -95,8 +112,13 @@ data class ProviderOverview(
 
 enum class ProviderSaveResult { SAVED, INCOMPLETE }
 
+/** One advertised model, not necessarily saved as a provider's active or backup choice. */
+data class CatalogModel(val id: String, val supportsTools: Boolean? = null, val contextLimit: Int? = null)
+
 sealed interface ModelListResult {
-    data class Models(val ids: List<String>) : ModelListResult
+    interface Models : ModelListResult {
+        val entries: List<CatalogModel>
+    }
 
     /** No usable list (error, empty, unsupported, or incomplete input): the UI falls back to typing the model. */
     data class Unavailable(val error: LlmError?) : ModelListResult

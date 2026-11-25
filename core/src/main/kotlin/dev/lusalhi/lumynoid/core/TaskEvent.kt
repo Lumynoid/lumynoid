@@ -91,6 +91,8 @@ sealed class TaskEvent {
         override val taskId: String,
         override val at: Long,
         val text: String,
+        /** Stored with the reply so reopening chat cannot show a notice without its message. */
+        val textOnlyFallback: Boolean = false,
     ) : TaskEvent()
 
     @Serializable

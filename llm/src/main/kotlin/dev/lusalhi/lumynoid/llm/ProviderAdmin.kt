@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.LlmChunk
@@ -13,6 +14,7 @@ import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ProviderDraft
+import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderOverview
 import dev.lusalhi.lumynoid.core.ProviderPresets
 import dev.lusalhi.lumynoid.core.ProviderSaveResult
@@ -23,6 +25,7 @@ import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.UuidV7
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
+import java.security.MessageDigest
 
 /**
  * Saves providers, lists their models and tests connections for the UI (AD-23). Keys go to the secret
@@ -36,6 +39,21 @@ class ProviderAdmin(
     private val router: LlmRouter,
     private val ids: IdGenerator = UuidV7,
 ) : ProviderAdminPort {
+
+    // Saved-provider refreshes are ordered under the same lock as connection edits.
+    private val latestCatalogs = mutableMapOf<String, CatalogStamp>()
+
+    private class CatalogStamp(val revision: Any?)
+    private class CatalogRequest(val key: String, val stamp: CatalogStamp)
+
+    private class LoadedCatalog(
+        override val entries: List<CatalogModel>,
+        val providerId: String?,
+        val stamp: CatalogStamp,
+        val endpoint: String,
+        val kind: ProviderKind,
+        val keyDigest: ByteArray,
+    ) : ModelListResult.Models
 
     override suspend fun overview(): ProviderOverview = router.configurationLock.withLock {
         val providers = configs.providers()
@@ -58,20 +76,30 @@ class ProviderAdmin(
         val id = existing?.id ?: ids.next()
         val ref = existing?.apiKey ?: SecretRef("provider_key_$id")
         val url = withScheme(draft.baseUrl)
+        val key = newKey ?: checkNotNull(oldKey)
+        val endpoint = url.trimEnd('/')
+        val connectionChanged = existing != null && (!existing.matchesEndpoint(endpoint, draft.kind) || oldKey != key)
         val model = draft.model.trim()
+        val catalog = (draft.catalog as? LoadedCatalog)?.takeIf {
+            it.providerId == existing?.id && isCurrentCatalog(existing?.id, it.stamp) &&
+                it.endpoint == endpoint && it.kind == draft.kind && MessageDigest.isEqual(it.keyDigest, keyDigest(key))
+        }
         val config = ProviderConfig(
             id, nameFor(draft, existing, url, id), draft.presetId, url, ref, draft.kind,
             backupRank = existing?.backupRank,
             backupModelId = existing?.backupModelId,
         )
         val active = configs.active()
-        if (newKey != null && newKey != oldKey) {
-            secrets.put(ref, newKey)
-            router.invalidate(id)
+        if (newKey != null && newKey != oldKey) secrets.put(ref, newKey)
+        if (connectionChanged) {
+            router.invalidateConnection(id)
+            configs.clearModelMetadata(id)
         }
         configs.save(config)
-        if (existing != config) router.invalidate(id)
-        configs.saveModel(ModelProfile(id, model))
+        if (!connectionChanged && existing != config) router.invalidate(id)
+        if (connectionChanged && catalog != null) refreshModels(id, catalog.entries)
+        val entry = catalog?.entries?.firstOrNull { it.id == model }
+        configs.saveModel(ModelProfile(id, model, entry?.supportsTools, entry?.contextLimit))
         // Preserve the active choice when editing any other provider, unless explicitly setting it active.
         if (draft.makeActive || active == null || active.providerId == id) setActive(active, ActiveModel(id, model))
         ProviderSaveResult.SAVED
@@ -79,9 +107,47 @@ class ProviderAdmin(
 
     override suspend fun listModels(draft: ProviderDraft): ModelListResult {
         if (draft.baseUrl.isBlank()) return ModelListResult.Unavailable(null)
-        val key = keyFor(draft) ?: return ModelListResult.Unavailable(null)
-        return adapters.forKind(draft.kind).models(withScheme(draft.baseUrl), key)
+        val endpoint = withScheme(draft.baseUrl).trimEnd('/')
+        val providerId = draft.id
+        val sent = router.configurationLock.withLock {
+            val key = keyFor(draft) ?: return ModelListResult.Unavailable(null)
+            val stamp = CatalogStamp(router.connectionRevision(providerId))
+            if (providerId != null) latestCatalogs[providerId] = stamp
+            CatalogRequest(key, stamp)
+        }
+        val result = adapters.forKind(draft.kind).models(endpoint, sent.key)
+        if (result !is ModelListResult.Models || result.entries.none { it.hasMetadata }) return result
+
+        return router.configurationLock.withLock {
+            if (!isCurrentCatalog(providerId, sent.stamp)) return@withLock ModelListResult.Unavailable(null)
+            val saved = providerId?.let { configs.provider(it) }
+            // A catalog for an edited draft can supply metadata on save, but cannot update the old connection.
+            if (saved != null && saved.matchesEndpoint(endpoint, draft.kind) && secrets.get(saved.apiKey) == sent.key) {
+                refreshModels(saved.id, result.entries)
+            }
+            LoadedCatalog(result.entries, providerId, sent.stamp, endpoint, draft.kind, keyDigest(sent.key))
+        }
     }
+
+    private fun isCurrentCatalog(providerId: String?, stamp: CatalogStamp): Boolean =
+        stamp.revision === router.connectionRevision(providerId) &&
+            (providerId == null || latestCatalogs[providerId] === stamp)
+
+    private fun ProviderConfig.matchesEndpoint(endpoint: String, kind: ProviderKind) =
+        this.kind == kind && baseUrl.trimEnd('/') == endpoint
+
+    private suspend fun refreshModels(providerId: String, entries: List<CatalogModel>) {
+        val savedIds = configs.models(providerId).mapTo(HashSet()) { it.modelId }
+        for (entry in entries) {
+            if (entry.hasMetadata && entry.id in savedIds) {
+                configs.updateModelMetadata(ModelProfile(providerId, entry.id, entry.supportsTools, entry.contextLimit))
+            }
+        }
+    }
+
+    private val CatalogModel.hasMetadata get() = supportsTools != null || contextLimit != null
+
+    private fun keyDigest(key: String) = MessageDigest.getInstance("SHA-256").digest(key.encodeToByteArray())
 
     override suspend fun testConnection(draft: ProviderDraft): ConnectionTestResult {
         val model = draft.model.trim()

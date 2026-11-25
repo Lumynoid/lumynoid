@@ -18,6 +18,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import java.net.URI
 
 /**
  * Streams chat completions from any OpenAI Chat Completions-compatible endpoint (AD-11), written
@@ -47,16 +48,24 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             client,
             joinUrl(baseUrl, "/chat/completions"),
             wireJson.encodeToString(ChatRequest.serializer(), body),
+            offersTools = request.tools.isNotEmpty(),
             auth = { header(HttpHeaders.Authorization, "Bearer $apiKey") },
-        ) { readStream(it, request.requireCompleteText) }
+        ) { readStream(it, request) }
     }
 
     override suspend fun models(baseUrl: String, apiKey: String): ModelListResult =
-        client.listModelIds(joinUrl(baseUrl, "/models")) {
+        client.listModelCatalog(joinUrl(baseUrl, "/models"), readOpenRouterMetadata = isOpenRouterEndpoint(baseUrl)) {
             header(HttpHeaders.Authorization, "Bearer $apiKey")
         }
 
-    private suspend fun FlowCollector<LlmChunk>.readStream(response: HttpResponse, requireCompleteText: Boolean) {
+    private fun isOpenRouterEndpoint(baseUrl: String): Boolean {
+        val url = runCatching { URI(baseUrl) }.getOrNull() ?: return false
+        return url.scheme.equals("https", ignoreCase = true) && url.host.equals("openrouter.ai", ignoreCase = true) &&
+            (url.port == -1 || url.port == 443) && url.rawUserInfo == null && url.rawQuery == null &&
+            url.rawFragment == null && url.rawPath?.trimEnd('/') == "/api/v1"
+    }
+
+    private suspend fun FlowCollector<LlmChunk>.readStream(response: HttpResponse, request: LlmRequest) {
         var doneMarker = false
         var finishReason: String? = null
         var malformed = false
@@ -68,7 +77,8 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             }
             val chunk = wireJson.decodeFromString(StreamChunk.serializer(), payload)
             val choice = chunk.choices.firstOrNull()
-            if (chunk.error != null || choice?.finishReason == "error") {
+            val rejectsTools = chunk.error != null && request.tools.isNotEmpty() && chunk.error.hasToolRejectionMessage()
+            if (!rejectsTools && (chunk.error != null || choice?.finishReason == "error")) {
                 emit(LlmChunk.Failed(LlmError.Server))
                 return
             }
@@ -94,6 +104,11 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 arguments?.let(progress.arguments::append)
                 if (name != null || arguments != null) emit(LlmChunk.ToolCallDelta(index, name, arguments))
             }
+            // A rejection can share a frame with partial output. Let the router see the delta before the failure.
+            if (rejectsTools) {
+                emit(LlmChunk.Failed(LlmError.ToolsUnsupported))
+                return
+            }
             if (finishReason == null) finishReason = choice?.finishReason
             chunk.usage?.let { emit(LlmChunk.Usage(it.promptTokens, it.completionTokens)) }
             true
@@ -107,7 +122,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 LlmError.MalformedToolCall
             calls.values.any { !it.hasName || parseToolArguments(it.arguments.toString()) == null } ->
                 LlmError.MalformedToolCall
-            requireCompleteText && (finishReason == "length" || finishReason == "content_filter") -> LlmError.Server
+            request.requireCompleteText && (finishReason == "length" || finishReason == "content_filter") -> LlmError.Server
             else -> null
         }
         emit(if (error == null) LlmChunk.Done else LlmChunk.Failed(error))

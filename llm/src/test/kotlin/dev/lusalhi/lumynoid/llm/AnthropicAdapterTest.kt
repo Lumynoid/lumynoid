@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
@@ -11,6 +12,7 @@ import dev.lusalhi.lumynoid.core.ModelListResult
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
+import dev.lusalhi.lumynoid.core.ToolDefinition
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -397,6 +399,21 @@ class AnthropicAdapterTest {
     }
 
     @Test
+    fun explicitToolRejectionIsTypedOnlyWhenToolsWereOffered() = runTest {
+        val withTools = request.copy(tools = listOf(ToolDefinition("lookup", "Find a value", JsonObject(emptyMap()))))
+        val rejection = """{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support tool use."}}"""
+        suspend fun failed(input: LlmRequest) = run(MockEngine { respond(events(rejection)) }, input).single()
+
+        assertEquals(LlmChunk.Failed(LlmError.ToolsUnsupported), failed(withTools))
+        assertEquals(LlmChunk.Failed(LlmError.Server), failed(request))
+        val invalidSchema = rejection.replace("This model does not support tool use.", "Invalid tools input schema.")
+        assertEquals(
+            LlmChunk.Failed(LlmError.Server),
+            run(MockEngine { respond(invalidSchema, HttpStatusCode.BadRequest) }, withTools).single(),
+        )
+    }
+
+    @Test
     fun connectionFailureMapsToNetwork() = runTest {
         val chunks = run(MockEngine { throw IOException("unreachable") })
         assertEquals(listOf<LlmChunk>(LlmChunk.Failed(LlmError.Network)), chunks)
@@ -410,7 +427,7 @@ class AnthropicAdapterTest {
 
         val result = adapter(engine).models(BASE, KEY)
 
-        assertEquals(ModelListResult.Models(listOf("claude-a", "claude-b")), result)
+        assertEquals(listOf(CatalogModel("claude-a"), CatalogModel("claude-b")), assertIs<ModelListResult.Models>(result).entries)
         val sent = engine.requestHistory.single()
         assertEquals("https://api.anthropic.com/v1/models?limit=1000", sent.url.toString())
         assertEquals(KEY, sent.headers["x-api-key"])

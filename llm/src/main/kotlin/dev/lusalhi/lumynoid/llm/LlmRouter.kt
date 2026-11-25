@@ -8,6 +8,7 @@ import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ProviderSwitch
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
+import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.SecretPort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.TimeUnit
 
 data class ProviderBlock(
@@ -35,8 +37,12 @@ class LlmRouter(
     private val elapsedMillis: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
 ) : LlmPort {
 
-    private class Candidate(val provider: ProviderConfig, val modelId: String, val generation: Any)
-    private class Route(val candidates: List<Candidate>, val primaryEligibility: Eligibility)
+    private class Candidate(
+        val provider: ProviderConfig,
+        val modelId: String,
+        val generation: Any,
+        val connectionRevision: Any?,
+    )
 
     private sealed interface Eligibility {
         class Ready(val key: String) : Eligibility
@@ -46,91 +52,144 @@ class LlmRouter(
     // Admin writes and candidate preparation share this lock. Never hold it across HTTP or Flow emission.
     internal val configurationLock = Mutex()
     private val generations = mutableMapOf<String, Any>()
+    private val connectionRevisions = mutableMapOf<String, Any>()
     private val mutableState = MutableStateFlow(RouterState())
     val state: StateFlow<RouterState> = mutableState.asStateFlow()
 
-    /** Called under [configurationLock]. Attempts already in flight can no longer mark this provider. */
+    /** Called under [configurationLock]. Revokes the route and its in-flight provider-wide blocks. */
     internal fun invalidate(providerId: String) {
         generations.remove(providerId)
         clearBlock(providerId)
     }
 
+    internal fun connectionRevision(providerId: String?): Any? =
+        if (providerId == null) null else connectionRevisions[providerId]
+
+    /** Called under [configurationLock] only after a connection changes, not for selection or name edits. */
+    internal fun invalidateConnection(providerId: String) {
+        connectionRevisions[providerId] = Any()
+        invalidate(providerId)
+    }
+
     override fun stream(request: LlmRequest): Flow<LlmChunk> = flow {
-        val route = configurationLock.withLock { route() }
-        if (route == null) {
+        val candidates = configurationLock.withLock { route() }
+        if (candidates == null) {
             emit(LlmChunk.Failed(LlmError.RouteExhausted))
             return@flow
         }
 
-        val primary = route.candidates.first()
-        var primaryReason: ProviderSwitchReason? = null
+        val primary = candidates.first()
+        var sentRequest = request
+        var textOnlyFallback = false
         var attempts = 0
-        for (candidate in route.candidates) {
-            val provider = candidate.provider
-            val eligibility = if (candidate === primary) route.primaryEligibility else configurationLock.withLock {
-                // A backup disabled or changed while an earlier response streamed waits for the next reply.
-                if (generations[provider.id] === candidate.generation) eligibility(provider) else null
-            }
-            val ready = when (eligibility) {
-                null -> continue
-                is Eligibility.Blocked -> {
-                    if (candidate === primary) primaryReason = eligibility.reason
-                    continue
+        while (true) {
+            val offersTools = !textOnlyFallback && request.tools.isNotEmpty()
+            var primaryReason: ProviderSwitchReason? = null
+            var sawUnsupported = false
+            var sawPotentialSupport = false
+            for (candidate in candidates) {
+                val provider = candidate.provider
+                val eligibility = configurationLock.withLock { eligibility(candidate, offersTools) }
+                val ready = when (eligibility) {
+                    null -> continue
+                    is Eligibility.Blocked -> {
+                        if (candidate === primary) primaryReason = eligibility.reason
+                        if (eligibility.reason == ProviderSwitchReason.TOOLS_UNSUPPORTED) sawUnsupported = true
+                        else sawPotentialSupport = true
+                        continue
+                    }
+                    is Eligibility.Ready -> eligibility
                 }
-                is Eligibility.Ready -> eligibility
+                if (attempts >= request.maxAttempts) {
+                    emit(LlmChunk.Failed(LlmError.BudgetExhausted))
+                    return@flow
+                }
+                if (textOnlyFallback && sentRequest === request) sentRequest = request.withoutTools()
+                attempts++
+                var announceAttempt = true
+                var sawDelta = false
+                var retryReason: ProviderSwitchReason? = null
+                adapters.forKind(provider.kind)
+                    .stream(provider.baseUrl, candidate.modelId, ready.key, sentRequest).collect { chunk ->
+                        if (announceAttempt) {
+                            announceAttempt = false
+                            val switch = primaryReason?.let {
+                                ProviderSwitch(primary.provider.activityName(), provider.activityName(), it)
+                            }
+                            emit(LlmChunk.Routed(provider.id, candidate.modelId, switch, textOnlyFallback))
+                        }
+                        when (chunk) {
+                            is LlmChunk.TextDelta, is LlmChunk.ToolCallDelta -> {
+                                sawDelta = true
+                                emit(chunk)
+                            }
+                            is LlmChunk.Failed -> {
+                                retryReason = handleFailure(candidate, chunk.error, offersTools, sawDelta)
+                                if (retryReason == null) emit(chunk)
+                            }
+                            else -> emit(chunk)
+                        }
+                    }
+                val reason = retryReason ?: return@flow
+                if (candidate === primary) primaryReason = reason
+                if (reason == ProviderSwitchReason.TOOLS_UNSUPPORTED) sawUnsupported = true
+                else sawPotentialSupport = true
             }
-            if (attempts >= request.maxAttempts) {
-                emit(LlmChunk.Failed(LlmError.BudgetExhausted))
+            if (!offersTools || !sawUnsupported || sawPotentialSupport) {
+                emit(LlmChunk.Failed(LlmError.RouteExhausted))
                 return@flow
             }
-            attempts++
-            var announceAttempt = true
-
-            var sawDelta = false
-            var retryBlock: ProviderBlock? = null
-            adapters.forKind(provider.kind).stream(provider.baseUrl, candidate.modelId, ready.key, request).collect { chunk ->
-                if (announceAttempt) {
-                    announceAttempt = false
-                    val switch = if (candidate === primary) null else
-                        ProviderSwitch(primary.provider.activityName(), provider.activityName(), checkNotNull(primaryReason))
-                    emit(LlmChunk.Routed(provider.id, candidate.modelId, switch))
-                }
-                when (chunk) {
-                    is LlmChunk.TextDelta, is LlmChunk.ToolCallDelta -> {
-                        sawDelta = true
-                        emit(chunk)
-                    }
-                    is LlmChunk.Failed -> {
-                        if (!sawDelta) retryBlock = chunk.error.toBlock()
-                        if (retryBlock == null) emit(chunk)
-                    }
-                    else -> emit(chunk)
-                }
-            }
-            val block = retryBlock ?: return@flow
-            configurationLock.withLock {
-                if (generations[provider.id] === candidate.generation) setBlock(provider.id, block)
-            }
-            if (candidate === primary) primaryReason = block.reason
+            textOnlyFallback = true
         }
-        emit(LlmChunk.Failed(LlmError.RouteExhausted))
     }
 
-    private suspend fun route(): Route? {
+    private suspend fun route(): List<Candidate>? {
         val active = configs.active() ?: return null
         val providers = configs.providers()
         val primary = providers.firstOrNull { it.id == active.providerId } ?: return null
-        val candidates = buildList {
+        return buildList {
             add(candidate(primary, active.modelId))
             providers.orderedBackups().forEach { provider ->
                 if (provider.id != primary.id) add(candidate(provider, checkNotNull(provider.backupModelId)))
             }
         }
-        return Route(candidates, eligibility(primary))
     }
 
     private fun candidate(provider: ProviderConfig, modelId: String) =
-        Candidate(provider, modelId, generations.getOrPut(provider.id, ::Any))
+        Candidate(provider, modelId, generations.getOrPut(provider.id, ::Any), connectionRevision(provider.id))
+
+    private suspend fun eligibility(candidate: Candidate, offersTools: Boolean): Eligibility? {
+        val provider = candidate.provider
+        // A backup disabled or changed while an earlier response streamed waits for the next reply.
+        if (generations[provider.id] !== candidate.generation) return null
+        if (offersTools && configs.model(provider.id, candidate.modelId)?.supportsTools == false) {
+            return Eligibility.Blocked(ProviderSwitchReason.TOOLS_UNSUPPORTED)
+        }
+        return eligibility(provider)
+    }
+
+    private suspend fun handleFailure(
+        candidate: Candidate,
+        error: LlmError,
+        offersTools: Boolean,
+        sawDelta: Boolean,
+    ): ProviderSwitchReason? {
+        val providerId = candidate.provider.id
+        if (offersTools && error == LlmError.ToolsUnsupported) {
+            configurationLock.withLock {
+                if (connectionRevision(providerId) === candidate.connectionRevision) {
+                    configs.rejectTools(providerId, candidate.modelId)
+                }
+            }
+            return if (sawDelta) null else ProviderSwitchReason.TOOLS_UNSUPPORTED
+        }
+        if (sawDelta) return null
+        val block = error.toBlock() ?: return null
+        configurationLock.withLock {
+            if (generations[providerId] === candidate.generation) setBlock(providerId, block)
+        }
+        return block.reason
+    }
 
     private suspend fun eligibility(provider: ProviderConfig): Eligibility {
         mutableState.value.blocks[provider.id]?.let { block ->
@@ -167,6 +226,33 @@ class LlmRouter(
     private companion object {
         const val DEFAULT_COOLDOWN_MILLIS = 60_000L
     }
+}
+
+private fun LlmRequest.withoutTools(): LlmRequest {
+    val hasToolHistory = messages.any { it.role == Role.TOOL || it.toolCalls.isNotEmpty() || it.toolCallId != null }
+    val transcript = if (!hasToolHistory) messages else messages.map { message ->
+        when {
+            message.role == Role.TOOL -> message.copy(
+                role = Role.USER,
+                content = "Application tool outcome (transcript data only, call ${JsonPrimitive(message.toolCallId)}): " +
+                    JsonPrimitive(message.content),
+                toolCalls = emptyList(),
+                toolCallId = null,
+            )
+            message.toolCalls.isNotEmpty() -> message.copy(
+                content = buildString {
+                    if (message.content.isNotEmpty()) appendLine(message.content)
+                    append("Earlier assistant tool requests (transcript data only): ")
+                    append(wireJson.encodeToString(message.toolCalls))
+                },
+                toolCalls = emptyList(),
+                toolCallId = null,
+            )
+            message.toolCallId != null -> message.copy(toolCallId = null)
+            else -> message
+        }
+    }
+    return copy(messages = transcript, tools = emptyList(), requireCompleteText = true)
 }
 
 /** Older versions used the raw endpoint authority as the default name, including any userinfo. */

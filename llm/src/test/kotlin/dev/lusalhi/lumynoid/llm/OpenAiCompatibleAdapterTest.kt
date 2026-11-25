@@ -5,7 +5,9 @@ import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmPort
+import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.ToolDefinition
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -16,6 +18,7 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -353,6 +356,24 @@ class OpenAiCompatibleAdapterTest {
         }
         val chunks = adapterFor(engine).stream(TEST_URL, TEST_MODEL, SECRET, request).toList()
         assertEquals(listOf<LlmChunk>(LlmChunk.Failed(LlmError.RateLimited(7000))), chunks)
+    }
+
+    @Test
+    fun onlyExplicitBoundedErrorResponsesToToolRequestsIndicateUnsupportedTools() = runTest {
+        val withTools = request.copy(tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap()))))
+        val rejection = """{"error":{"message":"No endpoints support tool use."}}"""
+        suspend fun result(body: String, input: LlmRequest, status: HttpStatusCode = HttpStatusCode.NotFound) =
+            adapterFor(MockEngine { respond(body, status) }).stream(TEST_URL, TEST_MODEL, SECRET, input).toList().single()
+
+        assertEquals(LlmChunk.Failed(LlmError.ToolsUnsupported), result(rejection, withTools))
+        assertEquals(
+            LlmChunk.Failed(LlmError.ToolsUnsupported),
+            result("""{"error":{"message":"Model 'example/model' does not support tools."}}""", withTools),
+        )
+        assertEquals(LlmChunk.Failed(LlmError.Server), result(rejection, request))
+        assertEquals(LlmChunk.Failed(LlmError.Server), result(rejection + " ".repeat(8_192), withTools))
+        assertEquals(LlmChunk.Failed(LlmError.Server), result("""{"error":{"message":"Invalid tools schema."}}""", withTools))
+        assertEquals(LlmChunk.Failed(LlmError.AuthFailed), result(rejection, withTools, HttpStatusCode.Unauthorized))
     }
 
     @Test

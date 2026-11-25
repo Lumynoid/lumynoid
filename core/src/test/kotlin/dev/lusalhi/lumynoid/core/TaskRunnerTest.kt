@@ -1012,6 +1012,94 @@ class TaskRunnerTest {
     }
 
     @Test
+    fun onlyCompletedTextFallbackPersistsTheNoticeMarker() = runnerTest { scope ->
+        val log = InMemoryEvents()
+        val done = CompletableDeferred<Unit>()
+        val tool = FixtureTool { _, _ -> error("Unexpected dispatch") }
+        val llm = LlmPort { req ->
+            assertTrue(req.tools.isNotEmpty())
+            flow {
+                emit(LlmChunk.Routed("primary", "model", textOnlyFallback = true))
+                emit(LlmChunk.TextDelta("Use "))
+                emit(LlmChunk.TextDelta("a separate editor."))
+                done.await()
+                emit(LlmChunk.Done)
+            }
+        }
+        val runner = runnerFor(llm, log, scope, registryFor(tool))
+        runner.submit(request)
+        runCurrent()
+
+        assertEquals("Use a separate editor.", runner.live.value?.text)
+        assertEquals(2, log.state.value.size)
+        done.complete(Unit)
+        runCurrent()
+
+        val saved = log.history(request.conversationId).drop(2)
+        assertEquals(2, saved.size)
+        val answer = assertIs<TaskEvent.AssistantMessage>(saved.first())
+        assertEquals("Use a separate editor.", answer.text)
+        assertTrue(answer.textOnlyFallback)
+        val payload = TaskEventJson.encode(answer)
+        assertTrue(payload.contains("\"textOnlyFallback\":true"))
+        assertEquals(answer, TaskEventJson.decode(payload))
+        assertIs<TaskEvent.TaskFinished>(saved.last())
+    }
+
+    @Test
+    fun unusableTextFallbackNeverDispatchesOrRepairsToolCallsOrPersistsAnAnswer() = runnerTest { scope ->
+        val partial = LlmChunk.TextDelta("Unconfirmed text")
+        var executions = 0
+        val tool = FixtureTool { _, _ ->
+            executions++
+            ToolOutcome("Must not run")
+        }
+        val unusableReplies = listOf(
+            listOf(partial, LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done) to FailureReason.SERVER,
+            listOf(partial, LlmChunk.Failed(LlmError.MalformedToolCall)) to FailureReason.SERVER,
+            listOf(partial, LlmChunk.Failed(LlmError.Network)) to FailureReason.NETWORK,
+            listOf(partial) to FailureReason.SERVER,
+            listOf(LlmChunk.TextDelta(" "), LlmChunk.Done) to FailureReason.SERVER,
+        )
+        for ((reply, reason) in unusableReplies) {
+            val log = InMemoryEvents()
+            var calls = 0
+            val llm = LlmPort {
+                calls++
+                flow {
+                    emit(LlmChunk.Routed("primary", "model", textOnlyFallback = true))
+                    reply.forEach { emit(it) }
+                }
+            }
+            val runner = runnerFor(llm, log, scope, registryFor(tool))
+            runner.submit(request)
+            runCurrent()
+
+            assertEquals(1, calls)
+            assertEquals(0, executions)
+            val terminal = log.history(request.conversationId).drop(2).single()
+            assertEquals(reason, assertIs<TaskEvent.TaskFailed>(terminal).reason)
+        }
+    }
+
+    @Test
+    fun anOrdinaryTextRequestDoesNotPersistTheFallbackMarker() = runnerTest { scope ->
+        val log = InMemoryEvents()
+        val llm = LlmPort { req ->
+            assertTrue(req.tools.isEmpty())
+            flowOf(LlmChunk.Routed("primary", "model"), LlmChunk.TextDelta("Hello."), LlmChunk.Done)
+        }
+        val runner = runnerFor(llm, log, scope)
+        runner.submit(request)
+        runCurrent()
+
+        val answer = log.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single()
+        assertFalse(answer.textOnlyFallback)
+        assertFalse(TaskEventJson.encode(answer).contains("textOnlyFallback"))
+        assertIs<TaskEvent.TaskFinished>(log.state.value.last())
+    }
+
+    @Test
     fun declinePassesRemainingProviderAttemptsAndSurfacesTypedRoutingFailures() = runnerTest { scope ->
         for ((error, reason) in listOf(
             LlmError.BudgetExhausted to FailureReason.BUDGET_EXHAUSTED,
