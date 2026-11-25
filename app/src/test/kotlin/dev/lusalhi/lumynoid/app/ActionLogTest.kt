@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.app
 
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
@@ -13,6 +14,7 @@ import dev.lusalhi.lumynoid.core.UiText
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -55,6 +57,23 @@ class ActionLogTest {
         assertEquals("other task", rows[2].outcome?.output)
         assertEquals(ActionStatus.SUCCEEDED, rows[0].status())
         assertEquals(ActionStatus.FAILED, rows[1].status())
+    }
+
+    @Test
+    fun trimmingAModelRequestDoesNotRemoveTheFullOutputFromLogDetails() {
+        val output = "first line\n" + "x".repeat(900) + "\nlast line"
+        val events = listOf(
+            TaskEvent.UserMessage("u1", "old", 0L, Origin.User, "read the file"),
+            requested("r1", "old", call("read")),
+            result("res", "old", "read", ToolOutcome(output)),
+            TaskEvent.AssistantMessage("a1", "old", 3L, "read it"),
+            TaskEvent.UserMessage("u2", "current", 4L, Origin.User, "next question"),
+        )
+
+        val fitted = ContextAssembler.capture(events, "current").fit(contextLimit = 100)
+        assertNotNull(fitted)
+        assertEquals(listOf("next question"), fitted?.messages?.map { it.content })
+        assertEquals(output, actions(events).single().outcome?.output)
     }
 
     @Test

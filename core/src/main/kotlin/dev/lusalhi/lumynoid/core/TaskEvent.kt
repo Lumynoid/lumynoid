@@ -30,6 +30,7 @@ enum class FailureReason {
     @SerialName("malformed_tool_call") MALFORMED_TOOL_CALL,
     @SerialName("budget_exhausted") BUDGET_EXHAUSTED,
     @SerialName("route_exhausted") ROUTE_EXHAUSTED,
+    @SerialName("context_limit_exceeded") CONTEXT_LIMIT_EXCEEDED,
 }
 
 @Serializable

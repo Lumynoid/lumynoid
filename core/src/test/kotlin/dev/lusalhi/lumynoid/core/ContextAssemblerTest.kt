@@ -1,7 +1,11 @@
 package dev.lusalhi.lumynoid.core
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class ContextAssemblerTest {
     private var n = 0
@@ -16,7 +20,7 @@ class ContextAssemblerTest {
     @Test
     fun earlierAnsweredTurnsComeInOrderThenTheNewMessage() {
         val history = listOf(user("t1", "one"), answer("t1", "A1"), user("t2", "two"), answer("t2", "A2"), user("t3", "three"))
-        assertEquals(listOf(u("one"), a("A1"), u("two"), a("A2"), u("three")), ContextAssembler.assemble(history, "t3").messages)
+        assertEquals(listOf(u("one"), a("A1"), u("two"), a("A2"), u("three")), messages(history, "t3"))
     }
 
     @Test
@@ -27,19 +31,19 @@ class ContextAssemblerTest {
             user("t3", "three"), answer("t3", "A3"),
             user("t4", "four"),
         )
-        assertEquals(listOf(u("three"), a("A3"), u("four")), ContextAssembler.assemble(history, "t4").messages)
+        assertEquals(listOf(u("three"), a("A3"), u("four")), messages(history, "t4"))
     }
 
     @Test
     fun messagesQueuedAfterTheCurrentOneNeverLeakIn() {
         val history = listOf(user("A", "a"), answer("A", "RA"), user("B", "b"), user("C", "c"))
-        assertEquals(listOf(u("a"), a("RA"), u("b")), ContextAssembler.assemble(history, "B").messages)
+        assertEquals(listOf(u("a"), a("RA"), u("b")), messages(history, "B"))
     }
 
     @Test
     fun unknownEventsAreIgnored() {
         val history = listOf(user("t1", "one"), TaskEvent.Unknown("x", "t1", 1L), answer("t1", "A1"), user("t2", "two"))
-        assertEquals(listOf(u("one"), a("A1"), u("two")), ContextAssembler.assemble(history, "t2").messages)
+        assertEquals(listOf(u("one"), a("A1"), u("two")), messages(history, "t2"))
     }
 
     @Test
@@ -48,7 +52,7 @@ class ContextAssemblerTest {
         val instructions = "  Keep answers short.\nUse metric units.  "
         assertEquals(
             listOf(LlmMessage(Role.SYSTEM, instructions), u("one"), a("A1"), u("two")),
-            ContextAssembler.assemble(history, "t2", instructions).messages,
+            messages(history, "t2", instructions),
         )
     }
 
@@ -56,7 +60,7 @@ class ContextAssemblerTest {
     fun blankOrMissingInstructionsAddNoSystemMessage() {
         val history = listOf(user("t1", "one"))
         for (instructions in listOf(null, "", " \n\t ")) {
-            assertEquals(listOf(u("one")), ContextAssembler.assemble(history, "t1", instructions).messages)
+            assertEquals(listOf(u("one")), messages(history, "t1", instructions))
         }
     }
 
@@ -85,9 +89,52 @@ class ContextAssemblerTest {
                 LlmMessage(Role.ASSISTANT, "", toolCalls = listOf(current)),
                 LlmMessage(Role.TOOL, "right task", toolCallId = current.id),
             ),
-            ContextAssembler.assemble(history, "current").messages,
+            messages(history, "current"),
         )
     }
+
+    @Test
+    fun budgetKeepsAContiguousSuffixAndDropsToolRoundsWithTheirTurn() {
+        val oversizedCall = ToolCall("big", "lookup", "{}")
+        val recentCall = ToolCall("small", "lookup", "{}")
+        fun round(task: String, call: ToolCall, output: String) = listOf(
+            TaskEvent.ToolCallRequested(
+                "req-$task", task, 1L, "", listOf(TaskEvent.RequestedToolCall(call, UiText("lookup"))),
+            ),
+            TaskEvent.ToolResult("res-$task", task, 2L, call.id, ToolOutcome(output)),
+        )
+        val events = listOf(user("earliest", "one"), answer("earliest", "you could fit")) +
+            user("oversized", "two") + round("oversized", oversizedCall, "x".repeat(400)) +
+            answer("oversized", "done") + user("recent", "three") + round("recent", recentCall, "found") +
+            answer("recent", "here it is") + user("active", "four")
+        val fitted = assertNotNull(ContextAssembler.capture(events, "active", "rules").fit(contextLimit = 160))
+        assertEquals(
+            listOf(
+                LlmMessage(Role.SYSTEM, "rules"), u("three"),
+                LlmMessage(Role.ASSISTANT, "", toolCalls = listOf(recentCall)),
+                LlmMessage(Role.TOOL, "found", toolCallId = recentCall.id),
+                a("here it is"), u("four"),
+            ),
+            fitted.messages,
+        )
+    }
+
+    @Test
+    fun includesToolSchemasAndTheOutputReserveInTheBudget() {
+        val schema = JsonObject(mapOf("description" to JsonPrimitive("x".repeat(160))))
+        val request = ContextAssembler.capture(listOf(user("now", "x".repeat(180))), "now")
+        assertNotNull(request.fit(contextLimit = 100))
+        assertNull(request.copy(tools = listOf(ToolDefinition("lookup", "look up", schema))).fit(contextLimit = 100))
+
+        // This input fits the full 100-token window, but not the 80-token prompt budget.
+        val fitsWithReserve = ContextAssembler.capture(listOf(user("now", "x".repeat(270))), "now")
+        val tooLong = ContextAssembler.capture(listOf(user("now", "x".repeat(340))), "now")
+        assertNotNull(fitsWithReserve.fit(contextLimit = 100))
+        assertNull(tooLong.fit(contextLimit = 100))
+    }
+
+    private fun messages(history: List<TaskEvent>, task: String, instructions: String? = null): List<LlmMessage> =
+        assertNotNull(ContextAssembler.capture(history, task, instructions).fit()).messages
 
     @Test
     fun titleIsTheFirstNonBlankLineCollapsedAndCut() {

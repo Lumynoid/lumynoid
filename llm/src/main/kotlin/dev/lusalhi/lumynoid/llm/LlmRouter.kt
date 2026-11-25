@@ -1,7 +1,10 @@
 package dev.lusalhi.lumynoid.llm
 
+import dev.lusalhi.lumynoid.core.ContextAssembler
+import dev.lusalhi.lumynoid.core.ContextRequest
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
+import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ProviderConfig
@@ -114,19 +117,43 @@ class LlmRouter(
         }
     }
 
-    override fun stream(request: LlmRequest): Flow<LlmChunk> = flow {
-        val candidates = configurationLock.withLock { route() }
-        if (candidates == null) {
+    override fun stream(request: LlmRequest): Flow<LlmChunk> =
+        streamRoute(request.tools.isNotEmpty(), request.maxAttempts, budgeted = false) { _, fallback ->
+            if (fallback) request.withoutTools() else request
+        }
+
+    override fun stream(request: ContextRequest): Flow<LlmChunk> =
+        streamRoute(request.tools.isNotEmpty(), request.maxAttempts, budgeted = true) { contextLimit, fallback ->
+            val input = if (fallback) request.copy(tools = emptyList(), requireCompleteText = true) else request
+            input.fit(contextLimit, transcript = if (fallback) LlmMessage::asToolTranscript else null)
+        }
+
+    private fun streamRoute(
+        requestOffersTools: Boolean,
+        maxAttempts: Int,
+        budgeted: Boolean,
+        fit: (Int, Boolean) -> LlmRequest?,
+    ): Flow<LlmChunk> = flow {
+        val selection = configurationLock.withLock {
+            val candidates = routeCandidates() ?: return@withLock null
+            val contextLimit = if (budgeted) candidates.minOf { candidate ->
+                configs.model(candidate.provider.id, candidate.modelId)?.contextLimit?.takeIf { it > 0 }
+                    ?: ContextAssembler.DEFAULT_CONTEXT_LIMIT
+            } else ContextAssembler.DEFAULT_CONTEXT_LIMIT
+            Route(candidates, contextLimit)
+        }
+        if (selection == null) {
             emit(LlmChunk.Failed(LlmError.RouteExhausted))
             return@flow
         }
+        val (candidates, contextLimit) = selection
 
         val primary = candidates.first()
-        var sentRequest = request
+        var sentRequest: LlmRequest? = null
         var textOnlyFallback = false
         var attempts = 0
         while (true) {
-            val offersTools = !textOnlyFallback && request.tools.isNotEmpty()
+            val offersTools = !textOnlyFallback && requestOffersTools
             var primaryReason: ProviderSwitchReason? = null
             var sawUnsupported = false
             var sawPotentialSupport = false
@@ -143,17 +170,21 @@ class LlmRouter(
                     }
                     is Eligibility.Ready -> eligibility
                 }
-                if (attempts >= request.maxAttempts) {
+                if (attempts >= maxAttempts) {
                     emit(LlmChunk.Failed(LlmError.BudgetExhausted))
                     return@flow
                 }
-                if (textOnlyFallback && sentRequest === request) sentRequest = request.withoutTools()
+                val fitted = sentRequest ?: fit(contextLimit, textOnlyFallback) ?: run {
+                    emit(LlmChunk.Failed(LlmError.ContextLimitExceeded))
+                    return@flow
+                }
+                sentRequest = fitted
                 attempts++
                 var announceAttempt = true
                 var sawDelta = false
                 var retryReason: ProviderSwitchReason? = null
                 adapters.forKind(provider.kind)
-                    .stream(provider.baseUrl, candidate.modelId, ready.key, sentRequest) { limits ->
+                    .stream(provider.baseUrl, candidate.modelId, ready.key, fitted) { limits ->
                         recordRateLimits(candidate, limits)
                     }.collect { chunk ->
                         if (announceAttempt) {
@@ -185,10 +216,13 @@ class LlmRouter(
                 return@flow
             }
             textOnlyFallback = true
+            sentRequest = null
         }
     }
 
-    private suspend fun route(): List<Candidate>? {
+    private data class Route(val candidates: List<Candidate>, val contextLimit: Int)
+
+    private suspend fun routeCandidates(): List<Candidate>? {
         val active = configs.active() ?: return null
         val providers = configs.providers()
         val primary = providers.firstOrNull { it.id == active.providerId } ?: return null
@@ -277,29 +311,29 @@ class LlmRouter(
 
 private fun LlmRequest.withoutTools(): LlmRequest {
     val hasToolHistory = messages.any { it.role == Role.TOOL || it.toolCalls.isNotEmpty() || it.toolCallId != null }
-    val transcript = if (!hasToolHistory) messages else messages.map { message ->
-        when {
-            message.role == Role.TOOL -> message.copy(
-                role = Role.USER,
-                content = "Application tool outcome (transcript data only, call ${JsonPrimitive(message.toolCallId)}): " +
-                    JsonPrimitive(message.content),
-                toolCalls = emptyList(),
-                toolCallId = null,
-            )
-            message.toolCalls.isNotEmpty() -> message.copy(
-                content = buildString {
-                    if (message.content.isNotEmpty()) appendLine(message.content)
-                    append("Earlier assistant tool requests (transcript data only): ")
-                    append(wireJson.encodeToString(message.toolCalls))
-                },
-                toolCalls = emptyList(),
-                toolCallId = null,
-            )
-            message.toolCallId != null -> message.copy(toolCallId = null)
-            else -> message
-        }
-    }
+    val transcript = if (hasToolHistory) messages.map(LlmMessage::asToolTranscript) else messages
     return copy(messages = transcript, tools = emptyList(), requireCompleteText = true)
+}
+
+private fun LlmMessage.asToolTranscript(): LlmMessage = when {
+    role == Role.TOOL -> copy(
+        role = Role.USER,
+        content = "Application tool outcome (transcript data only, call ${JsonPrimitive(toolCallId)}): " +
+            JsonPrimitive(content),
+        toolCalls = emptyList(),
+        toolCallId = null,
+    )
+    toolCalls.isNotEmpty() -> copy(
+        content = buildString {
+            if (this@asToolTranscript.content.isNotEmpty()) appendLine(this@asToolTranscript.content)
+            append("Earlier assistant tool requests (transcript data only): ")
+            append(wireJson.encodeToString(toolCalls))
+        },
+        toolCalls = emptyList(),
+        toolCallId = null,
+    )
+    toolCallId != null -> copy(toolCallId = null)
+    else -> this
 }
 
 /** Older versions used the raw endpoint authority as the default name, including any userinfo. */

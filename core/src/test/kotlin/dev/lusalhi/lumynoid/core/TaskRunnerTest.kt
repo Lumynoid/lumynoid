@@ -50,8 +50,8 @@ private class InMemoryEvents : EventRepository {
     }
 
     /** Seeds a task of a previous run. */
-    fun seed(taskId: String, vararg events: TaskEvent) {
-        conversations[taskId] = "conv-1"
+    fun seed(taskId: String, vararg events: TaskEvent, conversationId: String = "conv-1") {
+        conversations[taskId] = conversationId
         state.value = state.value + events
     }
 }
@@ -337,6 +337,76 @@ class TaskRunnerTest {
     }
 
     @Test
+    fun growingToolRoundsTrimOlderTurnsAgainAfterApprovalAndLeaveOutputsIntact() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        fun seed(task: String, input: String, conversationId: String = "conv-1") {
+            events.seed(
+                task, TaskEvent.UserMessage("$task-u", task, 0L, Origin.User, input),
+                TaskEvent.AssistantMessage("$task-a", task, 0L, "answer"),
+                TaskEvent.TaskFinished("$task-end", task, 0L), conversationId = conversationId,
+            )
+        }
+        val oldest = "o".repeat(75_000)
+        val recent = "r".repeat(20_000)
+        seed("oldest", oldest)
+        seed("recent", recent)
+        seed("other", "sibling chat", conversationId = "sibling")
+        var rules = "original rules"
+        val firstOutput = "a".repeat(10_000)
+        val secondOutput = "b".repeat(85_000)
+        val safe = FixtureTool("shell_read_fixture") { _, _ -> ToolOutcome(firstOutput) }
+        val approved = FixtureTool("shell_update_fixture", RiskAssessment.DESTRUCTIVE) { _, _ -> ToolOutcome(secondOutput) }
+        val requests = mutableListOf<LlmRequest>()
+        val llm = LlmPort { sent ->
+            requests += sent
+            when (requests.size) {
+                1 -> flowOf(LlmChunk.ToolCallDelta(0, safe.name, "{}"), LlmChunk.Done)
+                2 -> flowOf(LlmChunk.ToolCallDelta(0, approved.name, "{}"), LlmChunk.Done)
+                else -> flowOf(LlmChunk.TextDelta("finished"), LlmChunk.Done)
+            }
+        }
+        val registry = ToolRegistry(listOf(ToolProvider { listOf(safe, approved) }))
+        val runner = runnerFor(llm, events, scope, registry, instructions = { rules })
+        val task = runner.submit(request)
+        runCurrent()
+        val approval = events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval
+        assertEquals(2, requests.size)
+
+        rules = "changed after approval"
+        assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(listOf(oldest, recent, "hello"), listOf(recent, "hello"), listOf("hello")),
+            requests.map { sent -> sent.messages.filter { it.role == Role.USER }.map { it.content } },
+        )
+        for (sent in requests) {
+            assertEquals(LlmMessage(Role.SYSTEM, "original rules"), sent.messages.first())
+            assertEquals(sent.messages.flatMap { it.toolCalls }.map { it.id }, sent.messages.mapNotNull { it.toolCallId })
+            assertTrue(sent.messages.sumOf { it.content.length } <= 102_400)
+        }
+        assertEquals(listOf(firstOutput, secondOutput), requests.last().messages.filter { it.role == Role.TOOL }.map { it.content })
+        val stored = events.history("conv-1").filterIsInstance<TaskEvent.ToolResult>().filter { it.taskId == task }
+        assertEquals(listOf(firstOutput, secondOutput), stored.map { it.outcome.output })
+        assertIs<TaskEvent.TaskFinished>(events.history("conv-1").last())
+    }
+
+    @Test
+    fun malformedReplyRepairIsNotSentIfItsInstructionWouldExceedTheContextLimit() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val requests = mutableListOf<LlmRequest>()
+        val runner = runnerFor(LlmPort {
+            requests += it
+            flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
+        }, events, scope)
+        runner.submit(request.copy(input = "x".repeat(102_300)))
+        advanceUntilIdle()
+
+        assertEquals(1, requests.size)
+        assertEquals(FailureReason.CONTEXT_LIMIT_EXCEEDED, assertIs<TaskEvent.TaskFailed>(events.state.value.last()).reason)
+    }
+
+    @Test
     fun fragmentedToolRoundsUseOneSnapshotAndCorrelateResultsBeforeTheNextQueuedMessage() = runnerTest { scope ->
         val events = InMemoryEvents()
         val requests = mutableListOf<LlmRequest>()
@@ -549,7 +619,7 @@ class TaskRunnerTest {
         assertEquals(approval.call.call, transcript[3].toolCalls.single())
         assertEquals(approval.call.call.id, transcript[4].toolCallId)
         assertEquals("approved result", transcript[4].content)
-        assertEquals(transcript, ContextAssembler.assemble(events.state.value, id).messages)
+        assertEquals(transcript, ContextAssembler.capture(events.state.value, id).fit()?.messages)
         assertIs<TaskEvent.TaskFinished>(events.state.value.last())
     }
 
@@ -927,7 +997,14 @@ class TaskRunnerTest {
     @Test
     fun declineKeepsCompletedResultsAndRequestsOnlyOneTextAlternative() = runnerTest { scope ->
         val log = InMemoryEvents()
-        val read = FixtureTool("shell_read_fixture") { _, _ -> ToolOutcome("original contents") }
+        val priorInput = "x".repeat(101_500)
+        log.seed(
+            "earlier", TaskEvent.UserMessage("earlier-u", "earlier", 0L, Origin.User, priorInput),
+            TaskEvent.AssistantMessage("earlier-a", "earlier", 0L, "previous answer"),
+            TaskEvent.TaskFinished("earlier-end", "earlier", 0L),
+        )
+        val originalContents = "original contents\n" + "r".repeat(1_200)
+        val read = FixtureTool("shell_read_fixture") { _, _ -> ToolOutcome(originalContents) }
         val replace = FixtureTool("shell_replace_fixture", RiskAssessment.DESTRUCTIVE) { _, _ ->
             error("Declined tool executed")
         }
@@ -949,7 +1026,7 @@ class TaskRunnerTest {
             }
         }
         val runner = runnerFor(llm, log, scope, ToolRegistry(listOf(ToolProvider { listOf(read, replace, skipped) })))
-        runner.submit(request)
+        val task = runner.submit(request)
         runCurrent()
         val approval = log.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval
         assertTrue(runner.resolve(approval.id, ApprovalDecision.DENY))
@@ -957,12 +1034,14 @@ class TaskRunnerTest {
         runCurrent()
 
         assertEquals(2, requests.size)
+        assertEquals(listOf(priorInput, "hello"), requests.first().messages.filter { it.role == Role.USER }.map { it.content })
         val followUp = requests.last()
         assertTrue(followUp.tools.isEmpty())
+        assertEquals(listOf("hello"), followUp.messages.filter { it.role == Role.USER }.map { it.content })
         val callIds = followUp.messages.single { it.toolCalls.isNotEmpty() }.toolCalls.map { it.id }
         val outcomes = followUp.messages.filter { it.role == Role.TOOL }
         assertEquals(callIds, outcomes.map { it.toolCallId })
-        assertEquals("original contents", outcomes[0].content)
+        assertEquals(originalContents, outcomes[0].content)
         assertTrue(outcomes[1].content.contains("declined") && outcomes[1].content.contains("not executed"))
         assertTrue(outcomes[2].content.contains("skipped") && outcomes[2].content.contains("not executed"))
         assertEquals(callIds[0], log.state.value.filterIsInstance<TaskEvent.ToolResult>().single().callId)
@@ -971,7 +1050,8 @@ class TaskRunnerTest {
         assertEquals("Primary", switched.primaryName)
         assertEquals("Backup", switched.backupName)
         assertEquals(ProviderSwitchReason.RATE_LIMITED, switched.reason)
-        assertEquals("I can write a separate draft.", log.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        val answer = log.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single { it.taskId == task }
+        assertEquals("I can write a separate draft.", answer.text)
         assertIs<TaskEvent.TaskFinished>(log.state.value.last())
     }
 

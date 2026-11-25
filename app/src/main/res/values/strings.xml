@@ -67,6 +67,7 @@
     <string name="error_approval_changed">The tool action changed after approval and was blocked.</string>
     <string name="error_malformed_tool_call">The AI provider returned an invalid tool call after a retry.</string>
     <string name="error_budget_exhausted">This task reached its limit for AI calls. You can change the limit in AI provider settings.</string>
+    <string name="error_context_limit_exceeded">This task is too large for the context limit of a configured AI model. Try a smaller task or choose models with larger context limits.</string>
     <string name="task_cancelled">Stopped.</string>
     <string name="conversation_delete_busy">This conversation isn’t ready to delete. Wait for any running task to finish or reopen the app, then try again.</string>
     <string name="conversation_delete_failed">Could not delete the conversation. Try again.</string>
@@ -220,7 +221,7 @@
     <string name="action_log_empty">No actions recorded in this conversation yet.</string>
     <string name="action_notice_finished">Task finished.</string>
     <string name="action_notice_rejected">The provider returned an invalid tool call; it was discarded. (AI call %1$d)</string>
-    <string name="action_notice_retry">A corrected request was sent to the provider. (AI call %1$d)</string>
+    <string name="action_notice_retry">A corrected request was prepared for AI call %1$d.</string>
     <string name="action_notice_unknown">An event could not be read.</string>
     <string name="action_status_succeeded">Succeeded</string>
     <string name="action_status_failed">Failed</string>

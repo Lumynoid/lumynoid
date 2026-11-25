@@ -429,7 +429,7 @@ class TaskRunner(
         val textOnlyFallback: Boolean = false,
     )
 
-    private suspend fun readReply(task: Task, request: LlmRequest): Reply {
+    private suspend fun readReply(task: Task, request: ContextRequest, instruction: LlmMessage? = null): Reply {
         val remaining = task.maxLlmCalls - task.llmCalls
         if (remaining <= 0) return Reply("", null, LlmChunk.Failed(LlmError.BudgetExhausted), null)
         var routed = false
@@ -437,7 +437,7 @@ class TaskRunner(
         var textOnlyFallback = false
         val text = StringBuilder()
         var fragments: TreeMap<Int, ToolFragments>? = null
-        val terminal = llm.stream(request.copy(maxAttempts = remaining)).firstOrNull { chunk ->
+        val terminal = llm.stream(request.copy(instruction = instruction, maxAttempts = remaining)).firstOrNull { chunk ->
             when (chunk) {
                 is LlmChunk.TextDelta -> {
                     text.append(chunk.text)
@@ -465,7 +465,9 @@ class TaskRunner(
         }
         val error = (terminal as? LlmChunk.Failed)?.error
         // Direct ports can omit routing metadata; the typed terminal signals can also mean no attempt ran.
-        if (!routed && error != LlmError.RouteExhausted && error != LlmError.BudgetExhausted) task.llmCalls++
+        val preflightFailure = error == LlmError.RouteExhausted || error == LlmError.BudgetExhausted ||
+            error == LlmError.ContextLimitExceeded
+        if (!routed && !preflightFailure) task.llmCalls++
         return Reply(
             text.toString(), fragments, terminal, providerSwitch.takeIf { terminal == LlmChunk.Done }, textOnlyFallback,
         )
@@ -496,12 +498,12 @@ class TaskRunner(
         }
     }
 
-    private class ToolRound(val calls: List<PreparedCall>, val messages: MutableList<LlmMessage>) {
+    private class ToolRound(val calls: List<PreparedCall>) {
         var nextCall = 0
     }
 
     private class Continuation(
-        val request: LlmRequest,
+        val prompt: ContextRequest,
         val registry: Map<String, ToolRegistry.Entry>,
         val round: ToolRound,
     )
@@ -528,11 +530,11 @@ class TaskRunner(
             if (resolveWorkspace(task.request.conversationId) != task.workspace) {
                 return SliceResult.Failed(if (declined) FailureReason.APPROVAL_DENIED else FailureReason.TOOL_DENIED)
             }
-            if (declined) return replyAfterDecline(task, waiting.continuation.round)
+            if (declined) return replyAfterDecline(task, waiting.continuation)
         }
         val resumed = waiting?.continuation
         val registry = resumed?.registry ?: tools.snapshot(hasWorkspace = task.context.workspaceId != null)
-        var request = resumed?.request ?: ContextAssembler.assemble(
+        val prompt = resumed?.prompt ?: ContextAssembler.capture(
             events.history(task.request.conversationId),
             task.taskId,
             task.context.workspaceId?.let { instructionsForWorkspace(it) },
@@ -550,9 +552,8 @@ class TaskRunner(
         while (true) {
             if (round == null) {
                 ensureRunnable(task)
-                val sent = if (repairNext) request.copy(messages = listOf(REPAIR_INSTRUCTION) + request.messages) else request
+                val reply = readReply(task, prompt, if (repairNext) REPAIR_INSTRUCTION else null)
                 repairNext = false
-                val reply = readReply(task, sent)
                 val failure = (reply.terminal as? LlmChunk.Failed)?.error
                 if (failure != null && failure != LlmError.MalformedToolCall) return SliceResult.Failed(failure.toReason())
                 if (reply.textOnlyFallback) {
@@ -594,7 +595,8 @@ class TaskRunner(
                     ).also { append(task, it) }
                 }
                 if (denied != null) return SliceResult.Failed(FailureReason.TOOL_DENIED)
-                round = ToolRound(calls, (request.messages + event.toLlmMessage()).toMutableList())
+                prompt.append(event)
+                round = ToolRound(calls)
             }
 
             while (round.nextCall < round.calls.size) {
@@ -623,27 +625,26 @@ class TaskRunner(
                             return SliceResult.Failed(FailureReason.TOOL_DENIED)
                         }
                         RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS, RiskAssessment.PERSISTENT ->
-                            return SliceResult.Paused(call.describe(), risk, Continuation(request, registry, round))
+                            return SliceResult.Paused(call.describe(), risk, Continuation(prompt, registry, round))
                     }
                 }
                 ensureRunnable(task)
                 val outcome = call.tool.execute(call.args, task.context)
                 val result = TaskEvent.ToolResult(ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome)
                 withContext(NonCancellable) { append(task, result) }
-                round.messages.add(result.toLlmMessage())
+                prompt.append(result)
                 round.nextCall++
             }
-            request = request.copy(messages = round.messages.toList())
             round = null
             toolTurn = true
             _live.value = null
         }
     }
 
-    private suspend fun replyAfterDecline(task: Task, round: ToolRound): SliceResult {
-        val messages = buildList(1 + round.messages.size + round.calls.size - round.nextCall) {
-            add(DECLINE_INSTRUCTION)
-            addAll(round.messages)
+    private suspend fun replyAfterDecline(task: Task, continuation: Continuation): SliceResult {
+        val prompt = continuation.prompt
+        val round = continuation.round
+        val declinedResults = buildList(round.calls.size - round.nextCall) {
             for (index in round.nextCall until round.calls.size) {
                 val outcome = if (index == round.nextCall) {
                     "The user declined this action. It was not executed."
@@ -655,7 +656,11 @@ class TaskRunner(
         }
         ensureRunnable(task)
         val reply = try {
-            readReply(task, LlmRequest(messages, requireCompleteText = true))
+            readReply(
+                task,
+                prompt.copy(additionalResults = declinedResults, tools = emptyList(), requireCompleteText = true),
+                DECLINE_INSTRUCTION,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -667,6 +672,7 @@ class TaskRunner(
         val reason = when ((reply.terminal as? LlmChunk.Failed)?.error) {
             LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
             LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED
+            LlmError.ContextLimitExceeded -> FailureReason.CONTEXT_LIMIT_EXCEEDED
             else -> FailureReason.APPROVAL_DENIED
         }
         return SliceResult.Failed(reason)
@@ -714,6 +720,7 @@ class TaskRunner(
         is LlmError.MalformedToolCall -> FailureReason.MALFORMED_TOOL_CALL
         LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
         LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED
+        LlmError.ContextLimitExceeded -> FailureReason.CONTEXT_LIMIT_EXCEEDED
     }
 
     private companion object {

@@ -2,10 +2,12 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.ModelProfile
+import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderSwitch
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
@@ -13,6 +15,8 @@ import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolDefinition
+import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.UiText
 import com.sun.net.httpserver.HttpServer
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -29,6 +33,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -553,6 +558,90 @@ class LlmRouterTest {
         assertTrue(messages[1].getValue("content").jsonPrimitive.content.contains("lookup"))
         assertTrue(messages[2].getValue("content").jsonPrimitive.content.contains("fixture result"))
         assertEquals(listOf("primary.test", "primary.test"), fixture.engine.requestHistory.map { it.url.host })
+    }
+
+    @Test
+    fun primaryAndBackupReceiveTheSameBoundedContextWithCorrelatedTools() = runTest {
+        val fixture = Fixture(MockEngine { sent ->
+            if (sent.url.host == "primary.test") respond("", HttpStatusCode.TooManyRequests) else respond(okStream)
+        })
+        fixture.configure()
+        fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
+        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", contextLimit = 8_000))
+        fixture.store.updateModelMetadata(ModelProfile("p3", "second-model", contextLimit = 240))
+        val events = lookupTurn("old", "old question", "a".repeat(900)) +
+            lookupTurn("recent", "recent question", "recent result") +
+            TaskEvent.UserMessage("now-u", "now", 4L, Origin.User, "current question")
+        val context = ContextAssembler.capture(events, "now", "project rules").copy(tools = toolRequest.tools)
+
+        val chunks = fixture.router.stream(context).toList()
+
+        assertEquals(LlmChunk.Done, chunks.last())
+        assertEquals(listOf("primary.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
+        val primary = fixture.engine.requestJson(0)
+        val backup = fixture.engine.requestJson(1)
+        assertEquals(primary.getValue("messages"), backup.getValue("messages"))
+        assertEquals(primary.getValue("tools"), backup.getValue("tools"))
+        assertTrue(backup.toString().length <= 240 * 16 / 5)
+        val messages = backup.getValue("messages").jsonArray.map { it.jsonObject }
+        assertEquals(
+            listOf("project rules", "recent question", "checking", "recent result", "answer", "current question"),
+            messages.map { it.getValue("content").jsonPrimitive.content },
+        )
+        val call = messages[2].getValue("tool_calls").jsonArray.single().jsonObject
+        assertEquals(call.getValue("id"), messages[3].getValue("tool_call_id"))
+    }
+
+    @Test
+    fun irreducibleContextOnTheDefaultWindowDoesNotStartAnAttempt() = runTest {
+        val fixture = Fixture(MockEngine { respond(okStream) })
+        fixture.configure()
+        val context = ContextAssembler.capture(
+            listOf(TaskEvent.UserMessage("now-u", "now", 1L, Origin.User, "x".repeat(103_000))),
+            "now",
+        )
+
+        assertEquals(listOf(LlmChunk.Failed(LlmError.ContextLimitExceeded)), fixture.router.stream(context).toList())
+        assertTrue(fixture.engine.requestHistory.isEmpty())
+    }
+
+    @Test
+    fun textFallbackSizesTheConvertedTranscriptAndDoesNotBudgetUnusedDefinitions() = runTest {
+        val fixture = Fixture(MockEngine { respond(okStream) })
+        fixture.configure()
+        fixture.admin.setBackups(emptyList())
+        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", supportsTools = false, contextLimit = 255))
+        val events = lookupTurn("old", "escaped output", "\"".repeat(260)) +
+            TaskEvent.UserMessage("recent-u", "recent", 4L, Origin.User, "recent question") +
+            TaskEvent.AssistantMessage("recent-a", "recent", 5L, "recent answer") +
+            TaskEvent.UserMessage("now-u", "now", 6L, Origin.User, "current question")
+        val context = ContextAssembler.capture(events, "now", "rules")
+        assertTrue(context.copy(tools = toolRequest.tools).fit(255)?.messages.orEmpty().any { it.role == Role.TOOL })
+        val tool = ToolDefinition("lookup", "search", JsonObject(mapOf("description" to JsonPrimitive("x".repeat(900)))))
+
+        val chunks = fixture.router.stream(context.copy(tools = listOf(tool))).toList()
+
+        assertEquals(LlmChunk.Routed("p1", "primary-model", textOnlyFallback = true), chunks.first())
+        assertEquals(LlmChunk.Done, chunks.last())
+        assertEquals(1, fixture.engine.requestHistory.size)
+        val body = fixture.engine.requestJson(0)
+        assertFalse("tools" in body)
+        assertEquals(
+            listOf("rules", "recent question", "recent answer", "current question"),
+            body.getValue("messages").jsonArray.map { it.jsonObject.getValue("content").jsonPrimitive.content },
+        )
+    }
+
+    private fun lookupTurn(task: String, input: String, output: String): List<TaskEvent> {
+        val call = ToolCall("$task-call", "lookup", "{}")
+        return listOf(
+            TaskEvent.UserMessage("$task-u", task, 0L, Origin.User, input),
+            TaskEvent.ToolCallRequested(
+                "$task-req", task, 1L, "checking", listOf(TaskEvent.RequestedToolCall(call, UiText("lookup"))),
+            ),
+            TaskEvent.ToolResult("$task-result", task, 2L, call.id, ToolOutcome(output)),
+            TaskEvent.AssistantMessage("$task-a", task, 3L, "answer"),
+        )
     }
 
     @Test

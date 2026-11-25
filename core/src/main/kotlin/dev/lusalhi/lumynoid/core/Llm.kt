@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.core
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -26,6 +27,25 @@ data class LlmRequest(
     val maxAttempts: Int = Int.MAX_VALUE,
 )
 
+/** A conversation snapshot plus the current reply's input, not yet fitted to a provider. */
+data class ContextRequest(
+    private val assembler: ContextAssembler,
+    internal val additionalResults: List<LlmMessage> = emptyList(),
+    val tools: List<ToolDefinition> = emptyList(),
+    val instruction: LlmMessage? = null,
+    val requireCompleteText: Boolean = false,
+    val maxAttempts: Int = Int.MAX_VALUE,
+) {
+    internal fun append(event: TaskEvent.ToolCallRequested) = assembler.appendToCurrent(event, event.toLlmMessage())
+    internal fun append(event: TaskEvent.ToolResult) = assembler.appendToCurrent(event, event.toLlmMessage())
+
+    /** Null when even the mandatory context does not fit. Convert to transcript before sizing if needed. */
+    fun fit(
+        contextLimit: Int = ContextAssembler.DEFAULT_CONTEXT_LIMIT,
+        transcript: ((LlmMessage) -> LlmMessage)? = null,
+    ): LlmRequest? = assembler.assemble(this, contextLimit, transcript)
+}
+
 /** Errors normalised by the adapters (AD-11). They travel as [LlmChunk.Failed], never as exceptions. */
 sealed interface LlmError {
     data class RateLimited(val retryAfterMillis: Long?) : LlmError
@@ -37,6 +57,7 @@ sealed interface LlmError {
     data object Server : LlmError
     data object RouteExhausted : LlmError
     data object BudgetExhausted : LlmError
+    data object ContextLimitExceeded : LlmError
 }
 
 @Serializable
@@ -74,4 +95,7 @@ sealed interface LlmChunk {
 /** The only door to a language model. UI and schedulers never call it (AD-2). */
 fun interface LlmPort {
     fun stream(request: LlmRequest): Flow<LlmChunk>
+
+    fun stream(request: ContextRequest): Flow<LlmChunk> =
+        request.fit()?.let(::stream) ?: flowOf(LlmChunk.Failed(LlmError.ContextLimitExceeded))
 }

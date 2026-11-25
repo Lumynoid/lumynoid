@@ -244,6 +244,7 @@ internal fun FailureReason.messageRes(): Int = when (this) {
     FailureReason.MALFORMED_TOOL_CALL -> R.string.error_malformed_tool_call
     FailureReason.BUDGET_EXHAUSTED -> R.string.error_budget_exhausted
     FailureReason.ROUTE_EXHAUSTED -> R.string.chat_failure_route_exhausted
+    FailureReason.CONTEXT_LIMIT_EXCEEDED -> R.string.error_context_limit_exceeded
 }
 
 @StringRes

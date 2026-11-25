@@ -151,8 +151,11 @@ class OpenAiCompatibleAdapterTest {
                 listOf(sse(firstCall, toolFrame(1, "web_read", """{"limit":2}"""), chatFinish("tool_calls")), reply),
             )
             val engine = MockEngine { respond(responses.removeFirst()) }
-            val adapter = adapterFor(engine)
-            val fixture = ToolRunnerFixture(backgroundScope, LlmPort { adapter.stream(TEST_URL, TEST_MODEL, SECRET, it) }, declineRead = true)
+            val store = MemoryStore()
+            val adapters = adaptersFor(engine)
+            val router = LlmRouter(adapters, store, store)
+            ProviderAdmin(adapters, store, store, router, CountingIds()).save(draft(url = TEST_URL, model = TEST_MODEL))
+            val fixture = ToolRunnerFixture(backgroundScope, router, declineRead = true)
 
             val log = fixture.run("Read the fixture")
             assertEquals(2, engine.requestHistory.size)
