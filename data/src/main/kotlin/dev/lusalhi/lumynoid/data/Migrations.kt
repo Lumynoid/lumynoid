@@ -93,3 +93,10 @@ internal val MIGRATION_5_6 = Migration(5, 6) { connection ->
 internal val MIGRATION_6_7 = Migration(6, 7) { connection ->
     connection.execSQL("ALTER TABLE `project` ADD COLUMN `deleting` INTEGER NOT NULL DEFAULT 0")
 }
+
+/** Backups require explicit selection; existing models have no known context limit. */
+internal val MIGRATION_7_8 = Migration(7, 8) { connection ->
+    connection.execSQL("ALTER TABLE `provider_config` ADD COLUMN `backup_rank` INTEGER")
+    connection.execSQL("ALTER TABLE `provider_config` ADD COLUMN `backup_model_id` TEXT")
+    connection.execSQL("ALTER TABLE `model_profile` ADD COLUMN `context_limit` INTEGER")
+}

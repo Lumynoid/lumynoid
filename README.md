@@ -20,6 +20,18 @@ Verify an APK with `apksigner verify --print-certs` and the release's `SHA256SUM
 
 On Android 13+, Lumynoid asks for notification permission the first time you open chat with a provider configured. Allow it to see the in-progress reply notification. Replies still run if you decline; you can enable notifications later in Android's app settings.
 
+## Backup providers
+
+In **AI providers**, save each provider with its own API key and save the model you want it to use.
+Under **Backup providers**, enable the providers you want to fall back to, choose a saved model for
+each, and use **Move earlier** or **Move later** to set their order. Backups are off by default and
+do not change your active provider or model.
+
+If the active provider hits a limit or rejects its key before the reply starts, Lumynoid can send
+the same request to the enabled backups, in order. Enable only providers you trust with your chat
+content. A successful backup reply shows the switch and its reason in chat. Each request counts
+toward the task's provider-request limit; a reply that has already started is never replayed.
+
 ## Coding in chat
 
 On arm64, coding chat can create and read workspace files, install the bundled npm package offline, and run the built-in JSON formatter. Activity cards show each operation and its result.
@@ -28,7 +40,12 @@ Open **Conversations → Projects → New Project**. Chats in the same project s
 
 Open **Instructions** on a project to set or clear shared instructions (up to 2,000 Unicode characters). Running tasks keep the instructions they started with, including after approval or retry. Changes apply when the next task starts. Ordinary chats do not use project instructions.
 
-The configured model must support structured tool calls on arm64; the provider connection test only verifies text chat.
+Coding actions require a model that supports structured tool calls. Lumynoid skips models known not
+to support tools and tries the remaining configured models in order. If none supports tools and
+there is still a provider request available, Lumynoid asks for a text-only reply without sending
+tool definitions or structured tool history. Chat shows a notice before that completed reply,
+including after reopening. Ordinary text requests are unaffected. The provider connection test only
+verifies text chat.
 
 The first Linux runtime download and each file replacement require approval in chat. If you enabled notifications, tapping the approval notification takes you to its card; it cannot approve or decline the action. Leaving chat without killing the process keeps the request available. After process death, unfinished work is marked interrupted and is not replayed.
 

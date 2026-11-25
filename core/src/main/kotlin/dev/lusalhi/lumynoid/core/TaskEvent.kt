@@ -29,6 +29,7 @@ enum class FailureReason {
     @SerialName("approval_changed") APPROVAL_CHANGED,
     @SerialName("malformed_tool_call") MALFORMED_TOOL_CALL,
     @SerialName("budget_exhausted") BUDGET_EXHAUSTED,
+    @SerialName("route_exhausted") ROUTE_EXHAUSTED,
 }
 
 @Serializable
@@ -60,7 +61,8 @@ sealed class TaskEvent {
     val needsRecovery: Boolean
         get() = when (this) {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
-            is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry -> true
+            is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
+            is ProviderSwitched -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -89,6 +91,19 @@ sealed class TaskEvent {
         override val taskId: String,
         override val at: Long,
         val text: String,
+        /** Stored with the reply so reopening chat cannot show a notice without its message. */
+        val textOnlyFallback: Boolean = false,
+    ) : TaskEvent()
+
+    @Serializable
+    @SerialName("provider_switched")
+    data class ProviderSwitched(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        val primaryName: String,
+        val backupName: String,
+        val reason: ProviderSwitchReason,
     ) : TaskEvent()
 
     @Serializable

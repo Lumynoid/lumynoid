@@ -71,6 +71,13 @@
     <string name="conversation_delete_busy">This conversation isn’t ready to delete. Wait for any running task to finish or reopen the app, then try again.</string>
     <string name="conversation_delete_failed">Could not delete the conversation. Try again.</string>
     <string name="chat_send_failed">Could not send the message. Try again.</string>
+    <string name="chat_provider_switched">Switched from %1$s to %2$s: %3$s</string>
+    <string name="chat_switch_rate_limited">rate limit reached</string>
+    <string name="chat_switch_quota_exhausted">quota exhausted</string>
+    <string name="chat_switch_auth_failed">key rejected</string>
+    <string name="chat_switch_tools_unsupported">model does not support tools</string>
+    <string name="chat_text_only_fallback">This reply is text only because none of the configured models support tools.</string>
+    <string name="chat_failure_route_exhausted">No configured provider is available.</string>
 
     <string name="notification_channel_task_running">Answer in progress</string>
     <string name="notification_task_running_title">Lumynoid</string>
@@ -90,6 +97,16 @@
     <string name="provider_call_limit_invalid">Enter a positive whole number.</string>
     <string name="provider_call_limit_save_failed">Could not save the limit. Try again.</string>
     <string name="provider_save_call_limit">Save call limit</string>
+    <string name="provider_backups">Backup providers</string>
+    <string name="provider_backups_help">When the primary provider hits a limit or rejects its key, chat tries these providers in order. The primary is not retried as a backup.</string>
+    <string name="provider_backups_off">No backups enabled.</string>
+    <string name="provider_backups_save_failed">Could not save backups. Try again.</string>
+    <string name="provider_backup_rank">%1$d. %2$s</string>
+    <string name="provider_backup_enable">Enable backup and choose model</string>
+    <string name="provider_backup_change_model">Change model</string>
+    <string name="provider_backup_disable">Disable backup</string>
+    <string name="provider_backup_move_earlier">Move earlier</string>
+    <string name="provider_backup_move_later">Move later</string>
     <string name="provider_active">Used for chat · %1$s</string>
     <string name="provider_use">Use for chat</string>
     <string name="provider_edit">Edit</string>

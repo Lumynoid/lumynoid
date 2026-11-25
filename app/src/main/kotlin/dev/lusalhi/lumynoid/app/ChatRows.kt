@@ -14,6 +14,10 @@ internal sealed interface ChatRow {
         override val key get() = event.id
     }
 
+    data class TextOnlyFallback(val assistantMessageId: String) : ChatRow {
+        override val key get() = "$assistantMessageId:text_only_fallback"
+    }
+
     data class Activity(
         override val key: String,
         val call: TaskEvent.RequestedToolCall,
@@ -42,7 +46,11 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
     val approvalRows = mutableMapOf<String, Int>()
     for (event in events) {
         when (event) {
-            is TaskEvent.UserMessage, is TaskEvent.AssistantMessage -> add(ChatRow.Event(event))
+            is TaskEvent.UserMessage, is TaskEvent.ProviderSwitched -> add(ChatRow.Event(event))
+            is TaskEvent.AssistantMessage -> {
+                if (event.textOnlyFallback) add(ChatRow.TextOnlyFallback(event.id))
+                add(ChatRow.Event(event))
+            }
             is TaskEvent.TaskFinished, is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> {
                 approvalRows.remove(event.taskId)?.let { index ->
                     set(index, (get(index) as ChatRow.Approval).copy(closed = true))

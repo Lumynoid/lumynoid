@@ -83,13 +83,19 @@ internal data class ProviderConfigEntity(
     @ColumnInfo(name = "secret_ref") val secretRef: String,
     // Providers saved before v3 all speak the OpenAI-compatible format.
     @ColumnInfo(defaultValue = "openai_compatible") val kind: String = "openai_compatible",
+    @ColumnInfo(name = "backup_rank") val backupRank: Int? = null,
+    @ColumnInfo(name = "backup_model_id") val backupModelId: String? = null,
 )
+
+// The existing nullable INTEGER uses -1 for a learned rejection, separate from a catalog's 0.
+internal const val TOOLS_REJECTED = -1
 
 @Entity(tableName = "model_profile", primaryKeys = ["provider_id", "model_id"])
 internal data class ModelProfileEntity(
     @ColumnInfo(name = "provider_id") val providerId: String,
     @ColumnInfo(name = "model_id") val modelId: String,
-    @ColumnInfo(name = "supports_tools") val supportsTools: Boolean?,
+    @ColumnInfo(name = "supports_tools") val supportsTools: Int?,
+    @ColumnInfo(name = "context_limit") val contextLimit: Int? = null,
 )
 
 /** At most one row (`id = 1`): the provider and model every message uses. */

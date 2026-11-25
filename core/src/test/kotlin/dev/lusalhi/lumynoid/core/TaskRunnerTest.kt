@@ -281,7 +281,10 @@ class TaskRunnerTest {
         // The temporary repair notice leads; the captured instructions and history follow unchanged.
         assertEquals(Role.SYSTEM, requests[1].messages[0].role)
         assertEquals(LlmMessage(Role.SYSTEM, "Original rules"), requests[1].messages[1])
-        assertEquals(requests[0], requests[1].copy(messages = requests[1].messages.drop(1)))
+        assertEquals(
+            requests[0].copy(maxAttempts = requests[0].maxAttempts - 1),
+            requests[1].copy(messages = requests[1].messages.drop(1)),
+        )
         assertIs<TaskEvent.TaskFinished>(events.state.value.last())
     }
 
@@ -467,7 +470,13 @@ class TaskRunnerTest {
             } else {
                 assertIs<TaskEvent.ToolCallRejected>(events.state.value[2])
                 assertIs<TaskEvent.LlmRetry>(events.state.value[3])
-                flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.ToolCallDelta(1, tool.name, "{"), LlmChunk.Done)
+                val switch = ProviderSwitch("Primary", "Backup", ProviderSwitchReason.AUTH_FAILED)
+                flowOf(
+                    LlmChunk.Routed("backup", "model", switch),
+                    LlmChunk.ToolCallDelta(0, tool.name, "{}"),
+                    LlmChunk.ToolCallDelta(1, tool.name, "{"),
+                    LlmChunk.Done,
+                )
             }
         }
         val runner = runnerFor(llm, events, scope, registryFor(tool))
@@ -483,7 +492,10 @@ class TaskRunnerTest {
         assertEquals(0, executed)
         assertEquals(2, requests.size)
         assertEquals(Role.SYSTEM, requests[1].messages.first().role)
-        assertEquals(requests[0], requests[1].copy(messages = requests[1].messages.drop(1)))
+        assertEquals(
+            requests[0].copy(maxAttempts = requests[0].maxAttempts - 1),
+            requests[1].copy(messages = requests[1].messages.drop(1)),
+        )
     }
 
     @Test
@@ -522,7 +534,10 @@ class TaskRunnerTest {
         assertEquals(3, requests.size)
         assertEquals(listOf(Role.USER, Role.ASSISTANT, Role.TOOL), requests[1].messages.map { it.role })
         assertEquals(Role.SYSTEM, requests[2].messages.first().role)
-        assertEquals(requests[1], requests[2].copy(messages = requests[2].messages.drop(1)))
+        assertEquals(
+            requests[1].copy(maxAttempts = requests[1].maxAttempts - 1),
+            requests[2].copy(messages = requests[2].messages.drop(1)),
+        )
         val approval = events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval
         assertEquals(risky.name, approval.call.call.name)
         assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
@@ -576,6 +591,7 @@ class TaskRunnerTest {
         advanceUntilIdle()
 
         assertEquals(listOf("hello", "second", "second"), requests.map { it.messages.last().content })
+        assertEquals(listOf(1, 2, 1), requests.map { it.maxAttempts })
         val firstLog = events.state.value.filter { it.taskId == first }
         assertEquals(1, firstLog.filterIsInstance<TaskEvent.ToolCallRejected>().single().callNumber)
         assertTrue(firstLog.none { it is TaskEvent.LlmRetry })
@@ -928,7 +944,8 @@ class TaskRunnerTest {
                 )
             } else {
                 assertEquals(ApprovalResolution.DENIED, log.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().decision)
-                flowOf(LlmChunk.TextDelta("I can write a separate draft."), LlmChunk.Done)
+                val switched = ProviderSwitch("Primary", "Backup", ProviderSwitchReason.RATE_LIMITED)
+                flowOf(LlmChunk.Routed("backup", "model", switched), LlmChunk.TextDelta("I can write a separate draft."), LlmChunk.Done)
             }
         }
         val runner = runnerFor(llm, log, scope, ToolRegistry(listOf(ToolProvider { listOf(read, replace, skipped) })))
@@ -950,6 +967,10 @@ class TaskRunnerTest {
         assertTrue(outcomes[2].content.contains("skipped") && outcomes[2].content.contains("not executed"))
         assertEquals(callIds[0], log.state.value.filterIsInstance<TaskEvent.ToolResult>().single().callId)
         assertEquals(1, log.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+        val switched = assertIs<TaskEvent.ProviderSwitched>(log.state.value.dropLast(2).last())
+        assertEquals("Primary", switched.primaryName)
+        assertEquals("Backup", switched.backupName)
+        assertEquals(ProviderSwitchReason.RATE_LIMITED, switched.reason)
         assertEquals("I can write a separate draft.", log.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
         assertIs<TaskEvent.TaskFinished>(log.state.value.last())
     }
@@ -957,6 +978,7 @@ class TaskRunnerTest {
     @Test
     fun unusableDeclineRepliesKeepTheDeclineNoticeWithoutRetry() = runnerTest { scope ->
         val partial = LlmChunk.TextDelta("Unconfirmed text")
+        val switched = LlmChunk.Routed("b", "m", ProviderSwitch("Primary", "Backup", ProviderSwitchReason.QUOTA_EXHAUSTED))
         val unusableReplies = listOf(
             listOf(LlmChunk.TextDelta(" "), LlmChunk.Done),
             listOf(partial),
@@ -969,7 +991,10 @@ class TaskRunnerTest {
             var modelCalls = 0
             val llm = LlmPort { req ->
                 modelCalls++
-                if (req.tools.isEmpty()) flow { reply.forEach { emit(it) } } else toolReply(tool).stream(req)
+                if (req.tools.isEmpty()) flow {
+                    emit(switched)
+                    reply.forEach { emit(it) }
+                } else toolReply(tool).stream(req)
             }
             val runner = runnerFor(llm, log, scope, registryFor(tool))
             runner.submit(request)
@@ -981,7 +1006,135 @@ class TaskRunnerTest {
             assertEquals(2, modelCalls)
             assertEquals(1, log.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().size)
             assertTrue(log.state.value.none { it is TaskEvent.AssistantMessage || it is TaskEvent.LlmRetry || it is TaskEvent.ToolResult })
+            assertTrue(log.state.value.none { it is TaskEvent.ProviderSwitched })
             assertEquals(FailureReason.APPROVAL_DENIED, assertIs<TaskEvent.TaskFailed>(log.state.value.last()).reason)
+        }
+    }
+
+    @Test
+    fun onlyCompletedTextFallbackPersistsTheNoticeMarker() = runnerTest { scope ->
+        val log = InMemoryEvents()
+        val done = CompletableDeferred<Unit>()
+        val tool = FixtureTool { _, _ -> error("Unexpected dispatch") }
+        val llm = LlmPort { req ->
+            assertTrue(req.tools.isNotEmpty())
+            flow {
+                emit(LlmChunk.Routed("primary", "model", textOnlyFallback = true))
+                emit(LlmChunk.TextDelta("Use "))
+                emit(LlmChunk.TextDelta("a separate editor."))
+                done.await()
+                emit(LlmChunk.Done)
+            }
+        }
+        val runner = runnerFor(llm, log, scope, registryFor(tool))
+        runner.submit(request)
+        runCurrent()
+
+        assertEquals("Use a separate editor.", runner.live.value?.text)
+        assertEquals(2, log.state.value.size)
+        done.complete(Unit)
+        runCurrent()
+
+        val saved = log.history(request.conversationId).drop(2)
+        assertEquals(2, saved.size)
+        val answer = assertIs<TaskEvent.AssistantMessage>(saved.first())
+        assertEquals("Use a separate editor.", answer.text)
+        assertTrue(answer.textOnlyFallback)
+        val payload = TaskEventJson.encode(answer)
+        assertTrue(payload.contains("\"textOnlyFallback\":true"))
+        assertEquals(answer, TaskEventJson.decode(payload))
+        assertIs<TaskEvent.TaskFinished>(saved.last())
+    }
+
+    @Test
+    fun unusableTextFallbackNeverDispatchesOrRepairsToolCallsOrPersistsAnAnswer() = runnerTest { scope ->
+        val partial = LlmChunk.TextDelta("Unconfirmed text")
+        var executions = 0
+        val tool = FixtureTool { _, _ ->
+            executions++
+            ToolOutcome("Must not run")
+        }
+        val unusableReplies = listOf(
+            listOf(partial, LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done) to FailureReason.SERVER,
+            listOf(partial, LlmChunk.Failed(LlmError.MalformedToolCall)) to FailureReason.SERVER,
+            listOf(partial, LlmChunk.Failed(LlmError.Network)) to FailureReason.NETWORK,
+            listOf(partial) to FailureReason.SERVER,
+            listOf(LlmChunk.TextDelta(" "), LlmChunk.Done) to FailureReason.SERVER,
+        )
+        for ((reply, reason) in unusableReplies) {
+            val log = InMemoryEvents()
+            var calls = 0
+            val llm = LlmPort {
+                calls++
+                flow {
+                    emit(LlmChunk.Routed("primary", "model", textOnlyFallback = true))
+                    reply.forEach { emit(it) }
+                }
+            }
+            val runner = runnerFor(llm, log, scope, registryFor(tool))
+            runner.submit(request)
+            runCurrent()
+
+            assertEquals(1, calls)
+            assertEquals(0, executions)
+            val terminal = log.history(request.conversationId).drop(2).single()
+            assertEquals(reason, assertIs<TaskEvent.TaskFailed>(terminal).reason)
+        }
+    }
+
+    @Test
+    fun anOrdinaryTextRequestDoesNotPersistTheFallbackMarker() = runnerTest { scope ->
+        val log = InMemoryEvents()
+        val llm = LlmPort { req ->
+            assertTrue(req.tools.isEmpty())
+            flowOf(LlmChunk.Routed("primary", "model"), LlmChunk.TextDelta("Hello."), LlmChunk.Done)
+        }
+        val runner = runnerFor(llm, log, scope)
+        runner.submit(request)
+        runCurrent()
+
+        val answer = log.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single()
+        assertFalse(answer.textOnlyFallback)
+        assertFalse(TaskEventJson.encode(answer).contains("textOnlyFallback"))
+        assertIs<TaskEvent.TaskFinished>(log.state.value.last())
+    }
+
+    @Test
+    fun declinePassesRemainingProviderAttemptsAndSurfacesTypedRoutingFailures() = runnerTest { scope ->
+        for ((error, reason) in listOf(
+            LlmError.BudgetExhausted to FailureReason.BUDGET_EXHAUSTED,
+            LlmError.RouteExhausted to FailureReason.ROUTE_EXHAUSTED,
+        )) {
+            val log = InMemoryEvents()
+            val tool = FixtureTool(risk = RiskAssessment.DESTRUCTIVE) { _, _ -> error("Unexpected dispatch") }
+            val limits = mutableListOf<Int>()
+            val switch = ProviderSwitch("Primary", "Backup", ProviderSwitchReason.AUTH_FAILED)
+            val llm = LlmPort { req ->
+                limits += req.maxAttempts
+                if (req.requireCompleteText) flow {
+                    if (error == LlmError.BudgetExhausted) emit(LlmChunk.Routed("backup", "model", switch))
+                    emit(LlmChunk.Failed(error))
+                } else flowOf(
+                    LlmChunk.Routed("primary", "model"),
+                    LlmChunk.Routed("backup", "model", switch),
+                    LlmChunk.ToolCallDelta(0, tool.name, "{}"),
+                    LlmChunk.Done,
+                )
+            }
+            val runner = TaskRunner(
+                llm, log, scope, tools = registryFor(tool), maxLlmCalls = { 3 }, resolveWorkspace = fixtureWorkspace,
+            )
+            runner.submit(request)
+            runCurrent()
+            val approval = log.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single()
+            assertTrue(runner.resolve(approval.approval.id, ApprovalDecision.DENY))
+            runCurrent()
+
+            assertEquals(listOf(3, 1), limits)
+            val toolReply = log.state.value.indexOfFirst { it is TaskEvent.ToolCallRequested }
+            assertEquals(listOf(log.state.value[toolReply - 1]), log.state.value.filterIsInstance<TaskEvent.ProviderSwitched>())
+            assertTrue(log.state.value.none { it is TaskEvent.AssistantMessage || it is TaskEvent.ToolResult })
+            assertEquals(reason, assertIs<TaskEvent.TaskFailed>(log.state.value.last()).reason)
         }
     }
 
@@ -1139,7 +1292,7 @@ class TaskRunnerTest {
         assertEquals(2, terminalAttempts)
         assertEquals(emptySet(), runner.pendingConversations.value)
         assertEquals(ApprovalResolution.DENIED, log.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().decision)
-        assertEquals(FailureReason.APPROVAL_DENIED, assertIs<TaskEvent.TaskFailed>(log.state.value.last()).reason)
+        assertEquals(FailureReason.BUDGET_EXHAUSTED, assertIs<TaskEvent.TaskFailed>(log.state.value.last()).reason)
     }
 
     @Test
@@ -1603,6 +1756,10 @@ class TaskRunnerTest {
     @Test
     fun recoveryClosesOnlyTasksWithoutATerminalEvent() = runnerTest { scope ->
         val events = InMemoryEvents()
+        events.seed(
+            "switched",
+            TaskEvent.ProviderSwitched("switch", "switched", 1L, "Primary", "Backup", ProviderSwitchReason.AUTH_FAILED),
+        )
         events.seed("queued-only", queued("queued-only"))
         events.seed("user-only", queued("user-only"), user("user-only"))
         events.seed("answered", queued("answered"), user("answered"), answer("answered"))
@@ -1637,9 +1794,9 @@ class TaskRunnerTest {
 
         val added = events.state.value.drop(before)
         assertTrue(added.all { it is TaskEvent.TaskFailed && it.reason == FailureReason.INTERRUPTED })
-        assertEquals(7, added.size)
+        assertEquals(8, added.size)
         assertEquals(
-            setOf("queued-only", "user-only", "answered", "requested", "decline", "result", "no-events"),
+            setOf("queued-only", "user-only", "answered", "requested", "decline", "result", "no-events", "switched"),
             added.map { it.taskId }.toSet(),
         )
         assertEquals(0, modelCalls)
@@ -1773,5 +1930,17 @@ class TaskRunnerTest {
 
         val future = TaskEventJson.decode("""{"type":"from_the_future","id":"e9","taskId":"t9","at":7,"extra":1}""")
         assertIs<TaskEvent.Unknown>(future)
+    }
+
+    @Test
+    fun providerSwitchAndRouteExhaustionHaveStableStoredNames() {
+        val switched = TaskEvent.ProviderSwitched("switch", "task", 1L, "Primary", "Backup", ProviderSwitchReason.AUTH_FAILED)
+        val failed = TaskEvent.TaskFailed("failed", "task", 2L, FailureReason.ROUTE_EXHAUSTED)
+        assertEquals(switched, TaskEventJson.decode(
+            """{"type":"provider_switched","id":"switch","taskId":"task","at":1,"primaryName":"Primary","backupName":"Backup","reason":"auth_failed"}"""
+        ))
+        assertTrue(switched.needsRecovery)
+        assertTrue(TaskEventJson.encode(failed).contains("\"reason\":\"route_exhausted\""))
+        assertEquals(failed, TaskEventJson.decode(TaskEventJson.encode(failed)))
     }
 }

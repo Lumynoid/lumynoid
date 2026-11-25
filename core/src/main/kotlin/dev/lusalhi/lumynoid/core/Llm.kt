@@ -1,6 +1,8 @@
 package dev.lusalhi.lumynoid.core
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 enum class Role { SYSTEM, USER, ASSISTANT, TOOL }
 
@@ -15,12 +17,13 @@ data class LlmRequest(
     val messages: List<LlmMessage>,
     val tools: List<ToolDefinition> = emptyList(),
     /**
-     * Marks a text-only follow-up (the reply after Decline). The runner then suppresses live text and treats any
-     * tool-call delta as a failed reply, and adapters fail a reply the provider cut short instead of returning it.
-     * Turning earlier tool history into text for providers that reject it without tool definitions keys on an
-     * empty [tools] list, not on this flag.
+     * Adapters reject truncated replies when full text is required. For the reply after Decline,
+     * the runner also suppresses live text and treats any tool-call delta as a failed reply.
+     * Adapters that encode tool history as transcript text key on an empty [tools] list, not this flag.
      */
     val requireCompleteText: Boolean = false,
+    /** Remaining provider requests for this reply, including the first attempt. */
+    val maxAttempts: Int = Int.MAX_VALUE,
 )
 
 /** Errors normalised by the adapters (AD-11). They travel as [LlmChunk.Failed], never as exceptions. */
@@ -32,10 +35,28 @@ sealed interface LlmError {
     data object MalformedToolCall : LlmError
     data object Network : LlmError
     data object Server : LlmError
+    data object RouteExhausted : LlmError
+    data object BudgetExhausted : LlmError
 }
 
+@Serializable
+enum class ProviderSwitchReason {
+    @SerialName("rate_limited") RATE_LIMITED,
+    @SerialName("quota_exhausted") QUOTA_EXHAUSTED,
+    @SerialName("auth_failed") AUTH_FAILED,
+    @SerialName("tools_unsupported") TOOLS_UNSUPPORTED,
+}
+
+data class ProviderSwitch(val primaryName: String, val backupName: String, val reason: ProviderSwitchReason)
+
 sealed interface LlmChunk {
-    data class Routed(val providerId: String, val modelId: String) : LlmChunk
+    /** Starts one provider request. Skipped candidates do not emit this chunk. */
+    data class Routed(
+        val providerId: String,
+        val modelId: String,
+        val providerSwitch: ProviderSwitch? = null,
+        val textOnlyFallback: Boolean = false,
+    ) : LlmChunk
     data class TextDelta(val text: String) : LlmChunk
     /** The index groups fragments within this assistant reply; it is not a durable call ID. */
     data class ToolCallDelta(

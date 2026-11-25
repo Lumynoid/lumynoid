@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -28,12 +31,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderPreset
@@ -76,6 +84,9 @@ fun ProvidersRoute(
             onAdd = viewModel::startAdd,
             onEdit = viewModel::startEdit,
             onUse = viewModel::use,
+            onChooseBackupModel = viewModel::chooseBackupModel,
+            onDisableBackup = viewModel::disableBackup,
+            onMoveBackup = viewModel::moveBackup,
             onEditCallLimit = viewModel::editCallLimit,
             onSaveCallLimit = viewModel::saveCallLimit,
             onLeave = onLeave,
@@ -90,6 +101,9 @@ private fun ProviderListScreen(
     onAdd: () -> Unit,
     onEdit: (ProviderSummary) -> Unit,
     onUse: (ProviderSummary) -> Unit,
+    onChooseBackupModel: (String, String) -> Unit,
+    onDisableBackup: (String) -> Unit,
+    onMoveBackup: (String, Boolean) -> Unit,
     onEditCallLimit: (String) -> Unit,
     onSaveCallLimit: () -> Unit,
     onLeave: () -> Unit,
@@ -136,6 +150,105 @@ private fun ProviderListScreen(
         }
 
         state.callLimit?.let { CallLimitSetting(it, onEditCallLimit, onSaveCallLimit) }
+
+        if (state.providers.any { it.models.isNotEmpty() }) {
+            BackupSettings(state, onChooseBackupModel, onDisableBackup, onMoveBackup)
+        }
+    }
+}
+
+@Composable
+private fun BackupSettings(
+    state: ProvidersState,
+    onChoose: (String, String) -> Unit,
+    onDisable: (String) -> Unit,
+    onMove: (String, Boolean) -> Unit,
+) {
+    Text(stringResource(R.string.provider_backups), style = MaterialTheme.typography.titleMedium)
+    Text(stringResource(R.string.provider_backups_help), style = MaterialTheme.typography.bodyMedium)
+    if (state.backups.isEmpty()) {
+        Text(stringResource(R.string.provider_backups_off), style = MaterialTheme.typography.bodySmall)
+    }
+    if (state.backupSaveFailed) {
+        Text(
+            stringResource(R.string.provider_backups_save_failed),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+
+    val remaining = state.providers.associateByTo(LinkedHashMap()) { it.id }
+    val canEdit = !state.savingBackups
+    state.backups.forEachIndexed { index, backup ->
+        val provider = remaining.remove(backup.providerId) ?: return@forEachIndexed
+        key(provider.id) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        stringResource(R.string.provider_backup_rank, index + 1, provider.name),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(backup.modelId, style = MaterialTheme.typography.bodyMedium)
+                    Row {
+                        BackupModelMenu(provider, backup, canEdit, onChoose)
+                        TextButton(enabled = canEdit, onClick = { onDisable(provider.id) }) {
+                            Text(stringResource(R.string.provider_backup_disable))
+                        }
+                    }
+                    if (state.backups.size > 1) {
+                        Row {
+                            TextButton(enabled = canEdit && index > 0, onClick = { onMove(provider.id, true) }) {
+                                Text(stringResource(R.string.provider_backup_move_earlier))
+                            }
+                            TextButton(
+                                enabled = canEdit && index < state.backups.lastIndex,
+                                onClick = { onMove(provider.id, false) },
+                            ) { Text(stringResource(R.string.provider_backup_move_later)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    remaining.values.forEach { provider ->
+        if (provider.models.isNotEmpty()) {
+            key(provider.id) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(provider.name, style = MaterialTheme.typography.titleSmall)
+                        BackupModelMenu(provider, null, canEdit, onChoose)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupModelMenu(
+    provider: ProviderSummary,
+    backup: BackupModel?,
+    canEdit: Boolean,
+    onChoose: (String, String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(enabled = canEdit, onClick = { expanded = true }) {
+            val label = if (backup == null) R.string.provider_backup_enable else R.string.provider_backup_change_model
+            Text(stringResource(label))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            provider.models.forEach { modelId ->
+                DropdownMenuItem(
+                    text = { Text(modelId) },
+                    enabled = canEdit && backup?.modelId != modelId,
+                    onClick = {
+                        expanded = false
+                        onChoose(provider.id, modelId)
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -234,7 +347,7 @@ private fun ProviderFormScreen(
         )
         OutlinedTextField(
             value = form.baseUrl,
-            onValueChange = { v -> onEdit { it.copy(baseUrl = v, models = ModelsState.Idle) } },
+            onValueChange = { v -> onEdit { it.copy(baseUrl = v) } },
             label = { Text(stringResource(R.string.provider_base_url)) },
             placeholder = { Text(stringResource(R.string.provider_base_url_hint)) },
             singleLine = true,
@@ -247,7 +360,7 @@ private fun ProviderFormScreen(
         )
         OutlinedTextField(
             value = form.apiKey,
-            onValueChange = { v -> onEdit { it.copy(apiKey = v, models = ModelsState.Idle) } },
+            onValueChange = { v -> onEdit { it.copy(apiKey = v) } },
             label = { Text(stringResource(R.string.provider_api_key)) },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
@@ -327,16 +440,18 @@ private fun ProviderFormScreen(
 private fun ModelChoices(form: ProviderFormState, onLoad: () -> Unit, onPick: (String) -> Unit) {
     when (val models = form.models) {
         ModelsState.Idle -> TextButton(onClick = onLoad) { Text(stringResource(R.string.provider_load_models)) }
-        ModelsState.Loading -> CircularProgressIndicator(Modifier.size(24.dp))
+        is ModelsState.Loading -> CircularProgressIndicator(Modifier.size(24.dp))
         is ModelsState.Unavailable -> Column {
             Text(stringResource(R.string.provider_models_unavailable), style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = onLoad) { Text(stringResource(R.string.provider_load_models_again)) }
         }
         is ModelsState.Loaded -> {
             val query = form.model.trim()
-            val matches = models.ids.filter { it.contains(query, ignoreCase = true) && it != query }.take(MAX_SUGGESTIONS)
+            val entries = models.catalog.entries
+            val matches = entries.asSequence().map { it.id }.filter { it.contains(query, ignoreCase = true) && it != query }
+                .take(MAX_SUGGESTIONS)
             Column {
-                Text(stringResource(R.string.provider_models_loaded, models.ids.size), style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.provider_models_loaded, entries.size), style = MaterialTheme.typography.bodySmall)
                 matches.forEach { id -> TextButton(onClick = { onPick(id) }) { Text(id) } }
             }
         }
@@ -369,7 +484,8 @@ private fun LlmError.reasonRes(): Int = when (this) {
     is LlmError.RateLimited -> R.string.provider_reason_rate_limited
     LlmError.QuotaExhausted -> R.string.provider_reason_quota
     LlmError.Network -> R.string.provider_reason_network
-    LlmError.Server, LlmError.ToolsUnsupported, LlmError.MalformedToolCall -> R.string.provider_reason_server
+    LlmError.Server, LlmError.ToolsUnsupported, LlmError.MalformedToolCall,
+    LlmError.RouteExhausted, LlmError.BudgetExhausted -> R.string.provider_reason_server
 }
 
 private const val MAX_SUGGESTIONS = 6
