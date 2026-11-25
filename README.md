@@ -32,6 +32,12 @@ the same request to the enabled backups, in order. Enable only providers you tru
 content. A successful backup reply shows the switch and its reason in chat. Each request counts
 toward the task's provider-request limit; a reply that has already started is never replayed.
 
+Each card in **AI providers** shows whether the provider is ready, rate limited until a local time,
+out of quota, or rejecting its key. Opening the screen refreshes the OpenRouter key's remaining
+credits and limit in USD. If a chat response reports rate-limit counts, the card also shows the
+last reported numbers. Providers without quota data show only their status. Quota and status reset
+when Lumynoid's process restarts; neither is written to the chat log.
+
 ## Coding in chat
 
 On arm64, coding chat can create and read workspace files, install the bundled npm package offline, and run the built-in JSON formatter. Activity cards show each operation and its result.

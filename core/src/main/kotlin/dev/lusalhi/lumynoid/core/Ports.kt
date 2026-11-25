@@ -141,6 +141,9 @@ interface ProviderAdminPort {
 
     suspend fun listModels(draft: ProviderDraft): ModelListResult
 
+    /** Refreshes quota for a saved provider when supported; observations are published by the router. */
+    suspend fun fetchQuota(providerId: String)
+
     /** Sends one tiny request with the draft's settings; nothing is saved. */
     suspend fun testConnection(draft: ProviderDraft): ConnectionTestResult
 

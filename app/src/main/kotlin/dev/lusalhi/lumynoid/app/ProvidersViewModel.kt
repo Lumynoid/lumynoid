@@ -18,6 +18,7 @@ import dev.lusalhi.lumynoid.core.ProviderSaveResult
 import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.core.connectAndSave
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -121,7 +122,7 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
     private val _state = MutableStateFlow(ProvidersState())
     val state: StateFlow<ProvidersState> = _state
 
-    init { refresh() }
+    internal val routerState = graph.llm.state
 
     fun editCallLimit(input: String) = _state.update { current ->
         val limit = current.callLimit ?: return@update current
@@ -143,12 +144,14 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Re-reads settings when opened. With no saved providers, opens the form for the first one. */
-    fun refresh() {
-        viewModelScope.launch {
-            val limit = taskSettings.maxLlmCalls()
-            _state.update { it.copy(callLimit = it.callLimit?.withSavedLimit(limit) ?: CallLimitState(limit)) }
-            reloadOverview(closeForm = false)
-        }
+    suspend fun refresh() {
+        val limit = taskSettings.maxLlmCalls()
+        _state.update { it.copy(callLimit = it.callLimit?.withSavedLimit(limit) ?: CallLimitState(limit)) }
+        reloadOverview(closeForm = false)
+    }
+
+    internal suspend fun refreshQuotas(providers: List<ProviderSummary>) = coroutineScope {
+        for (provider in providers) launch { admin.fetchQuota(provider.id) }
     }
 
     /** Re-reads the saved providers into the state; [closeForm] also drops the form that was just saved. */

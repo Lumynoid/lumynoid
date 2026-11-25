@@ -4,6 +4,7 @@ import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
+import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import io.ktor.client.HttpClient
@@ -18,7 +19,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import java.net.URI
 
 /**
  * Streams chat completions from any OpenAI Chat Completions-compatible endpoint (AD-11), written
@@ -26,7 +26,13 @@ import java.net.URI
  */
 class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
 
-    override fun stream(baseUrl: String, model: String, apiKey: String, request: LlmRequest): Flow<LlmChunk> = flow {
+    override fun stream(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        request: LlmRequest,
+        onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
+    ): Flow<LlmChunk> = flow {
         val body = ChatRequest(
             model = model,
             messages = request.messages.map { message ->
@@ -50,6 +56,8 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             wireJson.encodeToString(ChatRequest.serializer(), body),
             offersTools = request.tools.isNotEmpty(),
             auth = { header(HttpHeaders.Authorization, "Bearer $apiKey") },
+            kind = ProviderKind.OPENAI_COMPATIBLE,
+            onRateLimits = onRateLimits,
         ) { readStream(it, request) }
     }
 
@@ -57,13 +65,6 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
         client.listModelCatalog(joinUrl(baseUrl, "/models"), readOpenRouterMetadata = isOpenRouterEndpoint(baseUrl)) {
             header(HttpHeaders.Authorization, "Bearer $apiKey")
         }
-
-    private fun isOpenRouterEndpoint(baseUrl: String): Boolean {
-        val url = runCatching { URI(baseUrl) }.getOrNull() ?: return false
-        return url.scheme.equals("https", ignoreCase = true) && url.host.equals("openrouter.ai", ignoreCase = true) &&
-            (url.port == -1 || url.port == 443) && url.rawUserInfo == null && url.rawQuery == null &&
-            url.rawFragment == null && url.rawPath?.trimEnd('/') == "/api/v1"
-    }
 
     private suspend fun FlowCollector<LlmChunk>.readStream(response: HttpResponse, request: LlmRequest) {
         var doneMarker = false

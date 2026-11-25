@@ -16,6 +16,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
@@ -48,7 +49,13 @@ import java.util.TimeZone
 
 /** One wire format (AD-11): how to stream an answer and how to list models. Failures are typed, never thrown. */
 interface WireAdapter {
-    fun stream(baseUrl: String, model: String, apiKey: String, request: LlmRequest): Flow<LlmChunk>
+    fun stream(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        request: LlmRequest,
+        onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)? = null,
+    ): Flow<LlmChunk>
 
     suspend fun models(baseUrl: String, apiKey: String): ModelListResult
 }
@@ -57,6 +64,8 @@ interface WireAdapter {
 class ProviderAdapters(client: HttpClient) {
     private val openAi = OpenAiCompatibleAdapter(client)
     private val anthropic = AnthropicAdapter(client)
+
+    internal val openRouterQuota = OpenRouterQuotaClient(client)
 
     fun forKind(kind: ProviderKind): WireAdapter = when (kind) {
         ProviderKind.OPENAI_COMPATIBLE -> openAi
@@ -148,6 +157,8 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
     body: String,
     offersTools: Boolean,
     auth: HttpRequestBuilder.() -> Unit,
+    kind: ProviderKind,
+    onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
     readStream: suspend FlowCollector<LlmChunk>.(HttpResponse) -> Unit,
 ) {
     // An exception thrown by the downstream collector must pass through untouched: emitting again after it would break
@@ -173,6 +184,7 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
                 override fun readFrom() = ByteReadChannel(json)
             })
         }.execute { response ->
+            if (onRateLimits != null) response.headers.rateLimits(kind)?.let { onRateLimits(it) }
             if (!response.status.isSuccess()) {
                 val error = if (offersTools && response.isToolRejection()) LlmError.ToolsUnsupported else response.toLlmError()
                 guarded.emit(LlmChunk.Failed(error))
@@ -187,6 +199,40 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         emit(LlmChunk.Failed(if (e is IOException) LlmError.Network else LlmError.Server))
     }
 }
+
+private class RateLimitHeaders(val unit: RateLimitUnit, val remaining: String, val limit: String)
+
+private val openAiRateLimitHeaders = arrayOf(
+    RateLimitHeaders(RateLimitUnit.REQUESTS, "x-ratelimit-remaining-requests", "x-ratelimit-limit-requests"),
+    RateLimitHeaders(RateLimitUnit.TOKENS, "x-ratelimit-remaining-tokens", "x-ratelimit-limit-tokens"),
+)
+
+private val anthropicRateLimitHeaders = arrayOf(
+    RateLimitHeaders(RateLimitUnit.REQUESTS, "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-requests-limit"),
+    RateLimitHeaders(RateLimitUnit.TOKENS, "anthropic-ratelimit-tokens-remaining", "anthropic-ratelimit-tokens-limit"),
+    RateLimitHeaders(RateLimitUnit.INPUT_TOKENS, "anthropic-ratelimit-input-tokens-remaining", "anthropic-ratelimit-input-tokens-limit"),
+    RateLimitHeaders(RateLimitUnit.OUTPUT_TOKENS, "anthropic-ratelimit-output-tokens-remaining", "anthropic-ratelimit-output-tokens-limit"),
+)
+
+private fun Headers.rateLimits(kind: ProviderKind): List<RateLimitQuota>? {
+    val fields = when (kind) {
+        ProviderKind.OPENAI_COMPATIBLE -> openAiRateLimitHeaders
+        ProviderKind.ANTHROPIC -> anthropicRateLimitHeaders
+    }
+    var observations: ArrayList<RateLimitQuota>? = null
+    for (field in fields) {
+        val remaining = nonNegativeCount(field.remaining)
+        val limit = nonNegativeCount(field.limit)
+        if (remaining != null || limit != null) {
+            val found = observations ?: ArrayList<RateLimitQuota>(fields.size).also { observations = it }
+            found.add(RateLimitQuota(field.unit, remaining, limit))
+        }
+    }
+    return observations
+}
+
+private fun Headers.nonNegativeCount(name: String): Long? =
+    get(name)?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
 
 /**
  * Reads the server-sent `data:` payloads of [response] one by one, skipping `event:` names, blank

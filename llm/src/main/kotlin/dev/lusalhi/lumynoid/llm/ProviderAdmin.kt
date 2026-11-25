@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.LlmChunk
+import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
@@ -42,6 +43,11 @@ class ProviderAdmin(
 
     // Saved-provider refreshes are ordered under the same lock as connection edits.
     private val latestCatalogs = mutableMapOf<String, CatalogStamp>()
+    private val latestQuotaChecks = mutableMapOf<String, Any>()
+
+    private class QuotaRequest(val key: String?, val revision: Any?) {
+        val stamp = Any()
+    }
 
     private class CatalogStamp(val revision: Any?)
     private class CatalogRequest(val key: String, val stamp: CatalogStamp)
@@ -64,6 +70,25 @@ class ProviderAdmin(
             active = configs.active(),
             backups = providers.orderedBackups().map { BackupModel(it.id, checkNotNull(it.backupModelId)) },
         )
+    }
+
+    override suspend fun fetchQuota(providerId: String) {
+        val request = router.configurationLock.withLock {
+            val provider = configs.provider(providerId) ?: return
+            if (provider.kind != ProviderKind.OPENAI_COMPATIBLE || !isOpenRouterEndpoint(provider.baseUrl)) return
+            QuotaRequest(secrets.get(provider.apiKey)?.takeIf { it.isNotBlank() }, router.connectionRevision(providerId))
+                .also { latestQuotaChecks[providerId] = it.stamp }
+        }
+        val result = if (request.key == null) QuotaCheck.Failed(LlmError.AuthFailed)
+        else adapters.openRouterQuota.fetch(request.key)
+
+        router.configurationLock.withLock {
+            if (latestQuotaChecks[providerId] !== request.stamp) return
+            latestQuotaChecks.remove(providerId)
+            if (result != null && request.revision === router.connectionRevision(providerId)) {
+                router.recordQuotaCheck(providerId, result)
+            }
+        }
     }
 
     override suspend fun save(draft: ProviderDraft): ProviderSaveResult = router.configurationLock.withLock {

@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -41,12 +42,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderPreset
 import dev.lusalhi.lumynoid.core.ProviderPresets
 import dev.lusalhi.lumynoid.core.ProviderSummary
+import dev.lusalhi.lumynoid.llm.RouterState
 
 /** The provider screen: the saved providers, or the add/edit form while one is open. */
 @Composable
@@ -78,8 +81,11 @@ fun ProvidersRoute(
             onCancel = viewModel::closeForm,
         )
     } else {
+        val router by viewModel.routerState.collectAsStateWithLifecycle()
+        LaunchedEffect(state.providers) { viewModel.refreshQuotas(state.providers) }
         ProviderListScreen(
             state = state,
+            router = router,
             canLeave = canLeave,
             onAdd = viewModel::startAdd,
             onEdit = viewModel::startEdit,
@@ -97,6 +103,7 @@ fun ProvidersRoute(
 @Composable
 private fun ProviderListScreen(
     state: ProvidersState,
+    router: RouterState,
     canLeave: Boolean,
     onAdd: () -> Unit,
     onEdit: (ProviderSummary) -> Unit,
@@ -134,6 +141,7 @@ private fun ProviderListScreen(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
+                    ProviderAvailability(provider.id, router)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (active == null && provider.models.isNotEmpty()) {
                             Button(onClick = { onUse(provider) }) { Text(stringResource(R.string.provider_use)) }

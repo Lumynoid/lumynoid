@@ -22,7 +22,10 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.http.headers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -130,6 +133,69 @@ class LlmRouterTest {
         assertEquals("https://api.anthropic.com/v1/messages", sent[1].url.toString())
         assertEquals("sk-ant", sent[1].headers["x-api-key"])
         assertEquals(null, sent[1].headers[HttpHeaders.Authorization])
+    }
+
+    @Test
+    fun rateLimitHeadersAreProviderScopedAndNeverBecomeChatLogEntries() = runTest {
+        val fixture = Fixture(MockEngine { sent ->
+            if (sent.url.host == "first.test") respond(anthropicStream, headers = headers {
+                append("anthropic-ratelimit-requests-remaining", "0")
+                append("anthropic-ratelimit-requests-limit", "20")
+                append("anthropic-ratelimit-input-tokens-limit", "3000")
+                append("anthropic-ratelimit-output-tokens-limit", "not_numeric_$SECRET")
+            }) else respond(okStream, headers = headers {
+                append("x-ratelimit-remaining-requests", "7")
+                append("x-ratelimit-limit-requests", "40")
+                append("x-ratelimit-remaining-tokens", "-1")
+                append("x-ratelimit-limit-tokens", "sk-header-$SECRET")
+            })
+        })
+        fixture.configure()
+
+        val taskLog = ToolRunnerFixture(backgroundScope, fixture.router).run("hello")
+        assertEquals("ok", taskLog.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        assertFalse(taskLog.toString().contains(SECRET))
+        assertFalse(taskLog.toString().contains("rateLimit", ignoreCase = true))
+        fixture.admin.select("p2", "backup-selected")
+        assertEquals(LlmChunk.Done, fixture.router.stream(request).toList().last())
+
+        val quota = fixture.router.state.value.quota
+        assertEquals(listOf(RateLimitQuota(RateLimitUnit.REQUESTS, 7, 40)), quota["p1"]?.rateLimits)
+        assertEquals(
+            listOf(RateLimitQuota(RateLimitUnit.REQUESTS, 0, 20), RateLimitQuota(RateLimitUnit.INPUT_TOKENS, null, 3000)),
+            quota["p2"]?.rateLimits,
+        )
+        assertFalse(quota.toString().contains(SECRET))
+    }
+
+    @Test
+    fun rotatingTheKeyClearsOldHeadersAndRejectsAnInflightSample() = runTest {
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var oldKeyRequests = 0
+        val fixture = Fixture(MockEngine { sent ->
+            val value = when (sent.headers[HttpHeaders.Authorization]) {
+                "Bearer new-key" -> "4"
+                else -> if (oldKeyRequests++ == 0) "2" else {
+                    waiting.complete(Unit)
+                    release.await()
+                    "1"
+                }
+            }
+            respond(okStream, headers = headersOf("x-ratelimit-remaining-requests", value))
+        })
+        fixture.configure()
+        fixture.router.stream(request).toList()
+        assertEquals(2L, fixture.router.state.value.quota["p1"]?.rateLimits?.single()?.remaining)
+
+        val older = async { fixture.router.stream(request).toList() }
+        waiting.await()
+        fixture.admin.save(draft(id = "p1", url = "https://primary.test/v1", model = "primary-model", key = "new-key"))
+        assertEquals(null, fixture.router.state.value.quota["p1"])
+        fixture.router.stream(request).toList()
+        release.complete(Unit)
+        assertEquals(LlmChunk.Done, older.await().last())
+        assertEquals(4L, fixture.router.state.value.quota["p1"]?.rateLimits?.single()?.remaining)
     }
 
     @Test

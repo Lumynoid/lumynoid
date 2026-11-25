@@ -5,6 +5,7 @@ import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
+import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import io.ktor.client.HttpClient
@@ -29,7 +30,13 @@ import kotlinx.serialization.json.put
  */
 class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
 
-    override fun stream(baseUrl: String, model: String, apiKey: String, request: LlmRequest): Flow<LlmChunk> = flow {
+    override fun stream(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        request: LlmRequest,
+        onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
+    ): Flow<LlmChunk> = flow {
         val turns = try {
             request.messages.toTurns(textOnly = request.tools.isEmpty())
         } catch (_: IllegalArgumentException) {
@@ -53,6 +60,8 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
             wireJson.encodeToString(MessagesRequest.serializer(), body),
             offersTools = request.tools.isNotEmpty(),
             auth = { authenticate(apiKey) },
+            kind = ProviderKind.ANTHROPIC,
+            onRateLimits = onRateLimits,
         ) { readStream(it, request) }
     }
 

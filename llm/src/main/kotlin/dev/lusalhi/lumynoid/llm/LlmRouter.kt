@@ -26,8 +26,18 @@ data class ProviderBlock(
     val retryAtElapsedMillis: Long? = null,
 )
 
-/** Cooldown entries carry their deadline; the router removes expired entries when next considering them. */
-data class RouterState(val blocks: Map<String, ProviderBlock> = emptyMap())
+data class RouterState(
+    val blocks: Map<String, ProviderBlock> = emptyMap(),
+    val quota: Map<String, ProviderQuota> = emptyMap(),
+) {
+    /** An expired cooldown does not need a new chat request to disappear from settings. */
+    fun activeBlock(providerId: String, nowElapsedMillis: Long): ProviderBlock? =
+        blocks[providerId]?.takeIf { it.isActiveAt(nowElapsedMillis) }
+            ?: quota[providerId]?.checkBlock?.takeIf { it.isActiveAt(nowElapsedMillis) }
+
+    private fun ProviderBlock.isActiveAt(now: Long): Boolean =
+        retryAtElapsedMillis == null || now < retryAtElapsedMillis
+}
 
 /** Each reply starts at the active choice, with explicitly enabled backups available in saved order. */
 class LlmRouter(
@@ -68,7 +78,40 @@ class LlmRouter(
     /** Called under [configurationLock] only after a connection changes, not for selection or name edits. */
     internal fun invalidateConnection(providerId: String) {
         connectionRevisions[providerId] = Any()
-        invalidate(providerId)
+        generations.remove(providerId)
+        val current = mutableState.value
+        if (providerId in current.blocks || providerId in current.quota) {
+            mutableState.value = current.copy(blocks = current.blocks - providerId, quota = current.quota - providerId)
+        }
+    }
+
+    /** Called by ProviderAdmin under [configurationLock] after verifying the connection revision. */
+    internal fun recordQuotaCheck(providerId: String, result: QuotaCheck) {
+        when (result) {
+            is QuotaCheck.Reported -> updateQuota(providerId) { it.copy(credits = result.credits, checkBlock = null) }
+            is QuotaCheck.Failed -> result.error.toBlock()?.let { block ->
+                updateQuota(providerId) { it.copy(checkBlock = block) }
+            }
+        }
+    }
+
+    private suspend fun recordRateLimits(candidate: Candidate, limits: List<RateLimitQuota>) {
+        val providerId = candidate.provider.id
+        configurationLock.withLock {
+            if (connectionRevision(providerId) === candidate.connectionRevision) {
+                updateQuota(providerId) { it.copy(rateLimits = limits) }
+            }
+        }
+    }
+
+    private inline fun updateQuota(providerId: String, change: (ProviderQuota) -> ProviderQuota) {
+        val current = mutableState.value
+        val old = current.quota[providerId] ?: EMPTY_QUOTA
+        val updated = change(old)
+        if (updated != old) {
+            val quota = if (updated == EMPTY_QUOTA) current.quota - providerId else current.quota + (providerId to updated)
+            mutableState.value = current.copy(quota = quota)
+        }
     }
 
     override fun stream(request: LlmRequest): Flow<LlmChunk> = flow {
@@ -110,7 +153,9 @@ class LlmRouter(
                 var sawDelta = false
                 var retryReason: ProviderSwitchReason? = null
                 adapters.forKind(provider.kind)
-                    .stream(provider.baseUrl, candidate.modelId, ready.key, sentRequest).collect { chunk ->
+                    .stream(provider.baseUrl, candidate.modelId, ready.key, sentRequest) { limits ->
+                        recordRateLimits(candidate, limits)
+                    }.collect { chunk ->
                         if (announceAttempt) {
                             announceAttempt = false
                             val switch = primaryReason?.let {
@@ -205,12 +250,13 @@ class LlmRouter(
     }
 
     private fun setBlock(providerId: String, block: ProviderBlock) {
-        mutableState.value = RouterState(mutableState.value.blocks + (providerId to block))
+        val current = mutableState.value
+        mutableState.value = current.copy(blocks = current.blocks + (providerId to block))
     }
 
     private fun clearBlock(providerId: String) {
-        val blocks = mutableState.value.blocks
-        if (providerId in blocks) mutableState.value = RouterState(blocks - providerId)
+        val current = mutableState.value
+        if (providerId in current.blocks) mutableState.value = current.copy(blocks = current.blocks - providerId)
     }
 
     private fun LlmError.toBlock(): ProviderBlock? = when (this) {
@@ -225,6 +271,7 @@ class LlmRouter(
 
     private companion object {
         const val DEFAULT_COOLDOWN_MILLIS = 60_000L
+        val EMPTY_QUOTA = ProviderQuota()
     }
 }
 

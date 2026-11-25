@@ -18,7 +18,9 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
@@ -28,11 +30,165 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class ProviderAdminTest {
     private val openRouter = "https://openrouter.ai/api/v1"
+
+    @Test
+    fun quotaFetchUsesOnlyTheRealOpenRouterEndpointAndNeverPublishesTheKeyLabel() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine {
+            respond("""{"data":{"limit":10,"limit_remaining":0.0125,"label":"masked-$SECRET"}}""")
+        }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val admin = ProviderAdmin(adapters, store, store, router, CountingIds())
+        for (url in listOf("$openRouter/", "https://openrouter.ai.example/api/v1", "http://openrouter.ai/api/v1",
+            "$openRouter?proxy=true", "https://openrouter.ai:8443/api/v1", "https://example.test/api/v1")) {
+            admin.save(draft(url = url).copy(presetId = "openrouter"))
+        }
+        admin.save(draft(url = openRouter, kind = ProviderKind.ANTHROPIC))
+        for (provider in admin.overview().providers) admin.fetchQuota(provider.id)
+
+        val sent = engine.requestHistory.single()
+        assertEquals(HttpMethod.Get, sent.method)
+        assertEquals("$openRouter/key", sent.url.toString())
+        assertEquals("Bearer $SECRET", sent.headers[HttpHeaders.Authorization])
+        val snapshot = router.state.value
+        assertEquals(mapOf("p1" to ProviderQuota(credits = OpenRouterCredits(0.0125, 10.0))), snapshot.quota)
+        assertFalse(snapshot.toString().contains(SECRET))
+        assertFalse(admin.overview().toString().contains(SECRET))
+    }
+
+    @Test
+    fun quotaProbeDoesNotFollowRedirectsOrAcceptTheirBody() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { sent ->
+            if (sent.url.host == "openrouter.ai") respond(
+                "", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://other.test/api/v1/key"),
+            ) else respond("""{"data":{"limit":5,"limit_remaining":4}}""")
+        }
+        val settings = admin(store, engine)
+        settings.save(draft(url = openRouter))
+        settings.fetchQuota("p1")
+        assertEquals(listOf("$openRouter/key"), engine.requestHistory.map { it.url.toString() })
+    }
+
+    @Test
+    fun probeFailuresShowOnTheirOwnProviderWithoutChangingChatEligibility() = runTest {
+        var now = 2_000L
+        val store = MemoryStore()
+        val adapters = adaptersFor(MockEngine { sent ->
+            if (sent.method == HttpMethod.Post) respond(okStream) else when (sent.headers[HttpHeaders.Authorization]) {
+                "Bearer limited" -> respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "7"))
+                "Bearer exhausted" -> respond("", HttpStatusCode.PaymentRequired)
+                "Bearer rejected" -> respond("""{"error":"$SECRET"}""", HttpStatusCode.Unauthorized)
+                else -> error("Unexpected fixture key")
+            }
+        })
+        val router = LlmRouter(adapters, store, store, elapsedMillis = { now })
+        val admin = ProviderAdmin(adapters, store, store, router, CountingIds())
+        for (key in listOf("limited", "exhausted", "rejected")) {
+            admin.save(draft(url = openRouter, key = key))
+        }
+        for (provider in admin.overview().providers) admin.fetchQuota(provider.id)
+
+        val snapshot = router.state.value
+        assertEquals(ProviderBlock(ProviderSwitchReason.RATE_LIMITED, 9_000L), snapshot.activeBlock("p1", now))
+        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, snapshot.activeBlock("p2", now)?.reason)
+        assertEquals(ProviderSwitchReason.AUTH_FAILED, snapshot.activeBlock("p3", now)?.reason)
+        assertFalse(snapshot.toString().contains(SECRET))
+        assertEquals(LlmChunk.Done, router.stream(request).toList().last())
+        now = 9_000L
+        assertNull(router.state.value.activeBlock("p1", now))
+        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, router.state.value.activeBlock("p2", now)?.reason)
+    }
+
+    @Test
+    fun quotaRefreshKeepsOnlyReportedNumbersAndClearsItsOwnErrorAfterRecovery() = runTest {
+        val store = MemoryStore()
+        val responses = listOf(
+            """{"data":{"limit":10,"limit_remaining":2}}""" to HttpStatusCode.OK,
+            "unavailable" to HttpStatusCode.ServiceUnavailable,
+            "rejected" to HttpStatusCode.Forbidden,
+            """{"data":{"limit":"not-a-number","limit_remaining":0}}""" to HttpStatusCode.OK,
+            """{"data":{"limit":null,"limit_remaining":null}}""" to HttpStatusCode.OK,
+        ).iterator()
+        val adapters = adaptersFor(MockEngine { val (body, status) = responses.next(); respond(body, status) })
+        val router = LlmRouter(adapters, store, store)
+        val admin = ProviderAdmin(adapters, store, store, router, CountingIds())
+        admin.save(draft(url = openRouter))
+
+        admin.fetchQuota("p1")
+        admin.fetchQuota("p1")
+        assertEquals(OpenRouterCredits(2.0, 10.0), router.state.value.quota["p1"]?.credits)
+        admin.fetchQuota("p1")
+        assertEquals(ProviderSwitchReason.AUTH_FAILED, router.state.value.activeBlock("p1", 0)?.reason)
+        admin.fetchQuota("p1")
+        assertEquals(ProviderQuota(credits = OpenRouterCredits(0.0, null)), router.state.value.quota["p1"])
+        assertNull(router.state.value.activeBlock("p1", 0))
+        admin.fetchQuota("p1")
+        assertNull(router.state.value.quota["p1"])
+    }
+
+    @Test
+    fun oldQuotaResponseCannotSurviveAKeyOrEndpointChange() = runTest {
+        val original = draft(url = openRouter)
+        for (change in listOf(original.copy(apiKey = "new-key"), original.copy(baseUrl = "https://other.test/v1"))) {
+            val waiting = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val store = MemoryStore()
+            val adapters = adaptersFor(MockEngine {
+                if (!waiting.isCompleted) {
+                    waiting.complete(Unit)
+                    release.await()
+                    respond("old credential", HttpStatusCode.Unauthorized)
+                } else {
+                    respond("""{"data":{"limit":10,"limit_remaining":8}}""")
+                }
+            })
+            val router = LlmRouter(adapters, store, store)
+            val admin = ProviderAdmin(adapters, store, store, router, CountingIds())
+            admin.save(original)
+            val inFlight = async { admin.fetchQuota("p1") }
+            waiting.await()
+            admin.save(change.copy(id = "p1"))
+            release.complete(Unit)
+            inFlight.await()
+            assertNull(router.state.value.quota["p1"])
+            admin.fetchQuota("p1")
+            val expected = if (change.baseUrl == openRouter) OpenRouterCredits(8.0, 10.0) else null
+            assertEquals(expected, router.state.value.quota["p1"]?.credits)
+        }
+    }
+
+    @Test
+    fun lateQuotaResultDoesNotOverwriteANewerCheckOnTheSameConnection() = runTest {
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = MemoryStore()
+        val adapters = adaptersFor(MockEngine {
+            if (waiting.complete(Unit)) {
+                release.await()
+                respond("""{"data":{"limit":10,"limit_remaining":9}}""")
+            } else {
+                respond("""{"data":{"limit":10,"limit_remaining":3}}""")
+            }
+        })
+        val router = LlmRouter(adapters, store, store)
+        val admin = ProviderAdmin(adapters, store, store, router, CountingIds())
+        admin.save(draft(url = openRouter))
+
+        val older = async { admin.fetchQuota("p1") }
+        waiting.await()
+        admin.fetchQuota("p1")
+        release.complete(Unit)
+        older.await()
+        assertEquals(OpenRouterCredits(3.0, 10.0), router.state.value.quota["p1"]?.credits)
+    }
 
     @Test
     fun theFirstSavedProviderBecomesActiveAndLaterOnesDoNotTakeOver() = runTest {
