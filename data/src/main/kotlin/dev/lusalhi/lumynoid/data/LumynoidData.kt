@@ -39,7 +39,7 @@ class LumynoidData(
     private val database: LumynoidDatabase =
         Room.databaseBuilder(appContext, LumynoidDatabase::class.java, "lumynoid.db")
             .setDriver(AndroidSQLiteDriver())
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            .withLumynoidMigrations()
             .build()
     private val blobs = EventBlobStore(File(appContext.filesDir, "event-blobs"))
 

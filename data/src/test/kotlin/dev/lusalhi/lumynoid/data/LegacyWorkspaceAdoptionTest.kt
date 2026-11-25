@@ -47,7 +47,7 @@ class LegacyWorkspaceAdoptionTest {
 
     private fun open() = Room.databaseBuilder<LumynoidDatabase>(databaseFile.path) { LumynoidDatabase_Impl() }
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        .withLumynoidMigrations()
         .build()
 
     private fun conversations(db: LumynoidDatabase) =

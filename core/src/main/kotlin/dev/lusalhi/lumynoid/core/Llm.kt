@@ -36,8 +36,8 @@ data class ContextRequest(
     val requireCompleteText: Boolean = false,
     val maxAttempts: Int = Int.MAX_VALUE,
 ) {
-    internal fun append(event: TaskEvent.ToolCallRequested) = assembler.appendToCurrent(event, event.toLlmMessage())
-    internal fun append(event: TaskEvent.ToolResult) = assembler.appendToCurrent(event, event.toLlmMessage())
+    internal fun append(event: TaskEvent.ToolCallRequested) = assembler.appendToCurrent(event.toLlmMessage())
+    internal fun append(event: TaskEvent.ToolResult) = assembler.appendToCurrent(event.toLlmMessage())
 
     /** Null when even the mandatory context does not fit. Convert to transcript before sizing if needed. */
     fun fit(

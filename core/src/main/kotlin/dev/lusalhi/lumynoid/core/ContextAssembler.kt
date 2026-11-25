@@ -7,14 +7,16 @@ import kotlinx.serialization.json.JsonPrimitive
 
 internal sealed interface ContextContributor {
     class Pinned(val instructions: LlmMessage?) : ContextContributor
-    class Trimmable(val turns: List<ContextTurn>, val current: ContextTurn) : ContextContributor
+    class Trimmable(val turns: List<ContextTurn>, val currentMessages: MutableList<LlmMessage>) : ContextContributor
 }
 
 class ContextAssembler private constructor(
     private val pinned: ContextContributor.Pinned,
     private val history: ContextContributor.Trimmable,
 ) {
-    internal fun appendToCurrent(event: TaskEvent, message: LlmMessage) = history.current.append(event, message)
+    internal fun appendToCurrent(message: LlmMessage) {
+        history.currentMessages += message
+    }
 
     internal fun assemble(
         request: ContextRequest,
@@ -23,7 +25,7 @@ class ContextAssembler private constructor(
     ): LlmRequest? {
         // Round down to whole prompt tokens before converting back to characters.
         var remaining = (contextLimit * 4L / 5) * 4
-        val current = history.current.currentMessages.forRequest(transcript)
+        val current = history.currentMessages.forRequest(transcript)
         val additionalResults = request.additionalResults.forRequest(transcript)
         // A tools-free adapter may embed structured tool data as literal JSON in the prompt.
         val measureToolHistoryAsText = request.tools.isEmpty() && transcript == null
@@ -71,7 +73,7 @@ class ContextAssembler private constructor(
             val current = checkNotNull(turns.remove(taskId)) { "No user message for task $taskId" }
             val snapshot = ContextAssembler(
                 ContextContributor.Pinned(instructions?.takeIf { it.isNotBlank() }?.let { LlmMessage(Role.SYSTEM, it) }),
-                ContextContributor.Trimmable(turns.values.filter { it.completed }, current),
+                ContextContributor.Trimmable(turns.values.filter { it.completed }, current.project(includeAnswer = false)),
             )
             return ContextRequest(snapshot)
         }
@@ -86,19 +88,8 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
     val completed get() = answer != null && !unsuccessful
 
     val messages: List<LlmMessage> by lazy { project(includeAnswer = true) }
-    val currentMessages: List<LlmMessage> get() = mutableCurrentMessages()
-    private var currentProjection: MutableList<LlmMessage>? = null
 
-    fun append(event: TaskEvent, message: LlmMessage) {
-        val messages = mutableCurrentMessages()
-        record(event)
-        messages += message
-    }
-
-    private fun mutableCurrentMessages(): MutableList<LlmMessage> =
-        currentProjection ?: project(includeAnswer = false).also { currentProjection = it }
-
-    private fun project(includeAnswer: Boolean): MutableList<LlmMessage> =
+    fun project(includeAnswer: Boolean): MutableList<LlmMessage> =
         ArrayList<LlmMessage>().apply {
             add(LlmMessage(Role.USER, user.text))
             tools?.let { rounds ->
