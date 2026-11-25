@@ -14,7 +14,7 @@ import androidx.room3.RoomDatabase
         ModelProfileEntity::class,
         ActiveModelEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 internal abstract class LumynoidDatabase : RoomDatabase() {

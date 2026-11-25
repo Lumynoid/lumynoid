@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.lusalhi.lumynoid.core.ActiveModel
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ConnectOutcome
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
 import dev.lusalhi.lumynoid.core.LlmError
@@ -16,10 +17,13 @@ import dev.lusalhi.lumynoid.core.ProviderPresets
 import dev.lusalhi.lumynoid.core.ProviderSaveResult
 import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.core.connectAndSave
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed interface TestState {
     data object Idle : TestState
@@ -85,6 +89,9 @@ data class ProvidersState(
     val active: ActiveModel? = null,
     val form: ProviderFormState? = null,
     val callLimit: CallLimitState? = null,
+    val backups: List<BackupModel> = emptyList(),
+    val savingBackups: Boolean = false,
+    val backupSaveFailed: Boolean = false,
 ) {
     /** The form of the very first provider: nothing is saved yet, so setup is guided. */
     val isFirstRun get() = form != null && form.id == null && providers.isEmpty()
@@ -107,6 +114,7 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
     private val graph = (application as LumynoidApp).graph
     private val admin = graph.providerAdmin
     private val taskSettings = graph.data.taskSettings
+    private val overviewLock = Mutex()
 
     private val _state = MutableStateFlow(ProvidersState())
     val state: StateFlow<ProvidersState> = _state
@@ -142,7 +150,7 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Re-reads the saved providers into the state; [closeForm] also drops the form that was just saved. */
-    private suspend fun reloadOverview(closeForm: Boolean): ProviderOverview {
+    private suspend fun reloadOverview(closeForm: Boolean): ProviderOverview = overviewLock.withLock {
         val overview = admin.overview()
         _state.update { current ->
             val form = when {
@@ -150,9 +158,15 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
                 else -> current.form ?: if (overview.providers.isEmpty()) firstRunForm() else null
             }
             // Only a refresh marks the list as loaded; a save or connect keeps the flag as it was.
-            current.copy(loaded = current.loaded || !closeForm, providers = overview.providers, active = overview.active, form = form)
+            current.copy(
+                loaded = current.loaded || !closeForm,
+                providers = overview.providers,
+                active = overview.active,
+                form = form,
+                backups = overview.backups,
+            )
         }
-        return overview
+        overview
     }
 
     fun startAdd() = _state.update {
@@ -334,6 +348,50 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
             admin.select(provider.id, model)
             val overview = admin.overview()
             _state.update { it.copy(active = overview.active) }
+        }
+    }
+
+    /** Choosing a saved model for a disabled provider adds it to the end of the chain. */
+    fun chooseBackupModel(providerId: String, modelId: String) = updateBackups { backups ->
+        val choice = BackupModel(providerId, modelId)
+        val index = backups.indexOfFirst { it.providerId == providerId }
+        if (index == -1) backups + choice else backups.toMutableList().apply { this[index] = choice }
+    }
+
+    fun disableBackup(providerId: String) = updateBackups { backups ->
+        backups.filterNot { it.providerId == providerId }
+    }
+
+    fun moveBackup(providerId: String, earlier: Boolean) = updateBackups { backups ->
+        val index = backups.indexOfFirst { it.providerId == providerId }
+        val destination = if (earlier) index - 1 else index + 1
+        if (index in backups.indices && destination in backups.indices) {
+            backups.toMutableList().apply { add(destination, removeAt(index)) }
+        } else {
+            backups
+        }
+    }
+
+    private fun updateBackups(edit: (List<BackupModel>) -> List<BackupModel>) {
+        if (_state.value.savingBackups) return
+        _state.update { it.copy(savingBackups = true, backupSaveFailed = false) }
+        viewModelScope.launch {
+            overviewLock.withLock {
+                val current = _state.value.backups
+                val backups = edit(current)
+                if (backups == current) {
+                    _state.update { it.copy(savingBackups = false) }
+                    return@withLock
+                }
+                try {
+                    admin.setBackups(backups)
+                    _state.update { it.copy(backups = backups, savingBackups = false) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _state.update { it.copy(savingBackups = false, backupSaveFailed = true) }
+                }
+            }
         }
     }
 }

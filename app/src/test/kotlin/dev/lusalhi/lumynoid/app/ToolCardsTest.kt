@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app
 
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
@@ -33,6 +34,18 @@ class ToolCardsTest {
         assertEquals(assistant, (rows[2] as ChatRow.Event).event)
         assertEquals(result, (rows[1] as ChatRow.Activity).outcome)
         assertNull((rows[3] as ChatRow.Activity).outcome)
+    }
+
+    @Test
+    fun providerSwitchActivityPrecedesReplyAndRouteFailureHasItsOwnMessage() {
+        val switch = TaskEvent.ProviderSwitched("switch", "task", 1L, "Primary", "Backup", ProviderSwitchReason.QUOTA_EXHAUSTED)
+        val reply = TaskEvent.AssistantMessage("reply", "task", 2L, "Answer")
+        val failure = TaskEvent.TaskFailed("failure", "other", 3L, FailureReason.ROUTE_EXHAUSTED)
+        val events = listOf(switch, reply, failure).map { TaskEventJson.decode(TaskEventJson.encode(it)) }
+
+        assertEquals(listOf(switch, reply, failure).map { ChatRow.Event(it) }, chatRows(events))
+        assertEquals(R.string.chat_switch_quota_exhausted, switch.reason.messageRes())
+        assertEquals(R.string.chat_failure_route_exhausted, failure.reason.messageRes())
     }
 
     @Test

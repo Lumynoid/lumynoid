@@ -20,6 +20,18 @@ Verify an APK with `apksigner verify --print-certs` and the release's `SHA256SUM
 
 On Android 13+, Lumynoid asks for notification permission the first time you open chat with a provider configured. Allow it to see the in-progress reply notification. Replies still run if you decline; you can enable notifications later in Android's app settings.
 
+## Backup providers
+
+In **AI providers**, save each provider with its own API key and save the model you want it to use.
+Under **Backup providers**, enable the providers you want to fall back to, choose a saved model for
+each, and use **Move earlier** or **Move later** to set their order. Backups are off by default and
+do not change your active provider or model.
+
+If the active provider hits a limit or rejects its key before the reply starts, Lumynoid can send
+the same request to the enabled backups, in order. Enable only providers you trust with your chat
+content. A successful backup reply shows the switch and its reason in chat. Each request counts
+toward the task's provider-request limit; a reply that has already started is never replayed.
+
 ## Coding in chat
 
 On arm64, coding chat can create and read workspace files, install the bundled npm package offline, and run the built-in JSON formatter. Activity cards show each operation and its result.

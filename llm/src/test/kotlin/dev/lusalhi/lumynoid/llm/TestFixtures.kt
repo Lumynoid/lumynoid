@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.IdGenerator
@@ -60,6 +61,13 @@ internal class MemoryStore : ProviderConfigStore, SecretPort {
     }
     override suspend fun active() = activeModel
     override suspend fun setActive(active: ActiveModel) { activeModel = active }
+    override suspend fun setBackups(backups: List<BackupModel>) {
+        val selected = backups.withIndex().associateBy { it.value.providerId }
+        configs.replaceAll { id, provider ->
+            val backup = selected[id]
+            provider.copy(backupRank = backup?.index, backupModelId = backup?.value?.modelId)
+        }
+    }
     override suspend fun put(ref: SecretRef, secret: String) { secrets[ref.value] = secret }
     override suspend fun get(ref: SecretRef) = secrets[ref.value]
 }
@@ -140,8 +148,10 @@ internal class ToolRunnerFixture(scope: CoroutineScope, llm: LlmPort, private va
     }
 }
 
-internal fun admin(store: MemoryStore, engine: MockEngine = MockEngine { respond("never") }) =
-    ProviderAdmin(adaptersFor(engine), store, store, CountingIds())
+internal fun admin(store: MemoryStore, engine: MockEngine = MockEngine { respond("never") }): ProviderAdmin {
+    val adapters = adaptersFor(engine)
+    return ProviderAdmin(adapters, store, store, LlmRouter(adapters, store, store), CountingIds())
+}
 
 internal val okStream = sse("""data: {"choices":[{"delta":{"content":"ok"}}]}""", "data: [DONE]")
 

@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ActiveModel
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.LlmChunk
@@ -21,6 +22,7 @@ import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.UuidV7
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Saves providers, lists their models and tests connections for the UI (AD-23). Keys go to the secret
@@ -31,31 +33,48 @@ class ProviderAdmin(
     private val adapters: ProviderAdapters,
     private val configs: ProviderConfigStore,
     private val secrets: SecretPort,
+    private val router: LlmRouter,
     private val ids: IdGenerator = UuidV7,
 ) : ProviderAdminPort {
 
-    override suspend fun overview(): ProviderOverview = ProviderOverview(
-        providers = configs.providers().map { p ->
-            ProviderSummary(p.id, p.name, p.presetId, p.baseUrl, configs.models(p.id).map { it.modelId }, p.kind)
-        },
-        active = configs.active(),
-    )
+    override suspend fun overview(): ProviderOverview = router.configurationLock.withLock {
+        val providers = configs.providers()
+        ProviderOverview(
+            providers = providers.map { p ->
+                ProviderSummary(p.id, p.name, p.presetId, p.baseUrl, configs.models(p.id).map { it.modelId }, p.kind)
+            },
+            active = configs.active(),
+            backups = providers.orderedBackups().map { BackupModel(it.id, checkNotNull(it.backupModelId)) },
+        )
+    }
 
-    override suspend fun save(draft: ProviderDraft): ProviderSaveResult {
+    override suspend fun save(draft: ProviderDraft): ProviderSaveResult = router.configurationLock.withLock {
+        if (!isComplete(draft)) return@withLock ProviderSaveResult.INCOMPLETE
         val existing = draft.id?.let { configs.provider(it) }
-        val model = draft.model.trim()
-        // No new key and no stored one (a new provider, or a saved one whose secret is gone): nothing to call with.
-        if (!isComplete(draft) || keyFor(draft) == null) return ProviderSaveResult.INCOMPLETE
+        val oldKey = existing?.let { secrets.get(it.apiKey) }
+        val newKey = draft.apiKey.trim().takeIf { it.isNotEmpty() }
+        if (newKey == null && oldKey.isNullOrBlank()) return@withLock ProviderSaveResult.INCOMPLETE
+
         val id = existing?.id ?: ids.next()
         val ref = existing?.apiKey ?: SecretRef("provider_key_$id")
-        if (draft.apiKey.isNotBlank()) secrets.put(ref, draft.apiKey.trim())
         val url = withScheme(draft.baseUrl)
-        configs.save(ProviderConfig(id, nameFor(draft, url), draft.presetId, url, ref, draft.kind))
-        configs.saveModel(ModelProfile(id, model))
+        val model = draft.model.trim()
+        val config = ProviderConfig(
+            id, nameFor(draft, existing, url, id), draft.presetId, url, ref, draft.kind,
+            backupRank = existing?.backupRank,
+            backupModelId = existing?.backupModelId,
+        )
         val active = configs.active()
-        // The first provider, a request for it, and any edit of the active provider all set the active model.
-        if (draft.makeActive || active == null || active.providerId == id) configs.setActive(ActiveModel(id, model))
-        return ProviderSaveResult.SAVED
+        if (newKey != null && newKey != oldKey) {
+            secrets.put(ref, newKey)
+            router.invalidate(id)
+        }
+        configs.save(config)
+        if (existing != config) router.invalidate(id)
+        configs.saveModel(ModelProfile(id, model))
+        // Preserve the active choice when editing any other provider, unless explicitly setting it active.
+        if (draft.makeActive || active == null || active.providerId == id) setActive(active, ActiveModel(id, model))
+        ProviderSaveResult.SAVED
     }
 
     override suspend fun listModels(draft: ProviderDraft): ModelListResult {
@@ -79,8 +98,30 @@ class ProviderAdmin(
         }
     }
 
-    override suspend fun select(providerId: String, modelId: String) {
-        configs.setActive(ActiveModel(providerId, modelId))
+    override suspend fun select(providerId: String, modelId: String) = router.configurationLock.withLock {
+        setActive(configs.active(), ActiveModel(providerId, modelId))
+    }
+
+    private suspend fun setActive(previous: ActiveModel?, selected: ActiveModel) {
+        if (previous == selected) return
+        configs.setActive(selected)
+        router.invalidate(selected.providerId)
+    }
+
+    override suspend fun setBackups(backups: List<BackupModel>) = router.configurationLock.withLock {
+        val selected = backups.associateBy { it.providerId }
+        require(selected.size == backups.size) { "Backup providers must be unique" }
+        for (backup in backups) {
+            require(configs.models(backup.providerId).any { it.modelId == backup.modelId }) {
+                "Backup model must belong to the provider's saved models"
+            }
+        }
+        val providers = configs.providers()
+        configs.setBackups(backups)
+        for (provider in providers) {
+            val previousModel = provider.backupModelId.takeIf { provider.backupRank != null }
+            if (previousModel != selected[provider.id]?.modelId) router.invalidate(provider.id)
+        }
     }
 
     private fun isComplete(draft: ProviderDraft): Boolean = draft.baseUrl.isNotBlank() && draft.model.isNotBlank()
@@ -90,11 +131,13 @@ class ProviderAdmin(
             draft.id?.let { configs.provider(it) }?.let { secrets.get(it.apiKey) }
         }?.takeIf { it.isNotBlank() }
 
-    private fun nameFor(draft: ProviderDraft, url: String): String =
-        draft.name.trim().ifEmpty {
-            ProviderPresets.byId(draft.presetId)?.name
-                ?: url.substringAfter("://").substringBefore('/')
+    private fun nameFor(draft: ProviderDraft, existing: ProviderConfig?, url: String, id: String): String {
+        val name = draft.name.trim()
+        if (name.isNotEmpty() && name != url.legacyProviderName() && name != existing?.baseUrl?.legacyProviderName()) {
+            return name
         }
+        return ProviderPresets.byId(draft.presetId)?.name ?: providerReference(id)
+    }
 
     /** People paste `openrouter.ai/api/v1`; without a scheme the request could never be built. */
     private fun withScheme(raw: String): String = raw.trim().let { if ("://" in it) it else "https://$it" }

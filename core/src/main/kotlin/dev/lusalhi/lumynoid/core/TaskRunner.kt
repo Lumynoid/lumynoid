@@ -259,6 +259,7 @@ class TaskRunner(
             ensureRunnable(task)
             when (result) {
                 is SliceResult.Finished -> withContext(NonCancellable) {
+                    recordProviderSwitch(task, result.providerSwitch)
                     append(task, TaskEvent.AssistantMessage(ids.next(), task.taskId, clock.nowMillis(), result.text))
                     append(task, TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis()))
                 }
@@ -371,7 +372,7 @@ class TaskRunner(
             ApprovalResolution.APPROVED -> enqueueContinuation(waiting, approved)
             ApprovalResolution.DENIED -> {
                 if (task.llmCalls < task.maxLlmCalls) enqueueContinuation(waiting, queue)
-                else closeWaiting(task, failedEvent(task, FailureReason.APPROVAL_DENIED))
+                else closeWaiting(task, failedEvent(task, FailureReason.BUDGET_EXHAUSTED))
             }
             ApprovalResolution.EXPIRED -> closeWaiting(task, failedEvent(task, FailureReason.APPROVAL_EXPIRED))
             ApprovalResolution.CANCELLED -> closeWaiting(task, cancelledEvent(task))
@@ -422,12 +423,17 @@ class TaskRunner(
         val text: String,
         val fragments: TreeMap<Int, ToolFragments>?,
         val terminal: LlmChunk?,
+        val providerSwitch: ProviderSwitch?,
     )
 
     private suspend fun readReply(task: Task, request: LlmRequest): Reply {
+        val remaining = task.maxLlmCalls - task.llmCalls
+        if (remaining <= 0) return Reply("", null, LlmChunk.Failed(LlmError.BudgetExhausted), null)
+        var routed = false
+        var providerSwitch: ProviderSwitch? = null
         val text = StringBuilder()
         var fragments: TreeMap<Int, ToolFragments>? = null
-        val terminal = llm.stream(request).firstOrNull { chunk ->
+        val terminal = llm.stream(request.copy(maxAttempts = remaining)).firstOrNull { chunk ->
             when (chunk) {
                 is LlmChunk.TextDelta -> {
                     text.append(chunk.text)
@@ -443,11 +449,19 @@ class TaskRunner(
                     chunk.argumentsFragment?.let(call.arguments::append)
                 }
                 is LlmChunk.Failed, LlmChunk.Done -> return@firstOrNull true
-                is LlmChunk.Routed, is LlmChunk.Usage -> Unit
+                is LlmChunk.Routed -> {
+                    routed = true
+                    task.llmCalls++
+                    providerSwitch = chunk.providerSwitch
+                }
+                is LlmChunk.Usage -> Unit
             }
             false
         }
-        return Reply(text.toString(), fragments, terminal)
+        val error = (terminal as? LlmChunk.Failed)?.error
+        // Direct ports can omit routing metadata; the typed terminal signals can also mean no attempt ran.
+        if (!routed && error != LlmError.RouteExhausted && error != LlmError.BudgetExhausted) task.llmCalls++
+        return Reply(text.toString(), fragments, terminal, providerSwitch.takeIf { terminal == LlmChunk.Done })
     }
 
     private data class PreparedCall(
@@ -486,7 +500,7 @@ class TaskRunner(
     )
 
     private sealed interface SliceResult {
-        data class Finished(val text: String) : SliceResult
+        data class Finished(val text: String, val providerSwitch: ProviderSwitch?) : SliceResult
         data class Failed(val reason: FailureReason) : SliceResult
         data class Paused(
             val call: TaskEvent.RequestedToolCall,
@@ -525,10 +539,8 @@ class TaskRunner(
         while (true) {
             if (round == null) {
                 ensureRunnable(task)
-                if (task.llmCalls >= task.maxLlmCalls) return SliceResult.Failed(FailureReason.BUDGET_EXHAUSTED)
                 val sent = if (repairNext) request.copy(messages = listOf(REPAIR_INSTRUCTION) + request.messages) else request
                 repairNext = false
-                task.llmCalls++
                 val reply = readReply(task, sent)
                 val failure = (reply.terminal as? LlmChunk.Failed)?.error
                 if (failure != null && failure != LlmError.MalformedToolCall) return SliceResult.Failed(failure.toReason())
@@ -548,18 +560,22 @@ class TaskRunner(
                     return if (reply.text.isEmpty() || (toolTurn && reply.terminal != LlmChunk.Done)) {
                         SliceResult.Failed(FailureReason.SERVER)
                     } else {
-                        SliceResult.Finished(reply.text)
+                        SliceResult.Finished(reply.text, reply.providerSwitch)
                     }
                 }
                 val denied = calls.firstOrNull { it.tool.assess(it.args) == RiskAssessment.DENIED }
                 _live.value = null
-                val event = TaskEvent.ToolCallRequested(
-                    ids.next(), task.taskId, clock.nowMillis(),
-                    if (denied == null) reply.text else "",
-                    calls.map { it.describe() },
-                    deniedCallIds = if (denied == null) emptyList() else listOf(denied.call.id),
-                )
-                append(task, event)
+                val describedCalls = calls.map { it.describe() }
+                ensureRunnable(task)
+                val event = withContext(NonCancellable) {
+                    if (denied == null) recordProviderSwitch(task, reply.providerSwitch)
+                    TaskEvent.ToolCallRequested(
+                        ids.next(), task.taskId, clock.nowMillis(),
+                        if (denied == null) reply.text else "",
+                        describedCalls,
+                        deniedCallIds = if (denied == null) emptyList() else listOf(denied.call.id),
+                    ).also { append(task, it) }
+                }
                 if (denied != null) return SliceResult.Failed(FailureReason.TOOL_DENIED)
                 round = ToolRound(calls, (request.messages + event.toLlmMessage()).toMutableList())
             }
@@ -621,7 +637,6 @@ class TaskRunner(
             }
         }
         ensureRunnable(task)
-        task.llmCalls++
         val reply = try {
             readReply(task, LlmRequest(messages, requireCompleteText = true))
         } catch (e: CancellationException) {
@@ -629,11 +644,23 @@ class TaskRunner(
         } catch (_: Exception) {
             return SliceResult.Failed(FailureReason.APPROVAL_DENIED)
         }
-        return if (reply.terminal == LlmChunk.Done && reply.text.isNotBlank()) {
-            SliceResult.Finished(reply.text)
-        } else {
-            SliceResult.Failed(FailureReason.APPROVAL_DENIED)
+        if (reply.terminal == LlmChunk.Done && reply.text.isNotBlank()) {
+            return SliceResult.Finished(reply.text, reply.providerSwitch)
         }
+        val reason = when ((reply.terminal as? LlmChunk.Failed)?.error) {
+            LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
+            LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED
+            else -> FailureReason.APPROVAL_DENIED
+        }
+        return SliceResult.Failed(reason)
+    }
+
+    private suspend fun recordProviderSwitch(task: Task, providerSwitch: ProviderSwitch?) {
+        if (providerSwitch == null) return
+        appendOrConfirm(task, TaskEvent.ProviderSwitched(
+            ids.next(), task.taskId, clock.nowMillis(),
+            providerSwitch.primaryName, providerSwitch.backupName, providerSwitch.reason,
+        ))
     }
 
     private suspend fun recordToolDenial(task: Task, callId: String) =
@@ -668,6 +695,8 @@ class TaskRunner(
         is LlmError.Network -> FailureReason.NETWORK
         is LlmError.ToolsUnsupported, is LlmError.Server -> FailureReason.SERVER
         is LlmError.MalformedToolCall -> FailureReason.MALFORMED_TOOL_CALL
+        LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
+        LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED
     }
 
     private companion object {

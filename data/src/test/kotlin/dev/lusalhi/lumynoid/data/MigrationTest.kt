@@ -1,10 +1,16 @@
 package dev.lusalhi.lumynoid.data
 
+import androidx.room3.Room
 import androidx.room3.testing.MigrationTestHelper
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import dev.lusalhi.lumynoid.core.ActiveModel
+import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.ModelProfile
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.ProviderConfig
+import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import kotlinx.coroutines.test.runTest
@@ -13,16 +19,20 @@ import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 
 /** AD-19: every version bump has an explicit Migration, proved on the exported schema by [MigrationTestHelper]. */
 class MigrationTest {
+
+    private val databasePath = Files.createTempDirectory("migration").resolve("migration.db")
 
     // The helper is itself a JUnit rule; its database file lives in a throw-away directory of its own.
     @get:Rule
     val helper = MigrationTestHelper(
         schemaDirectoryPath = Path.of("schemas"),
-        databasePath = Files.createTempDirectory("migration").resolve("migration.db"),
+        databasePath = databasePath,
         driver = BundledSQLiteDriver(),
         databaseClass = LumynoidDatabase::class,
         databaseFactory = { LumynoidDatabase_Impl() },
@@ -174,5 +184,107 @@ class MigrationTest {
         // Projects created after the upgrade start active as well.
         v7.execSQL("INSERT INTO project (id, name, workspace_id, instructions) VALUES ('q', 'Fresh', 'fresh', '')")
         assertEquals(listOf(listOf("q", "0")), v7.rows("SELECT id, deleting FROM project WHERE id = 'q'"))
+    }
+
+    @Test
+    fun v7KeepsThePrimaryModelsAndChatWithBackupsOffAndContextLimitsUnknown() = runTest {
+        helper.createDatabase(7).use { v7 ->
+            v7.execSQL(
+                "INSERT INTO provider_config (id, name, preset_id, base_url, secret_ref, kind) VALUES " +
+                    "('primary', 'Primary', NULL, 'https://one.test/v1', 'k1', 'openai_compatible'), " +
+                    "('backup', 'Backup', 'anthropic', 'https://two.test/v1', 'k2', 'anthropic')",
+            )
+            v7.execSQL(
+                "INSERT INTO model_profile (provider_id, model_id, supports_tools) VALUES " +
+                    "('primary', 'm1', 1), ('backup', 'm2', 0), ('backup', 'm3', NULL)",
+            )
+            v7.execSQL("INSERT INTO active_model (id, provider_id, model_id) VALUES (1, 'primary', 'm1')")
+            v7.execSQL("INSERT INTO conversation (id, created_at, title) VALUES ('chat', 1, 'Saved chat')")
+        }
+
+        helper.runMigrationsAndValidate(8, listOf(MIGRATION_7_8)).use { v8 ->
+            assertEquals(
+                listOf(
+                    listOf("backup", "Backup", "anthropic", "https://two.test/v1", "k2", "anthropic", null, null),
+                    listOf("primary", "Primary", null, "https://one.test/v1", "k1", "openai_compatible", null, null),
+                ),
+                v8.rows(
+                    "SELECT id, name, preset_id, base_url, secret_ref, kind, backup_rank, backup_model_id " +
+                        "FROM provider_config ORDER BY id",
+                ),
+            )
+            assertEquals(
+                listOf(listOf("m1", "1", null), listOf("m2", "0", null), listOf("m3", null, null)),
+                v8.rows("SELECT model_id, supports_tools, context_limit FROM model_profile ORDER BY model_id"),
+            )
+            assertEquals(listOf(listOf("primary", "m1")), v8.rows("SELECT provider_id, model_id FROM active_model WHERE id = 1"))
+            assertEquals(listOf(listOf("chat", "1", "Saved chat")), v8.rows("SELECT id, created_at, title FROM conversation"))
+        }
+    }
+
+    @Test
+    fun backupEditsAreAtomicAndNormalSavesKeepBackupChoicesAndLearnedMetadata() = runTest {
+        fun open() = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
+            .setDriver(BundledSQLiteDriver())
+            .build()
+
+        val a = ProviderConfig("a", "One", null, "https://one.test/v1", SecretRef("k1"))
+        val b = ProviderConfig("b", "Two", null, "https://two.test/v1", SecretRef("k2"))
+        val aModel = ModelProfile("a", "m1", supportsTools = true, contextLimit = 8_192)
+        val active = ActiveModel("a", "m1")
+        val aBackup = BackupModel("a", "m2")
+        val bBackup = BackupModel("b", "m3")
+
+        suspend fun RoomProviderConfigStore.backupRows() = providers()
+            .filter { it.backupRank != null || it.backupModelId != null }
+            .sortedBy { it.backupRank }
+            .map { Triple(it.id, it.backupRank, it.backupModelId) }
+
+        val first = open()
+        try {
+            val store = RoomProviderConfigStore(first.dao())
+            store.save(a)
+            store.save(b)
+            store.saveModel(aModel)
+            store.saveModel(ModelProfile("a", "m2"))
+            store.saveModel(ModelProfile("b", "m3"))
+            store.saveModel(ModelProfile("b", "m4"))
+            store.setActive(active)
+            assertEquals(emptyList(), store.backupRows())
+
+            store.setBackups(listOf(aBackup, bBackup))
+            store.setBackups(listOf(bBackup, aBackup))
+            assertEquals(listOf(Triple("b", 0, "m3"), Triple("a", 1, "m2")), store.backupRows())
+            assertFailsWith<IllegalStateException> {
+                store.setBackups(listOf(aBackup, BackupModel("missing", "unknown")))
+            }
+            assertEquals(listOf(Triple("b", 0, "m3"), Triple("a", 1, "m2")), store.backupRows())
+
+            store.save(a.copy(name = "Renamed", apiKey = SecretRef("new_ref")))
+            assertEquals(listOf(Triple("b", 0, "m3"), Triple("a", 1, "m2")), store.backupRows())
+            store.saveModel(ModelProfile("a", "m1", supportsTools = false))
+            store.saveModel(ModelProfile("a", "m1"))
+            store.setBackups(listOf(bBackup.copy(modelId = "m4"), aBackup))
+            assertEquals(listOf(Triple("b", 0, "m4"), Triple("a", 1, "m2")), store.backupRows())
+            store.setBackups(listOf(aBackup))
+        } finally {
+            first.close()
+        }
+
+        val reopened = open()
+        try {
+            val store = RoomProviderConfigStore(reopened.dao())
+            assertEquals(listOf(Triple("a", 0, "m2")), store.backupRows())
+            assertEquals(active, store.active())
+            val edited = assertNotNull(store.provider("a"))
+            assertEquals("Renamed", edited.name)
+            assertEquals(SecretRef("new_ref"), edited.apiKey)
+            assertEquals(listOf(ModelProfile("a", "m2"), aModel.copy(supportsTools = false)), store.models("a"))
+            store.setBackups(emptyList())
+            assertEquals(emptyList(), store.backupRows())
+            assertEquals(active, store.active())
+        } finally {
+            reopened.close()
+        }
     }
 }

@@ -42,7 +42,8 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
     val approvalRows = mutableMapOf<String, Int>()
     for (event in events) {
         when (event) {
-            is TaskEvent.UserMessage, is TaskEvent.AssistantMessage -> add(ChatRow.Event(event))
+            is TaskEvent.UserMessage, is TaskEvent.AssistantMessage, is TaskEvent.ProviderSwitched ->
+                add(ChatRow.Event(event))
             is TaskEvent.TaskFinished, is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> {
                 approvalRows.remove(event.taskId)?.let { index ->
                     set(index, (get(index) as ChatRow.Approval).copy(closed = true))

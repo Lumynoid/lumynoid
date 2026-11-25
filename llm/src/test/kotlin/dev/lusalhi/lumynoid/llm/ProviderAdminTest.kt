@@ -1,20 +1,28 @@
 package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ActiveModel
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
+import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.ModelListResult
+import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderSaveResult
+import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -38,6 +46,168 @@ class ProviderAdminTest {
     }
 
     @Test
+    fun backupSettingsKeepOrderAndSavedModelsWithoutChangingTheActiveSelection() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.save(draft(model = "active"))
+        settings.save(draft(model = "m1"))
+        settings.save(draft(model = "m2", id = "p2", key = ""))
+        settings.save(draft(model = "m3"))
+        assertTrue(settings.overview().backups.isEmpty())
+
+        val ordered = listOf(BackupModel("p3", "m3"), BackupModel("p2", "m1"))
+        settings.setBackups(ordered)
+        assertEquals(ordered, settings.overview().backups)
+        assertEquals(0, store.provider("p3")?.backupRank)
+        assertEquals("m1", store.provider("p2")?.backupModelId)
+        assertFailsWith<IllegalArgumentException> { settings.setBackups(listOf(BackupModel("p2", "m3"))) }
+        assertFailsWith<IllegalArgumentException> { settings.setBackups(ordered + ordered.first()) }
+        assertEquals(ordered, settings.overview().backups)
+
+        settings.save(draft(model = "m4", id = "p2", key = ""))
+        assertEquals(ordered, settings.overview().backups)
+        val reordered = listOf(BackupModel("p2", "m2"), BackupModel("p3", "m3"))
+        settings.setBackups(reordered)
+        assertEquals(reordered, settings.overview().backups)
+        settings.setBackups(reordered.take(1))
+        assertEquals(reordered.take(1), settings.overview().backups)
+        assertEquals(null, store.provider("p3")?.backupRank)
+        assertEquals(null, store.provider("p3")?.backupModelId)
+        assertEquals(ActiveModel("p1", "active"), settings.overview().active)
+    }
+
+    @Test
+    fun onlyTheProviderWhoseSettingsChangedIsUnblocked() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { sent ->
+            when {
+                sent.headers[HttpHeaders.Authorization] == "Bearer rotated" -> respond(okStream)
+                sent.url.host == "one.test" -> respond("", HttpStatusCode.Unauthorized)
+                else -> respond("", HttpStatusCode.PaymentRequired)
+            }
+        }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val settings = ProviderAdmin(adapters, store, store, router, CountingIds())
+        val one = draft(url = "https://one.test/v1")
+        val two = draft(url = "https://two.test/v1")
+        settings.save(one)
+        settings.save(two)
+        settings.setBackups(listOf(BackupModel("p2", "m")))
+        router.stream(request).toList()
+        assertEquals(ProviderSwitchReason.AUTH_FAILED, router.state.value.blocks["p1"]?.reason)
+        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, router.state.value.blocks["p2"]?.reason)
+        settings.save(one.copy(id = "p1", apiKey = ""))
+        assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+        settings.save(one.copy(id = "p1", apiKey = "rotated"))
+        assertEquals(setOf("p2"), router.state.value.blocks.keys)
+        router.stream(request).toList()
+        assertEquals("Bearer rotated", engine.requestHistory.last().headers[HttpHeaders.Authorization])
+        settings.setBackups(emptyList())
+        assertTrue(router.state.value.blocks.isEmpty())
+    }
+
+    @Test
+    fun promotingABlockedBackupRetriesItsNewPrimaryModelButReselectingItDoesNotResetARejection() = runTest {
+        for (promoteBySaving in listOf(false, true)) {
+            val store = MemoryStore()
+            val engine = MockEngine { respond("", HttpStatusCode.Unauthorized) }
+            val adapters = adaptersFor(engine)
+            val router = LlmRouter(adapters, store, store)
+            val settings = ProviderAdmin(adapters, store, store, router, CountingIds())
+            val second = draft(url = "https://two.test/v1", name = "Two", model = "backup-model")
+            settings.save(draft(url = "https://one.test/v1"))
+            settings.save(second)
+            settings.save(second.copy(id = "p2", model = "primary-model"))
+            settings.setBackups(listOf(BackupModel("p2", "backup-model")))
+            router.stream(request).toList()
+            assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+
+            if (promoteBySaving) {
+                settings.save(second.copy(id = "p2", model = "primary-model", makeActive = true))
+            } else {
+                settings.select("p2", "primary-model")
+            }
+            assertEquals(ActiveModel("p2", "primary-model"), settings.overview().active)
+            assertEquals(setOf("p1"), router.state.value.blocks.keys)
+            assertEquals(LlmChunk.Routed("p2", "primary-model"), router.stream(request).toList().first())
+            assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+
+            settings.select("p2", "primary-model")
+            settings.save(second.copy(id = "p2", model = "primary-model", makeActive = true))
+            assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+            assertEquals(listOf(LlmChunk.Failed(LlmError.RouteExhausted)), router.stream(request).toList())
+            assertEquals(listOf("one.test", "two.test", "two.test"), engine.requestHistory.map { it.url.host })
+        }
+    }
+
+    @Test
+    fun failedBackupOrPrimarySelectionWritesLeaveExistingBlocksAndSettingsUntouched() = runTest {
+        val store = MemoryStore()
+        var fail = false
+        val configs = object : ProviderConfigStore by store {
+            override suspend fun setBackups(backups: List<BackupModel>) {
+                if (fail) throw IOException("Save failed")
+                store.setBackups(backups)
+            }
+
+            override suspend fun setActive(active: ActiveModel) {
+                if (fail) throw IOException("Save failed")
+                store.setActive(active)
+            }
+        }
+        val adapters = adaptersFor(MockEngine { respond("", HttpStatusCode.Unauthorized) })
+        val router = LlmRouter(adapters, configs, store)
+        val settings = ProviderAdmin(adapters, configs, store, router, CountingIds())
+        val second = draft(url = "https://two.test/v1")
+        settings.save(draft(url = "https://one.test/v1"))
+        settings.save(second)
+        settings.setBackups(listOf(BackupModel("p2", "m")))
+        router.stream(request).toList()
+        val before = router.state.value
+        val selection = settings.overview()
+
+        fail = true
+        assertFailsWith<IOException> { settings.setBackups(emptyList()) }
+        assertFailsWith<IOException> { settings.select("p2", "m") }
+        assertFailsWith<IOException> { settings.save(second.copy(id = "p2", makeActive = true)) }
+        assertEquals(setOf("p1", "p2"), before.blocks.keys)
+        assertEquals(before, router.state.value)
+        assertEquals(selection, settings.overview())
+    }
+
+    @Test
+    fun anOldInFlightFailureCannotReblockAnEditedKey() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = MemoryStore()
+        val engine = MockEngine { sent ->
+            if (sent.headers[HttpHeaders.Authorization] == "Bearer $SECRET") {
+                entered.complete(Unit)
+                release.await()
+                respond("", HttpStatusCode.Unauthorized)
+            } else {
+                respond(okStream)
+            }
+        }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val settings = ProviderAdmin(adapters, store, store, router, CountingIds())
+        settings.save(draft())
+
+        val old = async { router.stream(request).toList() }
+        entered.await()
+        settings.save(draft(id = "p1", key = "rotated"))
+        release.complete(Unit)
+        old.await()
+
+        assertTrue(router.state.value.blocks.isEmpty())
+        router.stream(request).toList()
+        assertEquals(2, engine.requestHistory.size)
+        assertEquals("Bearer rotated", engine.requestHistory.last().headers[HttpHeaders.Authorization])
+    }
+
+    @Test
     fun providerAdminKeepsTheKeyOutOfTheConfig() = runTest {
         val store = MemoryStore()
         val admin = admin(store)
@@ -56,17 +226,17 @@ class ProviderAdminTest {
     }
 
     @Test
-    fun providerAdminNamesFromPresetOrHostAndAddsHttpsWhenTheSchemeIsMissing() = runTest {
+    fun providerAdminUsesSafeNamesAndAddsHttpsWhenTheSchemeIsMissing() = runTest {
         val store = MemoryStore()
         val admin = admin(store)
 
         admin.save(draft(url = "openrouter.ai/api/v1", presetId = "openrouter"))
-        admin.save(draft(url = "http://localhost:11434/v1", key = "k"))
+        admin.save(draft(url = "http://account:private@localhost:11434/v1", key = "k"))
         admin.save(draft(url = "https://my.host/v1", key = "k", name = " Mine "))
 
         assertEquals("https://openrouter.ai/api/v1", store.configs.getValue("p1").baseUrl)
-        assertEquals(listOf("OpenRouter", "localhost:11434", "Mine"), store.configs.values.map { it.name })
-        assertEquals("http://localhost:11434/v1", store.configs.getValue("p2").baseUrl)
+        assertEquals(listOf("OpenRouter", providerReference("p2"), "Mine"), store.configs.values.map { it.name })
+        assertEquals("http://account:private@localhost:11434/v1", store.configs.getValue("p2").baseUrl)
     }
 
     @Test

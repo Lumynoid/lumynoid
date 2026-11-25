@@ -5,6 +5,7 @@ import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
+import dev.lusalhi.lumynoid.core.BackupModel
 import kotlinx.coroutines.flow.Flow
 
 /** Most recent activity first; shared by `latest()` and the observed list. */
@@ -141,6 +142,28 @@ internal interface LumynoidDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProvider(config: ProviderConfigEntity)
 
+    @Transaction
+    suspend fun saveProvider(config: ProviderConfigEntity) {
+        val previous = provider(config.id)
+        upsertProvider(
+            if (previous == null) config else config.copy(backupRank = previous.backupRank, backupModelId = previous.backupModelId),
+        )
+    }
+
+    @Query("UPDATE provider_config SET backup_rank = NULL, backup_model_id = NULL WHERE backup_rank IS NOT NULL OR backup_model_id IS NOT NULL")
+    suspend fun clearBackups()
+
+    @Query("UPDATE provider_config SET backup_rank = :rank, backup_model_id = :modelId WHERE id = :providerId")
+    suspend fun setBackup(providerId: String, modelId: String, rank: Int): Int
+
+    @Transaction
+    suspend fun setBackups(backups: List<BackupModel>) {
+        clearBackups()
+        backups.forEachIndexed { rank, backup ->
+            check(setBackup(backup.providerId, backup.modelId, rank) == 1)
+        }
+    }
+
     @Query("SELECT * FROM provider_config ORDER BY rowid")
     suspend fun providers(): List<ProviderConfigEntity>
 
@@ -150,6 +173,20 @@ internal interface LumynoidDao {
     /** REPLACE re-inserts the row, so `rowid` order is the order models were last saved. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertModel(model: ModelProfileEntity)
+
+    @Query("SELECT * FROM model_profile WHERE provider_id = :providerId AND model_id = :modelId")
+    suspend fun savedModel(providerId: String, modelId: String): ModelProfileEntity?
+
+    @Transaction
+    suspend fun saveModel(model: ModelProfileEntity) {
+        val previous = savedModel(model.providerId, model.modelId)
+        upsertModel(
+            model.copy(
+                supportsTools = model.supportsTools ?: previous?.supportsTools,
+                contextLimit = model.contextLimit ?: previous?.contextLimit,
+            ),
+        )
+    }
 
     @Query("SELECT * FROM model_profile WHERE provider_id = :providerId ORDER BY rowid")
     suspend fun models(providerId: String): List<ModelProfileEntity>

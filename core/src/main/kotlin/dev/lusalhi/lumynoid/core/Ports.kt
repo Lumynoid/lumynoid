@@ -31,13 +31,23 @@ data class ProviderConfig(
     val baseUrl: String,
     val apiKey: SecretRef,
     val kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE,
+    val backupRank: Int? = null,
+    val backupModelId: String? = null,
 )
 
-/** A model a provider offers. [supportsTools] stays unknown (null) until epic-hemat-kuota fills it. */
-data class ModelProfile(val providerId: String, val modelId: String, val supportsTools: Boolean? = null)
+/** A model a provider offers. Null metadata means the capability or limit is not yet known. */
+data class ModelProfile(
+    val providerId: String,
+    val modelId: String,
+    val supportsTools: Boolean? = null,
+    val contextLimit: Int? = null,
+)
 
-/** The one provider and model every message uses, app-wide. */
+/** The app-wide primary provider and model. */
 data class ActiveModel(val providerId: String, val modelId: String)
+
+/** The saved model to use if this provider is reached as a backup. */
+data class BackupModel(val providerId: String, val modelId: String)
 
 /** Persistence of providers, their models and the active choice; owned by `:llm`, stored by `:data`. */
 interface ProviderConfigStore {
@@ -50,6 +60,9 @@ interface ProviderConfigStore {
     suspend fun saveModel(model: ModelProfile)
     suspend fun active(): ActiveModel?
     suspend fun setActive(active: ActiveModel)
+
+    /** Atomically replaces the ordered backup selection without changing the active model. */
+    suspend fun setBackups(backups: List<BackupModel>)
 }
 
 /** What the user typed on the provider form. A blank [apiKey] on a saved provider means "keep the stored key". */
@@ -74,7 +87,11 @@ data class ProviderSummary(
     val kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE,
 )
 
-data class ProviderOverview(val providers: List<ProviderSummary>, val active: ActiveModel?)
+data class ProviderOverview(
+    val providers: List<ProviderSummary>,
+    val active: ActiveModel?,
+    val backups: List<BackupModel> = emptyList(),
+)
 
 enum class ProviderSaveResult { SAVED, INCOMPLETE }
 
@@ -107,6 +124,9 @@ interface ProviderAdminPort {
 
     /** Makes [modelId] of [providerId] the app-wide choice from the next message on. */
     suspend fun select(providerId: String, modelId: String)
+
+    /** Saves the ordered backups. Providers must be unique and each model must already be saved. */
+    suspend fun setBackups(backups: List<BackupModel>)
 }
 
 /** [title] is empty until a message names it; the UI then shows a placeholder. */

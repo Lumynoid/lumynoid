@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
-import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRunner
@@ -47,8 +46,8 @@ class AppGraph(private val application: Application) {
 
     private val adapters = ProviderAdapters(httpClient)
 
-    val llm: LlmPort = LlmRouter(adapters, data.providerConfigs, data.secrets)
-    val providerAdmin: ProviderAdminPort = ProviderAdmin(adapters, data.providerConfigs, data.secrets)
+    val llm = LlmRouter(adapters, data.providerConfigs, data.secrets, elapsedMillis = SystemClock::elapsedRealtime)
+    val providerAdmin: ProviderAdminPort = ProviderAdmin(adapters, data.providerConfigs, data.secrets, llm)
 
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

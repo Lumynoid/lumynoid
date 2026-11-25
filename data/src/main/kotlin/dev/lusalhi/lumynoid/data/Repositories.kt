@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.data
 
 import dev.lusalhi.lumynoid.core.ActiveModel
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.ConversationPort
@@ -285,7 +286,7 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
     override suspend fun provider(id: String): ProviderConfig? = dao.provider(id)?.toConfig()
 
     override suspend fun save(config: ProviderConfig) {
-        dao.upsertProvider(
+        dao.saveProvider(
             ProviderConfigEntity(
                 config.id, config.name, config.presetId, config.baseUrl, config.apiKey.value, config.kind.wireName,
             ),
@@ -293,17 +294,21 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
     }
 
     override suspend fun models(providerId: String): List<ModelProfile> =
-        dao.models(providerId).map { ModelProfile(it.providerId, it.modelId, it.supportsTools) }
+        dao.models(providerId).map { ModelProfile(it.providerId, it.modelId, it.supportsTools, it.contextLimit) }
 
     override suspend fun saveModel(model: ModelProfile) {
-        dao.upsertModel(ModelProfileEntity(model.providerId, model.modelId, model.supportsTools))
+        dao.saveModel(ModelProfileEntity(model.providerId, model.modelId, model.supportsTools, model.contextLimit))
     }
 
     override suspend fun active(): ActiveModel? = dao.active()?.let { ActiveModel(it.providerId, it.modelId) }
+
+    override suspend fun setBackups(backups: List<BackupModel>) = dao.setBackups(backups)
 
     override suspend fun setActive(active: ActiveModel) {
         dao.upsertActive(ActiveModelEntity(providerId = active.providerId, modelId = active.modelId))
     }
 
-    private fun ProviderConfigEntity.toConfig() = ProviderConfig(id, name, presetId, baseUrl, SecretRef(secretRef), ProviderKind.fromWireName(kind))
+    private fun ProviderConfigEntity.toConfig() = ProviderConfig(
+        id, name, presetId, baseUrl, SecretRef(secretRef), ProviderKind.fromWireName(kind), backupRank, backupModelId,
+    )
 }
