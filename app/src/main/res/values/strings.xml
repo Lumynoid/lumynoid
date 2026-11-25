@@ -208,7 +208,6 @@
     <string name="tool_field_target">Target</string>
     <string name="tool_field_exit_code">Exit code</string>
     <string name="tool_field_artifact">Artifact</string>
-    <string name="tool_field_note">Note</string>
     <string name="tool_field_output">Output</string>
     <string name="tool_field_new_content">Proposed file contents</string>
     <string name="tool_risk_destructive">Changes or removes existing data</string>
@@ -246,7 +245,6 @@
     <string name="preview_sandbox_unavailable">Offline HTML preview is unavailable on this Android version.</string>
     <string name="preview_unavailable">This workspace file is no longer available or cannot be previewed.</string>
     <string name="preview_empty">This file is empty.</string>
-    <string name="action_field_capture_note">Capture limit note</string>
     <string name="action_output_size">%1$d characters stored</string>
     <string name="action_jump_end">Jump to end</string>
     <string name="action_jump_top">Back to top</string>

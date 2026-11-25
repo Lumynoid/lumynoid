@@ -5,13 +5,20 @@ import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolArtifact
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -60,20 +67,42 @@ class ActionLogTest {
     }
 
     @Test
-    fun trimmingAModelRequestDoesNotRemoveTheFullOutputFromLogDetails() {
-        val output = "first line\n" + "x".repeat(900) + "\nlast line"
+    fun modelGetsAMarkedFileExcerptWhileActionLogStillDisplaysAll200KiB() {
+        val prefix = "first line\n"
+        val tail = "\nlast line"
+        val content = prefix + "x".repeat(200 * 1024 - prefix.length - tail.length) + tail
+        val digest = "ae".repeat(32)
+        val output = buildJsonObject {
+            put("content", content)
+            put("sha256", digest)
+        }.toString()
+        val instructions = "  Use the project conventions.\n"
+        val read = call("read")
         val events = listOf(
             TaskEvent.UserMessage("u1", "old", 0L, Origin.User, "read the file"),
-            requested("r1", "old", call("read")),
-            result("res", "old", "read", ToolOutcome(output)),
+            requested("r1", "old", read),
+            result("res", "old", "read", ToolOutcome(output, truncationHint = TruncationHint.FILE_CONTENT)),
             TaskEvent.AssistantMessage("a1", "old", 3L, "read it"),
             TaskEvent.UserMessage("u2", "current", 4L, Origin.User, "next question"),
         )
 
-        val fitted = ContextAssembler.capture(events, "current").fit(contextLimit = 100)
-        assertNotNull(fitted)
-        assertEquals(listOf("next question"), fitted?.messages?.map { it.content })
-        assertEquals(output, actions(events).single().outcome?.output)
+        val fitted = requireNotNull(ContextAssembler.capture(events, "current", instructions).fit(contextLimit = 2_000))
+        assertEquals(
+            listOf(Role.SYSTEM, Role.USER, Role.ASSISTANT, Role.TOOL, Role.ASSISTANT, Role.USER),
+            fitted.messages.map { it.role },
+        )
+        assertEquals(instructions, fitted.messages.first().content)
+        assertEquals(read.call, fitted.messages[2].toolCalls.single())
+        val reply = fitted.messages[3]
+        assertEquals(read.call.id, reply.toolCallId)
+        val modelResult = Json.parseToJsonElement(reply.content).jsonObject
+        val excerpt = modelResult.getValue("content").jsonPrimitive.content
+        assertEquals(digest, modelResult.getValue("sha256").jsonPrimitive.content)
+        assertEquals(content.take(4_096), excerpt.substringBeforeLast('\n'))
+        assertTrue(excerpt.substringAfterLast('\n').contains("truncated"))
+
+        val storedOutput = requireNotNull(actions(events).single().outcome).output
+        assertEquals(output, outputChunks(storedOutput).joinToString(""))
     }
 
     @Test

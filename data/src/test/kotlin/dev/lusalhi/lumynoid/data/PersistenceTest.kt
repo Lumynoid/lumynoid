@@ -29,6 +29,7 @@ import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolRegistry
+import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.UuidV7
 import kotlinx.coroutines.CompletableDeferred
@@ -131,7 +132,8 @@ class PersistenceTest {
             "request", "t", 2L, "", listOf(TaskEvent.RequestedToolCall(call, UiText("card.fixture.lookup"))),
         )
         val tail = "END OF FULL TOOL OUTPUT"
-        val result = TaskEvent.ToolResult("result", "t", 3L, call.id, ToolOutcome("界".repeat(90_000) + tail))
+        val outcome = ToolOutcome("界".repeat(90_000) + tail, truncationHint = TruncationHint.TEXT)
+        val result = TaskEvent.ToolResult("result", "t", 3L, call.id, outcome)
         events.append(c.id, requested)
         events.append(c.id, result)
         val rows = first.dao().events(c.id)

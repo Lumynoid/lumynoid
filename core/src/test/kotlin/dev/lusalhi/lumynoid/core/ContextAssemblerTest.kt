@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ContextAssemblerTest {
     private var n = 0
@@ -132,6 +133,55 @@ class ContextAssemblerTest {
         assertNotNull(fitsWithReserve.fit(contextLimit = 100))
         assertNull(tooLong.fit(contextLimit = 100))
     }
+
+    @Test
+    fun currentTextResultIsShortenedBeforeTextTranscriptSizingWithoutSplittingUnicode() {
+        val call = ToolCall("read", "web_fixture", "{}")
+        val request = ContextAssembler.capture(listOf(user("now", "lookup")), "now")
+        request.append(requested("now", call))
+        val prefix = "x".repeat(4_095)
+        val outcome = ToolOutcome(prefix + "😀" + "x".repeat(20_000), truncationHint = TruncationHint.TEXT)
+        request.append(TaskEvent.ToolResult("result", "now", 2L, call.id, outcome))
+
+        val fitted = assertNotNull(request.fit(contextLimit = 1_500) { message ->
+            if (message.role == Role.TOOL) a("result ${message.toolCallId}: ${message.content}") else message
+        })
+        val displayed = fitted.messages.last().content
+        assertEquals("result read: $prefix", displayed.substringBefore('\n'))
+        assertTrue(displayed.substringAfter('\n').contains("truncated"))
+    }
+
+    @Test
+    fun nullShortAndUnexpectedResultsAreNotRewritten() {
+        val call = ToolCall("read", "shell_read_file", "{}")
+        val unchanged = listOf(
+            ToolOutcome("x".repeat(5_000)),
+            ToolOutcome("""{ "content": "small", "sha256": "digest" }""", truncationHint = TruncationHint.FILE_CONTENT),
+            ToolOutcome("x".repeat(4_096), truncationHint = TruncationHint.TEXT),
+            ToolOutcome("{" + " ".repeat(5_000), truncationHint = TruncationHint.FILE_CONTENT),
+            ToolOutcome("""{"content":${"1".repeat(5_000)}}""", truncationHint = TruncationHint.FILE_CONTENT),
+        )
+        for (outcome in unchanged) {
+            val result = TaskEvent.ToolResult("result", "now", 2L, call.id, outcome)
+            val events = listOf(user("now", "read"), requested("now", call), result)
+            assertEquals(LlmMessage(Role.TOOL, outcome.output, toolCallId = call.id), messages(events, "now").last())
+        }
+    }
+
+    @Test
+    fun legacyHintDoesNotInterfereWithReadingFullOutput() {
+        val call = ToolCall("read", "shell_read_file", "{}")
+        val output = "x".repeat(5_000)
+        val result = TaskEventJson.decode(
+            """{"type":"tool_result","id":"result","taskId":"now","at":2,"callId":"read","outcome":{"output":"$output","truncationHint":"old capture note"}}""",
+        )
+        val events = listOf(user("now", "read"), requested("now", call), result)
+        assertEquals(LlmMessage(Role.TOOL, output, toolCallId = call.id), messages(events, "now").last())
+    }
+
+    private fun requested(task: String, call: ToolCall) = TaskEvent.ToolCallRequested(
+        "request-$task", task, 1L, "", listOf(TaskEvent.RequestedToolCall(call, UiText(call.name))),
+    )
 
     private fun messages(history: List<TaskEvent>, task: String, instructions: String? = null): List<LlmMessage> =
         assertNotNull(ContextAssembler.capture(history, task, instructions).fit()).messages

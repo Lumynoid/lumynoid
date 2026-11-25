@@ -47,10 +47,11 @@ Open **Conversations → Projects → New Project**. Chats in the same project s
 Open **Instructions** on a project to set or clear shared instructions (up to 2,000 Unicode characters). Running tasks keep the instructions they started with, including after approval or retry. Changes apply when the next task starts. Ordinary chats do not use project instructions.
 
 For every AI request, Lumynoid estimates prompt size against the smallest context window in the
-active model and backup chain. Models without a known window use 32,000 tokens. It drops the oldest
-whole turns if needed, keeping project instructions and the current turn, and leaves 20% of the
-window free. If those required inputs and the available tools still do not fit, the request is not
-sent. Trimming does not change chat history or the full output in **Log**.
+active model and backup chain. Models without a known window use 32,000 tokens. It shortens long
+tool results that opt in, such as file reads, then drops the oldest whole turns if needed. It keeps
+project instructions and the current turn and leaves 20% of the window free. If the required inputs
+still do not fit, the request is not sent. The full output remains in **Log**.
+See [Extending model context](docs/context-extensions.md) for the tool-output and instruction hooks.
 
 Coding actions require a model that supports structured tool calls. Lumynoid skips models known not
 to support tools and tries the remaining configured models in order. If none supports tools and

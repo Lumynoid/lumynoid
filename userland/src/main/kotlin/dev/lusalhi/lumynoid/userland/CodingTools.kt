@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.ToolArtifact
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
+import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -109,7 +110,7 @@ internal class CodingTools(
             put("content", decodeUtf8(bytes))
             put("sha256", sha256(bytes))
         }
-        ToolOutcome(output.toString(), target = path, succeeded = true)
+        ToolOutcome(output.toString(), target = path, truncationHint = TruncationHint.FILE_CONTENT, succeeded = true)
     }
 
     private suspend fun write(context: ToolContext, path: String, content: String, expected: String?): ToolOutcome {

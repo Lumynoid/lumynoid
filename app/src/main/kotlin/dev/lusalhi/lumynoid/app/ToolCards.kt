@@ -75,7 +75,6 @@ internal fun ActivityCard(row: ChatRow.Activity, conversationId: String?, onOpen
                 CallFields(description)
                 if (outcome != null) {
                     for (source in outcome.sourceUrls) ToolField(R.string.tool_field_source, source)
-                    outcome.truncationHint?.let { ToolField(R.string.tool_field_note, it) }
                     if (outcome.output.isNotEmpty()) {
                         val preview = remember(outcome.output) { outcome.output.take(OUTPUT_PREVIEW_LENGTH) }
                         ToolText(R.string.tool_field_output, preview)

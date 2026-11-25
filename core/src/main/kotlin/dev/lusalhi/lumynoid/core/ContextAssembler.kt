@@ -174,7 +174,7 @@ internal fun TaskEvent.ToolCallRequested.toLlmMessage(): LlmMessage =
     LlmMessage(Role.ASSISTANT, assistantText, toolCalls = calls.map { it.call })
 
 internal fun TaskEvent.ToolResult.toLlmMessage(): LlmMessage =
-    LlmMessage(Role.TOOL, outcome.output, toolCallId = callId)
+    LlmMessage(Role.TOOL, TruncationPolicy.forModel(outcome), toolCallId = callId)
 
 /** A conversation is titled by its first user message; no LLM call is involved. */
 object ConversationTitle {

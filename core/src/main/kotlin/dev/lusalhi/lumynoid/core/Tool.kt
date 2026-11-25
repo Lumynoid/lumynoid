@@ -61,6 +61,16 @@ fun interface ToolSessionRelease {
 @Serializable
 data class ToolArtifact(val path: String, val mediaType: String)
 
+/** How model context may shorten a tool result. Stored output is always unchanged. */
+@Serializable
+enum class TruncationHint {
+    /** Clip the `content` string in a JSON object, retaining the other fields. */
+    @SerialName("file_content") FILE_CONTENT,
+
+    /** Clip a plain-text result. */
+    @SerialName("text") TEXT,
+}
+
 @Serializable
 data class ToolOutcome(
     val output: String,
@@ -68,7 +78,9 @@ data class ToolOutcome(
     val exitCode: Int? = null,
     val artifacts: List<ToolArtifact> = emptyList(),
     val sourceUrls: List<String> = emptyList(),
-    val truncationHint: String? = null,
+    /** Null leaves the output intact until whole-turn budgeting. */
+    @SerialName("contextTruncationHint")
+    val truncationHint: TruncationHint? = null,
     /** Null when the tool did not record whether its operation succeeded (including legacy results). */
     val succeeded: Boolean? = null,
 )
