@@ -56,7 +56,7 @@ private suspend fun readDocument(response: WebResponse, url: String): ToolOutcom
     if (response.status !in 200..299) return readerFailure("HTTP ${response.status}.", url)
     if (!isHtml(response.contentType)) return readerFailure("The response is not HTML.", url)
     if (response.contentRange != null) return readerFailure("HTTP response contains only a partial document.", url)
-    if (response.contentEncodings.any { !it.equals("identity", ignoreCase = true) }) {
+    if (response.hasUnsupportedEncoding) {
         return readerFailure("The response uses an unsupported content encoding.", url)
     }
 

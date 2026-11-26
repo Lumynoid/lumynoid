@@ -12,26 +12,23 @@ internal data class SearchResult(val url: String, val title: String, val snippet
 
 internal interface WebSearchBackend {
     val destination: String
-    suspend fun search(query: String): List<SearchResult>
 
     /** A configured provider can check its own fixed destination without rebuilding the backup route. */
     val configurationCheck: (() -> Boolean)? get() = null
 
-    /** Check the approved destination immediately before egress, including after any secret lookup. */
-    suspend fun searchApproved(query: String, requireConfigured: () -> Unit): List<SearchResult> {
-        requireConfigured()
-        return search(query)
-    }
+    /** Check the approved destination before egress and again after any suspending secret lookup. */
+    suspend fun searchApproved(query: String, requireConfigured: () -> Unit): List<SearchResult>
 }
 
 internal class DuckDuckGoSearch(private val transport: WebTransport) : WebSearchBackend {
     override val destination = "DuckDuckGo HTML — $ENDPOINT"
 
-    override suspend fun search(query: String): List<SearchResult> {
+    override suspend fun searchApproved(query: String, requireConfigured: () -> Unit): List<SearchResult> {
+        requireConfigured()
         val url = endpoint.newBuilder().addQueryParameter("q", query).build().toString()
         val response = transport.get(url)
         if (response.status != 200 || !isHtml(response.contentType) || response.contentRange != null ||
-            response.contentEncodings.any { !it.equals("identity", ignoreCase = true) }
+            response.hasUnsupportedEncoding
         ) throw WebSearchException(WebSearchException.Reason.RESPONSE)
         val html = response.parseHtml()
         val rows = html.select(".result__a[href]")

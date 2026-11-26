@@ -71,7 +71,8 @@ private class SearxSearch(
     private val endpoint = url.toHttpUrl()
     override val destination = "SearXNG — $url"
 
-    override suspend fun search(query: String): List<SearchResult> {
+    override suspend fun searchApproved(query: String, requireConfigured: () -> Unit): List<SearchResult> {
+        requireConfigured()
         val url = endpoint.newBuilder().addQueryParameter("q", query).addQueryParameter("format", "json").build()
         return transport.getJson(url.toString(), null).jsonSearchObject().searchResults("content")
     }
@@ -83,8 +84,6 @@ private class BraveSearch(
     override val configurationCheck: () -> Boolean,
 ) : WebSearchBackend {
     override val destination = "Brave Search — $BRAVE_SEARCH_ENDPOINT"
-
-    override suspend fun search(query: String): List<SearchResult> = searchApproved(query) { }
 
     override suspend fun searchApproved(query: String, requireConfigured: () -> Unit): List<SearchResult> {
         requireConfigured()
@@ -119,7 +118,7 @@ private class BraveSearch(
 
 private fun WebResponse.jsonSearchObject(): JsonObject {
     if (status != 200 || !isJson(contentType) || contentRange != null ||
-        contentEncodings.any { !it.equals("identity", ignoreCase = true) }
+        hasUnsupportedEncoding
     ) invalidResponse()
     val payload = try {
         body.decodeToString(throwOnInvalidSequence = true)

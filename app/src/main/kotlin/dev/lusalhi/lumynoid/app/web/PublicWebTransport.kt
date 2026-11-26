@@ -41,6 +41,9 @@ internal data class WebResponse(
         301, 302, 303, 307, 308 -> true
         else -> false
     }
+
+    val hasUnsupportedEncoding: Boolean
+        get() = contentEncodings.any { !it.equals("identity", ignoreCase = true) }
 }
 
 internal class PublicWebTransport(private val client: OkHttpClient = publicWebClient()) : WebTransport, WebJsonTransport {
@@ -57,7 +60,7 @@ internal class PublicWebTransport(private val client: OkHttpClient = publicWebCl
         val allowed = if (braveKey == null) {
             searxEndpointOrNull(endpoint) != null
         } else {
-            endpoint == BRAVE_SEARCH_ENDPOINT && braveKey.isNotEmpty() && braveKey.all { it in '!'..'~' }
+            endpoint == BRAVE_SEARCH_ENDPOINT && isSendableBraveKey(braveKey)
         }
         val destination = if (allowed) url.toHttpUrlOrNull()?.takeIf { it.fragment == null } else null
         if (destination == null) throw IOException("Invalid JSON search request.")

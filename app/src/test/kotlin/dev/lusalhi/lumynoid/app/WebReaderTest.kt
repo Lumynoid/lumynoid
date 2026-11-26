@@ -347,7 +347,8 @@ class WebReaderTest {
         const val TWO_MIB = 2 * 1024 * 1024
         val unusedSearch = object : WebSearchBackend {
             override val destination = "Unused search"
-            override suspend fun search(query: String): List<SearchResult> = error("Reader must not search")
+            override suspend fun searchApproved(query: String, requireConfigured: () -> Unit): List<SearchResult> =
+                error("Reader must not search")
         }
     }
 }
