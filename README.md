@@ -38,6 +38,23 @@ credits and limit in USD. If a chat response reports rate-limit counts, the card
 last reported numbers. Providers without quota data show only their status. Quota and status reset
 when Lumynoid's process restarts; neither is written to the chat log.
 
+## Browse the public web from chat
+
+Web browsing is available in ordinary and project chats. It uses DuckDuckGo HTML for search and reads
+public HTML pages directly on the device. Search does not need an account or API key; your normal
+chat model still needs to be configured. The search card shows the query and its destination before
+sending it. Pages returned by that search or linked in the current message can be read without another
+card. Other URLs require their own approval. Source links show the full URL before opening externally.
+
+**Owner check on Android:** Install the debug APK on a test handset and select a chat model that
+supports tools. With no search credentials configured, ask Lumynoid to find a current public fact,
+read one result, and cite it as a clickable Markdown link. Confirm the search card shows the exact
+query and DuckDuckGo HTML, then approve. Check that the read uses a returned URL and that the answer
+links to that source. Tap the link, compare the full URL in the confirmation dialog, and choose **Open**.
+Record the installed version name and code, Android version, query, source URL, and outcome of each step.
+If DuckDuckGo returns a challenge or fails, record the error and step reached; the offline fixture is
+not a substitute for this live check.
+
 ## Coding in chat
 
 On arm64, coding chat can create and read workspace files, install the bundled npm package offline, and run the built-in JSON formatter. Activity cards show each operation and its result.

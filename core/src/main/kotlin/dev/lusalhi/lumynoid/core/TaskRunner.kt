@@ -533,7 +533,7 @@ class TaskRunner(
             if (declined) return replyAfterDecline(task, waiting.continuation)
         }
         val resumed = waiting?.continuation
-        val registry = resumed?.registry ?: tools.snapshot(hasWorkspace = task.context.workspaceId != null)
+        val registry = resumed?.registry ?: tools.snapshot(task.context, task.request)
         val prompt = resumed?.prompt ?: ContextAssembler.capture(
             events.history(task.request.conversationId),
             task.taskId,

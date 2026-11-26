@@ -6,6 +6,9 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
+import dev.lusalhi.lumynoid.app.web.DuckDuckGoSearch
+import dev.lusalhi.lumynoid.app.web.PublicWebTransport
+import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -48,6 +51,10 @@ class AppGraph(private val application: Application) {
 
     val llm = LlmRouter(adapters, data.providerConfigs, data.secrets, elapsedMillis = SystemClock::elapsedRealtime)
     val providerAdmin: ProviderAdminPort = ProviderAdmin(adapters, data.providerConfigs, data.secrets, llm)
+    private val webTools by lazy {
+        val transport = PublicWebTransport()
+        WebTools(DuckDuckGoSearch(transport), transport)
+    }
 
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -55,7 +62,7 @@ class AppGraph(private val application: Application) {
     val runner: TaskRunner by lazy {
         TaskRunner(
             llm, data.events, agentScope,
-            tools = ToolRegistry(listOfNotNull(userland)),
+            tools = ToolRegistry(listOfNotNull(userland, webTools)),
             toolSessions = userland ?: ToolSessionRelease {},
             elapsedMillis = SystemClock::elapsedRealtime,
             maxLlmCalls = data.taskSettings::maxLlmCalls,

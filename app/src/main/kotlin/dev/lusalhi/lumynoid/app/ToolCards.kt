@@ -48,6 +48,8 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_run_script" -> R.string.tool_run_script
     "runtime_setup" -> R.string.tool_runtime_setup
     "runtime_probe" -> R.string.tool_runtime_probe
+    "web_search" -> R.string.tool_web_search
+    "web_read" -> R.string.tool_web_read
     else -> R.string.tool_unknown
 }
 
@@ -200,8 +202,11 @@ private fun fieldLabel(key: String): Int = when (key) {
     "version" -> R.string.tool_field_version
     "sizeBytes" -> R.string.tool_field_size_bytes
     "source" -> R.string.tool_field_source
+    "query" -> R.string.tool_field_query
+    "destination" -> R.string.tool_field_search_destination
+    "url" -> R.string.tool_field_url
     else -> 0
 }
 
-private val APPROVAL_SUMMARY_FIELDS = setOf("path", "version", "source", "sizeBytes")
+private val APPROVAL_SUMMARY_FIELDS = setOf("path", "version", "source", "sizeBytes", "query", "destination", "url")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

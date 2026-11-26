@@ -204,6 +204,11 @@
     <string name="tool_field_version">Runtime version</string>
     <string name="tool_field_size_bytes">Download size (bytes)</string>
     <string name="tool_field_source">Source</string>
+    <string name="tool_web_search">Search the web</string>
+    <string name="tool_web_read">Read a web page</string>
+    <string name="tool_field_query">Search query</string>
+    <string name="tool_field_search_destination">Search destination</string>
+    <string name="tool_field_url">URL</string>
     <string name="tool_field_risk">Risk</string>
     <string name="tool_field_target">Target</string>
     <string name="tool_field_exit_code">Exit code</string>

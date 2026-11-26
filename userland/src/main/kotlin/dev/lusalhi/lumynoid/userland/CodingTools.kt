@@ -5,7 +5,6 @@ import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolArtifact
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
-import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import kotlinx.coroutines.Dispatchers
@@ -30,11 +29,11 @@ import java.security.MessageDigest
 internal class CodingTools(
     private val workspace: CodingWorkspace,
     private val runtime: CodingRuntime,
-) : ToolProvider {
+) {
     private val lock = Mutex()
     private val registered = Operation.entries.map(::CodingTool)
 
-    override fun tools(): List<Tool> = registered
+    fun tools(): List<Tool> = registered
 
     private enum class Operation(
         val toolName: String,

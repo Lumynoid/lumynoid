@@ -98,24 +98,27 @@ interface Tool {
     suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome
 }
 
+data class ToolTask(val context: ToolContext, val request: TaskRequest)
+
 fun interface ToolProvider {
-    fun tools(): List<Tool>
+    fun tools(task: ToolTask): List<Tool>
 }
 
 class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
     internal data class Entry(val definition: ToolDefinition, val tool: Tool)
 
-    internal fun snapshot(hasWorkspace: Boolean): Map<String, Entry> {
+    internal fun snapshot(context: ToolContext, request: TaskRequest): Map<String, Entry> {
         if (providers.isEmpty()) return emptyMap()
         return buildMap {
+            val task = ToolTask(context, request)
             var hiddenNames: MutableSet<String>? = null
             for (provider in providers) {
-                for (tool in provider.tools()) {
+                for (tool in provider.tools(task)) {
                     val name = tool.name
                     require(namePattern.matches(name)) { "Invalid tool name: $name" }
                     require(ownerPrefixes.any { name.startsWith(it) }) { "Missing tool owner prefix: $name" }
                     check(name !in this && hiddenNames?.contains(name) != true) { "Duplicate tool name: $name" }
-                    if (!hasWorkspace && tool.requiresWorkspace) {
+                    if (context.workspaceId == null && tool.requiresWorkspace) {
                         val hidden = hiddenNames ?: HashSet<String>().also { hiddenNames = it }
                         hidden.add(name)
                         continue

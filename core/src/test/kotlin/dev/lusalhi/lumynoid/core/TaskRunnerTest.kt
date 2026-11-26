@@ -116,14 +116,16 @@ class TaskRunnerTest {
         fun registry(vararg tools: Tool) = ToolRegistry(tools.map { tool -> ToolProvider { listOf(tool) } })
 
         val plain = tool("web_public", false)
+        val context = ToolContext("task", "chat", null)
+        val request = TaskRequest(Origin.User, "chat", "")
         val project = tool("shell_private", true)
-        assertEquals(setOf(plain.name), registry(plain, project).snapshot(hasWorkspace = false).keys)
+        assertEquals(setOf(plain.name), registry(plain, project).snapshot(context, request).keys)
         for (name in listOf("Invalid name", "missing_prefix")) {
-            assertFailsWith<IllegalArgumentException> { registry(tool(name, true)).snapshot(hasWorkspace = false) }
+            assertFailsWith<IllegalArgumentException> { registry(tool(name, true)).snapshot(context, request) }
         }
         val duplicate = tool(project.name, false)
         for (entries in listOf(arrayOf(project, duplicate), arrayOf(duplicate, project), arrayOf(project, project))) {
-            assertFailsWith<IllegalStateException> { registry(*entries).snapshot(hasWorkspace = false) }
+            assertFailsWith<IllegalStateException> { registry(*entries).snapshot(context, request) }
         }
     }
 

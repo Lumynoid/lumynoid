@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.os.Build
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
@@ -48,7 +49,8 @@ class UserlandRuntime internal constructor(
     )
     private val codingTools = CodingTools(codingWorkspace, codingRuntime)
 
-    override fun tools(): List<Tool> = listOf(setupTool, probeTool) + codingTools.tools()
+    override fun tools(task: ToolTask): List<Tool> =
+        listOf(setupTool, probeTool) + codingTools.tools()
 
     override suspend fun release(context: ToolContext) = processes.release(context.taskId)
 

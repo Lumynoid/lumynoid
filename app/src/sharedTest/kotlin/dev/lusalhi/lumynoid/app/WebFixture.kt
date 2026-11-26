@@ -1,0 +1,75 @@
+package dev.lusalhi.lumynoid.app
+
+import dev.lusalhi.lumynoid.app.web.DuckDuckGoSearch
+import dev.lusalhi.lumynoid.app.web.WebResponse
+import dev.lusalhi.lumynoid.app.web.WebTools
+import dev.lusalhi.lumynoid.app.web.WebTransport
+import dev.lusalhi.lumynoid.core.LlmChunk
+import dev.lusalhi.lumynoid.core.LlmPort
+import dev.lusalhi.lumynoid.core.Role
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.JsonPrimitive
+import java.net.URI
+import java.net.URLDecoder
+import java.util.concurrent.CopyOnWriteArrayList
+
+internal class WebFixture : WebTransport {
+    val requests = CopyOnWriteArrayList<String>()
+    val backend = DuckDuckGoSearch(this)
+    val tools = WebTools(backend, this)
+
+    override suspend fun get(url: String): WebResponse {
+        requests += url
+        if (url.startsWith(SEARCH_ENDPOINT)) {
+            check(URLDecoder.decode(URI(url).rawQuery.substringAfter("q="), "UTF-8") == QUERY)
+            return html("""
+                <div class="result">
+                  <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Ffixture.example%2Fresearch%3Fx%3D%252F%26y%3D5">Atlas</a>
+                  <span class="result__snippet">A maintained reference.</span>
+                </div>
+            """.trimIndent())
+        }
+        return when (url) {
+            SOURCE -> html("<title>Atlas</title><main><p>$FACT</p><a href='$PAGE_LINK'>$PAGE_LINK</a>" +
+                "<img src='https://fixture.example/resource'><script>alert('not a source fact')</script></main>")
+            REDIRECT -> WebResponse(302, location = "/redirected")
+            ATLAS_BOOK, REDIRECTED, PAGE_LINK -> html("<p>Another reference.</p>")
+            else -> error("Unexpected fixture GET: $url")
+        }
+    }
+
+    /** Check real tool messages before emitting an answer; never get the fact from search metadata. */
+    fun answerModel() = LlmPort { request -> flow {
+        val outputs = request.messages.filter { it.role == Role.TOOL }.map { it.content }
+        when (outputs.size) {
+            0 -> emit(webCall("web_search", "query", QUERY))
+            1 -> {
+                check(outputs[0].contains(SOURCE) && !outputs[0].contains(FACT))
+                emit(webCall("web_read", "url", SOURCE))
+            }
+            else -> {
+                val fact = Regex("The marker is [a-z-]+\\.").find(outputs.last())?.value
+                    ?: error("HTML-only fact missing from the read")
+                check(SOURCE in outputs.last())
+                emit(LlmChunk.TextDelta("$fact\n\n[Atlas source]($SOURCE)"))
+            }
+        }
+        emit(LlmChunk.Done)
+    } }
+
+    private fun html(document: String) = WebResponse(200, contentType = "text/html; charset=UTF-8", body = document.toByteArray())
+
+    companion object {
+        const val QUERY = "lookup + café   marker"
+        const val SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/?q="
+        const val SOURCE = "https://fixture.example/research?x=%2F&y=5"
+        const val ATLAS_BOOK = "https://fixture.example/wiki/Atlas_(book)"
+        const val FACT = "The marker is copper-aster."
+        const val PAGE_LINK = "https://fixture.example/page-link"
+        const val REDIRECT = "https://fixture.example/redirect"
+        const val REDIRECTED = "https://fixture.example/redirected"
+    }
+}
+
+internal fun webCall(name: String, key: String, value: String, index: Int = 0) =
+    LlmChunk.ToolCallDelta(index, name, "{\"$key\":${JsonPrimitive(value)}}")
