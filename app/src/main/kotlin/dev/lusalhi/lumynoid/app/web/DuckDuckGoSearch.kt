@@ -5,6 +5,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.IOException
+import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
 
@@ -65,7 +66,7 @@ internal class DuckDuckGoSearch(private val transport: WebTransport) : WebSearch
     }
 }
 
-internal fun WebResponse.parseHtml(): Document {
+internal fun WebResponse.parseHtml(input: InputStream = body.inputStream()): Document {
     val charset = contentType?.toMediaTypeOrNull()?.charset()?.name()
-    return body.inputStream().use { Jsoup.parse(it, charset, "") }
+    return input.use { Jsoup.parse(it, charset, "") }
 }

@@ -10,7 +10,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.Proxy
@@ -30,6 +29,8 @@ internal data class WebResponse(
     val location: String? = null,
     val contentType: String? = null,
     val body: ByteArray = byteArrayOf(),
+    val contentRange: String? = null,
+    val contentEncodings: List<String> = emptyList(),
 ) {
     val redirects: Boolean get() = when (status) {
         301, 302, 303, 307, 308 -> true
@@ -84,19 +85,17 @@ internal fun publicWebClient(dns: Dns = PublicDns(Dns.SYSTEM)): OkHttpClient = O
 private fun Response.toWebResponse(): WebResponse {
     val location = header("Location")
     val contentType = header("Content-Type")
-    if (code !in 200..299 || !isHtml(contentType)) return WebResponse(code, location, contentType)
-    val input = body.byteStream()
-    val bytes = ByteArrayOutputStream()
-    val buffer = ByteArray(8192)
-    while (true) {
-        val length = input.read(buffer)
-        if (length < 0) break
-        // Reject an oversized response; never silently clip the source or give a partial answer.
-        if (bytes.size() + length > 2 * 1024 * 1024) throw IOException("HTML response exceeds 2 MiB.")
-        bytes.write(buffer, 0, length)
-    }
-    return WebResponse(code, location, contentType, bytes.toByteArray())
+    val bytes = if (code in 200..299 && isHtml(contentType)) {
+        if (body.contentLength() > MAX_HTML_BYTES) throw IOException("HTML response exceeds 2 MiB.")
+        val source = body.source()
+        // OkHttp's transparent gzip decoder sits before this source, so the cap is on decoded bytes.
+        if (source.request(MAX_HTML_BYTES + 1)) throw IOException("HTML response exceeds 2 MiB.")
+        source.readByteArray(source.buffer.size)
+    } else byteArrayOf()
+    return WebResponse(code, location, contentType, bytes, header("Content-Range"), headers("Content-Encoding"))
 }
+
+private const val MAX_HTML_BYTES = 2L * 1024 * 1024
 
 internal fun isHtml(contentType: String?): Boolean = when (contentType?.substringBefore(';')?.trim()?.lowercase()) {
     "text/html", "application/xhtml+xml" -> true

@@ -134,6 +134,7 @@ dependencies {
     implementation(libs.markdown.renderer.m3)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.test.runner)
     "projectsCheckImplementation"(libs.ktor.client.mock)
     "projectsCheckImplementation"(libs.kotlinx.serialization.json)

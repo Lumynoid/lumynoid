@@ -43,8 +43,16 @@ when Lumynoid's process restarts; neither is written to the chat log.
 Web browsing is available in ordinary and project chats. It uses DuckDuckGo HTML for search and reads
 public HTML pages directly on the device. Search does not need an account or API key; your normal
 chat model still needs to be configured. The search card shows the query and its destination before
-sending it. Pages returned by that search or linked in the current message can be read without another
-card. Other URLs require their own approval. Source links show the full URL before opening externally.
+sending it. Only exact URLs supplied in the current message or returned by a search in the same task
+can be read without another card. Lumynoid checks every redirect before sending a request. If the
+next URL is outside that scope, the read stops and a separate call needs approval for that exact
+destination. Approval does not carry over to other calls or tasks. Source links show the full URL
+before opening externally.
+
+Each page read allows up to six requests (including redirects) and 30 seconds total. Lumynoid
+extracts the title and readable text locally without running scripts or loading images or other
+page assets. Unsupported responses and HTML larger than 2 MiB after decompression produce an
+error rather than a partial result.
 
 **Owner check on Android:** Install the debug APK on a test handset and select a chat model that
 supports tools. With no search credentials configured, ask Lumynoid to find a current public fact,

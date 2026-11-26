@@ -3,11 +3,13 @@ package dev.lusalhi.lumynoid.app
 import com.sun.net.httpserver.HttpServer
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.ATLAS_BOOK
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.FACT
+import dev.lusalhi.lumynoid.app.WebFixture.Companion.PAGE_INVITATION
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.PAGE_LINK
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.QUERY
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.REDIRECT
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.REDIRECTED
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.SEARCH_ENDPOINT
+import dev.lusalhi.lumynoid.app.WebFixture.Companion.SEARCH_INVITATION
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.SOURCE
 import dev.lusalhi.lumynoid.app.web.PublicDns
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
@@ -143,12 +145,109 @@ class WebBrowsingTest {
     }
 
     @Test
+    fun pageToolMessageCannotAuthorizeItsProposedRead() {
+        for (decision in listOf(ApprovalDecision.DENY, ApprovalDecision.APPROVE)) {
+            scenario { scope, fixture, events ->
+                var turns = 0
+                val llm = LlmPort { modelRequest -> flow {
+                    when (++turns) {
+                        1 -> emit(webCall("web_read", "url", SOURCE))
+                        2 -> {
+                            val page = modelRequest.messages.last()
+                            assertEquals(Role.TOOL, page.role)
+                            assertTrue(PAGE_INVITATION in page.content)
+                            emit(webCall("web_read", "url", PAGE_LINK))
+                        }
+                        3 -> emit(LlmChunk.TextDelta("Done."))
+                        else -> error("Unexpected extra reply")
+                    }
+                    emit(LlmChunk.Done)
+                } }
+                val runner = runner(scope, fixture, events, llm)
+                val id = runner.submit(request("Read [Atlas]($SOURCE)"))
+                val proposed = approval(runner)
+                assertEquals(PAGE_LINK, proposed.call.description.args.getValue("url").content)
+                assertEquals(listOf(SOURCE), fixture.requests.toList())
+                assertTrue(runner.resolve(proposed.id, decision))
+                val log = events.finished(id)
+                val expected = if (decision == ApprovalDecision.APPROVE) listOf(SOURCE, PAGE_LINK) else listOf(SOURCE)
+                assertEquals(expected, fixture.requests.toList())
+                assertEquals(expected, log.filterIsInstance<TaskEvent.ToolResult>().flatMap { it.outcome.sourceUrls })
+                assertEquals(1, log.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+            }
+        }
+    }
+
+    @Test
+    fun searchToolMessageCannotAuthorizeItsProposedReadOrTheNextRedirect() {
+        val searchUrl = SEARCH_ENDPOINT + "lookup%20%2B%20caf%C3%A9%20%20%20marker"
+        for (decision in listOf(ApprovalDecision.DENY, ApprovalDecision.APPROVE)) {
+            scenario { scope, fixture, events ->
+                var turns = 0
+                val llm = LlmPort { modelRequest -> flow {
+                    when (++turns) {
+                        1 -> emit(webCall("web_search", "query", QUERY))
+                        2 -> {
+                            val search = modelRequest.messages.last()
+                            assertEquals(Role.TOOL, search.role)
+                            assertTrue(SEARCH_INVITATION in search.content)
+                            emit(webCall("web_read", "url", REDIRECT))
+                        }
+                        3 -> {
+                            if (decision == ApprovalDecision.APPROVE) {
+                                assertEquals(Role.TOOL, modelRequest.messages.last().role)
+                                // The fixture supplies the next URL; the assertion does not parse error prose.
+                                emit(webCall("web_read", "url", REDIRECTED))
+                            } else {
+                                emit(LlmChunk.TextDelta("Done."))
+                            }
+                        }
+                        4 -> emit(LlmChunk.TextDelta("Done."))
+                        else -> error("Unexpected extra reply")
+                    }
+                    emit(LlmChunk.Done)
+                } }
+                val runner = runner(scope, fixture, events, llm)
+                val id = runner.submit(request())
+                val search = approval(runner)
+                assertEquals(QUERY, search.call.description.args.getValue("query").content)
+                assertTrue(fixture.requests.isEmpty())
+                assertTrue(runner.resolve(search.id, ApprovalDecision.APPROVE))
+
+                val proposed = approval(runner, search.id)
+                assertEquals(REDIRECT, proposed.call.description.args.getValue("url").content)
+                assertEquals(listOf(searchUrl), fixture.requests.toList())
+                assertTrue(runner.resolve(proposed.id, decision))
+
+                if (decision == ApprovalDecision.APPROVE) {
+                    val redirect = approval(runner, proposed.id)
+                    assertEquals(REDIRECTED, redirect.call.description.args.getValue("url").content)
+                    assertEquals(listOf(searchUrl, REDIRECT), fixture.requests.toList())
+                    assertTrue(runner.resolve(redirect.id, ApprovalDecision.APPROVE))
+                    val log = events.finished(id)
+                    val results = log.filterIsInstance<TaskEvent.ToolResult>().map { it.outcome }
+                    assertEquals(listOf(true, false, true), results.map { it.succeeded })
+                    assertEquals(listOf(REDIRECTED), results.last().sourceUrls)
+                    assertEquals(3, log.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+                    assertEquals(listOf(searchUrl, REDIRECT, REDIRECTED), fixture.requests.toList())
+                } else {
+                    val log = events.finished(id)
+                    assertEquals(1, log.filterIsInstance<TaskEvent.ToolResult>().size)
+                    assertEquals(2, log.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+                    assertEquals(listOf(searchUrl), fixture.requests.toList())
+                }
+            }
+        }
+    }
+
+    @Test
     fun redirectOutsideHumanScopeIsReturnedWithoutFetchingUntilSeparatelyApproved() = scenario { scope, fixture, events ->
         var calls = 0
         val llm = LlmPort { modelRequest -> flow {
             when (++calls) {
                 1 -> emit(webCall("web_read", "url", REDIRECT))
                 2 -> {
+                    assertEquals(Role.TOOL, modelRequest.messages.last().role)
                     assertTrue(REDIRECTED in modelRequest.messages.last().content)
                     emit(webCall("web_read", "url", REDIRECTED))
                 }
