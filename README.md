@@ -40,14 +40,30 @@ when Lumynoid's process restarts; neither is written to the chat log.
 
 ## Browse the public web from chat
 
-Web browsing is available in ordinary and project chats. It uses DuckDuckGo HTML for search and reads
-public HTML pages directly on the device. Search does not need an account or API key; your normal
-chat model still needs to be configured. The search card shows the query and its destination before
+Web browsing is available in ordinary and project chats. It searches with DuckDuckGo HTML first and
+reads public HTML pages directly on the device. DuckDuckGo needs no account or API key; you still
+need to configure your chat model. The search card shows the exact query and destination before
 sending it. Only exact URLs supplied in the current message or returned by a search in the same task
 can be read without another card. Lumynoid checks every redirect before sending a request. If the
 next URL is outside that scope, the read stops and a separate call needs approval for that exact
 destination. Approval does not carry over to other calls or tasks. Source links show the full URL
 before opening externally.
+
+For backup search, open **Web Search** from chat settings. Enable SearXNG and enter its public HTTPS
+`/search` endpoint (for example, `https://search.example.org/search`); the instance must allow JSON
+search. Enable Brave and enter a Brave Search API key to use its fixed API endpoint. Save your
+settings. The app stores the key encrypted and never shows it again. Leave the key field blank when
+saving to keep the existing key, or enter a new one to replace it.
+
+If an approved search fails, Lumynoid offers enabled backups in order: SearXNG, then Brave. Each
+backup has its own approval card with the same query and its exact endpoint. The query goes nowhere
+else unless you approve that card. A valid empty search does not trigger a backup. Denying or letting
+a card expire stops the search route; so does changing the approved destination before it runs.
+**Log** shows each attempt and its outcome. If all available attempts fail, chat shows **Open Web
+Search settings** instead of a model-generated answer.
+
+Search shows up to four results, with titles capped at 120 characters and snippets at 240. URLs
+longer than 1,024 characters are omitted, never shortened. Only shown result URLs grant read access.
 
 Each page read allows up to six requests (including redirects) and 30 seconds total. Lumynoid
 extracts the title and readable text locally without running scripts or loading images or other

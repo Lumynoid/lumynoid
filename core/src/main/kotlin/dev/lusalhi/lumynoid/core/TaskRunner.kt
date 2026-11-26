@@ -500,6 +500,24 @@ class TaskRunner(
 
     private class ToolRound(val calls: List<PreparedCall>) {
         var nextCall = 0
+        var fallback: PreparedCall? = null
+        private var nextBackup = 0
+
+        fun nextBackup(search: FallbackTool, original: PreparedCall, ids: IdGenerator): PreparedCall? {
+            while (nextBackup < MAX_SEARCH_BACKUPS) {
+                val tool = search.fallbackAttempt(nextBackup++) ?: continue
+                if (tool.assess(original.args) == RiskAssessment.EGRESS) {
+                    return PreparedCall(tool, original.args, original.call.copy(id = ids.next()))
+                }
+            }
+            return null
+        }
+
+        fun completeCall() {
+            nextCall++
+            fallback = null
+            nextBackup = 0
+        }
     }
 
     private class Continuation(
@@ -601,7 +619,8 @@ class TaskRunner(
 
             while (round.nextCall < round.calls.size) {
                 ensureRunnable(task)
-                val call = round.calls[round.nextCall]
+                val original = round.calls[round.nextCall]
+                val call = round.fallback ?: original
                 val risk = call.tool.assess(call.args)
                 if (resumedApproval != null) {
                     val approval = resumedApproval.approval
@@ -618,6 +637,7 @@ class TaskRunner(
                     }
                     resumedApproval = null
                 } else {
+                    check(round.fallback == null) { "Backup execution must resume from its own approval" }
                     when (risk) {
                         RiskAssessment.READ_ONLY, RiskAssessment.LOCAL_WRITE -> Unit
                         RiskAssessment.DENIED -> {
@@ -629,11 +649,26 @@ class TaskRunner(
                     }
                 }
                 ensureRunnable(task)
-                val outcome = call.tool.execute(call.args, task.context)
-                val result = TaskEvent.ToolResult(ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome)
+                val outcome = try {
+                    call.tool.execute(call.args, task.context)
+                } catch (_: FallbackDestinationChangedException) {
+                    recordToolDenial(task, call.call.id)
+                    return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+                }
+                val failedSearch = if (outcome.succeeded == false) original.tool as? FallbackTool else null
+                val result = TaskEvent.ToolResult(
+                    ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
+                    modelCallId = if (failedSearch == null) original.call.id else null,
+                )
                 withContext(NonCancellable) { append(task, result) }
+                if (failedSearch != null) {
+                    ensureRunnable(task)
+                    val backup = round.nextBackup(failedSearch, original, ids)
+                        ?: return SliceResult.Failed(FailureReason.WEB_SEARCH_EXHAUSTED)
+                    return pauseForBackup(task, prompt, registry, round, backup)
+                }
                 prompt.append(result)
-                round.nextCall++
+                round.completeCall()
             }
             round = null
             toolTurn = true
@@ -641,15 +676,33 @@ class TaskRunner(
         }
     }
 
+    private suspend fun pauseForBackup(
+        task: Task,
+        prompt: ContextRequest,
+        registry: Map<String, ToolRegistry.Entry>,
+        round: ToolRound,
+        call: PreparedCall,
+    ): SliceResult {
+        val described = call.describe()
+        append(task, TaskEvent.ToolCallRequested(
+            ids.next(), task.taskId, clock.nowMillis(), "", listOf(described),
+            auditOnly = true,
+        ))
+        round.fallback = call
+        return SliceResult.Paused(described, RiskAssessment.EGRESS, Continuation(prompt, registry, round))
+    }
+
     private suspend fun replyAfterDecline(task: Task, continuation: Continuation): SliceResult {
         val prompt = continuation.prompt
         val round = continuation.round
         val declinedResults = buildList(round.calls.size - round.nextCall) {
             for (index in round.nextCall until round.calls.size) {
-                val outcome = if (index == round.nextCall) {
-                    "The user declined this action. It was not executed."
-                } else {
-                    "This action was skipped after the user declined an earlier action in this batch. It was not executed."
+                val outcome = when {
+                    index != round.nextCall ->
+                        "This action was skipped after the user declined an earlier action in this batch. It was not executed."
+                    round.fallback != null ->
+                        "The earlier search failed. The user declined the backup search. It was not executed."
+                    else -> "The user declined this action. It was not executed."
                 }
                 add(LlmMessage(Role.TOOL, outcome, toolCallId = round.calls[index].call.id))
             }
@@ -726,6 +779,7 @@ class TaskRunner(
     private companion object {
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
+        const val MAX_SEARCH_BACKUPS = 2
         val REPAIR_INSTRUCTION = LlmMessage(
             Role.SYSTEM,
             "Your previous tool call reply was malformed. Reply with complete calls to the available tools " +

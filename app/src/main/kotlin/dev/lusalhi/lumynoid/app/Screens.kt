@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -52,6 +54,7 @@ internal fun ChatScreen(
     onSend: (String, (Boolean) -> Unit) -> Unit,
     onStop: () -> Unit,
     onOpenProvider: () -> Unit,
+    onOpenWebSearchSettings: () -> Unit,
     onOpenConversations: () -> Unit,
     onNewConversation: () -> Unit,
     onApprovalDecision: (String, ApprovalDecision) -> Unit,
@@ -107,7 +110,7 @@ internal fun ChatScreen(
                 Text(stringResource(R.string.chat_action_log))
             }
             TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new)) }
-            TextButton(onClick = onOpenProvider) { Text(stringResource(R.string.chat_settings)) }
+            ChatSettingsMenu(onOpenProvider, onOpenWebSearchSettings)
         }
 
         Box(Modifier.weight(1f)) {
@@ -130,7 +133,7 @@ internal fun ChatScreen(
                 ) {
                     items(rows, key = { it.key }) { row ->
                         when (row) {
-                            is ChatRow.Event -> EventRow(row.event)
+                            is ChatRow.Event -> EventRow(row.event, onOpenWebSearchSettings)
                             is ChatRow.TextOnlyFallback -> Text(
                                 stringResource(R.string.chat_text_only_fallback),
                                 style = MaterialTheme.typography.bodySmall,
@@ -184,7 +187,31 @@ internal fun ChatScreen(
 }
 
 @Composable
-private fun EventRow(event: TaskEvent) {
+private fun ChatSettingsMenu(onOpenProvider: () -> Unit, onOpenWebSearchSettings: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }) { Text(stringResource(R.string.chat_settings_menu)) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_settings)) },
+                onClick = {
+                    expanded = false
+                    onOpenProvider()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.web_search_settings_title)) },
+                onClick = {
+                    expanded = false
+                    onOpenWebSearchSettings()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EventRow(event: TaskEvent, onOpenWebSearchSettings: () -> Unit) {
     when (event) {
         is TaskEvent.UserMessage -> Bubble(event.text, fromUser = true)
         is TaskEvent.AssistantMessage -> Bubble(event.text, fromUser = false)
@@ -197,12 +224,18 @@ private fun EventRow(event: TaskEvent) {
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
-        is TaskEvent.TaskFailed -> Text(
-            stringResource(event.reason.messageRes()),
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+        is TaskEvent.TaskFailed -> Column(Modifier.padding(horizontal = 4.dp)) {
+            Text(
+                stringResource(event.reason.messageRes()),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (event.reason == FailureReason.WEB_SEARCH_EXHAUSTED) {
+                TextButton(onClick = onOpenWebSearchSettings) {
+                    Text(stringResource(R.string.web_search_open_settings))
+                }
+            }
+        }
         is TaskEvent.TaskCancelled -> Text(
             stringResource(R.string.task_cancelled),
             style = MaterialTheme.typography.bodySmall,
@@ -244,6 +277,7 @@ internal fun FailureReason.messageRes(): Int = when (this) {
     FailureReason.MALFORMED_TOOL_CALL -> R.string.error_malformed_tool_call
     FailureReason.BUDGET_EXHAUSTED -> R.string.error_budget_exhausted
     FailureReason.ROUTE_EXHAUSTED -> R.string.chat_failure_route_exhausted
+    FailureReason.WEB_SEARCH_EXHAUSTED -> R.string.web_search_exhausted
     FailureReason.CONTEXT_LIMIT_EXCEEDED -> R.string.error_context_limit_exceeded
 }
 

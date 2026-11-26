@@ -98,6 +98,18 @@ interface Tool {
     suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome
 }
 
+/**
+ * An app-owned search route. Only an explicit technical failure (`succeeded == false`) advances it.
+ * The runner consults two ordered slots after failures. Return null for an unconfigured slot;
+ * a selected backup must assess as [RiskAssessment.EGRESS] and keep its exact destination fixed.
+ */
+interface FallbackTool : Tool {
+    fun fallbackAttempt(slot: Int): Tool?
+}
+
+/** The approved destination became unavailable after assessment but before sending the request. */
+class FallbackDestinationChangedException : Exception()
+
 data class ToolTask(val context: ToolContext, val request: TaskRequest)
 
 fun interface ToolProvider {

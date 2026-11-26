@@ -2,7 +2,7 @@ package dev.lusalhi.lumynoid.core
 
 import kotlinx.coroutines.flow.Flow
 
-/** Opaque handle to a secret; modules other than `:llm` never see the value (AD-15). */
+/** Opaque handle to a secret. Only the integration performing the request should retrieve its value. */
 @JvmInline
 value class SecretRef(val value: String)
 

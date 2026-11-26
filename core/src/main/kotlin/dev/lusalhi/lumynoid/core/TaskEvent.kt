@@ -31,6 +31,7 @@ enum class FailureReason {
     @SerialName("budget_exhausted") BUDGET_EXHAUSTED,
     @SerialName("route_exhausted") ROUTE_EXHAUSTED,
     @SerialName("context_limit_exceeded") CONTEXT_LIMIT_EXCEEDED,
+    @SerialName("web_search_exhausted") WEB_SEARCH_EXHAUSTED,
 }
 
 @Serializable
@@ -121,6 +122,8 @@ sealed class TaskEvent {
         val calls: List<RequestedToolCall>,
         /** The first denied assessment stopped this whole batch before any tool ran. */
         val deniedCallIds: List<String> = emptyList(),
+        /** An app-selected backup attempt, not an assistant tool-call message. */
+        val auditOnly: Boolean = false,
     ) : TaskEvent()
 
     @Serializable
@@ -131,6 +134,8 @@ sealed class TaskEvent {
         override val at: Long,
         val callId: String,
         val outcome: ToolOutcome,
+        /** The original assistant call ID, or null for an audit-only outcome. */
+        val modelCallId: String? = callId,
     ) : TaskEvent()
 
     /** A previously requested call was denied when its risk was checked again. */

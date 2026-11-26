@@ -24,6 +24,11 @@ internal fun interface WebTransport {
     suspend fun get(url: String): WebResponse
 }
 
+internal fun interface WebJsonTransport {
+    /** One HTTPS GET; a subscription key is supported only for the fixed Brave endpoint. */
+    suspend fun getJson(url: String, braveKey: String?): WebResponse
+}
+
 internal data class WebResponse(
     val status: Int,
     val location: String? = null,
@@ -38,31 +43,51 @@ internal data class WebResponse(
     }
 }
 
-internal class PublicWebTransport(private val client: OkHttpClient = publicWebClient()) : WebTransport {
+internal class PublicWebTransport(private val client: OkHttpClient = publicWebClient()) : WebTransport, WebJsonTransport {
     override suspend fun get(url: String): WebResponse {
         val destination = webUri(url)?.let { url.toHttpUrlOrNull() }
             ?: throw IOException("Not a public HTTP(S) URL.")
         val request = Request.Builder().url(destination)
             .header("Accept", "text/html, application/xhtml+xml").build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(e)
-                }
+        return execute(request, ::isHtml, "HTML response exceeds 2 MiB.")
+    }
 
-                override fun onResponse(call: Call, response: Response) {
-                    val result = try {
-                        response.use { it.toWebResponse() }
-                    } catch (e: IOException) {
-                        continuation.resumeWithException(e)
-                        return
-                    }
-                    continuation.resume(result)
-                }
-            })
+    override suspend fun getJson(url: String, braveKey: String?): WebResponse {
+        val endpoint = url.substringBefore('?')
+        val allowed = if (braveKey == null) {
+            searxEndpointOrNull(endpoint) != null
+        } else {
+            endpoint == BRAVE_SEARCH_ENDPOINT && braveKey.isNotEmpty() && braveKey.all { it in '!'..'~' }
         }
+        val destination = if (allowed) url.toHttpUrlOrNull()?.takeIf { it.fragment == null } else null
+        if (destination == null) throw IOException("Invalid JSON search request.")
+        val request = Request.Builder().url(destination).header("Accept", "application/json")
+        if (braveKey != null) request.header("X-Subscription-Token", braveKey)
+        return execute(request.build(), ::isJson, "JSON response exceeds 2 MiB.")
+    }
+
+    private suspend fun execute(
+        request: Request,
+        accepts: (String?) -> Boolean,
+        oversizedMessage: String,
+    ): WebResponse = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = try {
+                    response.use { it.toWebResponse(accepts, oversizedMessage) }
+                } catch (e: IOException) {
+                    continuation.resumeWithException(e)
+                    return
+                }
+                continuation.resume(result)
+            }
+        })
     }
 }
 
@@ -82,25 +107,28 @@ internal fun publicWebClient(dns: Dns = PublicDns(Dns.SYSTEM)): OkHttpClient = O
     }
     .build()
 
-private fun Response.toWebResponse(): WebResponse {
+private fun Response.toWebResponse(accepts: (String?) -> Boolean, oversizedMessage: String): WebResponse {
     val location = header("Location")
     val contentType = header("Content-Type")
-    val bytes = if (code in 200..299 && isHtml(contentType)) {
-        if (body.contentLength() > MAX_HTML_BYTES) throw IOException("HTML response exceeds 2 MiB.")
+    val bytes = if (code in 200..299 && accepts(contentType)) {
+        if (body.contentLength() > MAX_BODY_BYTES) throw IOException(oversizedMessage)
         val source = body.source()
         // OkHttp's transparent gzip decoder sits before this source, so the cap is on decoded bytes.
-        if (source.request(MAX_HTML_BYTES + 1)) throw IOException("HTML response exceeds 2 MiB.")
+        if (source.request(MAX_BODY_BYTES + 1)) throw IOException(oversizedMessage)
         source.readByteArray(source.buffer.size)
     } else byteArrayOf()
     return WebResponse(code, location, contentType, bytes, header("Content-Range"), headers("Content-Encoding"))
 }
 
-private const val MAX_HTML_BYTES = 2L * 1024 * 1024
+private const val MAX_BODY_BYTES = 2L * 1024 * 1024
 
 internal fun isHtml(contentType: String?): Boolean = when (contentType?.substringBefore(';')?.trim()?.lowercase()) {
     "text/html", "application/xhtml+xml" -> true
     else -> false
 }
+
+internal fun isJson(contentType: String?): Boolean =
+    contentType?.substringBefore(';')?.trim().equals("application/json", ignoreCase = true)
 
 /** Validate the original spelling, but never normalize it into a reusable task grant. */
 internal fun webUri(url: String): URI? {

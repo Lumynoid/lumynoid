@@ -80,6 +80,34 @@ private class FixtureTool(
     override suspend fun execute(args: JsonObject, context: ToolContext) = run(args, context)
 }
 
+private class SearchAttempt(
+    val endpoint: String,
+    private val succeeded: Boolean,
+    private val invocations: MutableList<Pair<String, String>>,
+) : Tool {
+    override val name = "web_search"
+    override val description = "Fixture web search"
+    override val inputSchema = JsonObject(emptyMap())
+    var configured = true
+    var changedAtExecution = false
+    override fun assess(args: JsonObject) = if (configured) RiskAssessment.EGRESS else RiskAssessment.DENIED
+    override fun describe(args: JsonObject) =
+        UiText("card.fixture.search", mapOf("destination" to JsonPrimitive(endpoint), "query" to args.getValue("query").jsonPrimitive))
+
+    override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
+        if (changedAtExecution) throw FallbackDestinationChangedException()
+        invocations += endpoint to args.getValue("query").jsonPrimitive.content
+        return ToolOutcome(if (succeeded) "final results" else "technical failure", target = endpoint, succeeded = succeeded)
+    }
+}
+
+private class SearchRoute(primary: Tool, private vararg val backups: Tool) : Tool by primary, FallbackTool {
+    override fun fallbackAttempt(slot: Int): Tool? = backups.getOrNull(slot)
+}
+
+private val SEARCH_QUERY = "the original  query?"
+private val SEARCH_ARGUMENTS = """{"query":"$SEARCH_QUERY"}"""
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class TaskRunnerTest {
     private val request = TaskRequest(Origin.User, "conv-1", "hello")
@@ -1491,6 +1519,188 @@ class TaskRunnerTest {
         assertEquals(requests.calls.last().call.id, events.state.value.filterIsInstance<TaskEvent.ToolExecutionDenied>().single().callId)
         val failure = assertIs<TaskEvent.TaskFailed>(events.state.value.last { it.taskId == taskId })
         assertEquals(FailureReason.TOOL_DENIED, failure.reason)
+    }
+
+    @Test
+    fun searchBackupsHaveSeparateApprovalsAndLogEntriesButOnlyOneModelResult() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val invocations = mutableListOf<Pair<String, String>>()
+        val primary = SearchAttempt("https://primary.example/search", false, invocations)
+        val first = SearchAttempt("https://first.example/search", false, invocations)
+        val second = SearchAttempt("https://second.example/search", true, invocations)
+        val search = SearchRoute(primary, first, second)
+        val later = FixtureTool("web_later", RiskAssessment.EGRESS) { _, _ ->
+            invocations += "later" to ""
+            ToolOutcome("later result")
+        }
+        val requests = mutableListOf<LlmRequest>()
+        val llm = LlmPort { sent ->
+            requests += sent
+            if (requests.size == 1) {
+                flowOf(
+                    LlmChunk.ToolCallDelta(0, search.name, SEARCH_ARGUMENTS),
+                    LlmChunk.ToolCallDelta(1, later.name, "{}"),
+                    LlmChunk.Done,
+                )
+            } else {
+                flowOf(LlmChunk.TextDelta("answer"), LlmChunk.Done)
+            }
+        }
+        val registry = ToolRegistry(listOf(ToolProvider { listOf(search, later) }))
+        val runner = runnerFor(llm, events, scope, registry)
+        val task = runner.submit(request)
+        runCurrent()
+
+        for ((index, attempt) in listOf(primary, first, second).withIndex()) {
+            assertEquals(index, invocations.size)
+            assertEquals(1, requests.size)
+            val approval = runner.pendingApprovals.value.values.single().event.approval
+            assertEquals(SEARCH_ARGUMENTS, approval.call.call.argsJson)
+            assertEquals(SEARCH_QUERY, approval.call.description.args.getValue("query").content)
+            assertEquals(attempt.endpoint, approval.call.description.args.getValue("destination").content)
+            assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+            runCurrent()
+        }
+        assertEquals(listOf(primary, first, second).map { it.endpoint to SEARCH_QUERY }, invocations)
+        val laterApproval = runner.pendingApprovals.value.values.single().event.approval
+        assertEquals(later.name, laterApproval.call.call.name)
+        assertTrue(runner.resolve(laterApproval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+        assertEquals("later" to "", invocations.last())
+
+        val audit = events.history(request.conversationId).filter { it.taskId == task }
+            .map { TaskEventJson.decode(TaskEventJson.encode(it)) }
+        val calls = audit.filterIsInstance<TaskEvent.ToolCallRequested>()
+        val original = calls.first().calls.first().call
+        val originalBatch = calls.first().calls.map { it.call }
+        val attemptIds = listOf(original.id) + calls.filter { it.auditOnly }.map { it.calls.single().call.id }
+        val outcomes = audit.filterIsInstance<TaskEvent.ToolResult>()
+        assertEquals(attemptIds + laterApproval.call.call.id, outcomes.map { it.callId })
+        assertEquals(listOf(primary.endpoint, first.endpoint, second.endpoint), outcomes.take(3).map { it.outcome.target })
+        assertEquals(listOf(null, null, original.id, laterApproval.call.call.id), outcomes.map { it.modelCallId })
+        assertIs<TaskEvent.TaskFinished>(audit.last())
+
+        runner.submit(request.copy(input = "new turn"))
+        runCurrent()
+        assertEquals(3, requests.size)
+        for (sent in requests.drop(1)) {
+            assertEquals(originalBatch, sent.messages.flatMap { it.toolCalls })
+            val results = sent.messages.filter { it.role == Role.TOOL }
+            assertEquals(originalBatch.map { it.id }, results.map { it.toolCallId })
+            assertEquals(listOf("final results", "later result"), results.map { it.content })
+        }
+    }
+
+    @Test
+    fun backupResumeStopsAfterDenialExpiryOrChangedCalls() = runnerTest { scope ->
+        val scenarios = mapOf(
+            "denied" to null,
+            "expired" to FailureReason.APPROVAL_EXPIRED,
+            "reconfigured" to FailureReason.APPROVAL_CHANGED,
+            "changed before dispatch" to FailureReason.APPROVAL_CHANGED,
+            "later call denied" to FailureReason.TOOL_DENIED,
+        )
+        for ((scenario, reason) in scenarios) {
+            val events = InMemoryEvents()
+            val invocations = mutableListOf<Pair<String, String>>()
+            val primary = SearchAttempt("https://primary.example/search", false, invocations)
+            val first = SearchAttempt("https://first.example/search", false, invocations)
+            val second = SearchAttempt("https://second.example/search", true, invocations)
+            val search = SearchRoute(primary, first, second)
+            var allowLater = true
+            val later = object : Tool by FixtureTool("web_later", run = { _, _ -> error("Later call must not run") }) {
+                override fun assess(args: JsonObject) = if (allowLater) RiskAssessment.READ_ONLY else RiskAssessment.DENIED
+            }
+            val requests = mutableListOf<LlmRequest>()
+            val llm = LlmPort { sent ->
+                requests += sent
+                if (requests.size == 1) {
+                    flowOf(
+                        LlmChunk.ToolCallDelta(0, search.name, SEARCH_ARGUMENTS),
+                        LlmChunk.ToolCallDelta(1, later.name, "{}"),
+                        LlmChunk.Done,
+                    )
+                } else {
+                    flowOf(LlmChunk.TextDelta("Nothing else was sent."), LlmChunk.Done)
+                }
+            }
+            val runner = TaskRunner(
+                llm, events, scope, Clock { 1L }, Counter(), ToolRegistry(listOf(ToolProvider { listOf(search, later) })),
+                elapsedMillis = { testScheduler.currentTime }, resolveWorkspace = fixtureWorkspace,
+            )
+            runner.submit(request)
+            runCurrent()
+            assertTrue(runner.resolve(runner.pendingApprovals.value.values.single().event.approval.id, ApprovalDecision.APPROVE))
+            runCurrent()
+            val approval = runner.pendingApprovals.value.values.single().event.approval
+            when (scenario) {
+                "denied" -> assertTrue(runner.resolve(approval.id, ApprovalDecision.DENY))
+                "expired" -> advanceTimeBy(12 * 60 * 60 * 1_000L)
+                else -> {
+                    when (scenario) {
+                        "reconfigured" -> first.configured = false
+                        "changed before dispatch" -> first.changedAtExecution = true
+                        "later call denied" -> allowLater = false
+                    }
+                    assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+                }
+            }
+            runCurrent()
+
+            assertEquals(listOf(primary.endpoint to SEARCH_QUERY), invocations, scenario)
+            assertTrue(runner.pendingApprovals.value.isEmpty(), scenario)
+            val audit = events.history(request.conversationId)
+            assertEquals(1, audit.filterIsInstance<TaskEvent.ToolResult>().size, scenario)
+            assertEquals(2, audit.filterIsInstance<TaskEvent.ApprovalRequested>().size, scenario)
+            if (reason == null) {
+                assertIs<TaskEvent.TaskFinished>(audit.last())
+                assertEquals(2, requests.size)
+                val original = audit.filterIsInstance<TaskEvent.ToolCallRequested>().first().calls.map { it.call }
+                val reply = requests.last()
+                assertTrue(reply.tools.isEmpty())
+                assertEquals(original, reply.messages.flatMap { it.toolCalls })
+                assertEquals(original.map { it.id }, reply.messages.filter { it.role == Role.TOOL }.map { it.toolCallId })
+                assertTrue(reply.messages.filter { it.role == Role.TOOL }.all { "It was not executed." in it.content })
+            } else {
+                assertEquals(reason, assertIs<TaskEvent.TaskFailed>(audit.last()).reason, scenario)
+                assertEquals(1, requests.size, scenario)
+            }
+        }
+    }
+
+    @Test
+    fun exhaustedSearchStopsWithoutAModelReplyAndCannotExceedTwoBackups() = runnerTest { scope ->
+        for (backups in listOf(0, 3)) {
+            val events = InMemoryEvents()
+            val invocations = mutableListOf<Pair<String, String>>()
+            val attempts = List(backups + 1) { SearchAttempt("https://attempt-$it.example/search", false, invocations) }
+            val search = SearchRoute(attempts.first(), *attempts.drop(1).toTypedArray())
+            var modelRequests = 0
+            val llm = LlmPort {
+                modelRequests++
+                flowOf(LlmChunk.ToolCallDelta(0, search.name, SEARCH_ARGUMENTS), LlmChunk.Done)
+            }
+            val runner = runnerFor(llm, events, scope, registryFor(search))
+            runner.submit(request)
+            val expectedAttempts = attempts.take(3).map { it.endpoint to SEARCH_QUERY }
+            for (index in expectedAttempts.indices) {
+                runCurrent()
+                assertEquals(expectedAttempts.take(index), invocations)
+                val approval = runner.pendingApprovals.value.values.single().event.approval
+                assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+            }
+            runCurrent()
+
+            assertEquals(expectedAttempts, invocations)
+            assertEquals(1, modelRequests)
+            assertTrue(runner.pendingApprovals.value.isEmpty())
+            val audit = events.history(request.conversationId)
+            val outcomes = audit.filterIsInstance<TaskEvent.ToolResult>()
+            assertEquals(expectedAttempts.map { it.first }, outcomes.map { it.outcome.target })
+            assertTrue(outcomes.all { it.modelCallId == null })
+            assertTrue(audit.none { it is TaskEvent.AssistantMessage })
+            assertEquals(FailureReason.WEB_SEARCH_EXHAUSTED, assertIs<TaskEvent.TaskFailed>(audit.last()).reason)
+        }
     }
 
     private fun registryFor(tool: Tool) = ToolRegistry(listOf(ToolProvider { listOf(tool) }))

@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, ACTION_LOG }
+enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, ACTION_LOG, WEB_SEARCH_SETTINGS }
 
 /** Each notification tap requests a fresh scroll, even when its target has not changed. */
 class ApprovalFocus(val eventId: String)
@@ -192,6 +192,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openProvider() { screen.value = Screen.PROVIDER }
+
+    internal fun openWebSearchSettings() { screen.value = Screen.WEB_SEARCH_SETTINGS }
+
+    internal fun closeWebSearchSettings() { screen.value = Screen.CHAT }
 
     /** Leaves the provider screen for the chat, once the app has a provider and model to chat with. */
     fun closeProvider() {

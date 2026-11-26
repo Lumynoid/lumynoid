@@ -4,7 +4,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
-import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
@@ -14,6 +13,15 @@ internal data class SearchResult(val url: String, val title: String, val snippet
 internal interface WebSearchBackend {
     val destination: String
     suspend fun search(query: String): List<SearchResult>
+
+    /** A configured provider can check its own fixed destination without rebuilding the backup route. */
+    val configurationCheck: (() -> Boolean)? get() = null
+
+    /** Check the approved destination immediately before egress, including after any secret lookup. */
+    suspend fun searchApproved(query: String, requireConfigured: () -> Unit): List<SearchResult> {
+        requireConfigured()
+        return search(query)
+    }
 }
 
 internal class DuckDuckGoSearch(private val transport: WebTransport) : WebSearchBackend {
@@ -22,19 +30,22 @@ internal class DuckDuckGoSearch(private val transport: WebTransport) : WebSearch
     override suspend fun search(query: String): List<SearchResult> {
         val url = endpoint.newBuilder().addQueryParameter("q", query).build().toString()
         val response = transport.get(url)
-        if (response.status != 200 || !isHtml(response.contentType)) {
-            throw IOException("DuckDuckGo HTML returned an unexpected response (HTTP ${response.status}).")
-        }
+        if (response.status != 200 || !isHtml(response.contentType) || response.contentRange != null ||
+            response.contentEncodings.any { !it.equals("identity", ignoreCase = true) }
+        ) throw WebSearchException(WebSearchException.Reason.RESPONSE)
         val html = response.parseHtml()
         val rows = html.select(".result__a[href]")
-        if (rows.isEmpty() && html.selectFirst(".no-results, .result--no-result") == null) {
-            throw IOException("DuckDuckGo HTML did not return a results page.")
+        if (rows.isEmpty()) {
+            if (html.selectFirst(".no-results, .result--no-result") != null) return emptyList()
+            throw WebSearchException(WebSearchException.Reason.RESPONSE)
         }
-        return rows.mapNotNull { anchor ->
+        val results = rows.mapNotNull { anchor ->
             val resultUrl = unwrapDuckDuckGoUrl(anchor.attr("href")) ?: return@mapNotNull null
             val snippet = anchor.closest(".result")?.selectFirst(".result__snippet")?.text().orEmpty()
             SearchResult(resultUrl, anchor.text(), snippet)
         }
+        if (results.isEmpty()) throw WebSearchException(WebSearchException.Reason.RESPONSE)
+        return results
     }
 
     private fun unwrapDuckDuckGoUrl(href: String): String? {

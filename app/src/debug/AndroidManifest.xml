@@ -6,5 +6,10 @@
             android:name=".CrashTestActivity"
             android:exported="true"
             android:label="@string/crash_test_label" />
+        <!-- Empty host for instrumentation to mount production Compose screens. -->
+        <activity
+            android:name="androidx.activity.ComponentActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

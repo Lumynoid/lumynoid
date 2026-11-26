@@ -60,7 +60,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
             is TaskEvent.ToolCallRequested -> {
                 // Preflight-denied batches are audit-only: chat keeps its blocked error, not result-less cards.
                 if (event.deniedCallIds.isNotEmpty() && event.assistantText.isEmpty()) continue
-                if (event.assistantText.isNotBlank()) add(ChatRow.Event(event))
+                if (!event.auditOnly && event.assistantText.isNotBlank()) add(ChatRow.Event(event))
                 for (call in event.calls) {
                     callRows[event.taskId to call.call.id] = size
                     add(ChatRow.Activity("${event.id}:${call.call.id}", call))
@@ -170,6 +170,7 @@ internal fun actionTarget(call: TaskEvent.RequestedToolCall, outcome: ToolOutcom
         ?: call.description.args["operation"]?.content
         ?: call.description.args["version"]?.content
         ?: call.description.args["source"]?.content
+        ?: call.description.args["destination"]?.content
 
 /**
  * The read-only action log: every requested call keeps its request position, joined to its result,

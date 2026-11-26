@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.WebTransport
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmPort
+import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.Role
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,6 +21,10 @@ internal class WebFixture(private val longPage: Boolean = false, private val tit
 
     override suspend fun get(url: String): WebResponse {
         requests += url
+        return response(url)
+    }
+
+    fun response(url: String): WebResponse {
         if (url.startsWith(SEARCH_ENDPOINT)) {
             check(URLDecoder.decode(URI(url).rawQuery.substringAfter("q="), "UTF-8") == QUERY)
             return html("""
@@ -40,11 +45,14 @@ internal class WebFixture(private val longPage: Boolean = false, private val tit
     }
 
     /** Check real tool messages before emitting an answer; never get the fact from search metadata. */
-    fun answerModel() = LlmPort { request -> flow {
+    fun answerModel(inspect: (LlmRequest) -> Unit = {}) = LlmPort { request -> flow {
+        inspect(request)
         val outputs = request.messages.filter { it.role == Role.TOOL }
         when (outputs.size) {
             0 -> emit(webCall("web_search", "query", QUERY))
             1 -> {
+                val search = request.messages.flatMap { it.toolCalls }.single { it.name == "web_search" }
+                check(search.id == outputs[0].toolCallId)
                 check(outputs[0].content.contains(SOURCE) && !outputs[0].content.contains(FACT))
                 emit(webCall("web_read", "url", SOURCE))
             }

@@ -382,7 +382,7 @@ class WebBrowsingTest {
     }
 }
 
-private class MemoryWebEvents : EventRepository {
+internal class MemoryWebEvents : EventRepository {
     private val state = MutableStateFlow<List<TaskEvent>>(emptyList())
     override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = Unit
     override suspend fun append(conversationId: String, event: TaskEvent) { state.value = state.value + event }
@@ -390,7 +390,9 @@ private class MemoryWebEvents : EventRepository {
     override suspend fun history(conversationId: String) = state.value
     override suspend fun unfinishedTasks(): List<UnfinishedTask> = emptyList()
 
-    suspend fun finished(id: String): List<TaskEvent> = state.map { log -> log.filter { it.taskId == id } }
-        .first { log -> log.any { it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed } }
+    suspend fun finished(id: String): List<TaskEvent> = terminal(id)
         .also { assertTrue(it.toString(), it.last() is TaskEvent.TaskFinished) }
+
+    suspend fun terminal(id: String): List<TaskEvent> = state.map { log -> log.filter { it.taskId == id } }
+        .first { log -> log.any { it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed } }
 }

@@ -107,10 +107,11 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
             is TaskEvent.AssistantMessage -> answer = event
             is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> unsuccessful = true
             is TaskEvent.ToolCallRequested -> {
+                if (event.auditOnly) return
                 val rounds = tools ?: ToolRounds().also { tools = it }
                 rounds.requests += event
             }
-            is TaskEvent.ToolResult -> tools?.results?.putIfAbsent(event.callId, event)
+            is TaskEvent.ToolResult -> event.modelCallId?.let { tools?.results?.putIfAbsent(it, event) }
             else -> Unit
         }
     }
@@ -165,7 +166,7 @@ internal fun TaskEvent.ToolCallRequested.toLlmMessage(): LlmMessage =
     LlmMessage(Role.ASSISTANT, assistantText, toolCalls = calls.map { it.call })
 
 internal fun TaskEvent.ToolResult.toLlmMessage(): LlmMessage =
-    LlmMessage(Role.TOOL, TruncationPolicy.forModel(outcome), toolCallId = callId)
+    LlmMessage(Role.TOOL, TruncationPolicy.forModel(outcome), toolCallId = checkNotNull(modelCallId))
 
 /** A conversation is titled by its first user message; no LLM call is involved. */
 object ConversationTitle {

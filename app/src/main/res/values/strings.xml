@@ -8,6 +8,7 @@
     <string name="chat_send">Send</string>
     <string name="chat_stop">Stop</string>
     <string name="chat_settings">AI provider</string>
+    <string name="chat_settings_menu">Settings</string>
     <string name="chat_needs_provider">Add your AI provider before you chat.</string>
     <string name="chat_open_provider">Set up AI provider</string>
     <string name="setup_first">Set up your AI provider first, then you can start chatting.</string>
@@ -79,6 +80,20 @@
     <string name="chat_switch_tools_unsupported">model does not support tools</string>
     <string name="chat_text_only_fallback">This reply is text only because none of the configured models support tools.</string>
     <string name="chat_failure_route_exhausted">No configured provider is available.</string>
+    <string name="web_search_exhausted">Web search failed on every available search service.</string>
+    <string name="web_search_open_settings">Open Web Search settings</string>
+    <string name="web_search_settings_title">Web Search</string>
+    <string name="web_search_settings_intro">DuckDuckGo is tried first. If it fails, enabled backups are offered in this order. Each backup requires its own approval before it receives your search.</string>
+    <string name="web_search_searx_enable">Enable SearXNG</string>
+    <string name="web_search_searx_endpoint">SearXNG endpoint</string>
+    <string name="web_search_searx_hint">Use the HTTPS /search URL of a public instance that returns JSON.</string>
+    <string name="web_search_searx_invalid">Enter a public HTTPS /search URL without credentials, query parameters, or a fragment.</string>
+    <string name="web_search_brave_enable">Enable Brave Search</string>
+    <string name="web_search_brave_key">New Brave API key</string>
+    <string name="web_search_brave_key_hint">Enter a key to set or replace it. Leave this blank to keep any saved key.</string>
+    <string name="web_search_brave_key_invalid">Enter a key using only visible ASCII characters, with no spaces inside the key.</string>
+    <string name="web_search_settings_save">Save Web Search settings</string>
+    <string name="web_search_settings_save_failed">Could not save Web Search settings. Try again.</string>
 
     <string name="notification_channel_task_running">Answer in progress</string>
     <string name="notification_task_running_title">Lumynoid</string>

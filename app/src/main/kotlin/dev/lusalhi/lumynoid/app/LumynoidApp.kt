@@ -9,6 +9,7 @@ import android.webkit.WebView
 import dev.lusalhi.lumynoid.app.web.DuckDuckGoSearch
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebTools
+import dev.lusalhi.lumynoid.app.web.configuredWebSearchBackends
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -51,9 +52,16 @@ class AppGraph(private val application: Application) {
 
     val llm = LlmRouter(adapters, data.providerConfigs, data.secrets, elapsedMillis = SystemClock::elapsedRealtime)
     val providerAdmin: ProviderAdminPort = ProviderAdmin(adapters, data.providerConfigs, data.secrets, llm)
+    internal val webSearchSettings = WebSearchSettings(
+        application.getSharedPreferences("web_search", Context.MODE_PRIVATE),
+        data.secrets,
+    )
     private val webTools by lazy {
         val transport = PublicWebTransport()
-        WebTools(DuckDuckGoSearch(transport), transport)
+        WebTools(
+            DuckDuckGoSearch(transport), transport,
+            configuredWebSearchBackends(webSearchSettings::config, transport, webSearchSettings::braveKey),
+        )
     }
 
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
