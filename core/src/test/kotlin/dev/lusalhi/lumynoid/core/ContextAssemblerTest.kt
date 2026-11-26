@@ -135,20 +135,25 @@ class ContextAssemblerTest {
     }
 
     @Test
-    fun currentTextResultIsShortenedBeforeTextTranscriptSizingWithoutSplittingUnicode() {
+    fun currentTextResultKeepsItsSourceAndShortensBeforeSizingWithoutSplittingUnicode() {
         val call = ToolCall("read", "web_fixture", "{}")
         val request = ContextAssembler.capture(listOf(user("now", "lookup")), "now")
         request.append(requested("now", call))
         val prefix = "x".repeat(4_095)
-        val outcome = ToolOutcome(prefix + "😀" + "x".repeat(20_000), truncationHint = TruncationHint.TEXT)
+        val source = "https://fixture.example/page?q=" + "s".repeat(4_300)
+        val outcome = ToolOutcome(
+            prefix + "😀" + "x".repeat(20_000), sourceUrls = listOf(source), truncationHint = TruncationHint.TEXT,
+        )
         request.append(TaskEvent.ToolResult("result", "now", 2L, call.id, outcome))
 
-        val fitted = assertNotNull(request.fit(contextLimit = 1_500) { message ->
+        val fitted = assertNotNull(request.fit(contextLimit = 3_000) { message ->
             if (message.role == Role.TOOL) a("result ${message.toolCallId}: ${message.content}") else message
         })
         val displayed = fitted.messages.last().content
-        assertEquals("result read: $prefix", displayed.substringBefore('\n'))
-        assertTrue(displayed.substringAfter('\n').contains("truncated"))
+        val (sourceLine, excerpt, marker) = displayed.split('\n')
+        assertEquals("result read: Source URL: $source", sourceLine)
+        assertEquals(prefix, excerpt)
+        assertTrue(marker.contains("truncated"))
     }
 
     @Test

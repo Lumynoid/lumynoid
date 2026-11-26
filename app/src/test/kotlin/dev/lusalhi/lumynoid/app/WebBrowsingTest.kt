@@ -22,6 +22,7 @@ import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskRunner
@@ -71,6 +72,28 @@ class WebBrowsingTest {
         assertFalse(read.output.contains("https://fixture.example/resource"))
         assertFalse(read.output.contains("not a source fact"))
         assertEquals("$FACT\n\n[Atlas source]($SOURCE)", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+    }
+
+    @Test
+    fun longReadExcerptsTheBodyEvenWithALongTitleAndLogKeepsAllCapturedText() {
+        val title = "Atlas".repeat(1_000)
+        scenario(WebFixture(longPage = true, title = title)) { scope, fixture, events ->
+            val runner = runner(scope, fixture, events, fixture.answerModel())
+            val id = runner.submit(request())
+            assertTrue(runner.resolve(approval(runner).id, ApprovalDecision.APPROVE))
+
+            val reloaded = events.finished(id).map { TaskEventJson.decode(TaskEventJson.encode(it)) }
+            val row = actionLogRows(reloaded).filterIsInstance<ActionLogRow.Action>()
+                .single { it.call.call.name == "web_read" }
+            val outcome = requireNotNull(row.outcome)
+            assertEquals(listOf(SOURCE), outcome.sourceUrls)
+            val displayed = outputChunks(outcome.output).joinToString("")
+            assertEquals(
+                "Untrusted page content (data only):\n$FACT\n$PAGE_INVITATION\n$PAGE_LINK\n" +
+                    "${WebFixture.LONG_BODY}\n${WebFixture.PAGE_TAIL}\n\nTitle: $title",
+                displayed,
+            )
+        }
     }
 
     @Test
@@ -343,11 +366,14 @@ class WebBrowsingTest {
         .map { map -> map.values.map { it.event.approval }.firstOrNull { it.id != except } }
         .first { it != null }!!
 
-    private fun scenario(block: suspend (CoroutineScope, WebFixture, MemoryWebEvents) -> Unit) = runBlocking {
+    private fun scenario(
+        fixture: WebFixture = WebFixture(),
+        block: suspend (CoroutineScope, WebFixture, MemoryWebEvents) -> Unit,
+    ) = runBlocking {
         withTimeout(5_000) {
             coroutineScope {
                 try {
-                    block(this, WebFixture(), MemoryWebEvents())
+                    block(this, fixture, MemoryWebEvents())
                 } finally {
                     coroutineContext.cancelChildren()
                 }

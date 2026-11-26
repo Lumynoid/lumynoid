@@ -31,7 +31,7 @@ class WebSourceConfirmationTest {
     private val automation = instrumentation.uiAutomation
 
     @Test
-    fun htmlOnlyAnswerOpensConfirmationWithTheExactSourceAndCanBeCancelled() {
+    fun htmlOnlyAnswerConfirmsSourceAndRelaunchedLogShowsOmittedText() {
         if (Build.VERSION.SDK_INT >= 33) {
             automation.grantRuntimePermission(app.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -48,7 +48,7 @@ class WebSourceConfirmationTest {
         }
         var activity: MainActivity? = null
         try {
-            val fixture = WebFixture()
+            val fixture = WebFixture(longPage = true)
             runBlocking {
                 graph.runner.withConversationLifecycle {} // Finish recovery before the fixture creates a task.
                 // Only the fixture runner executes. The normal app observes its durable chat events.
@@ -62,9 +62,7 @@ class WebSourceConfirmationTest {
                         val id = runner.submit(TaskRequest(Origin.User, conversation.id, "Find the atlas marker."))
                         val card = runner.pendingApprovals.first { it.isNotEmpty() }.values.single().event.approval
                         assertTrue(fixture.requests.isEmpty())
-                        activity = instrumentation.startActivitySync(
-                            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        ) as MainActivity
+                        activity = launchChat()
                         fun field(label: Int, value: String) =
                             app.getString(R.string.tool_field_value, app.getString(label), value)
                         await(field(R.string.tool_field_query, WebFixture.QUERY))
@@ -90,11 +88,24 @@ class WebSourceConfirmationTest {
             await(WebFixture.FACT)
             assertTrue(find(automation.rootInActiveWindow, app.getString(R.string.link_dialog_title)) == null)
             assertEquals(2, fixture.requests.size)
+
+            instrumentation.runOnMainSync { requireNotNull(activity).finish() }
+            instrumentation.waitForIdleSync()
+            activity = launchChat()
+            tap(await(app.getString(R.string.chat_action_log)))
+            tap(await(app.getString(R.string.tool_web_read)))
+            await(app.getString(R.string.tool_field_value, app.getString(R.string.tool_field_source), WebFixture.SOURCE))
+            tap(await(app.getString(R.string.action_jump_end)))
+            await(WebFixture.PAGE_TAIL, partialText = true)
         } finally {
             activity?.let { opened -> instrumentation.runOnMainSync { opened.finish() } }
             runBlocking { check(data.conversations.delete(conversation.id)) }
         }
     }
+
+    private fun launchChat() = instrumentation.startActivitySync(
+        Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    ) as MainActivity
 
     private fun tap(node: AccessibilityNodeInfo) {
         if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
@@ -111,21 +122,22 @@ class WebSourceConfirmationTest {
         }
     }
 
-    private fun await(label: String): AccessibilityNodeInfo {
+    private fun await(label: String, partialText: Boolean = false): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 12_000
         do {
-            find(automation.rootInActiveWindow, label)?.let { return it }
+            find(automation.rootInActiveWindow, label, partialText)?.let { return it }
             SystemClock.sleep(100)
         } while (SystemClock.uptimeMillis() < deadline)
         error("Not visible: $label")
     }
 
-    private fun find(node: AccessibilityNodeInfo?, label: String): AccessibilityNodeInfo? {
+    private fun find(node: AccessibilityNodeInfo?, label: String, partialText: Boolean = false): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.isVisibleToUser && (node.text.toString() == label || node.contentDescription.toString() == label)) {
+        val textMatches = if (partialText) node.text?.contains(label) == true else node.text?.toString() == label
+        if (node.isVisibleToUser && (textMatches || node.contentDescription?.toString() == label)) {
             return node
         }
-        for (index in 0 until node.childCount) find(node.getChild(index), label)?.let { return it }
+        for (index in 0 until node.childCount) find(node.getChild(index), label, partialText)?.let { return it }
         return null
     }
 }

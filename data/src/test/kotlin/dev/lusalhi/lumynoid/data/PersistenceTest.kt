@@ -127,12 +127,13 @@ class PersistenceTest {
         val c = conversationPort(first.dao()).create("x")
         val events = repository(first.dao())
         events.createTask("t", TaskRequest(Origin.User, c.id, "x"), 1L, workspaceId = null)
-        val call = ToolCall("call", "web_fixture_lookup", "{}")
+        val call = ToolCall("call", "web_read", "{}")
         val requested = TaskEvent.ToolCallRequested(
             "request", "t", 2L, "", listOf(TaskEvent.RequestedToolCall(call, UiText("card.fixture.lookup"))),
         )
         val tail = "END OF FULL TOOL OUTPUT"
-        val outcome = ToolOutcome("界".repeat(90_000) + tail, truncationHint = TruncationHint.TEXT)
+        val source = "https://fixture.example/full-page"
+        val outcome = ToolOutcome("界".repeat(90_000) + tail, sourceUrls = listOf(source), truncationHint = TruncationHint.TEXT)
         val result = TaskEvent.ToolResult("result", "t", 3L, call.id, outcome)
         events.append(c.id, requested)
         events.append(c.id, result)

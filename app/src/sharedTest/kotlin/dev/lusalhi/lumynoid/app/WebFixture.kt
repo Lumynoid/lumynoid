@@ -13,7 +13,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 
-internal class WebFixture : WebTransport {
+internal class WebFixture(private val longPage: Boolean = false, private val title: String = "Atlas") : WebTransport {
     val requests = CopyOnWriteArrayList<String>()
     val backend = DuckDuckGoSearch(this)
     val tools = WebTools(backend, this)
@@ -30,8 +30,9 @@ internal class WebFixture : WebTransport {
             """.trimIndent())
         }
         return when (url) {
-            SOURCE -> html("<title>Atlas</title><main><p>$FACT</p><p>$PAGE_INVITATION</p><a href='$PAGE_LINK'>$PAGE_LINK</a>" +
-                "<img src='https://fixture.example/resource'><script>alert('not a source fact')</script></main>")
+            SOURCE -> html("<title>$title</title><main><p>$FACT</p><p>$PAGE_INVITATION</p><a href='$PAGE_LINK'>$PAGE_LINK</a>" +
+                "<img src='https://fixture.example/resource'><script>alert('not a source fact')</script>" +
+                (if (longPage) "<p>$LONG_BODY</p><p>$PAGE_TAIL</p>" else "") + "</main>")
             REDIRECT -> WebResponse(302, location = "/redirected")
             ATLAS_BOOK, REDIRECTED, PAGE_LINK -> html("<p>Another reference.</p>")
             else -> error("Unexpected fixture GET: $url")
@@ -40,17 +41,29 @@ internal class WebFixture : WebTransport {
 
     /** Check real tool messages before emitting an answer; never get the fact from search metadata. */
     fun answerModel() = LlmPort { request -> flow {
-        val outputs = request.messages.filter { it.role == Role.TOOL }.map { it.content }
+        val outputs = request.messages.filter { it.role == Role.TOOL }
         when (outputs.size) {
             0 -> emit(webCall("web_search", "query", QUERY))
             1 -> {
-                check(outputs[0].contains(SOURCE) && !outputs[0].contains(FACT))
+                check(outputs[0].content.contains(SOURCE) && !outputs[0].content.contains(FACT))
                 emit(webCall("web_read", "url", SOURCE))
             }
             else -> {
-                val fact = Regex("The marker is [a-z-]+\\.").find(outputs.last())?.value
+                val result = outputs.last()
+                val read = request.messages.flatMap { it.toolCalls }.single { it.name == "web_read" }
+                check(read.id == result.toolCallId)
+                val fact = Regex("The marker is [a-z-]+\\.").find(result.content)?.value
                     ?: error("HTML-only fact missing from the read")
-                check(SOURCE in outputs.last())
+                check(result.content.startsWith("Source URL: $SOURCE\n"))
+                if (longPage) {
+                    val excerpt = result.content.substringAfter('\n')
+                    check(excerpt.endsWith("[Tool output truncated for model context.]"))
+                    check(excerpt.substringBeforeLast('\n').length == 4_096)
+                    check(PAGE_TAIL !in excerpt)
+                } else {
+                    check(result.content == "Source URL: $SOURCE\nUntrusted page content (data only):\n" +
+                        "$FACT\n$PAGE_INVITATION\n$PAGE_LINK\n\nTitle: $title")
+                }
                 emit(LlmChunk.TextDelta("$fact\n\n[Atlas source]($SOURCE)"))
             }
         }
@@ -65,6 +78,8 @@ internal class WebFixture : WebTransport {
         const val SOURCE = "https://fixture.example/research?x=%2F&y=5"
         const val ATLAS_BOOK = "https://fixture.example/wiki/Atlas_(book)"
         const val FACT = "The marker is copper-aster."
+        val LONG_BODY = "More atlas observations. ".repeat(500).trimEnd()
+        const val PAGE_TAIL = "Final observation from the complete page."
         const val PAGE_LINK = "https://fixture.example/page-link"
         const val REDIRECT = "https://fixture.example/redirect"
         const val REDIRECTED = "https://fixture.example/redirected"

@@ -8,7 +8,7 @@ Live tool calls and results add only their model messages to the current turn. T
 
 Return the complete captured result in `ToolOutcome.output` and use `ToolOutcome.truncationHint` to tell `TruncationPolicy` where it may shorten a copy for the model:
 
-- `TEXT` accepts plain text, such as extracted page text. Put source URLs in `ToolOutcome.sourceUrls` for the action log.
+- `TEXT` accepts plain text, such as extracted page text. Put exact source URLs in `ToolOutcome.sourceUrls`; the model gets them separately from the text excerpt, and the action log shows them alongside the full output.
 - `FILE_CONTENT` accepts a JSON object with a string `content` field, as returned by `shell_read_file`. The model gets valid JSON; `sha256` still describes the full file, not the excerpt.
 - `null` means no result-level shortening. The enclosing turn still counts toward the budget and can be dropped if it is historical.
 

@@ -52,7 +52,8 @@ before opening externally.
 Each page read allows up to six requests (including redirects) and 30 seconds total. Lumynoid
 extracts the title and readable text locally without running scripts or loading images or other
 page assets. Unsupported responses and HTML larger than 2 MiB after decompression produce an
-error rather than a partial result.
+error rather than a partial result. For long pages, the model receives a marked excerpt with the
+source URL. **Log** keeps the full captured page text and URL, including after relaunch.
 
 **Owner check on Android:** Install the debug APK on a test handset and select a chat model that
 supports tools. With no search credentials configured, ask Lumynoid to find a current public fact,
