@@ -12,6 +12,7 @@ import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchBackends
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
+import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.ToolRegistry
@@ -64,6 +65,13 @@ class AppGraph(private val application: Application) {
         )
     }
 
+    internal val sampleSkill by lazy {
+        val document = application.assets.open("skills/sample/SKILL.md").use {
+            it.readBytes().decodeToString(throwOnInvalidSequence = true)
+        }
+        SkillArtifact.fromDocument(document)
+    }
+
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application)
@@ -76,6 +84,7 @@ class AppGraph(private val application: Application) {
             maxLlmCalls = data.taskSettings::maxLlmCalls,
             resolveWorkspace = data.conversations::workspace,
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
+            skillCatalog = data.skills,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
 

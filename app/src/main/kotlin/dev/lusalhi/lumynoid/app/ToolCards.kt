@@ -50,6 +50,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "runtime_probe" -> R.string.tool_runtime_probe
     "web_search" -> R.string.tool_web_search
     "web_read" -> R.string.tool_web_read
+    "skill_install" -> R.string.tool_skill_install
     else -> R.string.tool_unknown
 }
 
@@ -200,6 +201,9 @@ private fun fieldLabel(key: String): Int = when (key) {
     "operation" -> R.string.tool_field_operation
     "expectedSha256" -> R.string.tool_field_expected_hash
     "version" -> R.string.tool_field_version
+    "skill" -> R.string.tool_field_skill
+    "skillVersion" -> R.string.tool_field_skill_version
+    "skillSha256" -> R.string.tool_field_skill_hash
     "sizeBytes" -> R.string.tool_field_size_bytes
     "source" -> R.string.tool_field_source
     "query" -> R.string.tool_field_query
@@ -208,5 +212,6 @@ private fun fieldLabel(key: String): Int = when (key) {
     else -> 0
 }
 
-private val APPROVAL_SUMMARY_FIELDS = setOf("path", "version", "source", "sizeBytes", "query", "destination", "url")
+private val APPROVAL_SUMMARY_FIELDS =
+    setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "skill", "skillVersion")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

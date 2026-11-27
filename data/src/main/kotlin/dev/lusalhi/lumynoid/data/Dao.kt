@@ -6,6 +6,7 @@ import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
 import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.ConversationTitle
 import kotlinx.coroutines.flow.Flow
 
 /** Most recent activity first; shared by `latest()` and the observed list. */
@@ -63,6 +64,9 @@ internal interface LumynoidDao {
     @Query("UPDATE conversation SET title = :title WHERE id = :id")
     suspend fun setTitle(id: String, title: String): Int
 
+    @Query("SELECT EXISTS(SELECT 1 FROM conversation WHERE id = :id AND title = '')")
+    suspend fun isUntitled(id: String): Boolean
+
     @Query("SELECT id FROM conversation WHERE legacy_workspace_pending = 1 ORDER BY id")
     suspend fun pendingLegacyConversations(): List<String>
 
@@ -118,6 +122,16 @@ internal interface LumynoidDao {
             "WHERE EXISTS (SELECT 1 FROM conversation WHERE id = :conversationId)",
     )
     suspend fun insertEventIfConversationExists(id: String, taskId: String, conversationId: String, at: Long, payload: String): Long
+
+    @Transaction
+    suspend fun insertUserMessage(id: String, taskId: String, conversationId: String, at: Long, payload: String, text: String): Long {
+        val rowId = insertEventIfConversationExists(id, taskId, conversationId, at, payload)
+        if (rowId != -1L && isUntitled(conversationId)) {
+            val title = ConversationTitle.from(text)
+            if (title.isNotEmpty()) setTitle(conversationId, title)
+        }
+        return rowId
+    }
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertEvent(event: TaskEventEntity)

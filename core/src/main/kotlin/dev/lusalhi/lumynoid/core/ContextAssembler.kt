@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 internal sealed interface ContextContributor {
-    class Pinned(val instructions: LlmMessage?) : ContextContributor
+    class Pinned(val instructions: List<LlmMessage>) : ContextContributor
     class Trimmable(val turns: List<ContextTurn>, val currentMessages: MutableList<LlmMessage>) : ContextContributor
 }
 
@@ -32,7 +32,7 @@ class ContextAssembler private constructor(
         remaining -= current.sumOf { it.estimatedChars(measureToolHistoryAsText) }
         remaining -= additionalResults.sumOf { it.estimatedChars(measureToolHistoryAsText) }
         remaining -= request.tools.sumOf(ToolDefinition::estimatedChars)
-        remaining -= pinned.instructions?.estimatedChars() ?: 0
+        remaining -= pinned.instructions.sumOf { it.estimatedChars() }
         remaining -= request.instruction?.estimatedChars() ?: 0
         if (remaining < 0) return null
 
@@ -46,7 +46,7 @@ class ContextAssembler private constructor(
         }
         val messages = buildList {
             request.instruction?.let { add(it) }
-            pinned.instructions?.let { add(it) }
+            addAll(pinned.instructions)
             retained?.forEach { addAll(it) }
             addAll(current)
             addAll(additionalResults)
@@ -58,7 +58,12 @@ class ContextAssembler private constructor(
         const val DEFAULT_CONTEXT_LIMIT = 32_000
 
         /** Capture only this conversation, stopping before user messages queued behind this task. */
-        fun capture(history: List<TaskEvent>, taskId: String, instructions: String? = null): ContextRequest {
+        fun capture(
+            history: List<TaskEvent>,
+            taskId: String,
+            instructions: String? = null,
+            skills: List<SkillArtifact> = emptyList(),
+        ): ContextRequest {
             val turns = linkedMapOf<String, ContextTurn>()
             var reachedCurrent = false
             for (event in history) {
@@ -72,7 +77,10 @@ class ContextAssembler private constructor(
             }
             val current = checkNotNull(turns.remove(taskId)) { "No user message for task $taskId" }
             val snapshot = ContextAssembler(
-                ContextContributor.Pinned(instructions?.takeIf { it.isNotBlank() }?.let { LlmMessage(Role.SYSTEM, it) }),
+                ContextContributor.Pinned(buildList {
+                    instructions?.takeIf { it.isNotBlank() }?.let { add(LlmMessage(Role.SYSTEM, it)) }
+                    for (skill in skills) add(LlmMessage(Role.SYSTEM, skill.instructions))
+                }),
                 ContextContributor.Trimmable(turns.values.filter { it.completed }, current.project(includeAnswer = false)),
             )
             return ContextRequest(snapshot)

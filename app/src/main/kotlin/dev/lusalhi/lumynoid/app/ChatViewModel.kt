@@ -12,6 +12,7 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
+import dev.lusalhi.lumynoid.core.TaskRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,7 +46,7 @@ data class ChatState(
     /** Projects whose cleanup call is running in this session; their Resume deletion action is disabled. */
     val deletingProjectIds: Set<String> = emptySet(),
     val conversationId: String? = null,
-    val draftProjectId: String? = null,
+    val composerKey: String? = conversationId,
     val chatProjectName: String? = null,
     /** Title of the open conversation; empty for a new or untitled one. */
     val title: String = "",
@@ -65,12 +66,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val screen = MutableStateFlow(Screen.LOADING)
     private val providerConfigured = MutableStateFlow(false)
-    private class ChatSelection(val id: String? = null, val draftProjectId: String? = null) {
-        // Under conversationLock. Sends already queued for a draft share its eventual saved ID.
+    private class ChatSelection(
+        val id: String? = null,
+        val draftProjectId: String? = null,
+        // Keep the unsent input when an installation saves the draft conversation.
+        val composerKey: String? = id,
+    ) {
+        // Under conversationLock. Actions queued for a draft share its eventual saved ID.
         var savedId: String? = id
     }
 
     private val conversation = MutableStateFlow(ChatSelection())
+    private var draftSequence = 0L
     private val projectPageId = MutableStateFlow<String?>(null)
     private val deletingProjects = MutableStateFlow<Set<String>>(emptySet())
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
@@ -105,7 +112,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             projectPage = projects.firstOrNull { it.id == projectPageId },
             deletingProjectIds = deleting,
             conversationId = id,
-            draftProjectId = chat.draftProjectId,
+            composerKey = chat.composerKey,
             chatProjectName = projects.firstOrNull { it.id == chatProjectId }?.name,
             title = current?.title.orEmpty(),
             approvalDeadlines = buildMap {
@@ -326,18 +333,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openConversation(id: String) {
         approvalFocus.value = null
-        conversation.value = ChatSelection(id)
+        if (conversation.value.id != id) conversation.value = ChatSelection(id)
         screen.value = Screen.CHAT
     }
 
-    /** The conversation itself is created on the first message, so nothing is written here. */
+    /** The draft is persisted only when its first action is submitted. */
     fun newConversation() = startConversation(null)
 
     fun newProjectConversation(projectId: String) = startConversation(projectId)
 
     private fun startConversation(projectId: String?) {
         approvalFocus.value = null
-        conversation.value = ChatSelection(draftProjectId = projectId)
+        conversation.value = ChatSelection(draftProjectId = projectId, composerKey = "draft:${++draftSequence}")
         screen.value = Screen.CHAT
     }
 
@@ -369,28 +376,51 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         agent.runner.value?.cancel(taskId)
     }
 
+    internal fun installSampleSkill() {
+        if (screen.value != Screen.CHAT) return
+        submitConversationAction(
+            "",
+            R.string.chat_sample_skill_request_failed,
+        ) { runner, id ->
+            runner.submitSkillInstall(id, graph.sampleSkill)
+        }
+    }
+
     fun send(text: String, onComplete: (Boolean) -> Unit = {}) {
         val input = text.trim()
         if (input.isEmpty() || !providerConfigured.value) {
             onComplete(false)
             return
         }
+        submitConversationAction(input, R.string.chat_send_failed, onComplete) { runner, id ->
+            runner.submit(TaskRequest(Origin.User, id, input))
+        }
+    }
+
+    private fun submitConversationAction(
+        title: String,
+        failureMessage: Int,
+        onComplete: (Boolean) -> Unit = {},
+        submit: suspend (TaskRunner, String) -> Unit,
+    ) {
         val selection = conversation.value
         viewModelScope.launch {
             conversationLock.withLock {
                 val accepted = try {
-                    val id = selection.savedId ?: graph.data.conversations.create(input, selection.draftProjectId).id.also {
+                    val id = selection.savedId ?: graph.data.conversations.create(title, selection.draftProjectId).id.also {
                         selection.savedId = it
                     }
                     val runner = agent.runner.filterNotNull().first()
                     if (conversation.value.id == id) approvalFocus.value = null
-                    runner.submit(TaskRequest(Origin.User, id, input))
-                    if (conversation.value === selection && selection.id == null) conversation.value = ChatSelection(id)
+                    submit(runner, id)
+                    if (conversation.value === selection && selection.id == null) {
+                        conversation.value = ChatSelection(id, composerKey = selection.composerKey)
+                    }
                     true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    Toast.makeText(getApplication(), R.string.chat_send_failed, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(getApplication(), failureMessage, Toast.LENGTH_SHORT).show()
                     false
                 }
                 onComplete(accepted)

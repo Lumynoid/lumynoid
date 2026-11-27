@@ -309,6 +309,7 @@ class WebSourceConfirmationTest {
                             onStop = { active?.let { runner?.cancel(it.taskId) } },
                             onOpenProvider = {},
                             onOpenWebSearchSettings = { screen = Screen.WEB_SEARCH_SETTINGS },
+                            onInstallSampleSkill = null,
                             onOpenConversations = {},
                             onNewConversation = {},
                             onApprovalDecision = { eventId, decision ->

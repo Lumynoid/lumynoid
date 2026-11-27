@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.TreeMap
 
 /** The answer currently streaming. Deltas are hot state, never persisted (AD-4). */
@@ -53,12 +54,14 @@ class TaskRunner(
     private val resolveWorkspace: suspend (String) -> ConversationWorkspace?,
     /** Read once per fresh request; repair and approval continuations keep the captured instructions. */
     private val instructionsForWorkspace: suspend (String) -> String? = { null },
+    private val skillCatalog: SkillCatalog? = null,
 ) : ApprovalPort {
     private class Task(
         val taskId: String,
         val request: TaskRequest,
         val maxLlmCalls: Int,
         val workspace: ConversationWorkspace,
+        val skill: SkillArtifact?,
     ) {
         val context = ToolContext(taskId, request.conversationId, (workspace as? ConversationWorkspace.Project)?.workspaceId)
         var llmCalls = 0
@@ -73,7 +76,7 @@ class TaskRunner(
     private class WaitingApproval(
         val task: Task,
         val approval: ToolApproval,
-        val continuation: Continuation,
+        val continuation: Continuation?,
         val elapsedDeadline: Long,
         val resolutionId: String,
         val requestEventId: String,
@@ -172,11 +175,21 @@ class TaskRunner(
     suspend fun submit(request: TaskRequest): String {
         val limit = maxLlmCalls()
         require(limit > 0) { "The LLM call limit must be positive" }
+        return enqueue(request, limit)
+    }
+
+    /** Queues an app-selected immutable artifact outside the model conversation and tool registry. */
+    suspend fun submitSkillInstall(conversationId: String, artifact: SkillArtifact): String {
+        checkNotNull(skillCatalog) { "Skill catalog unavailable" }
+        return enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = artifact)
+    }
+
+    private suspend fun enqueue(request: TaskRequest, limit: Int, skill: SkillArtifact? = null): String {
         recovered.await()
         val now = clock.nowMillis()
         val task = admissionLock.withLock {
             val workspace = checkNotNull(resolveWorkspace(request.conversationId)) { "Conversation workspace unavailable" }
-            val task = Task(ids.next(), request, limit, workspace)
+            val task = Task(ids.next(), request, limit, workspace, skill)
             synchronized(stateLock) {
                 tasks[task.taskId] = task
                 runnable++
@@ -187,7 +200,9 @@ class TaskRunner(
         try {
             events.createTask(task.taskId, request, now, task.context.workspaceId)
             append(task, TaskEvent.TaskQueued(ids.next(), task.taskId, now))
-            append(task, TaskEvent.UserMessage(ids.next(), task.taskId, now, request.origin, request.input))
+            if (skill == null) {
+                append(task, TaskEvent.UserMessage(ids.next(), task.taskId, now, request.origin, request.input))
+            }
             synchronized(stateLock) { queue.addLast(Work(task)) }
             wake.trySend(Unit)
         } catch (e: Throwable) {
@@ -254,10 +269,11 @@ class TaskRunner(
                 ensureRunnable(task)
                 runSlice(work)
             } finally {
-                withContext(NonCancellable) { toolSessions.release(task.context) }
+                if (task.skill == null) withContext(NonCancellable) { toolSessions.release(task.context) }
             }
-            ensureRunnable(task)
+            if (result != SliceResult.Recorded) ensureRunnable(task)
             when (result) {
+                SliceResult.Recorded -> Unit
                 is SliceResult.Finished -> withContext(NonCancellable) {
                     recordProviderSwitch(task, result.providerSwitch)
                     append(task, TaskEvent.AssistantMessage(
@@ -277,7 +293,8 @@ class TaskRunner(
                 val cancelled = e is CancellationException || !currentCoroutineContext().isActive || isCancelled(task)
                 withContext(NonCancellable) {
                     runCatching {
-                        if (cancelled) recordCancellation(task) else fail(task, FailureReason.SERVER)
+                        if (cancelled) recordCancellation(task)
+                        else fail(task, if (task.skill == null) FailureReason.SERVER else FailureReason.SKILL_INSTALL_FAILED)
                     }
                 }
             }
@@ -373,7 +390,8 @@ class TaskRunner(
         when (decision) {
             ApprovalResolution.APPROVED -> enqueueContinuation(waiting, approved)
             ApprovalResolution.DENIED -> {
-                if (task.llmCalls < task.maxLlmCalls) enqueueContinuation(waiting, queue)
+                if (task.skill != null) closeWaiting(task, failedEvent(task, FailureReason.APPROVAL_DENIED))
+                else if (task.llmCalls < task.maxLlmCalls) enqueueContinuation(waiting, queue)
                 else closeWaiting(task, failedEvent(task, FailureReason.BUDGET_EXHAUSTED))
             }
             ApprovalResolution.EXPIRED -> closeWaiting(task, failedEvent(task, FailureReason.APPROVAL_EXPIRED))
@@ -527,6 +545,7 @@ class TaskRunner(
     )
 
     private sealed interface SliceResult {
+        data object Recorded : SliceResult
         data class Finished(
             val text: String,
             val providerSwitch: ProviderSwitch?,
@@ -536,26 +555,30 @@ class TaskRunner(
         data class Paused(
             val call: TaskEvent.RequestedToolCall,
             val risk: RiskAssessment,
-            val continuation: Continuation,
+            val continuation: Continuation? = null,
         ) : SliceResult
     }
 
     private suspend fun runSlice(work: Work): SliceResult {
         val task = work.task
         val waiting = work.resumed
+        task.skill?.let { return runSkillInstall(task, it, waiting) }
         if (waiting != null) {
             val declined = waiting.resolution?.decision == ApprovalResolution.DENIED
             if (resolveWorkspace(task.request.conversationId) != task.workspace) {
                 return SliceResult.Failed(if (declined) FailureReason.APPROVAL_DENIED else FailureReason.TOOL_DENIED)
             }
-            if (declined) return replyAfterDecline(task, waiting.continuation)
+            if (declined) return replyAfterDecline(task, checkNotNull(waiting.continuation))
         }
         val resumed = waiting?.continuation
-        val registry = resumed?.registry ?: tools.snapshot(task.context, task.request)
+        val registry = resumed?.registry ?: tools.snapshot(task.context, task.request).let {
+            if (SKILL_INSTALL in it) it - SKILL_INSTALL else it
+        }
         val prompt = resumed?.prompt ?: ContextAssembler.capture(
             events.history(task.request.conversationId),
             task.taskId,
             task.context.workspaceId?.let { instructionsForWorkspace(it) },
+            skillCatalog?.active().orEmpty(),
         ).copy(tools = registry.values.map { it.definition })
         var round = resumed?.round
         var resumedApproval = work.resumed
@@ -676,6 +699,55 @@ class TaskRunner(
         }
     }
 
+    private suspend fun runSkillInstall(
+        task: Task,
+        artifact: SkillArtifact,
+        waiting: WaitingApproval?,
+    ): SliceResult {
+        if (waiting == null) {
+            val args = mapOf(
+                "skill" to JsonPrimitive(artifact.id),
+                "skillVersion" to JsonPrimitive(artifact.version),
+                "skillSha256" to JsonPrimitive(artifact.sha256),
+            )
+            val call = TaskEvent.RequestedToolCall(
+                ToolCall(ids.next(), SKILL_INSTALL, JsonObject(args).toString()),
+                UiText(SKILL_INSTALL, args),
+            )
+            appendOrConfirm(task, TaskEvent.ToolCallRequested(
+                ids.next(), task.taskId, clock.nowMillis(), "", listOf(call), auditOnly = true,
+            ))
+            return SliceResult.Paused(call, RiskAssessment.PERSISTENT)
+        }
+
+        check(waiting.resolution?.decision == ApprovalResolution.APPROVED)
+        if (resolveWorkspace(task.request.conversationId) != task.workspace) {
+            return SliceResult.Failed(FailureReason.TOOL_DENIED)
+        }
+        ensureRunnable(task)
+        if (elapsedMillis() >= waiting.elapsedDeadline) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+        // Once the commit begins, finish its audit even if cancellation arrives during the write.
+        withContext(NonCancellable) {
+            val outcome = try {
+                checkNotNull(skillCatalog).install(artifact)
+                ToolOutcome("Skill installed.", succeeded = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ToolOutcome("Skill installation failed.", succeeded = false)
+            }
+            appendOrConfirm(task, TaskEvent.ToolResult(
+                ids.next(), task.taskId, clock.nowMillis(), waiting.approval.call.call.id, outcome, modelCallId = null,
+            ))
+            if (outcome.succeeded == true) {
+                appendOrConfirm(task, TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis()))
+            } else {
+                appendOrConfirm(task, failedEvent(task, FailureReason.SKILL_INSTALL_FAILED))
+            }
+        }
+        return SliceResult.Recorded
+    }
+
     private suspend fun pauseForBackup(
         task: Task,
         prompt: ContextRequest,
@@ -777,6 +849,7 @@ class TaskRunner(
     }
 
     private companion object {
+        const val SKILL_INSTALL = "skill_install"
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
         const val MAX_SEARCH_BACKUPS = 2

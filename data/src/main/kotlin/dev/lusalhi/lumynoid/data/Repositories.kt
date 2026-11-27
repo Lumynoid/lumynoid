@@ -68,13 +68,11 @@ internal class RoomEventRepository(
             throw e
         }
         val rowId = try {
-            dao.insertEventIfConversationExists(
-                id = event.id,
-                taskId = event.taskId,
-                conversationId = conversationId,
-                at = event.at,
-                payload = payload,
-            )
+            if (event is TaskEvent.UserMessage) {
+                dao.insertUserMessage(event.id, event.taskId, conversationId, event.at, payload, event.text)
+            } else {
+                dao.insertEventIfConversationExists(event.id, event.taskId, conversationId, event.at, payload)
+            }
         } catch (e: CancellationException) {
             // The insert may already have committed; a referenced blob must survive cancellation.
             throw e

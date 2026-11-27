@@ -328,6 +328,24 @@ class PersistenceTest {
     }
 
     @Test
+    fun anAuditOnlyChatGetsItsTitleFromItsFirstRealMessage() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val port = conversationPort(db.dao())
+            val events = repository(db.dao())
+            val chat = port.create("")
+            events.append(chat.id, TaskEvent.TaskQueued("install-queued", "install", 2L))
+            assertEquals("", port.latest()?.title)
+
+            events.append(chat.id, TaskEvent.UserMessage("first", "first-task", 3L, Origin.User, " first question \nextra"))
+            events.append(chat.id, TaskEvent.UserMessage("second", "second-task", 4L, Origin.User, "other question"))
+            assertEquals("first question", port.latest()?.title)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun renameKeepsTheOldTitleWhenBlank() = runTest {
         val db = open(folder.newFile("lumynoid.db"))
         val port = conversationPort(db.dao())

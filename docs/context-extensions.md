@@ -16,6 +16,9 @@ Both policies keep up to 4,096 UTF-16 code units without splitting a surrogate p
 
 ## Epic 6: pinned skill instructions
 
-Capture instructions from active skills when the task starts, alongside the existing project instruction snapshot in `ContextAssembler.capture`. Add them to `ContextContributor.Pinned` as ordered system messages (currently it holds one project message). Carry the snapshot with the same `ContextRequest` across tool rounds, repair, and approval resume rather than reloading instructions mid-task.
+In chat, open **Settings → Install sample skill** and check the ID and version on the approval card. **Approve** stores that bundled `SKILL.md` revision and its SHA-256 in the app-private catalog; **Decline** leaves the catalog unchanged. Both decisions appear in the originating conversation's **Log**. The install is not a model tool and runs no CLI.
+After reopening the app, ask for the sample skill's confirmation marker. A provider following the instruction replies `LUMYNOID_SAMPLE_SKILL_OK`. The sample applies to new tasks in any conversation, not only the one where it was installed.
 
-Include every pinned message in the size estimate before deciding which historical turns fit. Never route skill instructions through `Trimmable` or shorten them to fit. If pinned instructions and other required context exceed the window, fail before calling the provider.
+At the start of each chat task, `ContextAssembler.capture` pins the project instruction followed by the approved skill bodies in skill-ID order. The runner reloads the catalog for a new task, but the same `ContextRequest` retains its snapshot across tool rounds, repair, provider failover, and approval resume.
+
+Pinned messages count toward the context limit before historical turns are fitted. They are never shortened. If required context exceeds the available window, the task fails before sending a provider request.

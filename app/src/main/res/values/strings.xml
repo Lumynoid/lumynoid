@@ -15,6 +15,8 @@
     <string name="chat_conversations">Conversations</string>
     <string name="chat_new">New</string>
     <string name="chat_action_log">Log</string>
+    <string name="chat_sample_skill">Install sample skill</string>
+    <string name="chat_sample_skill_request_failed">Could not request sample skill installation.</string>
 
     <string name="conversation_untitled">New conversation</string>
     <string name="conversations_title">Conversations</string>
@@ -61,6 +63,7 @@
     <string name="error_quota_exhausted">Your quota with this provider is used up.</string>
     <string name="error_network">Could not reach the provider. Check your connection and the address.</string>
     <string name="error_server">The provider returned an error or an empty answer. Try again.</string>
+    <string name="error_skill_install_failed">Could not install the skill.</string>
     <string name="error_interrupted">This answer was interrupted.</string>
     <string name="error_tool_denied">This tool action was blocked.</string>
     <string name="error_approval_denied">You declined the tool action.</string>
@@ -221,6 +224,10 @@
     <string name="tool_field_source">Source</string>
     <string name="tool_web_search">Search the web</string>
     <string name="tool_web_read">Read a web page</string>
+    <string name="tool_skill_install">Install skill</string>
+    <string name="tool_field_skill">Skill</string>
+    <string name="tool_field_skill_version">Skill version</string>
+    <string name="tool_field_skill_hash">Skill SHA-256</string>
     <string name="tool_field_query">Search query</string>
     <string name="tool_field_search_destination">Search destination</string>
     <string name="tool_field_url">URL</string>

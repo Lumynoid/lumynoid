@@ -55,13 +55,14 @@ internal fun ChatScreen(
     onStop: () -> Unit,
     onOpenProvider: () -> Unit,
     onOpenWebSearchSettings: () -> Unit,
+    onInstallSampleSkill: (() -> Unit)?,
     onOpenConversations: () -> Unit,
     onNewConversation: () -> Unit,
     onApprovalDecision: (String, ApprovalDecision) -> Unit,
     onOpenActionLog: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
 ) {
-    val draftState = key(state.conversationId, state.draftProjectId) { rememberSaveable { mutableStateOf("") } }
+    val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
     var draft by draftState
     var sending by remember(draftState) { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -110,7 +111,7 @@ internal fun ChatScreen(
                 Text(stringResource(R.string.chat_action_log))
             }
             TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new)) }
-            ChatSettingsMenu(onOpenProvider, onOpenWebSearchSettings)
+            ChatSettingsMenu(onOpenProvider, onOpenWebSearchSettings, onInstallSampleSkill)
         }
 
         Box(Modifier.weight(1f)) {
@@ -187,7 +188,11 @@ internal fun ChatScreen(
 }
 
 @Composable
-private fun ChatSettingsMenu(onOpenProvider: () -> Unit, onOpenWebSearchSettings: () -> Unit) {
+private fun ChatSettingsMenu(
+    onOpenProvider: () -> Unit,
+    onOpenWebSearchSettings: () -> Unit,
+    onInstallSampleSkill: (() -> Unit)?,
+) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { expanded = true }) { Text(stringResource(R.string.chat_settings_menu)) }
@@ -206,6 +211,15 @@ private fun ChatSettingsMenu(onOpenProvider: () -> Unit, onOpenWebSearchSettings
                     onOpenWebSearchSettings()
                 },
             )
+            if (onInstallSampleSkill != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_sample_skill)) },
+                    onClick = {
+                        expanded = false
+                        onInstallSampleSkill()
+                    },
+                )
+            }
         }
     }
 }
@@ -269,6 +283,7 @@ internal fun FailureReason.messageRes(): Int = when (this) {
     FailureReason.QUOTA_EXHAUSTED -> R.string.error_quota_exhausted
     FailureReason.NETWORK -> R.string.error_network
     FailureReason.SERVER -> R.string.error_server
+    FailureReason.SKILL_INSTALL_FAILED -> R.string.error_skill_install_failed
     FailureReason.INTERRUPTED -> R.string.error_interrupted
     FailureReason.TOOL_DENIED -> R.string.error_tool_denied
     FailureReason.APPROVAL_DENIED -> R.string.error_approval_denied

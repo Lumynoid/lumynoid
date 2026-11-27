@@ -32,6 +32,7 @@ enum class FailureReason {
     @SerialName("route_exhausted") ROUTE_EXHAUSTED,
     @SerialName("context_limit_exceeded") CONTEXT_LIMIT_EXCEEDED,
     @SerialName("web_search_exhausted") WEB_SEARCH_EXHAUSTED,
+    @SerialName("skill_install_failed") SKILL_INSTALL_FAILED,
 }
 
 @Serializable
@@ -122,7 +123,7 @@ sealed class TaskEvent {
         val calls: List<RequestedToolCall>,
         /** The first denied assessment stopped this whole batch before any tool ran. */
         val deniedCallIds: List<String> = emptyList(),
-        /** An app-selected backup attempt, not an assistant tool-call message. */
+        /** An app-selected action, not an assistant tool-call message. */
         val auditOnly: Boolean = false,
     ) : TaskEvent()
 

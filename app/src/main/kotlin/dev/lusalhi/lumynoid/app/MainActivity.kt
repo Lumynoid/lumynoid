@@ -174,6 +174,7 @@ private fun Screens(
                         onStop = viewModel::stop,
                         onOpenProvider = viewModel::openProvider,
                         onOpenWebSearchSettings = viewModel::openWebSearchSettings,
+                        onInstallSampleSkill = viewModel::installSampleSkill,
                         onOpenConversations = viewModel::openConversations,
                         onNewConversation = viewModel::newConversation,
                         onApprovalDecision = viewModel::resolveApproval,
