@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -20,12 +21,16 @@ import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.lusalhi.lumynoid.app.web.BRAVE_SEARCH_ENDPOINT
 import dev.lusalhi.lumynoid.app.web.DuckDuckGoSearch
-import dev.lusalhi.lumynoid.app.web.WebJsonTransport
+import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebResponse
+import dev.lusalhi.lumynoid.app.web.WebSearchChoice
 import dev.lusalhi.lumynoid.app.web.WebSearchConfig
+import dev.lusalhi.lumynoid.app.web.WebSearchRoute
+import dev.lusalhi.lumynoid.app.web.WebSearchSettingsSnapshot
 import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.WebTransport
-import dev.lusalhi.lumynoid.app.web.configuredWebSearchBackends
+import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
+import dev.lusalhi.lumynoid.app.web.publicWebClient
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.FailureReason
@@ -51,11 +56,16 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,7 +76,7 @@ class WebSourceConfirmationTest {
     private val automation = instrumentation.uiAutomation
 
     @Test
-    fun htmlOnlyAnswerConfirmsSourceAndRelaunchedLogShowsOmittedText() {
+    fun automaticKeylessAnswerConfirmsSourceAndRelaunchedLogShowsOmittedText() {
         allowNotifications()
         val graph = app.graph
         val data = graph.data
@@ -74,9 +84,24 @@ class WebSourceConfirmationTest {
             ensureFixtureProvider()
             data.conversations.create("Offline browsing fixture")
         }
+        val fixture = WebFixture(longPage = true)
+        val exa = WebSearchChoice.EXA
+        val endpoint = checkNotNull(exa.endpoint)
+        val client = fixtureClient { request ->
+            val url = request.url.toString()
+            fixture.requests += url
+            if (url == endpoint) {
+                assertEquals("POST", request.method)
+                assertEquals(null, request.header("Authorization"))
+                val text = JsonPrimitive("""{"results":[{"url":"${WebFixture.SOURCE}","title":"Atlas"}]}""")
+                jsonResponse("""{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":$text}]}}""")
+            } else fixture.response(url)
+        }
+        val transport = PublicWebTransport(client)
+        val settings = WebSearchSettingsSnapshot(WebSearchConfig())
+        val tools = WebTools(transport, configuredWebSearchRoutes({ settings }, transport) { error("Unexpected key lookup") })
         var activity: MainActivity? = null
         try {
-            val fixture = WebFixture(longPage = true)
             runBlocking {
                 graph.runner.withConversationLifecycle {} // Finish recovery before the fixture creates a task.
                 // Only the fixture runner executes. The normal app observes its durable chat events.
@@ -86,7 +111,7 @@ class WebSourceConfirmationTest {
                 try {
                     withTimeout(30_000) {
                         val runner = TaskRunner(fixture.answerModel(), events, this@runBlocking,
-                            tools = ToolRegistry(listOf(fixture.tools)), resolveWorkspace = data.conversations::workspace)
+                            tools = ToolRegistry(listOf(tools)), resolveWorkspace = data.conversations::workspace)
                         val id = runner.submit(TaskRequest(Origin.User, conversation.id, "Find the atlas marker."))
                         val card = runner.pendingApprovals.first { it.isNotEmpty() }.values.single().event.approval
                         assertTrue(fixture.requests.isEmpty())
@@ -94,13 +119,17 @@ class WebSourceConfirmationTest {
                         fun field(label: Int, value: String) =
                             app.getString(R.string.tool_field_value, app.getString(label), value)
                         await(field(R.string.tool_field_query, WebFixture.QUERY))
-                        await(field(R.string.tool_field_search_destination, fixture.backend.destination))
+                        await(field(R.string.tool_field_search_destination, "${exa.label} — $endpoint"))
                         assertTrue(runner.resolve(card.id, ApprovalDecision.APPROVE))
                         val log = events.observe(conversation.id).first { log ->
                             log.any { it.taskId == id && (it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed) }
                         }
                         assertTrue(log.any { it is TaskEvent.TaskFinished && it.taskId == id })
-                        assertEquals(WebFixture.SOURCE, fixture.requests.last())
+                        assertEquals(listOf(endpoint, WebFixture.SOURCE), fixture.requests.toList())
+                        val read = log.filterIsInstance<TaskEvent.ToolResult>().single {
+                            it.taskId == id && it.outcome.sourceUrls == listOf(WebFixture.SOURCE)
+                        }
+                        assertTrue("Stored result lost the tail", WebFixture.PAGE_TAIL in read.outcome.output)
                     }
                 } finally {
                     coroutineContext.cancelChildren()
@@ -111,8 +140,7 @@ class WebSourceConfirmationTest {
             await(app.getString(R.string.link_dialog_title))
             assertEquals(WebFixture.SOURCE, await(WebFixture.SOURCE).text.toString())
             assertEquals(app.packageName, automation.rootInActiveWindow?.packageName?.toString())
-            val cancel = await(app.getString(R.string.link_cancel))
-            check(cancel.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            tap(await(app.getString(R.string.link_cancel)))
             await(WebFixture.FACT)
             assertTrue(find(automation.rootInActiveWindow, app.getString(R.string.link_dialog_title)) == null)
             assertEquals(2, fixture.requests.size)
@@ -123,12 +151,21 @@ class WebSourceConfirmationTest {
             tap(await(app.getString(R.string.chat_action_log)))
             tap(await(app.getString(R.string.tool_web_read)))
             await(app.getString(R.string.tool_field_value, app.getString(R.string.tool_field_source), WebFixture.SOURCE))
-            tap(await(app.getString(R.string.action_jump_end)))
+            tapOnDevice(await(app.getString(R.string.action_jump_end)))
             await(WebFixture.PAGE_TAIL, partialText = true)
         } finally {
             activity?.let { opened -> instrumentation.runOnMainSync { opened.finish() } }
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
             runBlocking { check(data.conversations.delete(conversation.id)) }
         }
+    }
+
+    private fun tapOnDevice(node: AccessibilityNodeInfo) {
+        // Some controls acknowledge accessibility clicks without acting on Redroid.
+        val bounds = Rect().also(node::getBoundsInScreen)
+        val command = "input tap ${bounds.centerX()} ${bounds.centerY()}"
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { it.readBytes() }
     }
 
     @Test
@@ -158,12 +195,44 @@ class WebSourceConfirmationTest {
         val runnerJob = SupervisorJob()
         val scope = CoroutineScope(runnerJob + Dispatchers.Default)
         fun settings() = WebSearchSettings(context.getSharedPreferences("web_search", Context.MODE_PRIVATE), data.secrets)
+        val fixture = WebFixture()
+        val requests = CopyOnWriteArrayList<String>()
+        val keyReads = AtomicInteger()
+        val searx = "SearXNG — $endpoint"
+        val brave = "Brave Search — $BRAVE_SEARCH_ENDPOINT"
+        val result = """[{"url":"${WebFixture.SOURCE}","title":"Atlas"}]"""
+        val client = fixtureClient { request ->
+            val url = request.url.toString()
+            when (url.substringBefore('?')) {
+                WebFixture.SEARCH_ENDPOINT.substringBefore('?') -> {
+                    assertEquals(WebFixture.QUERY, request.url.queryParameter("q"))
+                    requests += fixture.backend.destination
+                    WebResponse(503)
+                }
+                endpoint -> {
+                    assertEquals(WebFixture.QUERY, request.url.queryParameter("q"))
+                    assertEquals(null, request.header("X-Subscription-Token"))
+                    assertEquals("json", request.url.queryParameter("format"))
+                    requests += searx
+                    if (searxSucceeds) jsonResponse("""{"results":$result}""") else WebResponse(503)
+                }
+                BRAVE_SEARCH_ENDPOINT -> {
+                    assertEquals(WebFixture.QUERY, request.url.queryParameter("q"))
+                    assertEquals(key, request.header("X-Subscription-Token"))
+                    requests += brave
+                    jsonResponse("""{"web":{"results":$result}}""")
+                }
+                else -> fixture.response(url).also { fixture.requests += url }
+            }
+        }
         var activity: ComponentActivity? = null
         try {
             val conversation = runBlocking { data.conversations.create("Offline fallback fixture") }
             val firstActivity = mountSearchChat(data.events, conversation.id, settings())
             activity = firstActivity
             openWebSearchSettings()
+            tap(await(WebSearchChoice.AUTOMATIC.label))
+            tap(await(WebSearchChoice.DUCKDUCKGO.label))
             setSwitch(R.string.web_search_searx_enable, true)
             setText(awaitNode(app.getString(R.string.web_search_searx_endpoint), scroll = true) {
                 it.isEditable && !it.isPassword
@@ -178,41 +247,12 @@ class WebSourceConfirmationTest {
             activity = null
 
             val reopened = settings()
-            val fixture = WebFixture()
-            val requests = CopyOnWriteArrayList<String>()
-            val keyReads = AtomicInteger()
-            val searx = "SearXNG — $endpoint"
-            val brave = "Brave Search — $BRAVE_SEARCH_ENDPOINT"
-            val html = WebTransport { url ->
-                if (url.startsWith(WebFixture.SEARCH_ENDPOINT)) {
-                    assertEquals(WebFixture.QUERY, url.toHttpUrl().queryParameter("q"))
-                    requests += fixture.backend.destination
-                    WebResponse(503)
-                } else fixture.get(url)
-            }
-            val result = """[{"url":"${WebFixture.SOURCE}","title":"Atlas"}]"""
-            val json = WebJsonTransport { url, header ->
-                val parsed = url.toHttpUrl()
-                assertEquals(WebFixture.QUERY, parsed.queryParameter("q"))
-                when (url.substringBefore('?')) {
-                    endpoint -> {
-                        assertEquals(null, header)
-                        assertEquals("json", parsed.queryParameter("format"))
-                        requests += searx
-                        if (searxSucceeds) jsonResponse("""{"results":$result}""") else WebResponse(503)
-                    }
-                    BRAVE_SEARCH_ENDPOINT -> {
-                        assertEquals(key, header)
-                        requests += brave
-                        jsonResponse("""{"web":{"results":$result}}""")
-                    }
-                    else -> error("Unexpected fixture search destination")
-                }
-            }
-            val tools = WebTools(DuckDuckGoSearch(html), html, configuredWebSearchBackends(reopened::config, json) {
+            val transport = PublicWebTransport(client)
+            val routes = configuredWebSearchRoutes(reopened::snapshot, transport) {
                 keyReads.incrementAndGet()
                 reopened.braveKey()
-            })
+            }
+            val tools = WebTools(transport, routes)
             val runner = TaskRunner(
                 fixture.answerModel { request -> assertTrue(key !in request.toString()) },
                 data.events, scope,
@@ -222,24 +262,25 @@ class WebSourceConfirmationTest {
             )
             activity = mountSearchChat(data.events, conversation.id, reopened, runner)
             openWebSearchSettings()
-            assertTrue(await(app.getString(R.string.web_search_searx_enable)).isChecked)
+            await(WebSearchChoice.DUCKDUCKGO.label)
+            assertTrue(searchSwitch(R.string.web_search_searx_enable).isChecked)
             await(endpoint, scroll = true)
-            assertTrue(await(app.getString(R.string.web_search_brave_enable), scroll = true).isChecked)
+            assertTrue(searchSwitch(R.string.web_search_brave_enable).isChecked)
             assertTrue("Reopened credential field must be blank", braveKeyField().text.isNullOrEmpty())
             tap(await(app.getString(R.string.action_log_back)))
+            await(app.getString(R.string.chat_settings_menu))
 
             setText(awaitNode(app.getString(R.string.chat_input_hint)) { it.isEditable }, "Find the atlas marker.")
             tap(await(app.getString(R.string.chat_send)))
             val destinations = listOf(fixture.backend.destination, searx) + if (searxSucceeds) emptyList() else listOf(brave)
             for ((index, destination) in destinations.withIndex()) {
-                await(toolField(R.string.tool_field_search_destination, destination))
+                await(toolField(R.string.tool_field_search_destination, destination), scroll = true)
                 await(toolField(R.string.tool_field_query, WebFixture.QUERY))
                 val approve = await(app.getString(R.string.approval_approve), scroll = true)
                 assertEquals(destinations.take(index), requests.toList())
                 assertEquals(0, keyReads.get())
-                tap(approve)
+                tapOnDevice(approve)
             }
-            await(WebFixture.FACT)
             val log = runBlocking {
                 withTimeout(12_000) {
                     data.events.observe(conversation.id).first { events ->
@@ -247,7 +288,8 @@ class WebSourceConfirmationTest {
                     }
                 }
             }
-            assertTrue(log.any { it is TaskEvent.TaskFinished })
+            assertTrue("Expected a completed search, got ${log.lastOrNull()}", log.any { it is TaskEvent.TaskFinished })
+            await(WebFixture.FACT)
             assertEquals(destinations, requests.toList())
             assertEquals(if (searxSucceeds) 0 else 1, keyReads.get())
             assertEquals(listOf(WebFixture.SOURCE), fixture.requests.toList())
@@ -262,6 +304,8 @@ class WebSourceConfirmationTest {
             activity?.let { opened -> instrumentation.runOnMainSync { opened.finish() } }
             instrumentation.waitForIdleSync()
             runBlocking { runnerJob.cancelAndJoin() }
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
             data.close()
             listOf("web_search", "task_settings").forEach { app.deleteSharedPreferences("${storage.name}-$it") }
             check(storage.deleteRecursively())
@@ -343,6 +387,16 @@ class WebSourceConfirmationTest {
     private fun jsonResponse(body: String) =
         WebResponse(200, contentType = "application/json", body = body.encodeToByteArray())
 
+    private fun fixtureClient(reply: (Request) -> WebResponse): OkHttpClient =
+        publicWebClient().newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = reply(request)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(response.status)
+                .message("Fixture response").body(response.body.toResponseBody()).apply {
+                    response.contentType?.let { header("Content-Type", it) }
+                }.build()
+        }.build()
+
     @Test
     fun typedSearchExhaustionOpensWebSearchSettingsDirectly() {
         allowNotifications()
@@ -371,7 +425,7 @@ class WebSourceConfirmationTest {
                     withTimeout(30_000) {
                         val runner = TaskRunner(
                             model, events, this@runBlocking,
-                            tools = ToolRegistry(listOf(WebTools(DuckDuckGoSearch(transport), transport))),
+                            tools = ToolRegistry(listOf(WebTools(transport) { WebSearchRoute(DuckDuckGoSearch(transport)) })),
                             resolveWorkspace = data.conversations::workspace,
                         )
                         val id = runner.submit(TaskRequest(Origin.User, conversation.id, "Find the atlas marker."))
@@ -423,9 +477,13 @@ class WebSourceConfirmationTest {
     }
 
     private fun setSwitch(label: Int, checked: Boolean) {
-        val node = await(app.getString(label), scroll = true)
-        assertTrue(node.isCheckable)
+        val node = searchSwitch(label)
         if (node.isChecked != checked) tap(node)
+    }
+
+    private fun searchSwitch(label: Int): AccessibilityNodeInfo {
+        val name = app.getString(label)
+        return awaitNode(name, scroll = true) { it.isCheckable && find(it, name) != null }
     }
 
     private fun launchChat() = instrumentation.startActivitySync(

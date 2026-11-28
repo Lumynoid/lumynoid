@@ -27,9 +27,12 @@ internal class DuckDuckGoSearch(private val transport: WebTransport) : WebSearch
         requireConfigured()
         val url = endpoint.newBuilder().addQueryParameter("q", query).build().toString()
         val response = transport.get(url)
-        if (response.status != 200 || !isHtml(response.contentType) || response.contentRange != null ||
-            response.hasUnsupportedEncoding
-        ) throw WebSearchException(WebSearchException.Reason.RESPONSE)
+        if (response.status != 200) {
+            throw WebSearchException(WebSearchException.Reason.RESPONSE, httpStatus = response.status)
+        }
+        if (!isHtml(response.contentType) || response.contentRange != null || response.hasUnsupportedEncoding) {
+            invalidResponse()
+        }
         val html = response.parseHtml()
         val rows = html.select(".result__a[href]")
         if (rows.isEmpty()) {

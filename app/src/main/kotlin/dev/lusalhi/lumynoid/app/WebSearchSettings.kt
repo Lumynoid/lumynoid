@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.app
 import android.content.SharedPreferences
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +17,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -35,7 +39,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.lusalhi.lumynoid.app.web.WebSearchChoice
 import dev.lusalhi.lumynoid.app.web.WebSearchConfig
+import dev.lusalhi.lumynoid.app.web.WebSearchSettingsSnapshot
 import dev.lusalhi.lumynoid.app.web.isSendableBraveKey
 import dev.lusalhi.lumynoid.app.web.searxEndpointOrNull
 import dev.lusalhi.lumynoid.core.SecretPort
@@ -50,14 +56,19 @@ import kotlinx.coroutines.withContext
 internal class WebSearchSettings(private val preferences: SharedPreferences, private val secrets: SecretPort) {
     private val lock = Mutex()
     @Volatile
-    private var saved = WebSearchConfig(
+    private var saved = WebSearchSettingsSnapshot(WebSearchConfig(
         searxEnabled = preferences.getBoolean(SEARX_ENABLED, false),
         searxEndpoint = preferences.getString(SEARX_ENDPOINT, "").orEmpty(),
         braveEnabled = preferences.getBoolean(BRAVE_ENABLED, false),
-    )
+        primary = preferences.getString(PRIMARY, null)?.let { name ->
+            WebSearchChoice.entries.firstOrNull { it.name == name }
+        } ?: WebSearchChoice.AUTOMATIC,
+    ))
     private var secondKeySlot = preferences.getBoolean(BRAVE_SECOND_KEY_SLOT, false)
 
-    fun config(): WebSearchConfig = saved
+    fun config(): WebSearchConfig = saved.config
+
+    fun snapshot(): WebSearchSettingsSnapshot = saved
 
     suspend fun braveKey(): String? = lock.withLock { secrets.get(keySlot(secondKeySlot)) }
 
@@ -82,11 +93,11 @@ internal class WebSearchSettings(private val preferences: SharedPreferences, pri
                     } finally {
                         // A failed Android commit can still publish the edit to the in-memory map.
                         // Restore it too, so a new settings instance cannot select the staged key.
-                        if (!committed) commit(saved, secondKeySlot)
+                        if (!committed) commit(saved.config, secondKeySlot)
                     }
                     if (!committed) return@withLock SaveResult.FAILED
                     secondKeySlot = nextSlot
-                    saved = updated
+                    saved = saved.withConfig(updated)
                     SaveResult.SAVED
                 } catch (e: CancellationException) {
                     throw e
@@ -102,6 +113,7 @@ internal class WebSearchSettings(private val preferences: SharedPreferences, pri
             .putBoolean(SEARX_ENABLED, config.searxEnabled)
             .putString(SEARX_ENDPOINT, config.searxEndpoint)
             .putBoolean(BRAVE_ENABLED, config.braveEnabled)
+            .putString(PRIMARY, config.primary.name)
             .putBoolean(BRAVE_SECOND_KEY_SLOT, secondSlot)
             .commit()
 
@@ -110,6 +122,7 @@ internal class WebSearchSettings(private val preferences: SharedPreferences, pri
     enum class SaveResult { SAVED, INVALID_ENDPOINT, INVALID_KEY, FAILED }
 
     private companion object {
+        const val PRIMARY = "primary"
         const val SEARX_ENABLED = "searx_enabled"
         const val SEARX_ENDPOINT = "searx_endpoint"
         const val BRAVE_ENABLED = "brave_enabled"
@@ -122,6 +135,7 @@ internal class WebSearchSettings(private val preferences: SharedPreferences, pri
 @Composable
 internal fun WebSearchSettingsScreen(settings: WebSearchSettings, onBack: () -> Unit) {
     val initial = remember(settings) { settings.config() }
+    var primary by rememberSaveable { mutableStateOf(initial.primary) }
     var searxEnabled by rememberSaveable { mutableStateOf(initial.searxEnabled) }
     var searxEndpoint by rememberSaveable { mutableStateOf(initial.searxEndpoint) }
     var braveEnabled by rememberSaveable { mutableStateOf(initial.braveEnabled) }
@@ -149,6 +163,7 @@ internal fun WebSearchSettingsScreen(settings: WebSearchSettings, onBack: () -> 
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(stringResource(R.string.web_search_settings_intro))
+            PrimarySearchSelector(primary, enabled = !saving) { primary = it }
             SearchToggle(stringResource(R.string.web_search_searx_enable), searxEnabled, !saving) {
                 searxEnabled = it
                 error = null
@@ -194,7 +209,7 @@ internal fun WebSearchSettingsScreen(settings: WebSearchSettings, onBack: () -> 
             }
             Button(enabled = !saving, onClick = {
                 saving = true
-                val config = WebSearchConfig(searxEnabled, searxEndpoint, braveEnabled)
+                val config = WebSearchConfig(searxEnabled, searxEndpoint, braveEnabled, primary)
                 val replacement = braveKey
                 scope.launch {
                     val result = settings.save(config, replacement)
@@ -207,6 +222,29 @@ internal fun WebSearchSettingsScreen(settings: WebSearchSettings, onBack: () -> 
                     }
                 }
             }) { Text(stringResource(R.string.web_search_settings_save)) }
+        }
+    }
+}
+
+@Composable
+private fun PrimarySearchSelector(
+    choice: WebSearchChoice,
+    enabled: Boolean,
+    onSelect: (WebSearchChoice) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Text(stringResource(R.string.web_search_primary), style = MaterialTheme.typography.titleSmall)
+    Box {
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+            Text(choice.label)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (option in WebSearchChoice.entries) {
+                DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                    expanded = false
+                    onSelect(option)
+                })
+            }
         }
     }
 }

@@ -6,10 +6,9 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
-import dev.lusalhi.lumynoid.app.web.DuckDuckGoSearch
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebTools
-import dev.lusalhi.lumynoid.app.web.configuredWebSearchBackends
+import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -59,8 +58,7 @@ class AppGraph(private val application: Application) {
     private val webTools by lazy {
         val transport = PublicWebTransport()
         WebTools(
-            DuckDuckGoSearch(transport), transport,
-            configuredWebSearchBackends(webSearchSettings::config, transport, webSearchSettings::braveKey),
+            transport, configuredWebSearchRoutes(webSearchSettings::snapshot, transport, webSearchSettings::braveKey),
         )
     }
 

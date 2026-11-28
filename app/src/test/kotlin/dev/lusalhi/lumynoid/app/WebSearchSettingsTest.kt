@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app
 
 import android.content.SharedPreferences
 import dev.lusalhi.lumynoid.app.WebSearchSettings.SaveResult
+import dev.lusalhi.lumynoid.app.web.WebSearchChoice
 import dev.lusalhi.lumynoid.app.web.WebSearchConfig
 import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SecretRef
@@ -15,7 +16,10 @@ class WebSearchSettingsTest {
     fun `reload selects the committed slot and blank input keeps it`() = runBlocking {
         val preferences = TestPreferences()
         val secrets = TestSecrets()
-        val config = WebSearchConfig(searxEnabled = true, searxEndpoint = "https://search.example/search", braveEnabled = true)
+        val config = WebSearchConfig(
+            searxEnabled = true, searxEndpoint = "https://search.example/search", braveEnabled = true,
+            primary = WebSearchChoice.TAVILY,
+        )
         val settings = WebSearchSettings(preferences.shared, secrets)
 
         assertEquals(SaveResult.SAVED, settings.save(config, "\t fixture-first \n"))

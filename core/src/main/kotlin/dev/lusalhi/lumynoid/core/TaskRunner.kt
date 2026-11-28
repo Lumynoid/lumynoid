@@ -779,7 +779,7 @@ class TaskRunner(
     private companion object {
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
-        const val MAX_SEARCH_BACKUPS = 2
+        const val MAX_SEARCH_BACKUPS = 5 // Three remaining anonymous providers, SearXNG, and Brave.
         val REPAIR_INSTRUCTION = LlmMessage(
             Role.SYSTEM,
             "Your previous tool call reply was malformed. Reply with complete calls to the available tools " +

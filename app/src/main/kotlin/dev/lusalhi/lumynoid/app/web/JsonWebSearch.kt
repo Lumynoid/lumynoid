@@ -19,6 +19,7 @@ internal data class WebSearchConfig(
     val searxEnabled: Boolean = false,
     val searxEndpoint: String = "",
     val braveEnabled: Boolean = false,
+    val primary: WebSearchChoice = WebSearchChoice.AUTOMATIC,
 )
 
 internal fun searxEndpointOrNull(value: String): String? {
@@ -56,7 +57,9 @@ internal fun isSendableBraveKey(key: String): Boolean = key.isNotEmpty() && key.
 
 internal const val BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 
-internal class WebSearchException(val reason: Reason) : IOException() {
+internal class WebSearchException(reason: Reason, httpStatus: Int? = null) : IOException() {
+    val diagnostic = if (httpStatus == null) reason.diagnostic else "Web search returned HTTP $httpStatus."
+
     enum class Reason(val diagnostic: String) {
         RESPONSE("Web search returned an invalid response."),
         BRAVE_KEY("Brave Search needs a valid subscription key."),
@@ -116,16 +119,25 @@ private class BraveSearch(
     }
 }
 
-private fun WebResponse.jsonSearchObject(): JsonObject {
-    if (status != 200 || !isJson(contentType) || contentRange != null ||
-        hasUnsupportedEncoding
-    ) invalidResponse()
-    val payload = try {
-        body.decodeToString(throwOnInvalidSequence = true)
-    } catch (_: CharacterCodingException) {
-        invalidResponse()
-    }
-    return parseToolArguments(payload) ?: invalidResponse()
+internal fun WebResponse.jsonSearchObject(): JsonObject {
+    if (status == 200 && !isJson(contentType)) invalidResponse()
+    return parseToolArguments(searchPayload()) ?: invalidResponse()
+}
+
+internal fun WebResponse.requireSearchResponseHeaders() {
+    if (status != 200) throw WebSearchException(WebSearchException.Reason.RESPONSE, httpStatus = status)
+    if (contentRange != null || hasUnsupportedEncoding) invalidResponse()
+}
+
+internal fun WebResponse.searchPayload(): String {
+    requireSearchResponseHeaders()
+    return body.decodeSearchUtf8()
+}
+
+internal fun ByteArray.decodeSearchUtf8(): String = try {
+    decodeToString(throwOnInvalidSequence = true)
+} catch (_: CharacterCodingException) {
+    invalidResponse()
 }
 
 private fun JsonObject.searchResults(snippetField: String, braveKey: String? = null): List<SearchResult> {
@@ -168,4 +180,4 @@ private fun String.containsPercentEncodedKey(key: String): Boolean {
     }
 }
 
-private fun invalidResponse(): Nothing = throw WebSearchException(WebSearchException.Reason.RESPONSE)
+internal fun invalidResponse(): Nothing = throw WebSearchException(WebSearchException.Reason.RESPONSE)

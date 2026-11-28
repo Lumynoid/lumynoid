@@ -1,14 +1,17 @@
 package dev.lusalhi.lumynoid.app.web
 
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.JsonObject
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.CookieJar
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.net.InetAddress
@@ -36,6 +39,7 @@ internal data class WebResponse(
     val body: ByteArray = byteArrayOf(),
     val contentRange: String? = null,
     val contentEncodings: List<String> = emptyList(),
+    val mcpReply: JsonObject? = null,
 ) {
     val redirects: Boolean get() = when (status) {
         301, 302, 303, 307, 308 -> true
@@ -43,10 +47,11 @@ internal data class WebResponse(
     }
 
     val hasUnsupportedEncoding: Boolean
-        get() = contentEncodings.any { !it.equals("identity", ignoreCase = true) }
+        get() = contentEncodings.hasUnsupportedEncoding()
 }
 
-internal class PublicWebTransport(private val client: OkHttpClient = publicWebClient()) : WebTransport, WebJsonTransport {
+internal class PublicWebTransport(private val client: OkHttpClient = publicWebClient()) :
+    WebTransport, WebJsonTransport, KeylessSearchTransport {
     override suspend fun get(url: String): WebResponse {
         val destination = webUri(url)?.let { url.toHttpUrlOrNull() }
             ?: throw IOException("Not a public HTTP(S) URL.")
@@ -69,10 +74,24 @@ internal class PublicWebTransport(private val client: OkHttpClient = publicWebCl
         return execute(request.build(), ::isJson, "JSON response exceeds 2 MiB.")
     }
 
+    override suspend fun postKeyless(choice: WebSearchChoice, body: JsonObject): WebResponse {
+        val request = Request.Builder().url(checkNotNull(choice.endpoint))
+            .header("Accept", if (choice.usesMcp) "application/json, text/event-stream" else "application/json")
+            .header("User-Agent", "Lumynoid")
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+        when (choice) {
+            WebSearchChoice.KEENABLE -> request.header("X-Keenable-Title", "Lumynoid")
+            WebSearchChoice.TAVILY -> request.header("X-Tavily-Access-Mode", "keyless")
+            else -> Unit
+        }
+        return execute(request.build(), ::isJson, "Search response exceeds 2 MiB.", readMcpStream = choice.usesMcp)
+    }
+
     private suspend fun execute(
         request: Request,
         accepts: (String?) -> Boolean,
         oversizedMessage: String,
+        readMcpStream: Boolean = false,
     ): WebResponse = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -83,7 +102,12 @@ internal class PublicWebTransport(private val client: OkHttpClient = publicWebCl
 
             override fun onResponse(call: Call, response: Response) {
                 val result = try {
-                    response.use { it.toWebResponse(accepts, oversizedMessage) }
+                    response.use {
+                        val webResponse = it.toWebResponse(accepts, oversizedMessage, readMcpStream)
+                        // The RPC reply is complete. Cancel before close can try to drain an open HTTP stream.
+                        if (webResponse.mcpReply != null) call.cancel()
+                        webResponse
+                    }
                 } catch (e: IOException) {
                     continuation.resumeWithException(e)
                     return
@@ -110,9 +134,20 @@ internal fun publicWebClient(dns: Dns = PublicDns(Dns.SYSTEM)): OkHttpClient = O
     }
     .build()
 
-private fun Response.toWebResponse(accepts: (String?) -> Boolean, oversizedMessage: String): WebResponse {
+private fun Response.toWebResponse(
+    accepts: (String?) -> Boolean,
+    oversizedMessage: String,
+    readMcpStream: Boolean,
+): WebResponse {
     val location = header("Location")
     val contentType = header("Content-Type")
+    val contentRange = header("Content-Range")
+    val encodings = headers("Content-Encoding")
+    if (code == 200 && readMcpStream && isEventStream(contentType)) {
+        if (contentRange != null || encodings.hasUnsupportedEncoding()) invalidResponse()
+        val reply = body.source().readMcpReply()
+        return WebResponse(code, location, contentType, contentEncodings = encodings, mcpReply = reply)
+    }
     val bytes = if (code in 200..299 && accepts(contentType)) {
         if (body.contentLength() > MAX_BODY_BYTES) throw IOException(oversizedMessage)
         val source = body.source()
@@ -120,10 +155,13 @@ private fun Response.toWebResponse(accepts: (String?) -> Boolean, oversizedMessa
         if (source.request(MAX_BODY_BYTES + 1)) throw IOException(oversizedMessage)
         source.readByteArray(source.buffer.size)
     } else byteArrayOf()
-    return WebResponse(code, location, contentType, bytes, header("Content-Range"), headers("Content-Encoding"))
+    return WebResponse(code, location, contentType, bytes, contentRange, encodings)
 }
 
-private const val MAX_BODY_BYTES = 2L * 1024 * 1024
+internal const val MAX_BODY_BYTES = 2L * 1024 * 1024
+private val JSON_MEDIA_TYPE = "application/json".toMediaType()
+
+private fun List<String>.hasUnsupportedEncoding(): Boolean = any { !it.equals("identity", ignoreCase = true) }
 
 internal fun isHtml(contentType: String?): Boolean = when (contentType?.substringBefore(';')?.trim()?.lowercase()) {
     "text/html", "application/xhtml+xml" -> true
@@ -132,6 +170,9 @@ internal fun isHtml(contentType: String?): Boolean = when (contentType?.substrin
 
 internal fun isJson(contentType: String?): Boolean =
     contentType?.substringBefore(';')?.trim().equals("application/json", ignoreCase = true)
+
+internal fun isEventStream(contentType: String?): Boolean =
+    contentType?.substringBefore(';')?.trim().equals("text/event-stream", ignoreCase = true)
 
 /** Validate the original spelling, but never normalize it into a reusable task grant. */
 internal fun webUri(url: String): URI? {

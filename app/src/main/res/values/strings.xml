@@ -83,7 +83,8 @@
     <string name="web_search_exhausted">Web search failed on every available search service.</string>
     <string name="web_search_open_settings">Open Web Search settings</string>
     <string name="web_search_settings_title">Web Search</string>
-    <string name="web_search_settings_intro">DuckDuckGo is tried first. If it fails, enabled backups are offered in this order. Each backup requires its own approval before it receives your search.</string>
+    <string name="web_search_settings_intro">Automatic rotates Exa, Parallel, Firecrawl, and Keenable. Choose a fixed service to skip rotation. Each attempt requires approval for its exact query and destination.</string>
+    <string name="web_search_primary">Primary search provider</string>
     <string name="web_search_searx_enable">Enable SearXNG</string>
     <string name="web_search_searx_endpoint">SearXNG endpoint</string>
     <string name="web_search_searx_hint">Use the HTTPS /search URL of a public instance that returns JSON.</string>

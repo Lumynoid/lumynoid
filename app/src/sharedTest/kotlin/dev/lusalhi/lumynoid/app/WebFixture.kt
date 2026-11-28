@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app
 
 import dev.lusalhi.lumynoid.app.web.DuckDuckGoSearch
 import dev.lusalhi.lumynoid.app.web.WebResponse
+import dev.lusalhi.lumynoid.app.web.WebSearchRoute
 import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.WebTransport
 import dev.lusalhi.lumynoid.core.LlmChunk
@@ -17,7 +18,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 internal class WebFixture(private val longPage: Boolean = false, private val title: String = "Atlas") : WebTransport {
     val requests = CopyOnWriteArrayList<String>()
     val backend = DuckDuckGoSearch(this)
-    val tools = WebTools(backend, this)
+    val tools = WebTools(this) { WebSearchRoute(backend) }
 
     override suspend fun get(url: String): WebResponse {
         requests += url

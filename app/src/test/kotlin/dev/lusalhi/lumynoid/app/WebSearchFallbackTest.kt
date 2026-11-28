@@ -5,12 +5,13 @@ import dev.lusalhi.lumynoid.app.WebFixture.Companion.QUERY
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.SEARCH_ENDPOINT
 import dev.lusalhi.lumynoid.app.WebFixture.Companion.SOURCE
 import dev.lusalhi.lumynoid.app.web.BRAVE_SEARCH_ENDPOINT
-import dev.lusalhi.lumynoid.app.web.DuckDuckGoSearch
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebResponse
+import dev.lusalhi.lumynoid.app.web.WebSearchChoice
 import dev.lusalhi.lumynoid.app.web.WebSearchConfig
+import dev.lusalhi.lumynoid.app.web.WebSearchSettingsSnapshot
 import dev.lusalhi.lumynoid.app.web.WebTools
-import dev.lusalhi.lumynoid.app.web.configuredWebSearchBackends
+import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
 import dev.lusalhi.lumynoid.app.web.publicWebClient
 import dev.lusalhi.lumynoid.app.web.searxEndpointOrNull
 import dev.lusalhi.lumynoid.core.ApprovalDecision
@@ -50,6 +51,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -158,7 +160,7 @@ class WebSearchFallbackTest {
             val primary = awaitSearch(DDG)
             approve(primary)
             val searx = awaitSearch(SEARX, primary)
-            config.value = config.value.copy(searxEndpoint = "https://replacement.example/search")
+            config = config.copy(searxEndpoint = "https://replacement.example/search")
             approve(searx)
             assertFailure(id, FailureReason.APPROVAL_CHANGED)
             assertEquals(listOf(DDG_URL), urls())
@@ -170,7 +172,7 @@ class WebSearchFallbackTest {
             key = { keyStarted.complete(Unit); allowKey.await(); KEY },
             model = { searchOnlyModel() },
         ) {
-            config.value = config.value.copy(searxEnabled = false)
+            config = config.copy(searxEnabled = false)
             val id = submit()
             val primary = awaitSearch(DDG)
             approve(primary)
@@ -178,7 +180,7 @@ class WebSearchFallbackTest {
             assertEquals(0, keyReads.get())
             approve(brave)
             keyStarted.await()
-            config.value = config.value.copy(braveEnabled = false)
+            config = config.copy(braveEnabled = false)
             allowKey.complete(Unit)
             assertFailure(id, FailureReason.APPROVAL_CHANGED)
             assertEquals(listOf(DDG_URL), urls())
@@ -221,12 +223,12 @@ class WebSearchFallbackTest {
         for (enableWhileWaiting in listOf(false, true)) scenario(
             model = { fixture -> if (enableWhileWaiting) fixture.answerModel() else searchOnlyModel() },
         ) {
-            config.value = CONFIG.copy(braveEnabled = !enableWhileWaiting)
+            config = CONFIG.copy(braveEnabled = !enableWhileWaiting)
             val id = submit()
             val primary = awaitSearch(DDG)
             approve(primary)
             val searx = awaitSearch(SEARX, primary)
-            config.value = config.value.copy(braveEnabled = enableWhileWaiting)
+            config = config.copy(braveEnabled = enableWhileWaiting)
             approve(searx)
             if (enableWhileWaiting) {
                 val brave = awaitSearch(BRAVE, searx)
@@ -267,12 +269,102 @@ class WebSearchFallbackTest {
 
     @Test
     fun aPrimaryFailureWithoutBackupsEndsWithSearchExhaustion() = scenario(model = { searchOnlyModel() }) {
-        config.value = WebSearchConfig()
+        config = WebSearchConfig(primary = WebSearchChoice.DUCKDUCKGO)
         val id = submit()
         approve(awaitSearch(DDG))
         val log = assertFailure(id, FailureReason.WEB_SEARCH_EXHAUSTED)
         assertEquals(listOf(DDG_URL), urls())
         assertEquals(1, log.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+        assertEquals("Web search returned HTTP 503.", log.filterIsInstance<TaskEvent.ToolResult>().single().outcome.output)
+    }
+
+    @Test
+    fun automaticRouteRequiresSeparateApprovalThroughTheLastConfiguredBackup() = scenario(
+        brave = { WebResponse(429) }, model = { searchOnlyModel() },
+    ) {
+        config = CONFIG.copy(primary = WebSearchChoice.AUTOMATIC)
+        val providers = listOf(WebSearchChoice.EXA, WebSearchChoice.PARALLEL, WebSearchChoice.FIRECRAWL, WebSearchChoice.KEENABLE)
+        val destinations = providers.map { "${it.label} — ${it.endpoint}" } + listOf(SEARX, BRAVE)
+        val endpoints = providers.map { checkNotNull(it.endpoint) } + listOf(SEARX_URL, BRAVE_URL)
+        val id = submit()
+        var previous: ToolApproval? = null
+        for ((index, destination) in destinations.withIndex()) {
+            val approval = awaitSearch(destination, previous)
+            assertEquals(endpoints.take(index), urls())
+            assertEquals(0, keyReads.get())
+            approve(approval)
+            previous = approval
+        }
+        val log = assertFailure(id, FailureReason.WEB_SEARCH_EXHAUSTED)
+        assertEquals(endpoints, urls())
+        assertEquals(destinations.size, log.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+        for ((choice, request) in providers.zip(wire.requests)) {
+            assertEquals("POST", request.method)
+            assertNull(request.header("Authorization"))
+            assertNull(request.header(KEY_HEADER))
+            assertNull(request.header("Cookie"))
+            val body = Buffer().apply { checkNotNull(request.body).writeTo(this) }.readUtf8()
+            val payload = Json.parseToJsonElement(body).jsonObject
+            val args = if (choice.usesMcp) payload.getValue("params").jsonObject.getValue("arguments").jsonObject else payload
+            val sentQuery = if (choice == WebSearchChoice.PARALLEL) args.getValue("search_queries").jsonArray.single()
+            else args.getValue("query")
+            assertEquals(QUERY, sentQuery.jsonPrimitive.content)
+            if (choice == WebSearchChoice.KEENABLE) assertEquals("Lumynoid", request.header("X-Keenable-Title"))
+        }
+        assertEquals(KEY, wire.requests.last().header(KEY_HEADER))
+    }
+
+    @Test
+    fun changingPrimaryInvalidatesAnOutstandingApprovalEvenIfRestored() {
+        for (restore in listOf(false, true)) scenario(model = { searchOnlyModel() }) {
+            val id = submit()
+            val old = awaitSearch(DDG)
+            config = config.copy(primary = WebSearchChoice.TAVILY)
+            if (restore) config = CONFIG
+            approve(old)
+            assertFailure(id, FailureReason.APPROVAL_CHANGED)
+            assertTrue(urls().isEmpty())
+        }
+    }
+
+    @Test
+    fun fixedTavilySendsNoCredentialsAndItsTypedResultCanBeRead() = scenario(
+        keyless = json("""{"results":[${row(SOURCE, "content")}]}"""),
+    ) {
+        config = WebSearchConfig(primary = WebSearchChoice.TAVILY)
+        val endpoint = checkNotNull(WebSearchChoice.TAVILY.endpoint)
+        val id = submit()
+        val card = awaitSearch("Tavily — $endpoint")
+        assertTrue(urls().isEmpty())
+        approve(card)
+        val log = events.finished(id)
+        assertEquals(listOf(endpoint, SOURCE), urls())
+        assertEquals(1, log.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+        assertEquals("$FACT\n\n[Atlas source]($SOURCE)", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        val searchRequest = wire.requests.first()
+        assertEquals("keyless", searchRequest.header("X-Tavily-Access-Mode"))
+        assertNull(searchRequest.header("Authorization"))
+        assertNull(searchRequest.header(KEY_HEADER))
+        assertNull(wire.requests.last().header("X-Tavily-Access-Mode"))
+    }
+
+    @Test
+    fun exaTypedResultIsReadableWithoutRepeatingApproval() = scenario(
+        keyless = json(
+            """{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":${JsonPrimitive(
+                """{"results":[{"title":"Atlas","url":"$SOURCE","highlights":["Research notes."]}]}""",
+            )}}]}}""",
+        ),
+    ) {
+        config = WebSearchConfig()
+        val endpoint = checkNotNull(WebSearchChoice.EXA.endpoint)
+        val id = submit()
+        val search = awaitSearch("Exa — $endpoint")
+        approve(search)
+        val log = events.finished(id)
+        assertEquals(listOf(endpoint, SOURCE), urls())
+        assertEquals(1, log.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+        assertEquals("$FACT\n\n[Atlas source]($SOURCE)", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
     }
 
     @Test
@@ -289,7 +381,7 @@ class WebSearchFallbackTest {
             { WebResponse(302, location = "$REDIRECT_TARGET?key=$KEY") },
         )
         for (reply in replies) scenario(brave = reply, model = { searchOnlyModel() }) {
-            config.value = config.value.copy(searxEnabled = false)
+            config = config.copy(searxEnabled = false)
             val id = submit()
             val primary = awaitSearch(DDG)
             approve(primary)
@@ -308,7 +400,8 @@ class WebSearchFallbackTest {
         val results = """{"results":[${row(SOURCE, "content")},${row(PRIVATE_URL, "content")},${row("https://user@fixture.example/", "content")},${row("not a URL", "content")}]}"""
         var response = json(results)
         WireWeb { response }.use { wire ->
-            val tools = makeTools(wire.transport, { CONFIG }) { KEY }.tools(TOOL_TASK)
+            val settings = WebSearchSettingsSnapshot(CONFIG)
+            val tools = makeTools(wire.transport, { settings }) { KEY }.tools(TOOL_TASK)
             val read = tools.single { it.name == "web_read" }
             val search = tools.single { it.name == "web_search" } as FallbackTool
             val searx = requireNotNull(search.fallbackAttempt(0))
@@ -353,7 +446,9 @@ class WebSearchFallbackTest {
                 response = failure
                 val outcome = searx.execute(QUERY_ARGS, TOOL_TASK.context)
                 assertEquals(false, outcome.succeeded)
-                assertEquals("Web search returned an invalid response.", outcome.output)
+                val diagnostic = if (failure.status == 200) "Web search returned an invalid response."
+                else "Web search returned HTTP ${failure.status}."
+                assertEquals(diagnostic, outcome.output)
             }
             for (body in listOf("{}", """{"type":"search","query":{"original":"wrong"}}""", """{"web":{"results":{}}}""")) {
                 response = json(body)
@@ -384,6 +479,7 @@ class WebSearchFallbackTest {
         primary: WebResponse? = WebResponse(503),
         searx: () -> WebResponse = { WebResponse(503) },
         brave: () -> WebResponse = { json("""{"web":{"results":[${row(SOURCE, "description")} ]}}""") },
+        keyless: WebResponse = WebResponse(500),
         key: suspend () -> String? = { KEY },
         model: (WebFixture) -> LlmPort = { it.answerModel() },
         block: suspend Scenario.() -> Unit,
@@ -397,19 +493,19 @@ class WebSearchFallbackTest {
                         SEARX_URL -> searx()
                         BRAVE_URL -> brave()
                         SOURCE -> fixture.response(url)
-                        else -> WebResponse(500)
+                        else -> keyless
                     }
                 }.use { wire ->
-                    val config = MutableStateFlow(CONFIG)
+                    val settings = MutableStateFlow(WebSearchSettingsSnapshot(CONFIG))
                     val keyReads = AtomicInteger()
                     val events = MemoryWebEvents()
-                    val tools = makeTools(wire.transport, { config.value }) { keyReads.incrementAndGet(); key() }
+                    val tools = makeTools(wire.transport, { settings.value }) { keyReads.incrementAndGet(); key() }
                     val runner = TaskRunner(
                         model(fixture), events, this, tools = ToolRegistry(listOf(tools)),
                         resolveWorkspace = { ConversationWorkspace.Plain },
                     )
                     try {
-                        Scenario(runner, events, wire, config, keyReads).block()
+                        Scenario(runner, events, wire, settings, keyReads).block()
                     } finally {
                         coroutineContext.cancelChildren()
                     }
@@ -422,9 +518,13 @@ class WebSearchFallbackTest {
         private val runner: TaskRunner,
         val events: MemoryWebEvents,
         val wire: WireWeb,
-        val config: MutableStateFlow<WebSearchConfig>,
+        private val settings: MutableStateFlow<WebSearchSettingsSnapshot>,
         val keyReads: AtomicInteger,
     ) {
+        var config: WebSearchConfig
+            get() = settings.value.config
+            set(value) { settings.value = settings.value.withConfig(value) }
+
         suspend fun submit() = runner.submit(TOOL_TASK.request)
         fun urls() = wire.requests.map { it.url.toString() }
 
@@ -492,13 +592,15 @@ class WebSearchFallbackTest {
         const val DDG = "DuckDuckGo HTML — https://html.duckduckgo.com/html/"
         const val SEARX = "SearXNG — $SEARX_ENDPOINT"
         const val BRAVE = "Brave Search — $BRAVE_SEARCH_ENDPOINT"
-        val CONFIG = WebSearchConfig(searxEnabled = true, searxEndpoint = SEARX_ENDPOINT, braveEnabled = true)
+        val CONFIG = WebSearchConfig(
+            searxEnabled = true, searxEndpoint = SEARX_ENDPOINT, braveEnabled = true, primary = WebSearchChoice.DUCKDUCKGO,
+        )
         val TOOL_TASK = ToolTask(ToolContext("task", "chat", null), TaskRequest(Origin.User, "chat", "Find the atlas marker."))
         val QUERY_ARGS = buildJsonObject { put("query", QUERY) }
 
         fun urlArgs(url: String) = buildJsonObject { put("url", url) }
-        fun makeTools(transport: PublicWebTransport, config: () -> WebSearchConfig, key: suspend () -> String?) =
-            WebTools(DuckDuckGoSearch(transport), transport, configuredWebSearchBackends(config, transport, key))
+        fun makeTools(transport: PublicWebTransport, settings: () -> WebSearchSettingsSnapshot, key: suspend () -> String?) =
+            WebTools(transport, configuredWebSearchRoutes(settings, transport, key))
 
         fun json(body: String) = WebResponse(200, contentType = "application/json; charset=utf-8", body = body.toByteArray())
         fun html(body: String) = WebResponse(200, contentType = "text/html", body = body.toByteArray())
