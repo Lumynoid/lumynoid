@@ -12,6 +12,7 @@ import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderSwitch
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.Role
+import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolDefinition
@@ -568,11 +569,18 @@ class LlmRouterTest {
         fixture.configure()
         fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
         fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", contextLimit = 8_000))
-        fixture.store.updateModelMetadata(ModelProfile("p3", "second-model", contextLimit = 240))
-        val events = lookupTurn("old", "old question", "a".repeat(900)) +
+        val backupLimit = 600
+        fixture.store.updateModelMetadata(ModelProfile("p3", "second-model", contextLimit = backupLimit))
+        val events = lookupTurn("old", "old question", "a".repeat(1_180)) +
             lookupTurn("recent", "recent question", "recent result") +
             TaskEvent.UserMessage("now-u", "now", 4L, Origin.User, "current question")
-        val context = ContextAssembler.capture(events, "now", "project rules").copy(tools = toolRequest.tools)
+        val skills = listOf(
+            skill("alpha", "First skill instructions.\r\n"),
+            skill("zeta", "Second skill instructions.\n"),
+        )
+        val withoutSkills = ContextAssembler.capture(events, "now", "project rules").copy(tools = toolRequest.tools)
+        assertTrue(withoutSkills.fit(backupLimit)?.messages.orEmpty().any { it.content == "old question" })
+        val context = ContextAssembler.capture(events, "now", "project rules", skills).copy(tools = toolRequest.tools)
 
         val chunks = fixture.router.stream(context).toList()
 
@@ -582,14 +590,16 @@ class LlmRouterTest {
         val backup = fixture.engine.requestJson(1)
         assertEquals(primary.getValue("messages"), backup.getValue("messages"))
         assertEquals(primary.getValue("tools"), backup.getValue("tools"))
-        assertTrue(backup.toString().length <= 240 * 16 / 5)
+        assertTrue(backup.toString().length <= backupLimit * 16 / 5)
         val messages = backup.getValue("messages").jsonArray.map { it.jsonObject }
+        assertEquals(List(3) { "system" }, messages.take(3).map { it.getValue("role").jsonPrimitive.content })
         assertEquals(
-            listOf("project rules", "recent question", "checking", "recent result", "answer", "current question"),
+            listOf("project rules") + skills.map { it.instructions } +
+                listOf("recent question", "checking", "recent result", "answer", "current question"),
             messages.map { it.getValue("content").jsonPrimitive.content },
         )
-        val call = messages[2].getValue("tool_calls").jsonArray.single().jsonObject
-        assertEquals(call.getValue("id"), messages[3].getValue("tool_call_id"))
+        val call = messages[4].getValue("tool_calls").jsonArray.single().jsonObject
+        assertEquals(call.getValue("id"), messages[5].getValue("tool_call_id"))
     }
 
     @Test
@@ -600,6 +610,19 @@ class LlmRouterTest {
             listOf(TaskEvent.UserMessage("now-u", "now", 1L, Origin.User, "x".repeat(103_000))),
             "now",
         )
+
+        assertEquals(listOf(LlmChunk.Failed(LlmError.ContextLimitExceeded)), fixture.router.stream(context).toList())
+        assertTrue(fixture.engine.requestHistory.isEmpty())
+    }
+
+    @Test
+    fun pinnedSkillsThatExceedTheConfiguredWindowDoNotStartAnAttempt() = runTest {
+        val fixture = Fixture(MockEngine { respond(okStream) })
+        fixture.configure()
+        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", contextLimit = 240))
+        val events = listOf(TaskEvent.UserMessage("now-u", "now", 1L, Origin.User, "current question"))
+        val skills = listOf(skill("alpha", "a".repeat(360)), skill("zeta", "b".repeat(360)))
+        val context = ContextAssembler.capture(events, "now", "project rules", skills)
 
         assertEquals(listOf(LlmChunk.Failed(LlmError.ContextLimitExceeded)), fixture.router.stream(context).toList())
         assertTrue(fixture.engine.requestHistory.isEmpty())
@@ -631,6 +654,9 @@ class LlmRouterTest {
             body.getValue("messages").jsonArray.map { it.jsonObject.getValue("content").jsonPrimitive.content },
         )
     }
+
+    private fun skill(id: String, body: String): SkillArtifact =
+        SkillArtifact.fromDocument("---\nname: $id\nmetadata:\n  version: 1\n---\n$body")
 
     private fun lookupTurn(task: String, input: String, output: String): List<TaskEvent> {
         val call = ToolCall("$task-call", "lookup", "{}")

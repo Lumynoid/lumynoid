@@ -2,9 +2,12 @@ package dev.lusalhi.lumynoid.data
 
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.security.MessageDigest
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -33,6 +36,22 @@ class InstalledSkillStoreTest {
         val record = root.resolve("alpha.json")
         record.writeText(record.readText().replace("currently approved", "unapproved instructions"))
         assertEquals(listOf("alpha-beta"), reopened.active().map { it.id })
+    }
+
+    @Test fun oversizedLegacyRecordIsExcludedEvenWithItsOriginalDigest() = runTest {
+        val root = files.newFolder()
+        val store = InstalledSkillStore(root)
+        store.install(artifact("approved", "1.0", "approved instructions"))
+        val document = "---\nname: legacy\nmetadata:\n  version: 1.0\n---\n" + "a".repeat(4_097)
+        val digest = MessageDigest.getInstance("SHA-256").digest(document.encodeToByteArray()).toHexString()
+        root.resolve("legacy.json").writeText(buildJsonObject {
+            put("id", "legacy")
+            put("version", "1.0")
+            put("document", document)
+            put("sha256", digest)
+        }.toString())
+
+        assertEquals(listOf("approved"), InstalledSkillStore(root).active().map { it.id })
     }
 
     private fun artifact(id: String, version: String, instructions: String) =

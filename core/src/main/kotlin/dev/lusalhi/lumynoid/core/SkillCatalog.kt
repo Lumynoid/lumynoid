@@ -11,6 +11,8 @@ class SkillArtifact private constructor(
     val instructions: String,
 ) {
     companion object {
+        private const val MAX_INSTRUCTION_CHARS = 4_096
+
         private val nameLine = Regex("(?m)^name: ([a-z0-9]+(?:-[a-z0-9]+)*)\\r?$")
         private val versionLine = Regex("(?m)^metadata:\\r?\\n  version: ([A-Za-z0-9][A-Za-z0-9._+-]{0,63})\\r?$")
         private val frontMatterBoundary = Regex("(?m)^---\\r?\\n")
@@ -29,6 +31,9 @@ class SkillArtifact private constructor(
             val version = requireNotNull(versionLine.findAll(header).singleOrNull()?.groupValues?.get(1))
             val bodyStart = closing.range.last + 1
             require(bodyStart < document.length) { "Missing skill instructions" }
+            require(document.length - bodyStart <= MAX_INSTRUCTION_CHARS) {
+                "Skill instructions exceed $MAX_INSTRUCTION_CHARS UTF-16 code units"
+            }
             val instructions = document.substring(bodyStart)
             require(instructions.isNotBlank()) { "Missing skill instructions" }
             val sha256 = MessageDigest.getInstance("SHA-256")

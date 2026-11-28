@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -145,34 +146,48 @@ class SkillInstallationTest {
     }
 
     @Test
-    fun oversizedRequiredInstructionsFailBeforeProviderDispatch() = runTest {
-        val fixture = Fixture(this)
-        val oversized = artifact(body = "marker".repeat(ContextAssembler.DEFAULT_CONTEXT_LIMIT))
-        val runner = fixture.runner()
-        runner.submitSkillInstall(chat.conversationId, oversized)
-        runCurrent()
-        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
-        runCurrent()
-        fixture.assertNoDispatch()
-
-        val task = runner.submit(chat)
-        runCurrent()
-        assertEquals(FailureReason.CONTEXT_LIMIT_EXCEEDED, fixture.events.failure(task))
-        assertTrue(fixture.requests.isEmpty())
-        assertEquals(oversized.instructions, fixture.store.open().active().single().instructions)
+    fun oversizedSkillIsRejectedInsteadOfTruncatingItsInstructions() {
+        val body = "😀".repeat(2_048)
+        assertEquals(body, artifact(body = body).instructions)
+        assertFailsWith<IllegalArgumentException> { artifact(body = "$body\n") }
     }
 
     @Test
-    fun waitingChatKeepsItsPinnedSnapshotAcrossAnApprovedInstall() = runTest {
+    fun combinedRequiredInstructionsFailBeforeProviderDispatch() = runTest {
         val fixture = Fixture(this)
+        val catalog = fixture.store.open()
+        catalog.install(artifact(body = "a".repeat(4_096)))
+        val runner = fixture.runner()
+        val request = chat.copy(input = "x".repeat(95_000))
+        val fitting = runner.submit(request)
+        runCurrent()
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(fitting).last())
+
+        catalog.install(artifact(id = "second", body = "b".repeat(4_096)))
+        val overflowing = runner.submit(request.copy(conversationId = "overflow"))
+        runCurrent()
+        assertEquals(FailureReason.CONTEXT_LIMIT_EXCEEDED, fixture.events.failure(overflowing))
+        assertEquals(1, fixture.requests.size)
+    }
+
+    @Test
+    fun repairAndApprovalResumeKeepTheOriginalSkillRevisions() = runTest {
+        val fixture = Fixture(this)
+        val previous = artifact(version = "1.0", body = "previous revision\n")
+        val other = artifact(id = "zeta", body = "other active skill\r\n")
+        fixture.store.open().apply {
+            install(other)
+            install(previous)
+        }
         val runner = fixture.runner(modelReply = { request ->
-            if (request.messages.last().role == Role.TOOL || request.messages.last().content == "later") {
-                flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done)
-            } else {
-                flowOf(LlmChunk.ToolCallDelta(0, "shell_fixture", "{}"), LlmChunk.Done)
+            val latest = request.messages.last()
+            when {
+                fixture.requests.size == 1 -> flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
+                latest.role == Role.TOOL || latest.content == "later" -> flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done)
+                else -> flowOf(LlmChunk.ToolCallDelta(0, "shell_fixture", "{}"), LlmChunk.Done)
             }
         })
-        runner.submit(chat)
+        val task = runner.submit(chat)
         runCurrent()
         val chatApproval = runner.approvalId()
         val install = runner.submitSkillInstall(chat.conversationId, sample)
@@ -184,11 +199,15 @@ class SkillInstallationTest {
         runner.submit(chat.copy(input = "later"))
         runCurrent()
 
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
         assertEquals(1, fixture.cliCalls)
-        assertEquals(
-            listOf(listOf(PROJECT_RULES), listOf(PROJECT_RULES), listOf(PROJECT_RULES, sample.instructions)),
-            fixture.requests.map { request -> request.messages.filter { it.role == Role.SYSTEM }.map { it.content } },
-        )
+        val original = listOf(PROJECT_RULES, previous.instructions, other.instructions)
+        val pinned = fixture.requests.map { request -> request.messages.filter { it.role == Role.SYSTEM }.map { it.content } }
+        assertEquals(4, pinned.size)
+        assertEquals(original, pinned[0])
+        assertEquals(original, pinned[1].drop(1)) // The repair instruction precedes the pins.
+        assertEquals(original, pinned[2])
+        assertEquals(listOf(PROJECT_RULES, sample.instructions, other.instructions), pinned[3])
     }
 
     @Test
@@ -364,7 +383,7 @@ class SkillInstallationTest {
         const val PROJECT_RULES = "project rules"
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
 
-        fun artifact(version: String = "2.0", body: String = "sample marker\nFull instruction body.\n") =
-            SkillArtifact.fromDocument("---\nname: sample\nmetadata:\n  version: $version\n---\n$body")
+        fun artifact(version: String = "2.0", body: String = "sample marker\nFull instruction body.\n", id: String = "sample") =
+            SkillArtifact.fromDocument("---\nname: $id\nmetadata:\n  version: $version\n---\n$body")
     }
 }
