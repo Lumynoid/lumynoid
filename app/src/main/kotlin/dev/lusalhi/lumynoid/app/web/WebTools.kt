@@ -19,6 +19,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 internal class WebTools(
     private val backend: WebSearchBackend,
@@ -70,12 +74,17 @@ internal class WebTools(
                 throw error
             } catch (error: CancellationException) {
                 throw error
-            } catch (error: WebSearchException) {
+            } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
-                return failure(error.reason.diagnostic)
-            } catch (_: Exception) {
-                currentCoroutineContext().ensureActive()
-                return failure("Web search request failed.")
+                return failure(when (error) {
+                    is WebSearchException -> error.diagnostic
+                    is UnknownHostException -> "Web search DNS failed or returned an unusable address."
+                    is SSLException -> "Web search TLS connection failed."
+                    is InterruptedIOException -> "Web search request timed out or was interrupted."
+                    is SocketException -> "Web search could not connect or lost the connection."
+                    is IOException -> "Web search could not complete the network request."
+                    else -> "Web search request failed."
+                })
             }
             currentCoroutineContext().ensureActive()
             val entries = JsonArray(buildList {

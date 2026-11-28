@@ -10,6 +10,7 @@ import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebResponse
 import dev.lusalhi.lumynoid.app.web.WebSearchConfig
 import dev.lusalhi.lumynoid.app.web.WebTools
+import dev.lusalhi.lumynoid.app.web.WebTransport
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchBackends
 import dev.lusalhi.lumynoid.app.web.publicWebClient
 import dev.lusalhi.lumynoid.app.web.searxEndpointOrNull
@@ -58,8 +59,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.Closeable
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
 
 class WebSearchFallbackTest {
     @Test
@@ -273,6 +278,24 @@ class WebSearchFallbackTest {
         val log = assertFailure(id, FailureReason.WEB_SEARCH_EXHAUSTED)
         assertEquals(listOf(DDG_URL), urls())
         assertEquals(1, log.filterIsInstance<TaskEvent.ApprovalRequested>().size)
+        assertEquals("Web search returned HTTP 503.", log.filterIsInstance<TaskEvent.ToolResult>().single().outcome.output)
+    }
+
+    @Test
+    fun searchTransportFailuresExposeOnlySafeCategories() = runBlocking {
+        val failures = listOf(
+            UnknownHostException(KEY) to "Web search DNS failed or returned an unusable address.",
+            SSLHandshakeException(KEY) to "Web search TLS connection failed.",
+            SocketTimeoutException(KEY) to "Web search request timed out or was interrupted.",
+            ConnectException(KEY) to "Web search could not connect or lost the connection.",
+        )
+        for ((error, diagnostic) in failures) {
+            val transport = WebTransport { throw error }
+            val search = WebTools(DuckDuckGoSearch(transport), transport).tools(TOOL_TASK).single { it.name == "web_search" }
+            val outcome = search.execute(QUERY_ARGS, TOOL_TASK.context)
+            assertEquals(false, outcome.succeeded)
+            assertEquals(diagnostic, outcome.output)
+        }
     }
 
     @Test

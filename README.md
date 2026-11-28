@@ -77,7 +77,8 @@ read one result, and cite it as a clickable Markdown link. Confirm the search ca
 query and DuckDuckGo HTML, then approve. Check that the read uses a returned URL and that the answer
 links to that source. Tap the link, compare the full URL in the confirmation dialog, and choose **Open**.
 Record the installed version name and code, Android version, query, source URL, and outcome of each step.
-If DuckDuckGo returns a challenge or fails, record the error and step reached; the offline fixture is
+If DuckDuckGo returns a challenge or fails, record the failed search's **Log → Output** and the step
+reached. The output reports a network error category or HTTP status when known. The offline fixture is
 not a substitute for this live check.
 
 ## Coding in chat

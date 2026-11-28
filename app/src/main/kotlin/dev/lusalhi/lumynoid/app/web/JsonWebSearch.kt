@@ -56,7 +56,9 @@ internal fun isSendableBraveKey(key: String): Boolean = key.isNotEmpty() && key.
 
 internal const val BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 
-internal class WebSearchException(val reason: Reason) : IOException() {
+internal class WebSearchException(reason: Reason, httpStatus: Int? = null) : IOException() {
+    val diagnostic = if (httpStatus == null) reason.diagnostic else "Web search returned HTTP $httpStatus."
+
     enum class Reason(val diagnostic: String) {
         RESPONSE("Web search returned an invalid response."),
         BRAVE_KEY("Brave Search needs a valid subscription key."),
