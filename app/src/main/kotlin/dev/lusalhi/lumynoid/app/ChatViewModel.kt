@@ -1,8 +1,10 @@
 package dev.lusalhi.lumynoid.app
 
 import android.app.Application
+import android.os.Bundle
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
@@ -13,6 +15,7 @@ import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,7 +62,7 @@ data class ChatState(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class ChatViewModel(application: Application) : AndroidViewModel(application) {
+class ChatViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
 
     private val graph = (application as LumynoidApp).graph
     private val agent = AgentConnection(application)
@@ -69,15 +72,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private class ChatSelection(
         val id: String? = null,
         val draftProjectId: String? = null,
-        // Keep the unsent input when an installation saves the draft conversation.
-        val composerKey: String? = id,
+        val composerKey: String,
     ) {
         // Under conversationLock. Actions queued for a draft share its eventual saved ID.
         var savedId: String? = id
     }
 
-    private val conversation = MutableStateFlow(ChatSelection())
-    private var draftSequence = 0L
+    private val conversation = MutableStateFlow(newDraft())
     private val projectPageId = MutableStateFlow<String?>(null)
     private val deletingProjects = MutableStateFlow<Set<String>>(emptySet())
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
@@ -143,7 +144,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
-        conversation.value = ChatSelection(graph.data.conversations.latest()?.id)
+        graph.data.conversations.latest()?.let { conversation.value = savedChat(it.id) }
         screen.value = if (refreshConfigured()) Screen.CHAT else Screen.PROVIDER
     }
 
@@ -299,7 +300,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val capturedIsOpen = current.id == captured.selection.id &&
                         current.draftProjectId == captured.selection.draftProjectId
                     if ((captured.projectId == id && capturedIsOpen) || current.draftProjectId == id) {
-                        conversation.value = ChatSelection()
+                        conversation.value = newDraft()
                     }
                     if (projectPageId.value == id) {
                         projectPageId.value = null
@@ -333,7 +334,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openConversation(id: String) {
         approvalFocus.value = null
-        if (conversation.value.id != id) conversation.value = ChatSelection(id)
+        if (conversation.value.id != id) conversation.value = savedChat(id)
         screen.value = Screen.CHAT
     }
 
@@ -342,9 +343,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun newProjectConversation(projectId: String) = startConversation(projectId)
 
+    private fun newDraft(projectId: String? = null) =
+        ChatSelection(draftProjectId = projectId, composerKey = "draft:${UUID.randomUUID()}")
+
+    private fun savedChat(id: String): ChatSelection {
+        val promotion = savedState.get<Bundle>(PROMOTED_COMPOSER)
+        val composerKey = promotion?.takeIf { it.getString(PROMOTED_CHAT_ID) == id }?.getString(COMPOSER_KEY)
+        return ChatSelection(id, composerKey = composerKey ?: id)
+    }
+
     private fun startConversation(projectId: String?) {
         approvalFocus.value = null
-        conversation.value = ChatSelection(draftProjectId = projectId, composerKey = "draft:${++draftSequence}")
+        conversation.value = newDraft(projectId)
         screen.value = Screen.CHAT
     }
 
@@ -359,7 +369,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (!graph.data.conversations.delete(id)) {
                         Toast.makeText(getApplication(), R.string.conversation_delete_busy, Toast.LENGTH_SHORT).show()
                     } else if (conversation.value.id == id) {
-                        conversation.value = ChatSelection()
+                        conversation.value = newDraft()
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -414,6 +424,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (conversation.value.id == id) approvalFocus.value = null
                     submit(runner, id)
                     if (conversation.value === selection && selection.id == null) {
+                        // Only the current composer's text is saveable; retain its draft key
+                        // in case startup selects this same saved chat after state restoration.
+                        savedState[PROMOTED_COMPOSER] = Bundle().apply {
+                            putString(PROMOTED_CHAT_ID, id)
+                            putString(COMPOSER_KEY, selection.composerKey)
+                        }
                         conversation.value = ChatSelection(id, composerKey = selection.composerKey)
                     }
                     true
@@ -431,5 +447,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         agent.disconnect()
         super.onCleared()
+    }
+
+    private companion object {
+        const val PROMOTED_COMPOSER = "promoted_composer"
+        const val PROMOTED_CHAT_ID = "chat_id"
+        const val COMPOSER_KEY = "composer_key"
     }
 }

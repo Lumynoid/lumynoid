@@ -7,8 +7,12 @@ import kotlinx.serialization.json.put
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.security.MessageDigest
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class InstalledSkillStoreTest {
@@ -36,6 +40,40 @@ class InstalledSkillStoreTest {
         val record = root.resolve("alpha.json")
         record.writeText(record.readText().replace("currently approved", "unapproved instructions"))
         assertEquals(listOf("alpha-beta"), reopened.active().map { it.id })
+    }
+
+    @Test fun failedStagedRenameLeavesExactPriorRevisionActive() = runTest {
+        val root = files.root.resolve("catalog")
+        val prior = artifact("alpha", "1.0", "prior approved instructions\r\n")
+        InstalledSkillStore(root).install(prior)
+
+        val store = InstalledSkillStore(root) { staged ->
+            assertTrue(Files.deleteIfExists(staged))
+        }
+        assertFailsWith<NoSuchFileException> {
+            store.install(artifact("alpha", "2.0", "replacement instructions"))
+        }
+
+        val reopened = InstalledSkillStore(root).active().single()
+        assertEquals(prior.sha256, reopened.sha256)
+        assertEquals(prior.version, reopened.version)
+        assertEquals(prior.document, reopened.document)
+        assertEquals(prior.instructions, reopened.instructions)
+        assertEquals(listOf("alpha.json"), root.list()?.toList())
+    }
+
+    @Test fun catalogIoFailureDoesNotLookLikeAnEmptyCatalog() = runTest {
+        val blockedRoot = files.newFile()
+        assertFailsWith<IOException> { InstalledSkillStore(blockedRoot).active() }
+    }
+
+    @Test fun recordSymlinksAreNotFollowed() = runTest {
+        val source = files.newFolder()
+        val catalog = files.newFolder()
+        InstalledSkillStore(source).install(artifact("alpha", "1.0", "outside catalog"))
+        Files.createSymbolicLink(catalog.resolve("alpha.json").toPath(), source.resolve("alpha.json").toPath())
+
+        assertTrue(InstalledSkillStore(catalog).active().isEmpty())
     }
 
     @Test fun oversizedLegacyRecordIsExcludedEvenWithItsOriginalDigest() = runTest {

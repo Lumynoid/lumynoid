@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.IOException
 import java.util.TreeMap
 
 /** The answer currently streaming. Deltas are hot state, never persisted (AD-4). */
@@ -329,15 +330,19 @@ class TaskRunner(
             val waiting = WaitingApproval(task, approval, paused.continuation, elapsedDeadline, ids.next(), event.id)
             appendOrConfirm(task, event)
             approvals[approval.id] = waiting
-            synchronized(stateLock) {
-                task.waiting = waiting
-                task.job = null
-                _active.value = null
-                runnable--
-                updatePending()
-            }
+            parkActiveTask(task, waiting)
             _pendingApprovals.value += event.id to PendingApproval(task.request.conversationId, event, elapsedDeadline)
             waiting.expiryJob = scope.launch { resolveWhenDue(waiting) }
+        }
+    }
+
+    private fun parkActiveTask(task: Task, waiting: WaitingApproval? = null) {
+        synchronized(stateLock) {
+            task.waiting = waiting
+            task.job = null
+            _active.value = null
+            runnable--
+            updatePending()
         }
     }
 
@@ -413,25 +418,39 @@ class TaskRunner(
 
     private suspend fun closeWaiting(task: Task, event: TaskEvent) {
         synchronized(stateLock) { task.waiting = null }
-        if (appendWaitingTerminal(task, event)) return
+        if (tryAppendAudit(task, event)) forgetParkedTask(task) else retryTerminalAudit(task, event)
+    }
+
+    private fun retryTerminalAudit(task: Task, terminal: TaskEvent, result: TaskEvent.ToolResult? = null) {
         scope.launch {
+            var remainingResult = result
             do {
                 delay(APPROVAL_WRITE_RETRY_MS)
-            } while (!withContext(NonCancellable) { appendWaitingTerminal(task, event) })
+            } while (!withContext(NonCancellable) {
+                val pendingResult = remainingResult
+                if (pendingResult != null) {
+                    if (!tryAppendAudit(task, pendingResult)) return@withContext false
+                    remainingResult = null
+                }
+                if (!tryAppendAudit(task, terminal)) return@withContext false
+                forgetParkedTask(task)
+                true
+            })
         }
     }
 
-    private suspend fun appendWaitingTerminal(task: Task, event: TaskEvent): Boolean {
-        try {
-            appendOrConfirm(task, event)
-        } catch (_: Exception) {
-            return false
-        }
+    private suspend fun tryAppendAudit(task: Task, event: TaskEvent): Boolean = try {
+        appendOrConfirm(task, event)
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun forgetParkedTask(task: Task) {
         synchronized(stateLock) {
             tasks.remove(task.taskId)
             updatePending()
         }
-        return true
     }
 
     private class ToolFragments {
@@ -574,12 +593,19 @@ class TaskRunner(
         val registry = resumed?.registry ?: tools.snapshot(task.context, task.request).let {
             if (SKILL_INSTALL in it) it - SKILL_INSTALL else it
         }
-        val prompt = resumed?.prompt ?: ContextAssembler.capture(
-            events.history(task.request.conversationId),
-            task.taskId,
-            task.context.workspaceId?.let { instructionsForWorkspace(it) },
-            skillCatalog?.active().orEmpty(),
-        ).copy(tools = registry.values.map { it.definition })
+        val prompt = resumed?.prompt ?: run {
+            val skills = try {
+                skillCatalog?.active().orEmpty()
+            } catch (_: IOException) {
+                return SliceResult.Failed(FailureReason.SKILL_CATALOG_UNREADABLE)
+            }
+            ContextAssembler.capture(
+                events.history(task.request.conversationId),
+                task.taskId,
+                task.context.workspaceId?.let { instructionsForWorkspace(it) },
+                skills,
+            ).copy(tools = registry.values.map { it.definition })
+        }
         var round = resumed?.round
         var resumedApproval = work.resumed
         // Changes during the wait can invalidate later calls. Check them before running the approved call.
@@ -736,13 +762,19 @@ class TaskRunner(
             } catch (_: Exception) {
                 ToolOutcome("Skill installation failed.", succeeded = false)
             }
-            appendOrConfirm(task, TaskEvent.ToolResult(
+            val result = TaskEvent.ToolResult(
                 ids.next(), task.taskId, clock.nowMillis(), waiting.approval.call.call.id, outcome, modelCallId = null,
-            ))
-            if (outcome.succeeded == true) {
-                appendOrConfirm(task, TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis()))
+            )
+            val terminal = if (outcome.succeeded == true) {
+                TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis())
             } else {
-                appendOrConfirm(task, failedEvent(task, FailureReason.SKILL_INSTALL_FAILED))
+                failedEvent(task, FailureReason.SKILL_INSTALL_FAILED)
+            }
+            val resultStored = tryAppendAudit(task, result)
+            if (!resultStored || !tryAppendAudit(task, terminal)) {
+                // Keep deletion blocked, but free the runner. Retry the same event IDs, never the install.
+                parkActiveTask(task)
+                retryTerminalAudit(task, terminal, if (resultStored) null else result)
             }
         }
         return SliceResult.Recorded

@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -7,6 +8,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -15,8 +17,10 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -118,6 +122,89 @@ class SkillInstallationTest {
         assertEquals(FailureReason.SKILL_INSTALL_FAILED, fixture.events.failure(task))
         assertInstallAudit(fixture.events.of(task), succeeded = false)
         assertEquals(previous.document, fixture.store.open().active().single().document)
+    }
+
+    @Test
+    fun committedInstallRetriesOnlyTheMissingAuditEvents() = runTest {
+        val fixture = Fixture(this)
+        val runner = fixture.runner()
+        val task = runner.submitSkillInstall(chat.conversationId, sample)
+        runCurrent()
+        val resultIds = mutableListOf<String>()
+        val terminalIds = mutableListOf<String>()
+        fixture.events.beforeAppend = { event ->
+            if (event.taskId == task) {
+                val attempts = when (event) {
+                    is TaskEvent.ToolResult -> resultIds
+                    is TaskEvent.TaskFinished -> terminalIds
+                    else -> null
+                }
+                if (attempts != null) {
+                    attempts.add(event.id)
+                    if (attempts.size == 1) throw IOException("Temporary event write failure")
+                }
+            }
+        }
+
+        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+        assertEquals(sample.sha256, fixture.store.open().active().single().sha256)
+        assertTrue(fixture.events.of(task).none { !it.needsRecovery })
+        assertEquals(setOf(chat.conversationId), runner.pendingConversations.value)
+
+        val next = runner.submit(chat.copy(conversationId = "next-chat"))
+        runCurrent()
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(next).last())
+        assertTrue(fixture.requests.single().messages.any { it.role == Role.SYSTEM && it.content == sample.instructions })
+
+        withTimeout(10_000) { runner.pendingConversations.first { it?.isEmpty() == true } }
+
+        val recorded = fixture.events.of(task)
+        assertIs<TaskEvent.TaskFinished>(recorded.filterNot { it.needsRecovery }.single())
+        assertInstallAudit(recorded, succeeded = true)
+        assertEquals(1, fixture.store.writes)
+        assertEquals(listOf(resultIds.first(), resultIds.first()), resultIds)
+        assertEquals(listOf(terminalIds.first(), terminalIds.first()), terminalIds)
+        assertEquals(emptySet(), runner.pendingConversations.value)
+    }
+
+    @Test
+    fun stoppingDuringCommitDoesNotCancelTheRecordedInstallation() = runTest {
+        val fixture = Fixture(this)
+        val releaseWrite = CompletableDeferred<Unit>()
+        var writeStarted = false
+        fixture.store.beforePublish = {
+            writeStarted = true
+            releaseWrite.await()
+        }
+        val runner = fixture.runner()
+        val task = runner.submitSkillInstall(chat.conversationId, sample)
+        runCurrent()
+        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+        assertTrue(writeStarted)
+
+        runner.cancel(task)
+        releaseWrite.complete(Unit)
+        runCurrent()
+
+        val recorded = fixture.events.of(task)
+        assertIs<TaskEvent.TaskFinished>(recorded.filterNot { it.needsRecovery }.single())
+        assertInstallAudit(recorded, succeeded = true)
+        assertEquals(sample.sha256, fixture.store.open().active().single().sha256)
+        fixture.assertNoDispatch()
+    }
+
+    @Test
+    fun unreadableCatalogReportsLocalFailureWithoutCallingTheProvider() = runTest {
+        val fixture = Fixture(this)
+        fixture.store.readFailure = IOException("Cannot read installed skill")
+        val runner = fixture.runner()
+        val task = runner.submit(chat)
+        runCurrent()
+
+        assertEquals(FailureReason.SKILL_CATALOG_UNREADABLE, fixture.events.failure(task))
+        assertTrue(fixture.requests.isEmpty())
     }
 
     @Test
@@ -335,17 +422,23 @@ class SkillInstallationTest {
         val records = sortedMapOf<String, StoredSkill>()
         var writes = 0
         var failWrites = false
+        var readFailure: IOException? = null
+        var beforePublish: suspend () -> Unit = {}
 
         fun open(): SkillCatalog = object : SkillCatalog {
             override suspend fun install(artifact: SkillArtifact) {
                 writes++
                 check(!failWrites) { "Storage failure" }
+                beforePublish()
                 records[artifact.id] = StoredSkill(artifact.id, artifact.version, artifact.document, artifact.sha256)
             }
 
-            override suspend fun active(): List<SkillArtifact> = records.values.map {
-                SkillArtifact.fromDocument(it.document).also { artifact ->
-                    check(artifact.sha256 == it.digest)
+            override suspend fun active(): List<SkillArtifact> {
+                readFailure?.let { throw it }
+                return records.values.map {
+                    SkillArtifact.fromDocument(it.document).also { artifact ->
+                        check(artifact.sha256 == it.digest)
+                    }
                 }
             }
         }
@@ -355,6 +448,7 @@ class SkillInstallationTest {
         private val conversations = mutableMapOf<String, String>()
         private val log = MutableStateFlow<List<Pair<String, String>>>(emptyList())
         var nextId = 0
+        var beforeAppend: (TaskEvent) -> Unit = {}
 
         override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) {
             conversations[taskId] = request.conversationId
@@ -362,6 +456,7 @@ class SkillInstallationTest {
 
         override suspend fun append(conversationId: String, event: TaskEvent) {
             check(conversationId == conversations[event.taskId])
+            beforeAppend(event)
             log.value += conversationId to TaskEventJson.encode(event)
         }
 

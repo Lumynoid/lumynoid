@@ -284,6 +284,7 @@ internal fun FailureReason.messageRes(): Int = when (this) {
     FailureReason.NETWORK -> R.string.error_network
     FailureReason.SERVER -> R.string.error_server
     FailureReason.SKILL_INSTALL_FAILED -> R.string.error_skill_install_failed
+    FailureReason.SKILL_CATALOG_UNREADABLE -> R.string.error_skill_catalog_unreadable
     FailureReason.INTERRUPTED -> R.string.error_interrupted
     FailureReason.TOOL_DENIED -> R.string.error_tool_denied
     FailureReason.APPROVAL_DENIED -> R.string.error_approval_denied

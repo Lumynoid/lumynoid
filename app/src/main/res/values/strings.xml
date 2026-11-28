@@ -64,6 +64,7 @@
     <string name="error_network">Could not reach the provider. Check your connection and the address.</string>
     <string name="error_server">The provider returned an error or an empty answer. Try again.</string>
     <string name="error_skill_install_failed">Could not install the skill.</string>
+    <string name="error_skill_catalog_unreadable">Could not read the installed skills on this device. No request was sent to a provider.</string>
     <string name="error_interrupted">This answer was interrupted.</string>
     <string name="error_tool_denied">This tool action was blocked.</string>
     <string name="error_approval_denied">You declined the tool action.</string>

@@ -89,11 +89,15 @@ class AnthropicAdapterTest {
     }
 
     @Test
-    fun sendsTheKeyOnlyInTheHeaderAndSystemTextBesideTheTurns() = runTest {
+    fun sendsTheKeyOnlyInTheHeaderAndOrderedSystemTextBesideTheTurns() = runTest {
         val engine = MockEngine { respond(events(start, stop)) }
+        val firstSkill = "Preserve the line ending.\r\n"
+        val secondSkill = "  Preserve the spacing.\n"
         val request = LlmRequest(
             listOf(
                 LlmMessage(Role.SYSTEM, "Be brief."),
+                LlmMessage(Role.SYSTEM, firstSkill),
+                LlmMessage(Role.SYSTEM, secondSkill),
                 LlmMessage(Role.USER, "hi"),
                 LlmMessage(Role.ASSISTANT, "hello"),
                 LlmMessage(Role.TOOL, "ignored"),
@@ -115,7 +119,7 @@ class AnthropicAdapterTest {
         assertEquals(MODEL, body.getValue("model").jsonPrimitive.content)
         assertEquals("8192", body.getValue("max_tokens").jsonPrimitive.content)
         assertEquals("true", body.getValue("stream").jsonPrimitive.content)
-        assertEquals("Be brief.", body.getValue("system").jsonPrimitive.content)
+        assertEquals("Be brief.\n\n$firstSkill\n\n$secondSkill", body.getValue("system").jsonPrimitive.content)
         val turns = body.getValue("messages").jsonArray.map { it.jsonObject }
         assertEquals(listOf("user", "assistant", "user"), turns.map { it.getValue("role").jsonPrimitive.content })
         assertEquals(listOf(JsonPrimitive("hi"), JsonPrimitive("hello"), JsonPrimitive("again")), turns.map { it["content"] })

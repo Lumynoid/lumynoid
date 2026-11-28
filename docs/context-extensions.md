@@ -17,9 +17,13 @@ Both policies keep up to 4,096 UTF-16 code units without splitting a surrogate p
 ## Epic 6: pinned skill instructions
 
 In chat, open **Settings → Install sample skill** and check the ID and version on the approval card. **Approve** stores that bundled `SKILL.md` revision and its SHA-256 in the app-private catalog; **Decline** leaves the catalog unchanged. Both decisions appear in the originating conversation's **Log**. The install is not a model tool and runs no CLI.
+
+The catalog publishes the complete revision atomically and syncs it before the runner records success. If an audit write fails after publication, the runner retries the same result or terminal event without replaying the installation.
+
 After reopening the app, ask for the sample skill's confirmation marker. A provider following the instruction replies `LUMYNOID_SAMPLE_SKILL_OK`. The sample applies to new tasks in any conversation, not only the one where it was installed.
 
 `SkillArtifact` rejects instruction bodies longer than 4,096 UTF-16 code units; the front matter is not part of this limit. An accepted body is kept verbatim. Catalog records whose saved SHA-256 does not match the document are excluded from new tasks.
+If the catalog cannot be read due to a storage error, the task stops with a local error before any provider request. It does not proceed with only the records that happened to be readable.
 
 At the start of each chat task, `ContextAssembler.capture` pins the project instruction followed by the approved skill bodies in skill-ID order. The runner reloads the catalog for a new task, but the same `ContextRequest` retains its snapshot across tool rounds, repair, provider failover, and approval resume.
 

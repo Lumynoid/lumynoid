@@ -33,6 +33,7 @@ enum class FailureReason {
     @SerialName("context_limit_exceeded") CONTEXT_LIMIT_EXCEEDED,
     @SerialName("web_search_exhausted") WEB_SEARCH_EXHAUSTED,
     @SerialName("skill_install_failed") SKILL_INSTALL_FAILED,
+    @SerialName("skill_catalog_unreadable") SKILL_CATALOG_UNREADABLE,
 }
 
 @Serializable

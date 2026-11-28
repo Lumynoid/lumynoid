@@ -11,16 +11,29 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.charset.CharacterCodingException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.READ
+import java.nio.file.attribute.BasicFileAttributes
 
 /** One private, atomically published record per skill ID. Readers never see staging files. */
-internal class InstalledSkillStore(private val root: File) : SkillCatalog {
+internal class InstalledSkillStore(
+    private val root: File,
+    private val beforePublish: (Path) -> Unit = {},
+) : SkillCatalog {
     override suspend fun install(artifact: SkillArtifact): Unit = withContext(Dispatchers.IO) {
-        val directory = Files.createDirectories(root.toPath())
+        val directory = Files.createDirectories(root.toPath().toAbsolutePath())
+        // Make the catalog's own entry durable before replacing any active record.
+        directory.parent?.let(::syncDirectory)
         val temporary = Files.createTempFile(directory, ".skill-", ".part")
         try {
             val record = buildJsonObject {
@@ -33,31 +46,82 @@ internal class InstalledSkillStore(private val root: File) : SkillCatalog {
                 output.write(record.toString().encodeToByteArray())
                 output.fd.sync()
             }
-            Files.move(temporary, directory.resolve("${artifact.id}.json"), ATOMIC_MOVE, REPLACE_EXISTING)
-        } catch (e: Exception) {
+            synchronized(publishLock) {
+                publish(temporary, directory.resolve("${artifact.id}.json"))
+            }
+        } finally {
             runCatching { Files.deleteIfExists(temporary) }
-            throw e
         }
+    }
+
+    private fun publish(staged: Path, active: Path) {
+        // Hold the old inode without copying it. The directory sync commits the rename.
+        val backup = staged.resolveSibling("${staged.fileName}.rollback")
+        val hasBackup = try {
+            Files.createLink(backup, active)
+            true
+        } catch (_: NoSuchFileException) {
+            false
+        }
+        var keepBackup = false
+        try {
+            beforePublish(staged)
+            Files.move(staged, active, ATOMIC_MOVE, REPLACE_EXISTING)
+            try {
+                syncDirectory(active.parent)
+            } catch (publicationError: IOException) {
+                try {
+                    if (hasBackup) Files.move(backup, active, ATOMIC_MOVE, REPLACE_EXISTING)
+                    else Files.delete(active)
+                    syncDirectory(active.parent)
+                } catch (rollbackError: IOException) {
+                    keepBackup = true
+                    throw IOException("Could not restore the prior catalog state at $active", publicationError)
+                        .apply { addSuppressed(rollbackError) }
+                }
+                throw publicationError
+            }
+        } finally {
+            // Cleanup is not part of the commit. If rollback failed, retain any prior inode.
+            if (hasBackup && !keepBackup) runCatching { Files.deleteIfExists(backup) }
+        }
+    }
+
+    private fun syncDirectory(directory: Path) {
+        FileChannel.open(directory, READ).use { it.force(true) }
     }
 
     override suspend fun active(): List<SkillArtifact> = withContext(Dispatchers.IO) {
+        synchronized(publishLock) { readActive() }
+    }
+
+    private fun readActive(): List<SkillArtifact> {
         val directory = root.toPath()
-        if (Files.notExists(directory)) return@withContext emptyList()
-        Files.newDirectoryStream(directory, "*.json").use { records ->
-            records.asSequence()
-                .filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }
-                .mapNotNull { readRecord(it.toFile()) }
-                .toMutableList().apply { sortBy { it.id } }
+        val attributes = try {
+            Files.readAttributes(directory, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            return emptyList()
+        }
+        if (!attributes.isDirectory) throw NotDirectoryException(directory.toString())
+        return try {
+            Files.newDirectoryStream(directory, "*.json").use { records ->
+                records.mapNotNullTo(mutableListOf()) { record ->
+                    val entry = Files.readAttributes(record, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                    if (entry.isRegularFile) readRecord(record) else null
+                }.apply { sortBy { it.id } }
+            }
+        } catch (e: DirectoryIteratorException) {
+            throw IOException("Could not iterate the catalog at $directory", e)
         }
     }
 
-    private fun readRecord(file: File): SkillArtifact? {
-        val bytes = file.readBytes()
+    private fun readRecord(file: Path): SkillArtifact? {
+        val bytes = Files.newInputStream(file, READ, NOFOLLOW_LINKS).use { it.readBytes() }
         return try {
             val record = Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)) as? JsonObject
                 ?: return null
             val id = record.string("id") ?: return null
-            if (id != file.nameWithoutExtension) return null
+            if (id != file.fileName.toString().removeSuffix(".json")) return null
             val version = record.string("version") ?: return null
             val document = record.string("document") ?: return null
             SkillArtifact.fromDocument(document).takeIf {
@@ -72,4 +136,9 @@ internal class InstalledSkillStore(private val root: File) : SkillCatalog {
 
     private fun JsonObject.string(key: String): String? =
         (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private companion object {
+        // Store instances in this process must not read or replace a record mid-publication.
+        val publishLock = Any()
+    }
 }
