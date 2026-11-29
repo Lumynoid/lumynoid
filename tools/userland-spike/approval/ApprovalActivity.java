@@ -18,8 +18,12 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.net.Proxy;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,7 +31,6 @@ import java.util.Comparator;
 import java.util.UUID;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import javax.net.ssl.HttpsURLConnection;
 
 public final class ApprovalActivity extends Activity {
     private static final String WARNING = "A PRoot program can read, change or delete files the app can access. "
@@ -72,9 +75,9 @@ public final class ApprovalActivity extends Activity {
     }
 
     private void requestInternet(String id) {
-        new AlertDialog.Builder(this).setTitle("Allow one test internet request?")
-                .setMessage("The test may send one random run ID to the Lumynoid test endpoint. "
-                        + "No chat, project or account data is sent. Permission ends with this run.")
+        new AlertDialog.Builder(this).setTitle("Allow internet for this test run?")
+                .setMessage("The bundled example sends a random test ID to two test endpoints over HTTPS and WebSocket. "
+                        + "The next check runs offline. No chat, project or account data is sent.")
                 .setNegativeButton("Run offline", (dialog, action) -> start(id, false))
                 .setPositiveButton("Allow internet once", (dialog, action) -> start(id, true))
                 .setOnCancelListener(dialog -> declined(id))
@@ -82,7 +85,7 @@ public final class ApprovalActivity extends Activity {
     }
 
     private void declined(String id) {
-        finish(id, "Execution: DECLINED\nFixture: NOT STARTED\nHTTPS receipt: NONE");
+        finish(id, "Execution: DECLINED\nFixture: NOT STARTED\nNetwork: NOT STARTED");
     }
 
     private void start(String id, boolean online) {
@@ -119,7 +122,7 @@ public final class ApprovalActivity extends Activity {
         final String id;
         final boolean online;
         private Process child;
-        private HttpsURLConnection connection;
+        private TransportBroker broker;
         private boolean stopped;
 
         Run(String id, boolean online) {
@@ -128,34 +131,31 @@ public final class ApprovalActivity extends Activity {
         }
 
         void stop() {
-            HttpsURLConnection socket;
+            TransportBroker active;
+            Process process;
             synchronized (this) {
                 stopped = true;
-                socket = connection;
-                if (child != null) {
-                    try {
-                        child.getOutputStream().close(); // EOF tells the native supervisor to stop its tree.
-                    } catch (IOException ignored) {
-                        // The worker still waits for the supervisor's exit below.
-                    }
-                }
+                active = broker;
+                process = child;
             }
-            if (socket != null) socket.disconnect();
+            try {
+                if (active != null) active.close();
+            } catch (IOException error) {
+                android.util.Log.w("PRootTransport", "Could not close transport", error);
+            } finally {
+                if (process != null) closeControl(process);
+            }
         }
 
         void execute() {
             String outcome;
             try {
-                Path scratch = Files.createTempDirectory(getCacheDir().toPath(), "approval-");
-                try {
-                    outcome = runFixture(scratch);
-                } finally {
-                    try (var files = Files.walk(scratch)) {
-                        var paths = files.sorted(Comparator.reverseOrder()).iterator();
-                        while (paths.hasNext()) Files.delete(paths.next());
-                    }
+                Origins origins = readOrigins();
+                outcome = "Result: PASS\nExecution: APPROVED\n" + runCase(id, online, origins);
+                if (online) {
+                    String next = UUID.randomUUID().toString().replace("-", "");
+                    outcome += "\n\nNext offline ID: " + next + "\n" + runCase(next, false, origins);
                 }
-                outcome += "\nScratch removed: YES";
             } catch (Exception error) {
                 outcome = "Result: FAIL\n" + error;
                 if (error instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -171,17 +171,30 @@ public final class ApprovalActivity extends Activity {
             });
         }
 
-        private String runFixture(Path scratch) throws Exception {
-            Path archive = scratch.resolve("rootfs.tar.gz");
-            copyAsset("rootfs.tar.gz", archive);
-            Path rootfs = Files.createDirectory(scratch.resolve("rootfs"));
+        private String runCase(String runId, boolean allowed, Origins origins) throws Exception {
+            Path scratch = Files.createTempDirectory(getCacheDir().toPath(), "transport-");
+            String outcome;
+            try {
+                outcome = runFixture(scratch, runId, allowed, origins);
+            } finally {
+                try (var files = Files.walk(scratch)) {
+                    var paths = files.sorted(Comparator.reverseOrder()).iterator();
+                    while (paths.hasNext()) Files.delete(paths.next());
+                }
+            }
+            return outcome + "\nScratch removed: YES";
+        }
+
+        private void unpack(Path scratch, String asset, Path destination) throws Exception {
+            Path archive = scratch.resolve(asset);
+            copyAsset(asset, archive);
             Process extraction = new ProcessBuilder("/system/bin/toybox", "tar", "-xzf", archive.toString(),
-                    "-C", rootfs.toString()).redirectErrorStream(true)
+                    "-C", destination.toString()).redirectErrorStream(true)
                     .redirectOutput(scratch.resolve("tar.log").toFile()).start();
             try {
                 extraction.getOutputStream().close();
                 if (!extraction.waitFor(15, TimeUnit.SECONDS) || extraction.exitValue() != 0) {
-                    throw new IOException("Could not extract the bundled rootfs");
+                    throw new IOException("Could not extract " + asset);
                 }
             } finally {
                 if (extraction.isAlive()) {
@@ -190,9 +203,34 @@ public final class ApprovalActivity extends Activity {
                 }
             }
             Files.delete(archive);
+        }
+
+        private String runFixture(Path scratch, String runId, boolean allowed, Origins origins) throws Exception {
+            Path rootfs = Files.createDirectory(scratch.resolve("rootfs"));
+            unpack(scratch, "rootfs.tar.gz", rootfs);
             Files.createDirectories(rootfs.resolve("workspace"));
             Path work = Files.createDirectory(scratch.resolve("work"));
-            copyAsset("fixture.js", work.resolve("fixture.js"));
+            unpack(scratch, "transport.tar.gz", work);
+            try (var local = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+                local.setSoTimeout(1000);
+                try (var control = new Socket()) {
+                    control.connect(new InetSocketAddress(local.getInetAddress(), local.getLocalPort()), 1000);
+                    try (var accepted = local.accept()) {
+                        if (!accepted.isConnected()) throw new IOException("Loopback control not reachable");
+                    }
+                }
+                String result = runBroker(scratch, rootfs, work, runId, allowed, origins, local.getLocalPort());
+                local.setSoTimeout(150);
+                try (var unexpected = local.accept()) {
+                    throw new IOException("The protected local listener was reached");
+                } catch (SocketTimeoutException expected) {
+                    return result + "\nLocal control: REACHABLE BY APP, NOT FIXTURE";
+                }
+            }
+        }
+
+        private String runBroker(Path scratch, Path rootfs, Path work, String runId, boolean allowed,
+                                 Origins origins, int localPort) throws Exception {
             Path fifo = scratch.resolve("reply");
             Path selected = Files.write(scratch.resolve("synthetic-input"), "fixture only\n".getBytes(StandardCharsets.US_ASCII));
             Os.mkfifo(fifo.toString(), 0600);
@@ -201,7 +239,9 @@ public final class ApprovalActivity extends Activity {
                     lib.resolve("libprobe_stage.so").toString(), fifo.toString(), selected.toString(),
                     lib.resolve("libprobe_offline.so").toString(), lib.resolve("libproot.so").toString(),
                     "--kill-on-exit", "-r", rootfs.toString(), "-b", work + ":/workspace", "-b", "/dev/null",
-                    "-b", "/dev/urandom", "-w", "/workspace", "/usr/bin/node", "/workspace/fixture.js")
+                    "-b", "/dev/urandom", "-w", "/workspace", "/usr/bin/node", "/workspace/fixture.js",
+                    runId, allowed ? "online" : "offline", origins.https().toASCIIString(), origins.wss().toASCIIString(),
+                    Integer.toString(localPort))
                     .redirectErrorStream(true);
             var env = builder.environment();
             env.clear();
@@ -211,83 +251,87 @@ public final class ApprovalActivity extends Activity {
             env.put("PROOT_LOADER", lib.resolve("libproot_loader.so").toString());
 
             FileDescriptor reply = Os.open(fifo.toString(), OsConstants.O_RDWR | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
-            try {
+            try (var transport = new TransportBroker(reply, allowed, origins.https().getHost(), origins.wss().getHost())) {
                 Process process;
                 synchronized (this) {
                     if (stopped) throw new IOException("Test stopped before launch");
                     child = process = builder.start();
+                    broker = transport;
                 }
                 try {
-                    var response = new FutureTask<>(() -> serve(process, reply));
-                    new Thread(response, "approval-receipt").start();
-                    if (!process.waitFor(26, TimeUnit.SECONDS)) throw new IOException("Fixture timed out");
-                    String expected = online ? "Y" : "N";
+                    var response = new FutureTask<>(() -> serve(process, transport));
+                    new Thread(response, "approval-transport").start();
+                    if (!process.waitFor(32, TimeUnit.SECONDS)) throw new IOException("Fixture timed out");
                     String log = response.get(3, TimeUnit.SECONDS);
+                    transport.close();
+                    String suffix = allowed ? "PASS" : "DENIED_OFFLINE";
                     if (process.exitValue() != 0 || !Files.isRegularFile(work.resolve("started"))
-                            || !log.contains("DIRECT_SOCKET=DENIED\n") || !log.contains("BROKER_REPLY=" + expected + "\n")) {
+                            || !log.contains("Offline guard: active\n") || !log.contains("DIRECT_SOCKET=DENIED\n")
+                            || !log.contains("HTTPS=" + suffix + "\n") || !log.contains("WSS=" + suffix + "\n")
+                            || transport.connections() != (allowed ? 2 : 0)
+                            || transport.privateDenials() != (allowed ? 2 : 0)
+                            || transport.offlineDenials() != (allowed ? 0 : 2) || !transport.revoked()) {
                         throw new IOException("Fixture failed (exit " + process.exitValue() + ")\n" + log);
                     }
-                    return "Result: PASS\nExecution: APPROVED\nFixture: RAN\nDirect socket: DENIED"
-                            + "\nInternet: " + (online ? "APPROVED ONCE\nHTTPS receipt: A:echo:" + id : "DECLINED\nHTTPS receipt: NONE");
+                    return "Fixture: RAN\nDirect socket: DENIED\nHTTPS: " + suffix + "\nWebSocket: " + suffix
+                            + (allowed ? "\nPrivate destinations: DENIED (2)" : "")
+                            + "\nConnections: " + transport.connections() + "\nGrant closed: YES";
                 } finally {
-                    stop();
-                    if (!process.waitFor(5, TimeUnit.SECONDS)) {
-                        process.destroyForcibly();
-                        process.waitFor();
+                    try {
+                        transport.close();
+                    } finally {
+                        closeControl(process);
+                        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                            process.destroyForcibly();
+                            if (!process.waitFor(5, TimeUnit.SECONDS)) throw new IOException("Supervisor did not exit");
+                        }
+                        synchronized (this) {
+                            child = null;
+                            broker = null;
+                        }
                     }
-                    synchronized (this) { child = null; }
                 }
             } finally {
                 Os.close(reply);
             }
         }
 
-        private String serve(Process process, FileDescriptor reply) throws Exception {
-            boolean received = false;
+        private String serve(Process process, TransportBroker transport) throws IOException {
             var log = new StringBuilder();
             try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 for (String line; (line = reader.readLine()) != null;) {
-                    if (line.equals("BROKER_REQUEST")) {
-                        if (received) throw new IOException("Fixture requested a second grant");
-                        received = true;
-                        byte[] answer = {(byte) (online && receiveHttps() ? 'Y' : 'N')};
-                        if (Os.write(reply, answer, 0, 1) != 1) throw new IOException("Cannot reply to the fixture");
-                    }
-                    if (log.length() < 2048) log.append(line).append('\n');
+                    if (line.startsWith("NB ")) transport.accept(line.substring(3));
+                    else if (log.length() < 4096) log.append(line).append('\n');
                 }
             }
             return log.toString();
         }
+    }
 
-        private boolean receiveHttps() throws IOException {
-            String origin;
-            try (var asset = new BufferedReader(new InputStreamReader(getAssets().open("receipt-origin.txt"),
-                    StandardCharsets.US_ASCII))) {
-                origin = asset.readLine();
-            }
-            if (origin == null || !origin.matches("https://[a-z0-9-]+\\.trycloudflare\\.com/[a-f0-9]{32}")) {
-                throw new IOException("Missing fixed test endpoint");
-            }
-            var request = (HttpsURLConnection) URI.create(origin + "/echo/" + id).toURL().openConnection(Proxy.NO_PROXY);
-            request.setInstanceFollowRedirects(false);
-            request.setConnectTimeout(6000);
-            request.setReadTimeout(6000);
-            request.setUseCaches(false);
-            synchronized (this) {
-                if (stopped) return false;
-                connection = request;
-            }
-            try {
-                if (request.getResponseCode() != 200) return false;
-                byte[] expected = ("A:echo:" + id + "\n").getBytes(StandardCharsets.US_ASCII);
-                try (var body = request.getInputStream()) {
-                    for (byte value : expected) if (body.read() != (value & 255)) return false;
-                    return body.read() == -1;
-                }
-            } finally {
-                request.disconnect();
-                synchronized (this) { connection = null; }
-            }
+    private static void closeControl(Process process) {
+        try {
+            process.getOutputStream().close(); // EOF ends the native supervisor's process tree.
+        } catch (IOException ignored) {
+            // Worker wait still verifies process exit.
         }
     }
+
+    private Origins readOrigins() throws IOException {
+        try (var asset = new BufferedReader(new InputStreamReader(getAssets().open("receipt-origins.txt"),
+                StandardCharsets.US_ASCII))) {
+            var https = testOrigin(asset.readLine());
+            var wss = testOrigin(asset.readLine());
+            if (https.getHost().equals(wss.getHost())) throw new IOException("Use distinct test origins");
+            return new Origins(https, wss);
+        }
+    }
+
+    private static URI testOrigin(String origin) throws IOException {
+        if (origin == null || !origin.matches("https://[a-z0-9-]+\\.trycloudflare\\.com/[a-f0-9]{32}")) {
+            throw new IOException("Missing controlled test endpoint");
+        }
+        return URI.create(origin);
+    }
+
+    private record Origins(URI https, URI wss) {}
 }
