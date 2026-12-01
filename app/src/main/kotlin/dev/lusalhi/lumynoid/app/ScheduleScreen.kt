@@ -397,9 +397,13 @@ internal fun ScheduleScreen(
     deletingId?.let { id -> schedules.firstOrNull { it.id == id } }?.let { task ->
         DeleteScheduleDialog(
             onConfirm = { onDone ->
-                onDeleteSchedule(task.id) {
+                onDeleteSchedule(task.id) { deleted ->
                     onDone()
-                    deletingId = null
+                    if (deleted) {
+                        deletingId = null
+                    } else {
+                        Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
             onDismiss = { deletingId = null },
