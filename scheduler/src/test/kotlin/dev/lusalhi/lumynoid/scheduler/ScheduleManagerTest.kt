@@ -11,6 +11,7 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
+import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.TaskRequest
@@ -74,6 +75,26 @@ class ScheduleManagerTest {
             return true
         }
 
+        override suspend fun updateDetails(
+            id: String,
+            prompt: String,
+            schedule: TaskSchedule,
+            enabled: Boolean,
+            nextFireAtMillis: Long?,
+        ): Boolean {
+            if (yieldOnUpdate) yield()
+            val existing = rows.value[id] ?: return false
+            rows.value = rows.value + (
+                id to existing.copy(
+                    prompt = prompt,
+                    schedule = schedule,
+                    enabled = enabled,
+                    nextFireAtMillis = nextFireAtMillis,
+                )
+            )
+            return true
+        }
+
         override suspend fun delete(id: String): Boolean {
             if (yieldOnDelete) yield()
             if (id !in rows.value) return false
@@ -112,6 +133,7 @@ class ScheduleManagerTest {
         var allowed: Boolean = true,
         var throwSecurityOnSchedule: Boolean = false,
         var onSchedule: ((String, Long) -> Unit)? = null,
+        var onCancel: ((String) -> Unit)? = null,
     ) : AlarmScheduler {
         val armed = mutableListOf<Pair<String, Long>>()
         val cancelled = mutableListOf<String>()
@@ -125,6 +147,7 @@ class ScheduleManagerTest {
         }
 
         override fun cancel(scheduleId: String) {
+            onCancel?.invoke(scheduleId)
             cancelled += scheduleId
         }
     }
@@ -712,5 +735,327 @@ class ScheduleManagerTest {
         assertTrue(store2.rows.value.isEmpty())
         assertTrue(conversations2.created.isEmpty())
         assertEquals(listOf("conv-1"), conversations2.deleted)
+    }
+
+    @Test
+    fun createWithProjectIdCreatesProjectMemberChatAndReturnsProjectUnavailableWhenRejected() = runTest {
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        val mgr = manager(now = { 1_000L }, store = store, conversations = conversations, alarms = alarms)
+
+        val created = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Review project files", TaskSchedule.Once(61_000L, "UTC"), projectId = "proj-a"),
+        ).task
+        assertEquals("proj-a", created.projectId)
+        assertEquals("proj-a", conversations.created.single().projectId)
+        assertEquals(created.conversationId, conversations.created.single().id)
+
+        conversations.failProject = true
+        val unavailable = mgr.create("Blocked project", TaskSchedule.Once(62_000L, "UTC"), projectId = "proj-deleting")
+        assertEquals(ScheduleCreateResult.ProjectUnavailable, unavailable)
+        assertEquals(1, store.rows.value.size)
+        assertEquals(1, alarms.armed.size)
+    }
+
+    @Test
+    fun updateEnabledScheduleUpdatesPromptAndScheduleRearmsAndPreservesProjectAndConversation() = runTest {
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        val now = millis(2026, 12, 1, 8, 0, "UTC") // Tuesday
+        val mgr = manager(now = { now }, store = store, conversations = conversations, alarms = alarms)
+
+        val created = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Original prompt", TaskSchedule.Daily(9, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        alarms.armed.clear()
+
+        val newSchedule = TaskSchedule.Weekly(setOf(ScheduleDayOfWeek.THURSDAY), 14, 30, "UTC")
+        val updated = assertIs<ScheduleUpdateResult.Updated>(
+            mgr.update(created.id, "  Updated prompt  ", newSchedule),
+        ).task
+
+        val expectedNext = millis(2026, 12, 3, 14, 30, "UTC")
+        assertEquals("Updated prompt", updated.prompt)
+        assertEquals(newSchedule, updated.schedule)
+        assertEquals("proj-a", updated.projectId)
+        assertEquals(created.conversationId, updated.conversationId)
+        assertEquals(created.createdAt, updated.createdAt)
+        assertTrue(updated.enabled)
+        assertEquals(expectedNext, updated.nextFireAtMillis)
+        assertEquals(updated, store.get(created.id))
+        assertEquals(listOf(created.id to expectedNext), alarms.armed)
+    }
+
+    @Test
+    fun updateDisabledSchedulePersistsWithNullNextFireWithoutArmingEvenWhenExactAlarmDenied() = runTest {
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        val now = millis(2026, 12, 1, 8, 0, "UTC")
+        val mgr = manager(now = { now }, store = store, conversations = conversations, alarms = alarms)
+
+        val created = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Old prompt", TaskSchedule.Daily(9, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        assertIs<ScheduleUpdateResult.Updated>(mgr.setEnabled(created.id, false))
+        alarms.allowed = false
+        alarms.armed.clear()
+        alarms.cancelled.clear()
+
+        val newSchedule = TaskSchedule.Daily(11, 15, "UTC")
+        val updated = assertIs<ScheduleUpdateResult.Updated>(
+            mgr.update(created.id, "Edited while off", newSchedule),
+        ).task
+
+        assertEquals("Edited while off", updated.prompt)
+        assertEquals(newSchedule, updated.schedule)
+        assertEquals("proj-a", updated.projectId)
+        assertEquals(created.conversationId, updated.conversationId)
+        assertFalse(updated.enabled)
+        assertNull(updated.nextFireAtMillis)
+        assertEquals(updated, store.get(created.id))
+        assertTrue(alarms.armed.isEmpty())
+    }
+
+    @Test
+    fun updateRejectsMissingIdInvalidInputAndPermissionDenialWithoutWrites() = runTest {
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        val now = millis(2026, 12, 1, 8, 0, "UTC")
+        val mgr = manager(now = { now }, store = store, conversations = conversations, alarms = alarms)
+
+        assertEquals(
+            ScheduleUpdateResult.NotFound,
+            mgr.update("missing-id", "Prompt", TaskSchedule.Daily(9, 0, "UTC")),
+        )
+
+        val created = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Original", TaskSchedule.Daily(9, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        alarms.armed.clear()
+
+        // Invalid inputs leave store and alarms untouched.
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "   ", TaskSchedule.Daily(10, 0, "UTC")))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Once(now, "UTC")))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Daily(25, 0, "UTC")))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Daily(10, 0, "No/Zone")))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Weekly(emptySet(), 10, 0, "UTC")))
+        assertEquals(created, store.get(created.id))
+        assertTrue(alarms.armed.isEmpty())
+
+        // Exact alarm denied when enabled makes no DB writes.
+        alarms.allowed = false
+        assertEquals(
+            ScheduleUpdateResult.ExactAlarmPermissionRequired,
+            mgr.update(created.id, "Changed", TaskSchedule.Daily(10, 0, "UTC")),
+        )
+        assertEquals(created, store.get(created.id))
+        assertTrue(alarms.armed.isEmpty())
+
+        // SecurityException during arm-before-persist makes zero DB mutations.
+        alarms.allowed = true
+        alarms.throwSecurityOnSchedule = true
+        assertEquals(
+            ScheduleUpdateResult.ExactAlarmPermissionRequired,
+            mgr.update(created.id, "Changed", TaskSchedule.Daily(10, 0, "UTC")),
+        )
+        assertEquals(created, store.get(created.id))
+        assertTrue(alarms.armed.isEmpty())
+    }
+
+    @Test
+    fun setEnabledDisablesCancellingAlarmAndReenablesWithNextFutureFire() = runTest {
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        var currentTime = millis(2026, 12, 1, 8, 0, "UTC")
+        val mgr = manager(now = { currentTime }, store = store, conversations = conversations, alarms = alarms)
+
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.setEnabled("missing", false))
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.setEnabled("missing", true))
+
+        val daily = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Daily check", TaskSchedule.Daily(9, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        alarms.armed.clear()
+        alarms.cancelled.clear()
+
+        val disabled = assertIs<ScheduleUpdateResult.Updated>(mgr.setEnabled(daily.id, false)).task
+        assertFalse(disabled.enabled)
+        assertNull(disabled.nextFireAtMillis)
+        assertEquals("proj-a", disabled.projectId)
+        assertEquals(listOf(daily.id), alarms.cancelled)
+        assertEquals(disabled, store.get(daily.id))
+
+        // Advance past today's 09:00 and re-enable: must arm tomorrow's 09:00.
+        currentTime = millis(2026, 12, 1, 10, 0, "UTC")
+        val reenabled = assertIs<ScheduleUpdateResult.Updated>(mgr.setEnabled(daily.id, true)).task
+        val expectedTomorrow = millis(2026, 12, 2, 9, 0, "UTC")
+        assertTrue(reenabled.enabled)
+        assertEquals(expectedTomorrow, reenabled.nextFireAtMillis)
+        assertEquals(listOf(daily.id to expectedTomorrow), alarms.armed)
+        assertEquals(reenabled, store.get(daily.id))
+    }
+
+    @Test
+    fun setEnabledTrueRejectsPastOnceAndDeniedOrThrowingExactAlarmWithoutWrites() = runTest {
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        var currentTime = millis(2026, 12, 1, 8, 0, "UTC")
+        val mgr = manager(now = { currentTime }, store = store, conversations = conversations, alarms = alarms)
+
+        val once = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("One time", TaskSchedule.Once(millis(2026, 12, 1, 9, 0, "UTC"), "UTC")),
+        ).task
+        val daily = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Daily", TaskSchedule.Daily(10, 0, "UTC")),
+        ).task
+        assertIs<ScheduleUpdateResult.Updated>(mgr.setEnabled(once.id, false))
+        assertIs<ScheduleUpdateResult.Updated>(mgr.setEnabled(daily.id, false))
+        alarms.armed.clear()
+
+        // Past Once cannot be re-enabled.
+        currentTime = millis(2026, 12, 1, 9, 30, "UTC")
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.setEnabled(once.id, true))
+        assertFalse(store.get(once.id)!!.enabled)
+        assertNull(store.get(once.id)!!.nextFireAtMillis)
+        assertTrue(alarms.armed.isEmpty())
+
+        // Denied permission keeps daily disabled.
+        alarms.allowed = false
+        assertEquals(ScheduleUpdateResult.ExactAlarmPermissionRequired, mgr.setEnabled(daily.id, true))
+        assertFalse(store.get(daily.id)!!.enabled)
+        assertNull(store.get(daily.id)!!.nextFireAtMillis)
+
+        // SecurityException on arm-before-persist keeps daily disabled with zero DB writes.
+        alarms.allowed = true
+        alarms.throwSecurityOnSchedule = true
+        assertEquals(ScheduleUpdateResult.ExactAlarmPermissionRequired, mgr.setEnabled(daily.id, true))
+        assertFalse(store.get(daily.id)!!.enabled)
+        assertNull(store.get(daily.id)!!.nextFireAtMillis)
+    }
+
+    @Test
+    fun deleteCancelsAlarmRemovesRowKeepsResultConversationAndReturnsFalseWhenMissing() = runTest {
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        val mgr = manager(now = { 1_000L }, store = store, conversations = conversations, alarms = alarms)
+
+        assertFalse(mgr.delete("missing-id"))
+        assertTrue(alarms.cancelled.isEmpty())
+
+        val created = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Keep chat", TaskSchedule.Once(5_000L, "UTC"), projectId = "proj-a"),
+        ).task
+        alarms.cancelled.clear()
+
+        assertTrue(mgr.delete(created.id))
+        assertEquals(listOf(created.id), alarms.cancelled)
+        assertNull(store.get(created.id))
+        // Result conversation remains untouched and is now deletable by caller.
+        assertEquals(listOf(created.conversationId), conversations.created.map { it.id })
+        assertTrue(conversations.deleted.isEmpty())
+        assertFalse(mgr.delete(created.id))
+    }
+
+    @Test
+    fun onAlarmFiredKeepsOnceEnabledWhenConcurrentUpdateReschedulesToNewerFutureTime() = runTest {
+        suspend fun verifyPreserved(failSubmit: Boolean) {
+            val store = FakeStore()
+            val conversations = FakeConversations()
+            val alarms = FakeAlarms(allowed = true)
+            val firstFire = millis(2026, 12, 1, 9, 0, "UTC")
+            val newerFire = millis(2026, 12, 1, 12, 0, "UTC")
+            var currentTime = millis(2026, 12, 1, 8, 0, "UTC")
+            val enteredSubmit = CompletableDeferred<Unit>()
+            val releaseSubmit = CompletableDeferred<Unit>()
+            val mgr = manager(
+                now = { currentTime },
+                store = store,
+                conversations = conversations,
+                alarms = alarms,
+                submit = { _, _ ->
+                    enteredSubmit.complete(Unit)
+                    releaseSubmit.await()
+                    if (failSubmit) throw IllegalStateException("Transient failure")
+                    "task-1"
+                },
+            )
+
+            val once = assertIs<ScheduleCreateResult.Created>(
+                mgr.create("Initial once", TaskSchedule.Once(firstFire, "UTC")),
+            ).task
+            alarms.armed.clear()
+            alarms.cancelled.clear()
+
+            currentTime = firstFire
+            val fireJob = launch { mgr.onAlarmFired(once.id, firstFire) }
+            enteredSubmit.await()
+
+            val updated = assertIs<ScheduleUpdateResult.Updated>(
+                mgr.update(once.id, "Rescheduled once", TaskSchedule.Once(newerFire, "UTC")),
+            ).task
+            assertEquals(newerFire, updated.nextFireAtMillis)
+
+            releaseSubmit.complete(Unit)
+            fireJob.join()
+
+            val after = store.get(once.id)!!
+            assertTrue(after.enabled)
+            assertEquals("Rescheduled once", after.prompt)
+            assertEquals(TaskSchedule.Once(newerFire, "UTC"), after.schedule)
+            assertEquals(newerFire, after.nextFireAtMillis)
+            assertEquals(listOf(once.id to newerFire), alarms.armed)
+            assertTrue(alarms.cancelled.isEmpty())
+        }
+
+        verifyPreserved(failSubmit = false)
+        verifyPreserved(failSubmit = true)
+    }
+
+    @Test
+    fun deleteWaitsForCreateToFinishArmingUnderRearmMutexLeavingNoZombieAlarm() = runTest {
+        val enteredInsert = CompletableDeferred<Unit>()
+        val releaseInsert = CompletableDeferred<Unit>()
+        val alarmEvents = mutableListOf<String>()
+        val store = FakeStore().apply {
+            onInsert = {
+                enteredInsert.complete(Unit)
+                releaseInsert.await()
+            }
+        }
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(
+            allowed = true,
+            onSchedule = { id, trigger -> alarmEvents += "arm:$id:$trigger" },
+            onCancel = { id -> alarmEvents += "cancel:$id" },
+        )
+        val mgr = manager(now = { 1_000L }, store = store, conversations = conversations, alarms = alarms)
+
+        val createJob = launch {
+            assertIs<ScheduleCreateResult.Created>(
+                mgr.create("Race schedule", TaskSchedule.Once(61_000L, "UTC")),
+            )
+        }
+        enteredInsert.await()
+
+        var deleted = false
+        val deleteJob = launch { deleted = mgr.delete("sched-1") }
+        yield()
+        assertFalse(deleteJob.isCompleted)
+        assertTrue(alarmEvents.isEmpty())
+
+        releaseInsert.complete(Unit)
+        createJob.join()
+        deleteJob.join()
+
+        assertTrue(deleted)
+        assertNull(store.get("sched-1"))
+        assertEquals(listOf("arm:sched-1:61000", "cancel:sched-1"), alarmEvents)
     }
 }

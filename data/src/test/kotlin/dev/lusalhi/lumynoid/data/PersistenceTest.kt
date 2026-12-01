@@ -921,4 +921,120 @@ class PersistenceTest {
             db.close()
         }
     }
+
+    @Test
+    fun scheduledTasksProjectTargetResolvesWorkspaceAndUpdateDetailsKeepsProjectImmutable() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val projects = projectPort(first.dao(), conversations)
+        val events = repository(first.dao())
+        val store = RoomScheduledTaskStore(first.dao())
+
+        val projectA = assertNotNull(projects.create("Project A"))
+        assertTrue(projects.saveInstructions(projectA.id, "Check project notes first."))
+        val projectChat = conversations.create("Read notes", projectA.id)
+        val plainChat = conversations.create("General reminder", null)
+        assertEquals(ConversationWorkspace.Project(projectA.workspaceId), conversations.workspace(projectChat.id))
+        assertEquals(ConversationWorkspace.Plain, conversations.workspace(plainChat.id))
+
+        val projectSchedule = ScheduledTask(
+            id = "sched-project",
+            prompt = "Read notes",
+            schedule = TaskSchedule.Once(1_800_000_000_000L, "UTC"),
+            conversationId = projectChat.id,
+            projectId = projectA.id,
+            enabled = true,
+            nextFireAtMillis = 1_800_000_000_000L,
+            createdAt = 100L,
+        )
+        store.insert(projectSchedule)
+
+        // Running the project schedule resolves Project A's workspace and instructions via AD-27.
+        val capturedRequests = mutableListOf<LlmRequest>()
+        val runner = TaskRunner(
+            LlmPort { req ->
+                capturedRequests += req
+                flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done) }
+            },
+            events,
+            backgroundScope,
+            resolveWorkspace = conversations::workspace,
+            instructionsForWorkspace = projects::instructionsForWorkspace,
+        )
+        runner.pendingConversations.first { it != null }
+        val submittedTaskId = runner.submit(
+            TaskRequest(Origin.Scheduled(projectSchedule.id), projectChat.id, projectSchedule.prompt),
+            runKey = "${projectSchedule.id}:1800000000000",
+        )
+        assertNotNull(submittedTaskId)
+        runner.pendingConversations.first { it!!.isEmpty() }
+        assertEquals(
+            listOf(
+                LlmMessage(Role.SYSTEM, "Check project notes first."),
+                LlmMessage(Role.USER, "Read notes"),
+            ),
+            capturedRequests.single().messages,
+        )
+
+        // updateDetails updates prompt, schedule, enabled, and nextFireAtMillis without altering projectId/conversationId.
+        val updatedSchedule = TaskSchedule.Daily(hour = 10, minute = 15, zoneId = "UTC")
+        assertTrue(
+            store.updateDetails(
+                id = projectSchedule.id,
+                prompt = "Read updated notes",
+                schedule = updatedSchedule,
+                enabled = false,
+                nextFireAtMillis = null,
+            ),
+        )
+        assertFalse(
+            store.updateDetails(
+                id = "missing-schedule",
+                prompt = "Nope",
+                schedule = updatedSchedule,
+                enabled = false,
+                nextFireAtMillis = null,
+            ),
+        )
+        // Missing or deleting projects reject member chat creation (ProjectUnavailable boundary).
+        assertFailsWith<IllegalStateException> { conversations.create("Ghost", "no-such-project") }
+        val deletingProject = assertNotNull(projects.create("Deleting Project"))
+        first.dao().markProjectDeleting(deletingProject.id)
+        assertFailsWith<IllegalStateException> { conversations.create("Deleting", deletingProject.id) }
+        first.close()
+
+        val second = open(file)
+        try {
+            val reopenedStore = RoomScheduledTaskStore(second.dao())
+            val reopenedConversations = conversationPort(second.dao())
+            val reopenedProjects = projectPort(second.dao(), reopenedConversations)
+            val persisted = assertNotNull(reopenedStore.get(projectSchedule.id))
+            assertEquals(
+                projectSchedule.copy(
+                    prompt = "Read updated notes",
+                    schedule = updatedSchedule,
+                    enabled = false,
+                    nextFireAtMillis = null,
+                ),
+                persisted,
+            )
+            assertEquals(projectA.id, persisted.projectId)
+            assertEquals(projectChat.id, persisted.conversationId)
+
+            // Deleting either the referenced result chat or its project is blocked while the schedule exists
+            // without marking the project deleting or touching chat/events; both succeed after schedule delete.
+            assertFalse(reopenedConversations.delete(projectChat.id))
+            assertFalse(reopenedProjects.delete(projectA.id))
+            assertEquals(false, reopenedProjects.observeAll().first().single { it.id == projectA.id }.deleting)
+            assertNotNull(reopenedConversations.workspace(projectChat.id))
+            assertTrue(reopenedStore.delete(projectSchedule.id))
+            // deleteOwnedData stays unguarded for project cleanup (Story 3.6); single-chat and project delete work once unreferenced.
+            assertTrue(reopenedConversations.delete(plainChat.id))
+            assertTrue(reopenedConversations.delete(projectChat.id))
+            assertTrue(reopenedProjects.delete(projectA.id))
+        } finally {
+            second.close()
+        }
+    }
 }

@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app
 
 import android.content.Intent
 import dev.lusalhi.lumynoid.core.CatchUpRun
+import dev.lusalhi.lumynoid.core.Project
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -152,5 +153,30 @@ class ScheduleSupportTest {
             scheduleExactFallback = { r, trigger -> fallbacks += r to trigger },
         )
         assertTrue(fallbacks.isEmpty())
+    }
+
+    @Test
+    fun activeScheduleProjectsExcludesDeletingProjectsAndTargetResolutionHandlesAllCases() {
+        val active = Project(id = "p1", name = "Alpha", workspaceId = "w1", instructions = "", deleting = false)
+        val deleting = Project(id = "p2", name = "Old", workspaceId = "w2", instructions = "", deleting = true)
+        val projects = listOf(active, deleting)
+        val byId = projects.associateBy { it.id }
+
+        assertEquals(listOf(active), activeScheduleProjects(projects))
+        assertEquals(ScheduleTargetDisplay.None, resolveScheduleTarget(null, byId))
+        assertEquals(ScheduleTargetDisplay.ProjectName("Alpha"), resolveScheduleTarget("p1", byId))
+        assertEquals(ScheduleTargetDisplay.Unavailable, resolveScheduleTarget("p2", byId))
+        assertEquals(ScheduleTargetDisplay.Unavailable, resolveScheduleTarget("missing", byId))
+    }
+
+    @Test
+    fun canDeleteConversationBlocksScheduledResultChatsPendingTasksAndUnreadyRunner() {
+        val scheduledIds = setOf("conv-sched")
+        assertFalse(canDeleteConversation("conv-plain", pendingIds = null, scheduledConversationIds = scheduledIds))
+        assertFalse(canDeleteConversation("conv-busy", pendingIds = setOf("conv-busy"), scheduledConversationIds = scheduledIds))
+        assertFalse(canDeleteConversation("conv-sched", pendingIds = emptySet(), scheduledConversationIds = scheduledIds))
+        assertTrue(canDeleteConversation("conv-plain", pendingIds = emptySet(), scheduledConversationIds = scheduledIds))
+        // Once the schedule is deleted, its result conversation leaves scheduledConversationIds and becomes deletable.
+        assertTrue(canDeleteConversation("conv-sched", pendingIds = emptySet(), scheduledConversationIds = emptySet()))
     }
 }

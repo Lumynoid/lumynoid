@@ -164,11 +164,31 @@ internal interface LumynoidDao {
     @Query("UPDATE scheduled_task SET schedule_json = :scheduleJson, next_fire_at_millis = :nextFireAtMillis WHERE id = :id")
     suspend fun updateScheduledTaskSchedule(id: String, scheduleJson: String, nextFireAtMillis: Long?): Int
 
+    @Query(
+        "UPDATE scheduled_task SET prompt = :prompt, schedule_json = :scheduleJson, " +
+            "enabled = :enabled, next_fire_at_millis = :nextFireAtMillis WHERE id = :id",
+    )
+    suspend fun updateScheduledTaskDetails(
+        id: String,
+        prompt: String,
+        scheduleJson: String,
+        enabled: Boolean,
+        nextFireAtMillis: Long?,
+    ): Int
+
     @Query("DELETE FROM scheduled_task WHERE id = :id")
     suspend fun deleteScheduledTask(id: String): Int
 
     @Query("SELECT EXISTS(SELECT 1 FROM scheduled_task WHERE conversation_id = :conversationId)")
     suspend fun hasScheduledTaskForConversation(conversationId: String): Boolean
+
+    @Query(
+        "SELECT EXISTS(" +
+            "SELECT 1 FROM scheduled_task WHERE project_id = :projectId " +
+            "OR conversation_id IN (SELECT id FROM conversation WHERE project_id = :projectId)" +
+            ")",
+    )
+    suspend fun hasScheduledTaskForProject(projectId: String): Boolean
 
     /** Writes only while the conversation row exists, atomically against [deleteConversation]. */
     @Query(

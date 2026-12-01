@@ -185,6 +185,12 @@ internal class RoomProjectPort(
             var busy = false
             withLifecycle { pending ->
                 val project = dao.project(id) ?: return@withLifecycle
+                // Defensive guard until Story 3.6 cancels/deletes project schedules inside this gate:
+                // refuse deletion before marking DELETING or removing blobs so FK constraints never wedge cleanup.
+                if (dao.hasScheduledTaskForProject(id)) {
+                    busy = true
+                    return@withLifecycle
+                }
                 if (!project.deleting) {
                     if (pending.isNotEmpty() && dao.projectConversationIds(id).any { it in pending }) {
                         busy = true
@@ -350,6 +356,20 @@ internal class RoomScheduledTaskStore(private val dao: LumynoidDao) : ScheduledT
 
     override suspend fun updateSchedule(id: String, schedule: TaskSchedule, nextFireAtMillis: Long?): Boolean =
         dao.updateScheduledTaskSchedule(id, TaskScheduleJson.encode(schedule), nextFireAtMillis) > 0
+
+    override suspend fun updateDetails(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+        enabled: Boolean,
+        nextFireAtMillis: Long?,
+    ): Boolean = dao.updateScheduledTaskDetails(
+        id = id,
+        prompt = prompt,
+        scheduleJson = TaskScheduleJson.encode(schedule),
+        enabled = enabled,
+        nextFireAtMillis = nextFireAtMillis,
+    ) > 0
 
     override suspend fun delete(id: String): Boolean = dao.deleteScheduledTask(id) > 0
 
