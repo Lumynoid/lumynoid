@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -54,7 +55,11 @@ class AgentService : Service() {
         runner = graph.runner
         createChannel()
         mainScope.launch {
-            runner.busy.collect { updateForeground() }
+            combine(
+                runner.busy,
+                runner.pendingApprovals,
+                graph.approvalNotifications.settledApprovals,
+            ) { _, _, _ -> }.collect { updateForeground() }
         }
     }
 
@@ -94,7 +99,11 @@ class AgentService : Service() {
     }
 
     private fun updateForeground() {
-        if (activeHandoffs > 0 || runner.busy.value) {
+        val hasUnsettled = hasUnsettledApprovals(
+            runner.pendingApprovals.value.keys,
+            graph.approvalNotifications.settledApprovals.value,
+        )
+        if (activeHandoffs > 0 || runner.busy.value || hasUnsettled) {
             enterForeground(startedByCaller = false)
         } else {
             leaveForeground()

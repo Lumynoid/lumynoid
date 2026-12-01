@@ -129,7 +129,12 @@ internal class RoomEventRepository(
                     TaskEventJson.decode(payload).needsRecovery
                 }
             }.getOrDefault(false)
-        }.map { UnfinishedTask(it.taskId, it.conversationId) }
+        }.map { row ->
+            val origin = runCatching {
+                TaskEventJson.json.decodeFromString(Origin.serializer(), row.origin)
+            }.getOrDefault(Origin.User)
+            UnfinishedTask(row.taskId, row.conversationId, origin)
+        }
 
     private suspend fun TaskEventEntity.toEvent(): TaskEvent = try {
         if (StoredEventBlob.isEnvelope(payload)) {

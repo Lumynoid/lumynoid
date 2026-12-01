@@ -340,7 +340,11 @@ interface ApprovalPort {
 }
 
 /** A task that has no terminal event yet: a crash or kill cut it off, or it never started. */
-data class UnfinishedTask(val taskId: String, val conversationId: String)
+data class UnfinishedTask(
+    val taskId: String,
+    val conversationId: String,
+    val origin: Origin = Origin.User,
+)
 
 /** Event log storage. Only [TaskRunner] may call the write functions (AD-4, AD-5). */
 interface EventRepository {
