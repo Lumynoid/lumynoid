@@ -33,9 +33,12 @@ private class InMemoryEvents : EventRepository {
     val state = MutableStateFlow<List<TaskEvent>>(emptyList())
     val tasks = mutableListOf<String>()
     val conversations = linkedMapOf<String, String>()
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) {
+    val runKeys = mutableSetOf<String>()
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
+        if (request.runKey != null && !runKeys.add(request.runKey)) return false
         tasks += taskId
         conversations[taskId] = request.conversationId
+        return true
     }
     override suspend fun append(conversationId: String, event: TaskEvent) { state.value = state.value + event }
     override fun observe(conversationId: String): Flow<List<TaskEvent>> =
@@ -1503,10 +1506,10 @@ class TaskRunnerTest {
         val recorded = CompletableDeferred<Unit>()
         val storage = InMemoryEvents()
         val events = object : EventRepository by storage {
-            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) {
+            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
                 entered.complete(Unit)
                 recorded.await()
-                storage.createTask(taskId, request, at, workspaceId)
+                return storage.createTask(taskId, request, at, workspaceId)
             }
         }
         val runner = TaskRunner(
@@ -1771,7 +1774,107 @@ class TaskRunnerTest {
         assertTrue(text.contains("\"type\":\"user_message\""))
         assertEquals(original, TaskEventJson.decode(text))
 
+        val scheduled = TaskEvent.UserMessage("e2", "t2", 6L, Origin.Scheduled("sched-1"), "check")
+        val scheduledText = TaskEventJson.encode(scheduled)
+        assertTrue(scheduledText.contains("\"type\":\"scheduled\""))
+        assertEquals(scheduled, TaskEventJson.decode(scheduledText))
+
+        val schedule = TaskSchedule.Once(1_700_000_000_000L, "UTC")
+        val scheduleText = TaskScheduleJson.encode(schedule)
+        assertTrue(scheduleText.contains("\"type\":\"once\""))
+        assertEquals(schedule, TaskScheduleJson.decode(scheduleText))
+
         val future = TaskEventJson.decode("""{"type":"from_the_future","id":"e9","taskId":"t9","at":7,"extra":1}""")
         assertIs<TaskEvent.Unknown>(future)
+    }
+
+    @Test
+    fun submitWithDuplicateRunKeyReturnsNullWithZeroDuplicateEventsOrLlmCalls() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        var llmCalls = 0
+        val llm = LlmPort {
+            llmCalls++
+            flow {
+                emit(LlmChunk.TextDelta("scheduled answer"))
+                emit(LlmChunk.Done)
+            }
+        }
+        val runner = runnerFor(llm, events, scope)
+        val req = TaskRequest(Origin.Scheduled("s-1"), "conv-1", "run report")
+
+        val first = runner.submit(req, "s-1:1000")
+        assertTrue(first != null)
+        advanceUntilIdle()
+        assertEquals(1, llmCalls)
+        val countAfterFirst = events.state.value.size
+
+        val duplicate = runner.submit(req, "s-1:1000")
+        advanceUntilIdle()
+
+        assertEquals(null, duplicate)
+        assertEquals(1, llmCalls)
+        assertEquals(countAfterFirst, events.state.value.size)
+        assertFalse(runner.busy.value)
+        assertEquals(emptySet(), runner.pendingConversations.value)
+    }
+
+    @Test
+    fun onTaskCompletedHookFiresAfterTerminalEventsAndBeforeBusyClears() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val llm = LlmPort {
+            flow {
+                emit(LlmChunk.TextDelta("done!"))
+                emit(LlmChunk.Done)
+            }
+        }
+        lateinit var runner: TaskRunner
+        var observedBusyDuringHook: Boolean? = null
+        var observedFinishedEventDuringHook: Boolean? = null
+        var observedCompleted: CompletedTask? = null
+        runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(),
+            resolveWorkspace = fixtureWorkspace,
+            onTaskCompleted = { completed ->
+                observedBusyDuringHook = runner.busy.value
+                observedFinishedEventDuringHook = events.state.value.any {
+                    it is TaskEvent.TaskFinished && it.taskId == completed.taskId
+                }
+                observedCompleted = completed
+            },
+        )
+
+        val req = TaskRequest(Origin.Scheduled("sched-42"), "conv-1", "summarize")
+        val taskId = runner.submit(req, "sched-42:5000")
+        advanceUntilIdle()
+
+        assertEquals(true, observedBusyDuringHook)
+        assertEquals(true, observedFinishedEventDuringHook)
+        assertEquals(
+            CompletedTask(taskId!!, "conv-1", Origin.Scheduled("sched-42"), answerText = "done!"),
+            observedCompleted,
+        )
+        assertFalse(runner.busy.value)
+    }
+
+    @Test
+    fun scheduledOriginExcludesScheduleToolsFromSnapshot() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val seenToolNames = mutableListOf<List<String>>()
+        val llm = LlmPort { req ->
+            seenToolNames += req.tools.map { it.name }
+            flow {
+                emit(LlmChunk.TextDelta("ok"))
+                emit(LlmChunk.Done)
+            }
+        }
+        val scheduleTool = FixtureTool("schedule_create") { _, _ -> ToolOutcome("ok") }
+        val webTool = FixtureTool("web_lookup") { _, _ -> ToolOutcome("ok") }
+        val registry = ToolRegistry(listOf(ToolProvider { listOf(scheduleTool, webTool) }))
+        val runner = runnerFor(llm, events, scope, tools = registry)
+
+        runner.submit(TaskRequest(Origin.Scheduled("s-1"), "conv-1", "run"), "s-1:9000")
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("web_lookup")), seenToolNames)
     }
 }

@@ -36,6 +36,16 @@ data class PendingApproval(
     val elapsedDeadline: Long,
 )
 
+/** Summary delivered to [TaskRunner]'s completion hook after terminal events are written, before `busy` clears. */
+data class CompletedTask(
+    val taskId: String,
+    val conversationId: String,
+    val origin: Origin,
+    val answerText: String?,
+    val failureReason: FailureReason? = null,
+    val cancelled: Boolean = false,
+)
+
 /**
  * The single execution path (AD-2): every LLM turn enters through [submit], runs one at a time in
  * FIFO order with priority for approved continuations (AD-3), and leaves its trace in the event log (AD-4).
@@ -53,6 +63,8 @@ class TaskRunner(
     private val resolveWorkspace: suspend (String) -> ConversationWorkspace?,
     /** Read once per fresh request; repair and approval continuations keep the captured instructions. */
     private val instructionsForWorkspace: suspend (String) -> String? = { null },
+    /** Invoked after terminal events are persisted and before `busy` clears. */
+    private val onTaskCompleted: suspend (CompletedTask) -> Unit = {},
 ) : ApprovalPort {
     private class Task(
         val taskId: String,
@@ -169,7 +181,19 @@ class TaskRunner(
     }
 
     /** Records the task and its user message, queues it, and returns the task id. */
-    suspend fun submit(request: TaskRequest): String {
+    suspend fun submit(request: TaskRequest): String =
+        checkNotNull(submitInternal(request)) { "Duplicate task runKey: ${request.runKey}" }
+
+    /**
+     * Records the task with a durable deduplication [runKey] (AD-16), queues it, and returns the task id,
+     * or null when a task with the same [runKey] was already recorded.
+     */
+    suspend fun submit(request: TaskRequest, runKey: String): String? {
+        require(runKey.isNotBlank()) { "The task runKey must not be blank" }
+        return submitInternal(request.copy(runKey = runKey))
+    }
+
+    private suspend fun submitInternal(request: TaskRequest): String? {
         val limit = maxLlmCalls()
         require(limit > 0) { "The LLM call limit must be positive" }
         recovered.await()
@@ -185,7 +209,15 @@ class TaskRunner(
             task
         }
         try {
-            events.createTask(task.taskId, request, now, task.context.workspaceId)
+            val created = events.createTask(task.taskId, request, now, task.context.workspaceId)
+            if (!created) {
+                synchronized(stateLock) {
+                    tasks.remove(task.taskId)
+                    runnable--
+                    updatePending()
+                }
+                return null
+            }
             append(task, TaskEvent.TaskQueued(ids.next(), task.taskId, now))
             append(task, TaskEvent.UserMessage(ids.next(), task.taskId, now, request.origin, request.input))
             synchronized(stateLock) { queue.addLast(Work(task)) }
@@ -261,8 +293,19 @@ class TaskRunner(
                 is SliceResult.Finished -> withContext(NonCancellable) {
                     append(task, TaskEvent.AssistantMessage(ids.next(), task.taskId, clock.nowMillis(), result.text))
                     append(task, TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis()))
+                    notifyCompleted(
+                        CompletedTask(task.taskId, task.request.conversationId, task.request.origin, answerText = result.text),
+                    )
                 }
-                is SliceResult.Failed -> withContext(NonCancellable) { fail(task, result.reason) }
+                is SliceResult.Failed -> withContext(NonCancellable) {
+                    fail(task, result.reason)
+                    notifyCompleted(
+                        CompletedTask(
+                            task.taskId, task.request.conversationId, task.request.origin,
+                            answerText = null, failureReason = result.reason,
+                        ),
+                    )
+                }
                 is SliceResult.Paused -> {
                     _live.value = null
                     publishApproval(task, result)
@@ -274,7 +317,23 @@ class TaskRunner(
                 val cancelled = e is CancellationException || !currentCoroutineContext().isActive || isCancelled(task)
                 withContext(NonCancellable) {
                     runCatching {
-                        if (cancelled) recordCancellation(task) else fail(task, FailureReason.SERVER)
+                        if (cancelled) {
+                            recordCancellation(task)
+                            notifyCompleted(
+                                CompletedTask(
+                                    task.taskId, task.request.conversationId, task.request.origin,
+                                    answerText = null, cancelled = true,
+                                ),
+                            )
+                        } else {
+                            fail(task, FailureReason.SERVER)
+                            notifyCompleted(
+                                CompletedTask(
+                                    task.taskId, task.request.conversationId, task.request.origin,
+                                    answerText = null, failureReason = FailureReason.SERVER,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -406,11 +465,33 @@ class TaskRunner(
         } catch (_: Exception) {
             return false
         }
+        val completed = when (event) {
+            is TaskEvent.TaskFailed -> CompletedTask(
+                task.taskId, task.request.conversationId, task.request.origin,
+                answerText = null, failureReason = event.reason,
+            )
+            is TaskEvent.TaskCancelled -> CompletedTask(
+                task.taskId, task.request.conversationId, task.request.origin,
+                answerText = null, cancelled = true,
+            )
+            else -> null
+        }
+        if (completed != null) notifyCompleted(completed)
         synchronized(stateLock) {
             tasks.remove(task.taskId)
             updatePending()
         }
         return true
+    }
+
+    private suspend fun notifyCompleted(completed: CompletedTask) {
+        try {
+            onTaskCompleted(completed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A broken notification listener must never break the queue or keep the service busy.
+        }
     }
 
     private class ToolFragments {
@@ -506,7 +587,10 @@ class TaskRunner(
             if (declined) return replyAfterDecline(task, waiting.continuation.round)
         }
         val resumed = waiting?.continuation
-        val registry = resumed?.registry ?: tools.snapshot(hasWorkspace = task.context.workspaceId != null)
+        val registry = resumed?.registry ?: tools.snapshot(
+            hasWorkspace = task.context.workspaceId != null,
+            allowScheduleTools = task.request.origin !is Origin.Scheduled,
+        )
         var request = resumed?.request ?: ContextAssembler.assemble(
             events.history(task.request.conversationId),
             task.taskId,

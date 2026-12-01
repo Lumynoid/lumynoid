@@ -13,6 +13,7 @@ import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 
 /** AD-19: every version bump has an explicit Migration, proved on the exported schema by [MigrationTestHelper]. */
@@ -174,5 +175,42 @@ class MigrationTest {
         // Projects created after the upgrade start active as well.
         v7.execSQL("INSERT INTO project (id, name, workspace_id, instructions) VALUES ('q', 'Fresh', 'fresh', '')")
         assertEquals(listOf(listOf("q", "0")), v7.rows("SELECT id, deleting FROM project WHERE id = 'q'"))
+    }
+
+    @Test
+    fun v7TasksKeepNullRunKeyAndGainScheduledTaskTable() = runTest {
+        helper.createDatabase(7).use { v7 ->
+            v7.execSQL("INSERT INTO project (id, name, workspace_id, instructions, deleting) VALUES ('p1', 'Proj', 'ws1', '', 0)")
+            v7.execSQL(
+                "INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) " +
+                    "VALUES ('c1', 10, 'Chat 1', NULL, 0), ('c2', 20, 'Chat 2', 'p1', 0)",
+            )
+            v7.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at) VALUES ('t1', 'c1', NULL, '{\"type\":\"user\"}', 11)")
+            v7.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at) VALUES ('t2', 'c2', 'ws1', '{\"type\":\"user\"}', 21)")
+        }
+
+        val v8 = helper.runMigrationsAndValidate(8, listOf(MIGRATION_7_8))
+
+        assertEquals(
+            listOf(
+                listOf<String?>("t1", "c1", null, null),
+                listOf<String?>("t2", "c2", "ws1", null),
+            ),
+            v8.rows("SELECT id, conversation_id, workspace_id, run_key FROM task ORDER BY id"),
+        )
+        // Multiple NULL run_keys are allowed; duplicate non-null run_keys are rejected by index_task_run_key.
+        v8.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) VALUES ('t3', 'c1', NULL, '{\"type\":\"user\"}', 30, NULL)")
+        v8.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) VALUES ('t4', 'c1', NULL, '{\"type\":\"scheduled\",\"scheduleId\":\"s1\"}', 40, 's1:1000')")
+        assertFailsWith<Exception> {
+            v8.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) VALUES ('t5', 'c1', NULL, '{\"type\":\"scheduled\",\"scheduleId\":\"s1\"}', 41, 's1:1000')")
+        }
+        v8.execSQL(
+            "INSERT INTO scheduled_task (id, prompt, schedule_json, conversation_id, project_id, enabled, next_fire_at_millis, created_at) " +
+                "VALUES ('s1', 'Check status', '{\"type\":\"once\",\"triggerAtMillis\":1000,\"zoneId\":\"UTC\"}', 'c1', NULL, 1, 1000, 10)",
+        )
+        assertEquals(
+            listOf(listOf<String?>("s1", "Check status", "c1", null, "1", "1000")),
+            v8.rows("SELECT id, prompt, conversation_id, project_id, enabled, next_fire_at_millis FROM scheduled_task"),
+        )
     }
 }

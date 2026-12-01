@@ -93,3 +93,29 @@ internal val MIGRATION_5_6 = Migration(5, 6) { connection ->
 internal val MIGRATION_6_7 = Migration(6, 7) { connection ->
     connection.execSQL("ALTER TABLE `project` ADD COLUMN `deleting` INTEGER NOT NULL DEFAULT 0")
 }
+
+/** v8 adds durable `task.run_key` deduplication and the `scheduled_task` table (AD-16, AD-19). */
+internal val MIGRATION_7_8 = Migration(7, 8) { connection ->
+    connection.execSQL("ALTER TABLE `task` ADD COLUMN `run_key` TEXT")
+    connection.execSQL("CREATE UNIQUE INDEX `index_task_run_key` ON `task` (`run_key`)")
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `scheduled_task` (" +
+            "`id` TEXT NOT NULL, " +
+            "`prompt` TEXT NOT NULL, " +
+            "`schedule_json` TEXT NOT NULL, " +
+            "`conversation_id` TEXT NOT NULL, " +
+            "`project_id` TEXT, " +
+            "`enabled` INTEGER NOT NULL DEFAULT 1, " +
+            "`next_fire_at_millis` INTEGER, " +
+            "`created_at` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`id`), " +
+            "FOREIGN KEY(`conversation_id`) REFERENCES `conversation`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , " +
+            "FOREIGN KEY(`project_id`) REFERENCES `project`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+    )
+    connection.execSQL(
+        "CREATE UNIQUE INDEX IF NOT EXISTS `index_scheduled_task_conversation_id` ON `scheduled_task` (`conversation_id`)",
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_scheduled_task_project_id` ON `scheduled_task` (`project_id`)",
+    )
+}

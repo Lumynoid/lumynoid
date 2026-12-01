@@ -53,7 +53,7 @@ jobs:
         run: ./gradlew :app:checkDependencyPolicy
 
       - name: JVM tests (include the persisted-name check)
-        run: ./gradlew :core:test :llm:test :data:testDebugUnitTest :app:testDebugUnitTest :userland:testDebugUnitTest
+        run: ./gradlew :core:test :llm:test :scheduler:testDebugUnitTest :data:testDebugUnitTest :app:testDebugUnitTest :userland:testDebugUnitTest
 
       - name: Build the debug and instrumentation APKs and pinned rootfs
         run: ./gradlew :app:assembleDebug :userland:assembleDebugAndroidTest :userland:buildUserlandRootfs
@@ -83,6 +83,7 @@ jobs:
           path: |
             core/build/reports/tests
             llm/build/reports/tests
+            scheduler/build/reports/tests
             data/build/reports/tests
             app/build/reports/tests
             userland/build/reports/tests

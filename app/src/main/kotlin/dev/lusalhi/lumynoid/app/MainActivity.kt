@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         viewModel.openApprovalNotification()
+        viewModel.openResultNotification()
         setContent {
             LumynoidTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -59,6 +60,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         viewModel.openApprovalNotification()
+        viewModel.openResultNotification()
     }
 
     override fun onStart() {
@@ -70,6 +72,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshNotificationPermission()
+        viewModel.refreshExactAlarmPermission()
     }
 
     override fun onStop() {
@@ -205,6 +208,16 @@ private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: Provi
             onDelete = viewModel::deleteConversation,
             onBack = viewModel::closeConversations,
             onProjects = viewModel::openProjects,
+            onSchedules = viewModel::openSchedules,
+        )
+        Screen.SCHEDULES -> ScheduleScreen(
+            schedules = state.schedules,
+            canScheduleExactAlarms = state.canScheduleExactAlarms,
+            providerConfigured = state.providerConfigured,
+            onOpenProvider = viewModel::openProvider,
+            onCreateOnce = viewModel::createOnceSchedule,
+            onOpenConversation = viewModel::openConversation,
+            onBack = viewModel::openConversations,
         )
         Screen.PROJECTS -> ProjectsScreen(
             projects = state.projects,

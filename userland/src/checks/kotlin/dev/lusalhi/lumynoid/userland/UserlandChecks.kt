@@ -868,7 +868,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
     private class FixtureEvents : EventRepository {
         val nextConversation = AtomicInteger()
         val all = MutableStateFlow<List<Pair<String, TaskEvent>>>(emptyList())
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = Unit
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean = true
         override suspend fun append(conversationId: String, event: TaskEvent) {
             all.update { it + (conversationId to event) }
         }

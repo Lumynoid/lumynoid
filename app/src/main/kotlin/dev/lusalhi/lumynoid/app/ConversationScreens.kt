@@ -53,6 +53,7 @@ fun ConversationListScreen(
     onBack: () -> Unit,
     projectName: String? = null,
     onProjects: (() -> Unit)? = null,
+    onSchedules: (() -> Unit)? = null,
     projectInstructions: String? = null,
     onSaveInstructions: ((String, (Boolean) -> Unit) -> Unit)? = null,
 ) {
@@ -84,9 +85,21 @@ fun ConversationListScreen(
                 TextButton(onClick = onBack) { Text(stringResource(R.string.conversations_back)) }
             }
         }
-        if (onProjects != null) {
-            TextButton(onClick = onProjects, modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(stringResource(R.string.projects_title))
+        if (onProjects != null || onSchedules != null) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onProjects != null) {
+                    TextButton(onClick = onProjects) {
+                        Text(stringResource(R.string.projects_title))
+                    }
+                }
+                if (onSchedules != null) {
+                    TextButton(onClick = onSchedules) {
+                        Text(stringResource(R.string.schedules_title))
+                    }
+                }
             }
         }
         if (projectInstructions != null && onSaveInstructions != null) {

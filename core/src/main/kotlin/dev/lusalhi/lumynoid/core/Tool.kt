@@ -93,7 +93,7 @@ fun interface ToolProvider {
 class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
     internal data class Entry(val definition: ToolDefinition, val tool: Tool)
 
-    internal fun snapshot(hasWorkspace: Boolean): Map<String, Entry> {
+    internal fun snapshot(hasWorkspace: Boolean, allowScheduleTools: Boolean = true): Map<String, Entry> {
         if (providers.isEmpty()) return emptyMap()
         return buildMap {
             var hiddenNames: MutableSet<String>? = null
@@ -103,7 +103,7 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
                     require(namePattern.matches(name)) { "Invalid tool name: $name" }
                     require(ownerPrefixes.any { name.startsWith(it) }) { "Missing tool owner prefix: $name" }
                     check(name !in this && hiddenNames?.contains(name) != true) { "Duplicate tool name: $name" }
-                    if (!hasWorkspace && tool.requiresWorkspace) {
+                    if ((!hasWorkspace && tool.requiresWorkspace) || (!allowScheduleTools && name.startsWith("schedule_"))) {
                         val hidden = hiddenNames ?: HashSet<String>().also { hiddenNames = it }
                         hidden.add(name)
                         continue

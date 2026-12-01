@@ -176,7 +176,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
 
     val caseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     try {
-        // First open runs the real migrations 4 -> 7. The large result is stored through the production
+        // First open runs the real migrations 4 -> 8. The large result is stored through the production
         // blob store; the terminal event keeps the task finished so runner recovery never rewrites the log.
         val first = FixtureGraph(context)
         val largeResult: TaskEvent.ToolResult
@@ -186,7 +186,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
             terminal = TaskEvent.TaskFinished("e2", "t1", 4L)
             first.data.events.append("a-file", largeResult)
             first.data.events.append("a-file", terminal)
-            expectEqual(7, pragmaUserVersion(context), "migrated schema version")
+            expectEqual(8, pragmaUserVersion(context), "migrated schema version")
 
             expectEqual(TaskEventJson.encode(originalPreview), eventPayload(context, originalPreview.id), "v4 preview payload survived migration")
             val originalPayloads = expectedOrder.associateWith { eventPayload(context, it) }
@@ -283,7 +283,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 expectEqual("saved draft", draft.readText(), "untitled draft")
                 expect(!workspaces.resolve("b-package").exists()) { "Package-only adoption must not copy a workspace" }
                 expectEqual(listOf(listOf("t1", "a-file", "a-file")), taskRows(context), "historical task row preserved")
-                expectEqual(7, pragmaUserVersion(context), "final schema version")
+                expectEqual(8, pragmaUserVersion(context), "final schema version")
             } finally {
                 reopened.close()
             }

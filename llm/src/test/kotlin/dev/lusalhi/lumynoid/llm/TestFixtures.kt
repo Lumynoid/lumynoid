@@ -90,7 +90,7 @@ internal suspend fun MockEngine.requestJson(index: Int): JsonObject =
 internal class ToolRunnerFixture(scope: CoroutineScope, llm: LlmPort, private val declineRead: Boolean = false) {
     private val events = MutableStateFlow<List<TaskEvent>>(emptyList())
     private val repository = object : EventRepository {
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = Unit
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean = true
         override suspend fun append(conversationId: String, event: TaskEvent) {
             events.value += event
         }
