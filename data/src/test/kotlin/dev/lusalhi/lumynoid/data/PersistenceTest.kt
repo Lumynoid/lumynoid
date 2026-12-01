@@ -1008,6 +1008,7 @@ class PersistenceTest {
         try {
             val reopenedStore = RoomScheduledTaskStore(second.dao())
             val reopenedConversations = conversationPort(second.dao())
+            val reopenedProjects = projectPort(second.dao(), reopenedConversations)
             val persisted = assertNotNull(reopenedStore.get(projectSchedule.id))
             assertEquals(
                 projectSchedule.copy(
@@ -1021,12 +1022,17 @@ class PersistenceTest {
             assertEquals(projectA.id, persisted.projectId)
             assertEquals(projectChat.id, persisted.conversationId)
 
-            // Deleting the referenced result chat is blocked while the schedule exists; succeeds after schedule delete.
+            // Deleting either the referenced result chat or its project is blocked while the schedule exists
+            // without marking the project deleting or touching chat/events; both succeed after schedule delete.
             assertFalse(reopenedConversations.delete(projectChat.id))
+            assertFalse(reopenedProjects.delete(projectA.id))
+            assertEquals(false, reopenedProjects.observeAll().first().single { it.id == projectA.id }.deleting)
+            assertNotNull(reopenedConversations.workspace(projectChat.id))
             assertTrue(reopenedStore.delete(projectSchedule.id))
-            // deleteOwnedData stays unguarded for project cleanup (Story 3.6); single-chat delete works once unreferenced.
+            // deleteOwnedData stays unguarded for project cleanup (Story 3.6); single-chat and project delete work once unreferenced.
             assertTrue(reopenedConversations.delete(plainChat.id))
             assertTrue(reopenedConversations.delete(projectChat.id))
+            assertTrue(reopenedProjects.delete(projectA.id))
         } finally {
             second.close()
         }

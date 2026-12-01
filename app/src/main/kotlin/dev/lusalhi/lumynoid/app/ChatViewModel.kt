@@ -342,7 +342,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSchedule(
         id: String,
-        onComplete: (Boolean) -> Unit = {},
+        onResult: (Boolean?) -> Unit = {},
     ) {
         viewModelScope.launch {
             val deleted = try {
@@ -350,10 +350,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                Toast.makeText(getApplication(), R.string.schedule_delete_failed, Toast.LENGTH_SHORT).show()
-                false
+                null
             }
-            onComplete(deleted)
+            onResult(deleted)
         }
     }
 
@@ -408,7 +407,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     removed = graph.data.projects.delete(id)
                     busy = !removed
                     if (busy) {
-                        Toast.makeText(getApplication(), R.string.project_delete_busy, Toast.LENGTH_SHORT).show()
+                        val blockedBySchedule = graph.scheduler.observeAll().first().any { it.projectId == id }
+                        val messageRes = if (blockedBySchedule) {
+                            R.string.project_delete_scheduled
+                        } else {
+                            R.string.project_delete_busy
+                        }
+                        Toast.makeText(getApplication(), messageRes, Toast.LENGTH_SHORT).show()
                     }
                 } catch (e: CancellationException) {
                     throw e

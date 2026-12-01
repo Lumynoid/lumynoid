@@ -182,6 +182,14 @@ internal interface LumynoidDao {
     @Query("SELECT EXISTS(SELECT 1 FROM scheduled_task WHERE conversation_id = :conversationId)")
     suspend fun hasScheduledTaskForConversation(conversationId: String): Boolean
 
+    @Query(
+        "SELECT EXISTS(" +
+            "SELECT 1 FROM scheduled_task WHERE project_id = :projectId " +
+            "OR conversation_id IN (SELECT id FROM conversation WHERE project_id = :projectId)" +
+            ")",
+    )
+    suspend fun hasScheduledTaskForProject(projectId: String): Boolean
+
     /** Writes only while the conversation row exists, atomically against [deleteConversation]. */
     @Query(
         "INSERT INTO task_event (id, task_id, conversation_id, at, payload) " +

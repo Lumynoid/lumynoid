@@ -78,7 +78,7 @@ internal fun ScheduleScreen(
     onCreateSchedule: (prompt: String, schedule: TaskSchedule, projectId: String?, onResult: (ScheduleCreateResult?) -> Unit) -> Unit,
     onUpdateSchedule: (id: String, prompt: String, schedule: TaskSchedule, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
     onToggleSchedule: (id: String, enabled: Boolean, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
-    onDeleteSchedule: (id: String, onComplete: (Boolean) -> Unit) -> Unit,
+    onDeleteSchedule: (id: String, onResult: (Boolean?) -> Unit) -> Unit,
     onOpenConversation: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -396,13 +396,19 @@ internal fun ScheduleScreen(
 
     deletingId?.let { id -> schedules.firstOrNull { it.id == id } }?.let { task ->
         DeleteScheduleDialog(
-            onConfirm = { onDone ->
-                onDeleteSchedule(task.id) { deleted ->
-                    onDone()
-                    if (deleted) {
-                        deletingId = null
-                    } else {
-                        Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
+            onConfirm = { onResult ->
+                onDeleteSchedule(task.id) { result ->
+                    when (result) {
+                        true -> {
+                            onResult(null)
+                            deletingId = null
+                        }
+                        false -> {
+                            Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
+                            onResult(null)
+                            deletingId = null
+                        }
+                        null -> onResult(R.string.schedule_delete_failed)
                     }
                 }
             },
@@ -979,20 +985,36 @@ private fun EditScheduleDialog(
 
 @Composable
 private fun DeleteScheduleDialog(
-    onConfirm: (onDone: () -> Unit) -> Unit,
+    onConfirm: (onResult: (errorRes: Int?) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var deleting by remember { mutableStateOf(false) }
+    var errorRes by remember { mutableStateOf<Int?>(null) }
     AlertDialog(
         onDismissRequest = { if (!deleting) onDismiss() },
         title = { Text(stringResource(R.string.schedule_delete_title)) },
-        text = { Text(stringResource(R.string.schedule_delete_body)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.schedule_delete_body))
+                errorRes?.let { res ->
+                    Text(
+                        stringResource(res),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
         confirmButton = {
             Button(
                 onClick = {
                     if (deleting) return@Button
                     deleting = true
-                    onConfirm { deleting = false }
+                    errorRes = null
+                    onConfirm { failureRes ->
+                        deleting = false
+                        errorRes = failureRes
+                    }
                 },
                 enabled = !deleting,
             ) {

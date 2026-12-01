@@ -185,6 +185,12 @@ internal class RoomProjectPort(
             var busy = false
             withLifecycle { pending ->
                 val project = dao.project(id) ?: return@withLifecycle
+                // Defensive guard until Story 3.6 cancels/deletes project schedules inside this gate:
+                // refuse deletion before marking DELETING or removing blobs so FK constraints never wedge cleanup.
+                if (dao.hasScheduledTaskForProject(id)) {
+                    busy = true
+                    return@withLifecycle
+                }
                 if (!project.deleting) {
                     if (pending.isNotEmpty() && dao.projectConversationIds(id).any { it in pending }) {
                         busy = true
