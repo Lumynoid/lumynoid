@@ -222,14 +222,29 @@
     <string name="action_jump_top">Back to top</string>
 
     <string name="schedules_title">Scheduled tasks</string>
-    <string name="schedule_once_section">Schedule a one-time task</string>
+    <string name="schedule_create_section">Schedule a task</string>
+    <string name="schedule_kind_once">Once</string>
+    <string name="schedule_kind_daily">Daily</string>
+    <string name="schedule_kind_weekly">Weekly</string>
     <string name="schedule_prompt_label">Task</string>
     <string name="schedule_prompt_hint">What should Lumynoid do?</string>
     <string name="schedule_run_at">Runs at: %1$s</string>
+    <string name="schedule_daily_at">Every day at: %1$s</string>
+    <string name="schedule_weekly_at">Weekly at: %1$s</string>
+    <string name="schedule_days_label">Repeat on</string>
+    <string name="schedule_day_mon">Mon</string>
+    <string name="schedule_day_tue">Tue</string>
+    <string name="schedule_day_wed">Wed</string>
+    <string name="schedule_day_thu">Thu</string>
+    <string name="schedule_day_fri">Fri</string>
+    <string name="schedule_day_sat">Sat</string>
+    <string name="schedule_day_sun">Sun</string>
     <string name="schedule_pick_date">Pick date</string>
     <string name="schedule_pick_time">Pick time</string>
     <string name="schedule_save">Save</string>
     <string name="schedule_invalid_input">Enter a task and choose a future date and time.</string>
+    <string name="schedule_invalid_daily_input">Enter a task and choose a valid time.</string>
+    <string name="schedule_invalid_weekly_input">Enter a task and select at least one day.</string>
     <string name="schedule_create_failed">Could not save the scheduled task. Try again.</string>
     <string name="schedule_exact_alarm_needed_title">Exact alarm permission required</string>
     <string name="schedule_exact_alarm_needed_body">Allow Alarms &amp; reminders so Lumynoid can run scheduled tasks on time while the app is closed.</string>
@@ -238,6 +253,10 @@
     <string name="schedules_empty">No scheduled tasks yet.</string>
     <string name="schedule_status_scheduled">Scheduled · %1$s</string>
     <string name="schedule_status_completed">Completed · %1$s</string>
+    <string name="schedule_status_daily">Daily · %1$s</string>
+    <string name="schedule_status_daily_next">Daily · %1$s · Next: %2$s</string>
+    <string name="schedule_status_weekly">Weekly (%1$s) · %2$s</string>
+    <string name="schedule_status_weekly_next">Weekly (%1$s) · %2$s · Next: %3$s</string>
 
     <string name="notification_channel_task_result">Scheduled task results</string>
     <string name="notification_task_result_title">Scheduled task finished</string>

@@ -1,16 +1,20 @@
 package dev.lusalhi.lumynoid.app
 
+import android.app.AlarmManager
 import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
+import androidx.core.content.ContextCompat
+import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
+import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.SchedulerPort
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRunner
@@ -32,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Composition root (AD-1): the only place adapters are assembled, by hand and without a DI framework. */
 class AppGraph(private val application: Application) {
@@ -60,9 +65,15 @@ class AppGraph(private val application: Application) {
     internal val approvalNotifications = ApprovalNotifications(application)
     internal val scheduleResultNotifications = ScheduleResultNotifications(application)
     internal val scheduleManager: ScheduleManager by lazy {
-        val alarmScheduler = AndroidAlarmScheduler(application) { scheduleId, fireAtMillis ->
-            ScheduleAlarmReceiver.alarmPendingIntent(application, scheduleId, fireAtMillis)
-        }
+        val alarmScheduler = AndroidAlarmScheduler(
+            context = application,
+            pendingIntentFor = { scheduleId, fireAtMillis ->
+                ScheduleAlarmReceiver.alarmPendingIntent(application, scheduleId, fireAtMillis)
+            },
+            catchUpPendingIntentFor = { scheduleId, fireAtMillis ->
+                ScheduleAlarmReceiver.catchUpPendingIntent(application, scheduleId, fireAtMillis)
+            },
+        )
         ScheduleManager(
             store = data.scheduledTasks,
             conversations = data.conversations,
@@ -105,6 +116,75 @@ class AppGraph(private val application: Application) {
                 Log.w("LegacyWorkspaceAdoption", "Adoption paused; will retry when the app starts again", e)
             }
         }
+    }
+
+    internal fun reconcileSchedulesInBackground(
+        updateSystemZone: Boolean = false,
+        overrideZoneId: String? = null,
+        onFinished: (() -> Unit)? = null,
+    ) {
+        if (Application.getProcessName() != application.packageName) {
+            onFinished?.invoke()
+            return
+        }
+        agentScope.launch {
+            try {
+                reconcileSchedules(updateSystemZone = updateSystemZone, overrideZoneId = overrideZoneId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ScheduleReconcile", "Schedule reconciliation failed", e)
+            } finally {
+                onFinished?.invoke()
+            }
+        }
+    }
+
+    internal suspend fun reconcileSchedules(
+        updateSystemZone: Boolean = false,
+        overrideZoneId: String? = null,
+    ): RearmResult {
+        val result = withContext(Dispatchers.IO) {
+            scheduleManager.rearmAll(updateSystemZone = updateSystemZone, overrideZoneId = overrideZoneId)
+        }
+        for (catchUp in result.catchUps) {
+            dispatchCatchUp(catchUp)
+        }
+        return result
+    }
+
+    private fun dispatchCatchUp(catchUp: CatchUpRun) {
+        dispatchCatchUpWithFallback(
+            run = catchUp,
+            nowMillis = System::currentTimeMillis,
+            canScheduleExactAlarms = scheduleManager::canScheduleExactAlarms,
+            startForeground = { run ->
+                ContextCompat.startForegroundService(
+                    application,
+                    AgentService.scheduledRunIntent(application, run.scheduleId, run.fireAtMillis),
+                )
+            },
+            scheduleExactFallback = { run, triggerAtMillis ->
+                val alarmManager = application.getSystemService(AlarmManager::class.java) ?: return@dispatchCatchUpWithFallback
+                val pendingIntent = ScheduleAlarmReceiver.catchUpPendingIntent(
+                    application,
+                    run.scheduleId,
+                    run.fireAtMillis,
+                )
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                } catch (e: SecurityException) {
+                    Log.w("ScheduleReconcile", "Exact alarm permission revoked before catch-up fallback", e)
+                }
+            },
+            onForegroundBlocked = { e ->
+                Log.w(
+                    "ScheduleReconcile",
+                    "FGS start blocked for catch-up ${catchUp.scheduleId}; scheduling exact fallback alarm",
+                    e,
+                )
+            },
+        )
     }
 
     internal suspend fun previewArtifact(conversationId: String, resultId: String, index: Int): PublishedArtifact? =

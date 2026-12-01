@@ -147,6 +147,12 @@ internal interface LumynoidDao {
     suspend fun scheduledTask(id: String): ScheduledTaskEntity?
 
     @Query(
+        "SELECT * FROM scheduled_task WHERE enabled = 1 " +
+            "ORDER BY COALESCE(next_fire_at_millis, 9223372036854775807) ASC, created_at ASC, id ASC",
+    )
+    suspend fun enabledScheduledTasks(): List<ScheduledTaskEntity>
+
+    @Query(
         "SELECT * FROM scheduled_task " +
             "ORDER BY enabled DESC, COALESCE(next_fire_at_millis, 9223372036854775807) ASC, created_at DESC, id DESC",
     )
@@ -154,6 +160,9 @@ internal interface LumynoidDao {
 
     @Query("UPDATE scheduled_task SET enabled = :enabled, next_fire_at_millis = :nextFireAtMillis WHERE id = :id")
     suspend fun updateScheduledTaskEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Int
+
+    @Query("UPDATE scheduled_task SET schedule_json = :scheduleJson, next_fire_at_millis = :nextFireAtMillis WHERE id = :id")
+    suspend fun updateScheduledTaskSchedule(id: String, scheduleJson: String, nextFireAtMillis: Long?): Int
 
     @Query("DELETE FROM scheduled_task WHERE id = :id")
     suspend fun deleteScheduledTask(id: String): Int

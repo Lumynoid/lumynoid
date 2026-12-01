@@ -183,6 +183,18 @@ data class TaskRequest(
     val runKey: String? = null,
 )
 
+/** Day of week for [TaskSchedule.Weekly], persisted as snake_case `@SerialName` (AD-16, AD-19). */
+@Serializable
+enum class ScheduleDayOfWeek {
+    @SerialName("monday") MONDAY,
+    @SerialName("tuesday") TUESDAY,
+    @SerialName("wednesday") WEDNESDAY,
+    @SerialName("thursday") THURSDAY,
+    @SerialName("friday") FRIDAY,
+    @SerialName("saturday") SATURDAY,
+    @SerialName("sunday") SUNDAY,
+}
+
 /** When a [ScheduledTask] runs (AD-16). Persisted as versioned JSON with snake_case `@SerialName`. */
 @Serializable
 sealed interface TaskSchedule {
@@ -190,6 +202,23 @@ sealed interface TaskSchedule {
     @SerialName("once")
     data class Once(
         val triggerAtMillis: Long,
+        val zoneId: String,
+    ) : TaskSchedule
+
+    @Serializable
+    @SerialName("daily")
+    data class Daily(
+        val hour: Int,
+        val minute: Int,
+        val zoneId: String,
+    ) : TaskSchedule
+
+    @Serializable
+    @SerialName("weekly")
+    data class Weekly(
+        val days: Set<ScheduleDayOfWeek>,
+        val hour: Int,
+        val minute: Int,
         val zoneId: String,
     ) : TaskSchedule
 }
@@ -217,12 +246,28 @@ data class ScheduledTask(
     val createdAt: Long,
 )
 
+/** One missed schedule occurrence to execute as a catch-up run (AD-16). */
+data class CatchUpRun(
+    val scheduleId: String,
+    val fireAtMillis: Long,
+)
+
+/** Outcome of reconciling and re-arming all enabled schedules (AD-16). */
+data class RearmResult(
+    val exactAlarmAllowed: Boolean,
+    val armedCount: Int,
+    val cancelledCount: Int,
+    val catchUps: List<CatchUpRun>,
+)
+
 /** Persistence of scheduled tasks; owned by `:scheduler`, stored by `:data` (AD-5, AD-19). */
 interface ScheduledTaskStore {
     suspend fun insert(task: ScheduledTask)
     suspend fun get(id: String): ScheduledTask?
+    suspend fun listEnabled(): List<ScheduledTask>
     fun observeAll(): Flow<List<ScheduledTask>>
     suspend fun updateEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Boolean
+    suspend fun updateSchedule(id: String, schedule: TaskSchedule, nextFireAtMillis: Long?): Boolean
     suspend fun delete(id: String): Boolean
 }
 
@@ -242,6 +287,11 @@ interface SchedulerPort {
         schedule: TaskSchedule,
         projectId: String? = null,
     ): ScheduleCreateResult
+
+    suspend fun rearmAll(
+        updateSystemZone: Boolean = false,
+        targetGate: suspend (ScheduledTask) -> Boolean = { true },
+    ): RearmResult
 }
 
 const val DEFAULT_MAX_LLM_CALLS = 20

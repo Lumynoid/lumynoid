@@ -21,6 +21,7 @@ import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
+import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.TaskScheduleJson
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import kotlinx.coroutines.CancellationException
@@ -338,11 +339,17 @@ internal class RoomScheduledTaskStore(private val dao: LumynoidDao) : ScheduledT
 
     override suspend fun get(id: String): ScheduledTask? = dao.scheduledTask(id)?.toDomain()
 
+    override suspend fun listEnabled(): List<ScheduledTask> =
+        dao.enabledScheduledTasks().map { it.toDomain() }
+
     override fun observeAll(): Flow<List<ScheduledTask>> =
         dao.observeScheduledTasks().map { rows -> rows.map { it.toDomain() } }
 
     override suspend fun updateEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Boolean =
         dao.updateScheduledTaskEnabled(id, enabled, nextFireAtMillis) > 0
+
+    override suspend fun updateSchedule(id: String, schedule: TaskSchedule, nextFireAtMillis: Long?): Boolean =
+        dao.updateScheduledTaskSchedule(id, TaskScheduleJson.encode(schedule), nextFireAtMillis) > 0
 
     override suspend fun delete(id: String): Boolean = dao.deleteScheduledTask(id) > 0
 

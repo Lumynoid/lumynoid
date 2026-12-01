@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.app
 import android.content.Context
 import android.text.format.DateFormat
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -22,5 +23,13 @@ internal object Formatters {
         val timePattern = if (is24Hour) "HH:mm" else "h:mm a"
         val time = dateTime.format(DateTimeFormatter.ofPattern(timePattern, locale))
         return "$date · $time"
+    }
+
+    fun formatTime(context: Context, hour: Int, minute: Int): String =
+        formatTime(hour, minute, DateFormat.is24HourFormat(context), Locale.getDefault())
+
+    internal fun formatTime(hour: Int, minute: Int, is24Hour: Boolean, locale: Locale): String {
+        val timePattern = if (is24Hour) "HH:mm" else "h:mm a"
+        return LocalTime.of(hour, minute).format(DateTimeFormatter.ofPattern(timePattern, locale))
     }
 }
