@@ -28,6 +28,7 @@ class SerialNamePolicyTest {
         serializer<Origin>().descriptor,
         serializer<TaskEvent>().descriptor,
         serializer<FailureReason>().descriptor,
+        serializer<TaskSchedule>().descriptor,
     )
 
     /** Names that reach storage under [root]: sealed subtype names and enum entry names. Returns the offenders. */

@@ -11,6 +11,7 @@ import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.ProjectPort
 import dev.lusalhi.lumynoid.core.ProviderConfigStore
+import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -39,7 +40,10 @@ class LumynoidData(
     private val database: LumynoidDatabase =
         Room.databaseBuilder(appContext, LumynoidDatabase::class.java, "lumynoid.db")
             .setDriver(AndroidSQLiteDriver())
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+            )
             .build()
     private val blobs = EventBlobStore(File(appContext.filesDir, "event-blobs"))
 
@@ -49,6 +53,7 @@ class LumynoidData(
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace)
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
+    val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())
     val secrets: SecretPort = KeystoreSecretStore(appContext)
     val taskSettings: TaskSettings = PreferenceTaskSettings(appContext.getSharedPreferences("task_settings", Context.MODE_PRIVATE))
 

@@ -19,11 +19,13 @@ import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
+import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
+import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
@@ -685,5 +687,164 @@ class PersistenceTest {
             requests[2].messages,
         )
         db.close()
+    }
+
+    @Test
+    fun duplicateRunKeyIsRejectedInSameAndReopenedProcessWhileNullKeysRemainUnlimited() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val events = repository(first.dao())
+        val chat = conversations.create("Scheduled report")
+
+        // Unlimited NULL run_keys still insert cleanly.
+        assertTrue(events.createTask("chat-1", TaskRequest(Origin.User, chat.id, "one"), 1L, null))
+        assertTrue(events.createTask("chat-2", TaskRequest(Origin.User, chat.id, "two"), 2L, null))
+        // Missing conversation is never conflated with a duplicate run_key.
+        assertFailsWith<IllegalStateException> {
+            events.createTask("ghost", TaskRequest(Origin.Scheduled("s1"), "no-such-chat", "x", runKey = "s1:100"), 3L, null)
+        }
+
+        var firstProcessCalls = 0
+        val runner1 = TaskRunner(
+            LlmPort {
+                firstProcessCalls++
+                flow { emit(LlmChunk.TextDelta("first answer")); emit(LlmChunk.Done) }
+            },
+            events, backgroundScope,
+            resolveWorkspace = conversations::workspace,
+        )
+        runner1.pendingConversations.first { it != null }
+        val req = TaskRequest(Origin.Scheduled("s1"), chat.id, "Daily summary")
+
+        val submitted = runner1.submit(req, "s1:1000")
+        assertNotNull(submitted)
+        runner1.pendingConversations.first { it!!.isEmpty() }
+        assertEquals(1, firstProcessCalls)
+        val eventsAfterFirst = events.history(chat.id)
+
+        // Same process replay returns null and performs zero duplicate work.
+        assertNull(runner1.submit(req, "s1:1000"))
+        assertEquals(1, firstProcessCalls)
+        assertEquals(eventsAfterFirst, events.history(chat.id))
+        assertFalse(runner1.busy.value)
+        first.close()
+
+        // Cross-process replay after DB reopen also returns null and performs zero duplicate work.
+        val second = open(file)
+        try {
+            val reopenedEvents = repository(second.dao())
+            val reopenedConversations = conversationPort(second.dao())
+            var secondProcessCalls = 0
+            val runner2 = TaskRunner(
+                LlmPort {
+                    secondProcessCalls++
+                    flow { emit(LlmChunk.TextDelta("duplicate")); emit(LlmChunk.Done) }
+                },
+                reopenedEvents, backgroundScope,
+                resolveWorkspace = reopenedConversations::workspace,
+            )
+            runner2.pendingConversations.first { it != null }
+
+            assertNull(runner2.submit(req, "s1:1000"))
+            assertEquals(0, secondProcessCalls)
+            assertEquals(eventsAfterFirst, reopenedEvents.history(chat.id))
+            assertFalse(runner2.busy.value)
+
+            // A distinct runKey on the same schedule succeeds.
+            val nextRun = runner2.submit(req, "s1:2000")
+            assertNotNull(nextRun)
+            runner2.pendingConversations.first { it!!.isEmpty() }
+            assertEquals(1, secondProcessCalls)
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksRoundTripAndUpdateEnabledAcrossReopen() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val store = RoomScheduledTaskStore(first.dao())
+        val chat = conversations.create("Morning briefing")
+        val task = ScheduledTask(
+            id = "sched-1",
+            prompt = "Morning briefing",
+            schedule = TaskSchedule.Once(1_800_000_000_000L, "Asia/Jakarta"),
+            conversationId = chat.id,
+            projectId = null,
+            enabled = true,
+            nextFireAtMillis = 1_800_000_000_000L,
+            createdAt = 1_700_000_000_000L,
+        )
+        store.insert(task)
+        assertEquals(task, store.get(task.id))
+        assertEquals(listOf(task), store.observeAll().first())
+        first.close()
+
+        val second = open(file)
+        try {
+            val reopened = RoomScheduledTaskStore(second.dao())
+            assertEquals(task, reopened.get(task.id))
+            assertTrue(reopened.updateEnabled(task.id, enabled = false, nextFireAtMillis = null))
+            assertEquals(
+                task.copy(enabled = false, nextFireAtMillis = null),
+                reopened.get(task.id),
+            )
+            assertTrue(reopened.delete(task.id))
+            assertNull(reopened.get(task.id))
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun deletingAConversationReferencedByAScheduledTaskIsBlockedWithoutTouchingBlobsOrRowsUntilScheduleIsRemoved() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val conversations = conversationPort(db.dao())
+            val events = repository(db.dao())
+            val store = RoomScheduledTaskStore(db.dao())
+            val chat = conversations.create("Scheduled briefing")
+            val message = TaskEvent.UserMessage("e1", "t1", 10L, Origin.Scheduled("sched-guard"), "Scheduled briefing")
+            assertTrue(events.createTask("t1", TaskRequest(Origin.Scheduled("sched-guard"), chat.id, "Scheduled briefing"), 10L, null))
+            events.append(chat.id, message)
+            // Seed a sentinel file under the conversation's blob directory to verify blobs are untouched when blocked.
+            val blobDir = File(
+                blobRoot,
+                Base64.getUrlEncoder().withoutPadding().encodeToString(chat.id.encodeToByteArray()),
+            ).apply { mkdirs() }
+            val sentinelBlob = File(blobDir, "sentinel-blob").apply { writeText("preserved") }
+            store.insert(
+                ScheduledTask(
+                    id = "sched-guard",
+                    prompt = "Scheduled briefing",
+                    schedule = TaskSchedule.Once(1_800_000_000_000L, "UTC"),
+                    conversationId = chat.id,
+                    projectId = null,
+                    enabled = true,
+                    nextFireAtMillis = 1_800_000_000_000L,
+                    createdAt = 10L,
+                ),
+            )
+
+            assertFalse(conversations.delete(chat.id))
+            assertEquals(listOf(chat.id), conversations.observeAll().first().map { it.id })
+            assertEquals(listOf(message), events.history(chat.id))
+            assertTrue(sentinelBlob.exists())
+            assertEquals("preserved", sentinelBlob.readText())
+
+            // Remove the schedule and sentinel file (on Windows, EventBlobStore directory fsync cannot run on NTFS),
+            // then verify deletion succeeds once the schedule reference is gone.
+            assertTrue(store.delete("sched-guard"))
+            assertTrue(sentinelBlob.delete())
+            assertTrue(blobDir.delete())
+            assertTrue(conversations.delete(chat.id))
+            assertEquals(emptyList(), conversations.observeAll().first())
+            assertEquals(emptyList(), events.history(chat.id))
+        } finally {
+            db.close()
+        }
     }
 }

@@ -16,6 +16,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "lumynoid"
 
-include(":core", ":llm", ":data", ":userland", ":app")
+include(":core", ":llm", ":data", ":userland", ":scheduler", ":app")
 include(":userland-check")
 project(":userland-check").projectDir = file("tools/userland-check")

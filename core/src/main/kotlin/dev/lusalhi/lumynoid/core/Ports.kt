@@ -1,6 +1,9 @@
 package dev.lusalhi.lumynoid.core
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /** Opaque handle to a secret; modules other than `:llm` never see the value (AD-15). */
 @JvmInline
@@ -177,7 +180,69 @@ data class TaskRequest(
     val origin: Origin,
     val conversationId: String,
     val input: String,
+    val runKey: String? = null,
 )
+
+/** When a [ScheduledTask] runs (AD-16). Persisted as versioned JSON with snake_case `@SerialName`. */
+@Serializable
+sealed interface TaskSchedule {
+    @Serializable
+    @SerialName("once")
+    data class Once(
+        val triggerAtMillis: Long,
+        val zoneId: String,
+    ) : TaskSchedule
+}
+
+object TaskScheduleJson {
+    val json: Json = Json {
+        classDiscriminator = "type"
+        ignoreUnknownKeys = true
+    }
+
+    fun encode(schedule: TaskSchedule): String = json.encodeToString(TaskSchedule.serializer(), schedule)
+
+    fun decode(text: String): TaskSchedule = json.decodeFromString(TaskSchedule.serializer(), text)
+}
+
+/** One persisted scheduled task with its dedicated result conversation (AD-16). */
+data class ScheduledTask(
+    val id: String,
+    val prompt: String,
+    val schedule: TaskSchedule,
+    val conversationId: String,
+    val projectId: String? = null,
+    val enabled: Boolean = true,
+    val nextFireAtMillis: Long? = null,
+    val createdAt: Long,
+)
+
+/** Persistence of scheduled tasks; owned by `:scheduler`, stored by `:data` (AD-5, AD-19). */
+interface ScheduledTaskStore {
+    suspend fun insert(task: ScheduledTask)
+    suspend fun get(id: String): ScheduledTask?
+    fun observeAll(): Flow<List<ScheduledTask>>
+    suspend fun updateEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Boolean
+    suspend fun delete(id: String): Boolean
+}
+
+sealed interface ScheduleCreateResult {
+    data class Created(val task: ScheduledTask) : ScheduleCreateResult
+    data object InvalidInput : ScheduleCreateResult
+    data object ExactAlarmPermissionRequired : ScheduleCreateResult
+    data object ProjectUnavailable : ScheduleCreateResult
+}
+
+/** The UI's only way to read and create scheduled tasks (AD-16, AD-23). */
+interface SchedulerPort {
+    fun canScheduleExactAlarms(): Boolean
+    fun observeAll(): Flow<List<ScheduledTask>>
+    suspend fun create(
+        prompt: String,
+        schedule: TaskSchedule,
+        projectId: String? = null,
+    ): ScheduleCreateResult
+}
 
 const val DEFAULT_MAX_LLM_CALLS = 20
 
@@ -201,7 +266,11 @@ data class UnfinishedTask(val taskId: String, val conversationId: String)
 
 /** Event log storage. Only [TaskRunner] may call the write functions (AD-4, AD-5). */
 interface EventRepository {
-    suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?)
+    /**
+     * Persists a task row. Returns false when [request.runKey] was already recorded (AD-16);
+     * throws when the conversation is missing.
+     */
+    suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean
     /** Tool, approval and retry audit events must be stored before returning; throw if the conversation is gone. */
     suspend fun append(conversationId: String, event: TaskEvent)
     fun observe(conversationId: String): Flow<List<TaskEvent>>

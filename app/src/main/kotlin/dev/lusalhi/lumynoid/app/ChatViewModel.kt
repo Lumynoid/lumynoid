@@ -10,8 +10,11 @@ import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
+import dev.lusalhi.lumynoid.core.ScheduleCreateResult
+import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
+import dev.lusalhi.lumynoid.core.TaskSchedule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, ACTION_LOG }
+enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, SCHEDULES, ACTION_LOG }
 
 /** Each notification tap requests a fresh scroll, even when its target has not changed. */
 class ApprovalFocus(val eventId: String)
@@ -41,6 +44,8 @@ data class ChatState(
     val live: LiveAnswer? = null,
     val conversations: List<Conversation> = emptyList(),
     val projects: List<Project> = emptyList(),
+    val schedules: List<ScheduledTask> = emptyList(),
+    val canScheduleExactAlarms: Boolean = true,
     val projectPage: Project? = null,
     /** Projects whose cleanup call is running in this session; their Resume deletion action is disabled. */
     val deletingProjectIds: Set<String> = emptySet(),
@@ -85,15 +90,30 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val conversations = graph.data.conversations.observeAll()
     private val projects = graph.data.projects.observeAll()
+    private val schedules = graph.scheduler.observeAll()
+    private val canScheduleExactAlarms = MutableStateFlow(graph.scheduler.canScheduleExactAlarms())
     // Serialize conversation changes and durable task handoffs with unbinding from the service.
     private val conversationLock = Mutex()
     private var activityStarted = false
 
+    private data class ListsSnapshot(
+        val conversations: List<Conversation>,
+        val projects: List<Project>,
+        val deletingProjects: Set<String>,
+        val schedules: List<ScheduledTask>,
+        val canScheduleExactAlarms: Boolean,
+    )
+
     private val selection = combine(conversation, approvalFocus, projectPageId, ::Triple)
-    private val lists = combine(conversations, projects, deletingProjects) { all, projects, deleting -> Triple(all, projects, deleting) }
+    private val lists = combine(
+        conversations, projects, deletingProjects, schedules, canScheduleExactAlarms, ::ListsSnapshot,
+    )
     private val header = combine(
         screen, providerConfigured, selection, lists, graph.runner.pendingApprovals,
-    ) { screen, configured, (chat, focus, projectPageId), (all, projects, deleting), approvals ->
+    ) { screen, configured, (chat, focus, projectPageId), snapshot, approvals ->
+        val all = snapshot.conversations
+        val projects = snapshot.projects
+        val deleting = snapshot.deletingProjects
         val id = chat.id
         val current = all.firstOrNull { it.id == id }
         val chatProjectId = current?.projectId ?: chat.draftProjectId
@@ -102,6 +122,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             providerConfigured = configured,
             conversations = all,
             projects = projects,
+            schedules = snapshot.schedules,
+            canScheduleExactAlarms = snapshot.canScheduleExactAlarms,
             projectPage = projects.firstOrNull { it.id == projectPageId },
             deletingProjectIds = deleting,
             conversationId = id,
@@ -142,6 +164,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun refreshNotificationPermission() = graph.approvalNotifications.refreshPermission()
 
+    internal fun refreshExactAlarmPermission() {
+        canScheduleExactAlarms.value = graph.scheduler.canScheduleExactAlarms()
+    }
+
     internal fun connectAgent() {
         activityStarted = true
         agent.connect()
@@ -167,6 +193,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (!target.matches(approval)) return@withLock
                 openConversation(approval.conversationId)
                 approvalFocus.value = ApprovalFocus(target.eventId)
+            }
+        }
+    }
+
+    internal fun openResultNotification() {
+        val notifications = graph.scheduleResultNotifications
+        val conversationId = notifications.openedConversationId ?: return
+        notifications.openedConversationId = null
+        viewModelScope.launch {
+            initialized.join()
+            conversationLock.withLock {
+                if (graph.data.conversations.workspace(conversationId) != null) {
+                    openConversation(conversationId)
+                }
             }
         }
     }
@@ -218,6 +258,35 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun closeConversations() { screen.value = Screen.CHAT }
 
     fun openProjects() { screen.value = Screen.PROJECTS }
+
+    fun openSchedules() {
+        refreshExactAlarmPermission()
+        screen.value = Screen.SCHEDULES
+    }
+
+    fun createOnceSchedule(
+        prompt: String,
+        triggerAtMillis: Long,
+        zoneId: String,
+        onResult: (ScheduleCreateResult?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                graph.scheduler.create(
+                    prompt = prompt,
+                    schedule = TaskSchedule.Once(triggerAtMillis, zoneId),
+                    projectId = null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.schedule_create_failed, Toast.LENGTH_SHORT).show()
+                null
+            }
+            refreshExactAlarmPermission()
+            onResult(result)
+        }
+    }
 
     fun openProject(id: String) {
         if (id in deletingProjects.value) return

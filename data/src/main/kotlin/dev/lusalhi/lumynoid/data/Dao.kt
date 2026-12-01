@@ -102,13 +102,64 @@ internal interface LumynoidDao {
     @Query("SELECT COUNT(*) FROM task")
     suspend fun taskCount(): Int
 
-    /** Writes only while the conversation row exists, atomically against [deleteConversation]; -1 when it is gone. */
+    @Query("SELECT EXISTS(SELECT 1 FROM conversation WHERE id = :conversationId)")
+    suspend fun conversationExists(conversationId: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM task WHERE run_key = :runKey)")
+    suspend fun taskExistsWithRunKey(runKey: String): Boolean
+
+    /** Writes only while the conversation row exists and `run_key` is unused; -1 when rejected. */
     @Query(
-        "INSERT INTO task (id, conversation_id, workspace_id, origin, created_at) " +
-            "SELECT :id, :conversationId, :workspaceId, :origin, :createdAt " +
+        "INSERT OR IGNORE INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) " +
+            "SELECT :id, :conversationId, :workspaceId, :origin, :createdAt, :runKey " +
             "WHERE EXISTS (SELECT 1 FROM conversation WHERE id = :conversationId)",
     )
-    suspend fun insertTaskIfConversationExists(id: String, conversationId: String, workspaceId: String?, origin: String, createdAt: Long): Long
+    suspend fun insertTaskIfConversationExists(
+        id: String,
+        conversationId: String,
+        workspaceId: String?,
+        origin: String,
+        createdAt: Long,
+        runKey: String?,
+    ): Long
+
+    /** Atomically distinguishes missing conversation from duplicate non-null `run_key`. */
+    @Transaction
+    suspend fun createTaskAtomically(
+        id: String,
+        conversationId: String,
+        workspaceId: String?,
+        origin: String,
+        createdAt: Long,
+        runKey: String?,
+    ): Int {
+        val rowId = insertTaskIfConversationExists(id, conversationId, workspaceId, origin, createdAt, runKey)
+        if (rowId != -1L) return TASK_INSERTED
+        if (!conversationExists(conversationId)) return TASK_MISSING_CONVERSATION
+        if (runKey != null && taskExistsWithRunKey(runKey)) return TASK_DUPLICATE_RUN_KEY
+        error("Could not insert task $id for conversation $conversationId")
+    }
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertScheduledTask(task: ScheduledTaskEntity)
+
+    @Query("SELECT * FROM scheduled_task WHERE id = :id")
+    suspend fun scheduledTask(id: String): ScheduledTaskEntity?
+
+    @Query(
+        "SELECT * FROM scheduled_task " +
+            "ORDER BY enabled DESC, COALESCE(next_fire_at_millis, 9223372036854775807) ASC, created_at DESC, id DESC",
+    )
+    fun observeScheduledTasks(): Flow<List<ScheduledTaskEntity>>
+
+    @Query("UPDATE scheduled_task SET enabled = :enabled, next_fire_at_millis = :nextFireAtMillis WHERE id = :id")
+    suspend fun updateScheduledTaskEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Int
+
+    @Query("DELETE FROM scheduled_task WHERE id = :id")
+    suspend fun deleteScheduledTask(id: String): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM scheduled_task WHERE conversation_id = :conversationId)")
+    suspend fun hasScheduledTaskForConversation(conversationId: String): Boolean
 
     /** Writes only while the conversation row exists, atomically against [deleteConversation]. */
     @Query(
@@ -159,4 +210,10 @@ internal interface LumynoidDao {
 
     @Query("SELECT * FROM active_model WHERE id = 1")
     suspend fun active(): ActiveModelEntity?
+
+    companion object {
+        const val TASK_INSERTED = 0
+        const val TASK_MISSING_CONVERSATION = 1
+        const val TASK_DUPLICATE_RUN_KEY = 2
+    }
 }

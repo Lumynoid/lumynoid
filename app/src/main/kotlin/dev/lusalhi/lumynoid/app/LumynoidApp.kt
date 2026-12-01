@@ -6,9 +6,12 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
+import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.LlmPort
+import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
+import dev.lusalhi.lumynoid.core.SchedulerPort
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.ToolRegistry
@@ -17,6 +20,8 @@ import dev.lusalhi.lumynoid.data.LumynoidData
 import dev.lusalhi.lumynoid.llm.LlmRouter
 import dev.lusalhi.lumynoid.llm.ProviderAdapters
 import dev.lusalhi.lumynoid.llm.ProviderAdmin
+import dev.lusalhi.lumynoid.scheduler.AndroidAlarmScheduler
+import dev.lusalhi.lumynoid.scheduler.ScheduleManager
 import dev.lusalhi.lumynoid.userland.UserlandRuntime
 import dev.lusalhi.lumynoid.userland.WorkspacePreview
 import io.ktor.client.HttpClient
@@ -53,6 +58,19 @@ class AppGraph(private val application: Application) {
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application)
+    internal val scheduleResultNotifications = ScheduleResultNotifications(application)
+    internal val scheduleManager: ScheduleManager by lazy {
+        val alarmScheduler = AndroidAlarmScheduler(application) { scheduleId, fireAtMillis ->
+            ScheduleAlarmReceiver.alarmPendingIntent(application, scheduleId, fireAtMillis)
+        }
+        ScheduleManager(
+            store = data.scheduledTasks,
+            conversations = data.conversations,
+            alarms = alarmScheduler,
+            submitScheduled = { request, runKey -> runner.submit(request, runKey) },
+        )
+    }
+    val scheduler: SchedulerPort get() = scheduleManager
     val runner: TaskRunner by lazy {
         TaskRunner(
             llm, data.events, agentScope,
@@ -62,6 +80,15 @@ class AppGraph(private val application: Application) {
             maxLlmCalls = data.taskSettings::maxLlmCalls,
             resolveWorkspace = data.conversations::workspace,
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
+            onTaskCompleted = { completed ->
+                val origin = completed.origin
+                if (origin is Origin.Scheduled && completed.failureReason == null && !completed.cancelled) {
+                    val title = runCatching {
+                        data.scheduledTasks.get(origin.scheduleId)?.prompt?.let(ConversationTitle::from)
+                    }.getOrNull()
+                    scheduleResultNotifications.notifyCompleted(completed, title)
+                }
+            },
         ).also { approvalNotifications.observe(it, agentScope) }
     }
 
