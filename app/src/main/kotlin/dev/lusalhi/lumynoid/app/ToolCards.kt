@@ -1,6 +1,8 @@
 package dev.lusalhi.lumynoid.app
 
+import android.content.Context
 import android.os.SystemClock
+import android.text.format.DateFormat
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -34,10 +37,14 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.parseToolArguments
+import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonPrimitive
+import java.time.ZoneId
+import java.util.Locale
 
 @StringRes
 internal fun toolTitle(description: UiText): Int = when (description.key) {
@@ -48,16 +55,179 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_run_script" -> R.string.tool_run_script
     "runtime_setup" -> R.string.tool_runtime_setup
     "runtime_probe" -> R.string.tool_runtime_probe
+    ScheduleToolProvider.CARD_CREATE -> R.string.tool_schedule_create
+    ScheduleToolProvider.CARD_LIST -> R.string.tool_schedule_list
+    ScheduleToolProvider.CARD_UPDATE -> R.string.tool_schedule_update
+    ScheduleToolProvider.CARD_DELETE -> R.string.tool_schedule_delete
     else -> R.string.tool_unknown
+}
+
+internal data class ScheduleCardSummary(
+    val prompt: String?,
+    val timing: String?,
+    val scheduleId: String?,
+    val enabled: Boolean?,
+)
+
+internal fun isScheduleCard(description: UiText): Boolean =
+    description.key in SCHEDULE_SUMMARY_KEYS
+
+internal fun formatScheduleTiming(
+    description: UiText,
+    is24Hour: Boolean,
+    locale: Locale,
+    defaultZone: ZoneId = ZoneId.systemDefault(),
+    dayLabel: (ScheduleDayOfWeek) -> String,
+    formatOnce: (String) -> String,
+    formatDaily: (String) -> String,
+    formatWeekly: (days: String, time: String) -> String,
+): String? {
+    val kind = description.args["kind"]?.content ?: return null
+    val explicitZoneId = description.args["zoneId"]?.content?.takeIf { it.isNotBlank() }
+    val base = when (kind) {
+        "once" -> {
+            val triggerAtMillis = description.args["triggerAtMillis"]?.content?.toLongOrNull() ?: return null
+            val formatted = Formatters.formatDateTime(triggerAtMillis, explicitZoneId, is24Hour, locale, defaultZone)
+            formatOnce(formatted)
+        }
+        "daily" -> {
+            val hour = description.args["hour"]?.content?.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+            val minute = description.args["minute"]?.content?.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+            formatDaily(Formatters.formatTime(hour, minute, is24Hour, locale))
+        }
+        "weekly" -> {
+            val hour = description.args["hour"]?.content?.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+            val minute = description.args["minute"]?.content?.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+            val days = parseScheduleDays(description.args["days"]?.content.orEmpty())
+            if (days.isEmpty()) return null
+            val daysLabel = days.joinToString(", ", transform = dayLabel)
+            formatWeekly(daysLabel, Formatters.formatTime(hour, minute, is24Hour, locale))
+        }
+        else -> return null
+    }
+    return if (explicitZoneId != null) "$base ($explicitZoneId)" else base
+}
+
+internal fun scheduleCardSummary(
+    description: UiText,
+    is24Hour: Boolean,
+    locale: Locale,
+    defaultZone: ZoneId = ZoneId.systemDefault(),
+    dayLabel: (ScheduleDayOfWeek) -> String,
+    formatOnce: (String) -> String,
+    formatDaily: (String) -> String,
+    formatWeekly: (days: String, time: String) -> String,
+): ScheduleCardSummary? {
+    if (!isScheduleCard(description)) return null
+    val prompt = description.args["prompt"]?.content?.takeIf { it.isNotEmpty() }
+    val timing = formatScheduleTiming(
+        description = description,
+        is24Hour = is24Hour,
+        locale = locale,
+        defaultZone = defaultZone,
+        dayLabel = dayLabel,
+        formatOnce = formatOnce,
+        formatDaily = formatDaily,
+        formatWeekly = formatWeekly,
+    )
+    val scheduleId = description.args["scheduleId"]?.content?.takeIf { it.isNotEmpty() }
+    val enabled = description.args["enabled"]?.let { primitive ->
+        if (!primitive.isString) {
+            when (primitive.content) {
+                "true" -> true
+                "false" -> false
+                else -> null
+            }
+        } else {
+            null
+        }
+    }
+    if (prompt == null && timing == null && scheduleId == null && enabled == null) return null
+    return ScheduleCardSummary(prompt = prompt, timing = timing, scheduleId = scheduleId, enabled = enabled)
+}
+
+internal fun scheduleCardSummary(context: Context, description: UiText): ScheduleCardSummary? =
+    scheduleCardSummary(
+        description = description,
+        is24Hour = DateFormat.is24HourFormat(context),
+        locale = Locale.getDefault(),
+        defaultZone = ZoneId.systemDefault(),
+        dayLabel = { day -> context.getString(dayShortLabelRes(day)) },
+        formatOnce = { formatted -> context.getString(R.string.tool_schedule_timing_once, formatted) },
+        formatDaily = { time -> context.getString(R.string.schedule_status_daily, time) },
+        formatWeekly = { days, time -> context.getString(R.string.schedule_status_weekly, days, time) },
+    )
+
+internal fun scheduleEntrySummary(summary: ScheduleCardSummary): String? =
+    listOfNotNull(summary.timing, summary.prompt ?: summary.scheduleId)
+        .joinToString(" · ")
+        .ifEmpty { null }
+
+private fun parseScheduleDays(raw: String): List<ScheduleDayOfWeek> {
+    if (raw.isBlank()) return emptyList()
+    val set = raw.split(',').mapNotNullTo(HashSet()) { token ->
+        when (token.trim()) {
+            "monday" -> ScheduleDayOfWeek.MONDAY
+            "tuesday" -> ScheduleDayOfWeek.TUESDAY
+            "wednesday" -> ScheduleDayOfWeek.WEDNESDAY
+            "thursday" -> ScheduleDayOfWeek.THURSDAY
+            "friday" -> ScheduleDayOfWeek.FRIDAY
+            "saturday" -> ScheduleDayOfWeek.SATURDAY
+            "sunday" -> ScheduleDayOfWeek.SUNDAY
+            else -> null
+        }
+    }
+    return ScheduleDayOfWeek.entries.filter { it in set }
+}
+
+internal fun ScheduleCardSummary.excludedCallFieldKeys(): Set<String> = buildSet {
+    if (scheduleId != null) add("scheduleId")
+    if (prompt != null) add("prompt")
+    if (enabled != null) add("enabled")
+    if (timing != null) {
+        add("kind")
+        add("triggerAtMillis")
+        add("hour")
+        add("minute")
+        add("days")
+        add("zoneId")
+    }
+}
+
+@Composable
+internal fun ScheduleSummaryBlock(summary: ScheduleCardSummary, selectablePrompt: Boolean = true) {
+    summary.scheduleId?.let { ToolField(R.string.tool_field_schedule_id, it) }
+    summary.timing?.let { ToolField(R.string.tool_field_schedule_timing, it) }
+    summary.enabled?.let { enabled ->
+        ToolField(
+            R.string.tool_field_schedule_enabled,
+            stringResource(if (enabled) R.string.tool_schedule_status_enabled else R.string.tool_schedule_status_disabled),
+        )
+    }
+    summary.prompt?.let { fullPrompt ->
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(stringResource(R.string.tool_field_schedule_prompt), style = MaterialTheme.typography.labelMedium)
+            if (selectablePrompt) {
+                SelectionContainer {
+                    Text(fullPrompt, style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                Text(fullPrompt, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
 }
 
 @Composable
 internal fun ActivityCard(row: ChatRow.Activity, conversationId: String?, onOpenArtifact: (ArtifactIdentity) -> Unit) {
     val outcome = row.outcome
     val description = row.call.description
+    val context = LocalContext.current
+    val scheduleSummary = scheduleCardSummary(context, description)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(toolTitle(description)), style = MaterialTheme.typography.titleMedium)
+            if (scheduleSummary != null) ScheduleSummaryBlock(scheduleSummary)
             if (outcome == null) {
                 Text(stringResource(R.string.tool_no_result), style = MaterialTheme.typography.bodySmall)
             } else {
@@ -105,6 +275,8 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
     val pending = row.canDecide(elapsedDeadline, now)
     val approval = row.event.approval
     val description = approval.call.description
+    val context = LocalContext.current
+    val scheduleSummary = scheduleCardSummary(context, description)
     val label = row.resolution?.approvalLabelRes() ?: when {
         pending -> R.string.approval_required
         !row.closed && elapsedDeadline != null -> R.string.approval_expired
@@ -117,8 +289,12 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(toolTitle(description)), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(label), style = MaterialTheme.typography.labelLarge)
-            for (key in APPROVAL_SUMMARY_FIELDS) {
-                description.args[key]?.let { ToolField(fieldLabel(key), it.content) }
+            if (scheduleSummary != null) {
+                ScheduleSummaryBlock(scheduleSummary)
+            } else {
+                for (key in APPROVAL_SUMMARY_FIELDS) {
+                    description.args[key]?.let { ToolField(fieldLabel(key), it.content) }
+                }
             }
             ToolDetails {
                 val riskLabel = when (approval.risk) {
@@ -129,7 +305,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                     else -> R.string.tool_unknown
                 }
                 ToolField(R.string.tool_field_risk, stringResource(riskLabel))
-                CallFields(description, exclude = APPROVAL_SUMMARY_FIELDS)
+                CallFields(description, exclude = if (scheduleSummary != null) emptySet() else APPROVAL_SUMMARY_FIELDS)
                 if (approval.call.call.name == "shell_replace_file") {
                     val proposed = remember(approval.call.call.argsJson) {
                         (parseToolArguments(approval.call.call.argsJson)?.get("content") as? JsonPrimitive)?.content
@@ -190,7 +366,7 @@ internal fun ApprovalResolution.approvalLabelRes(): Int = when (this) {
 }
 
 @StringRes
-private fun fieldLabel(key: String): Int = when (key) {
+internal fun fieldLabel(key: String): Int = when (key) {
     "path" -> R.string.tool_field_path
     "input" -> R.string.tool_field_input
     "output" -> R.string.tool_field_destination
@@ -201,8 +377,22 @@ private fun fieldLabel(key: String): Int = when (key) {
     "version" -> R.string.tool_field_version
     "sizeBytes" -> R.string.tool_field_size_bytes
     "source" -> R.string.tool_field_source
+    "prompt" -> R.string.tool_field_schedule_prompt
+    "kind" -> R.string.tool_field_schedule_kind
+    "triggerAtMillis" -> R.string.tool_field_schedule_run_at
+    "hour" -> R.string.tool_field_schedule_hour
+    "minute" -> R.string.tool_field_schedule_minute
+    "days" -> R.string.tool_field_schedule_days
+    "zoneId" -> R.string.tool_field_schedule_zone
+    "scheduleId" -> R.string.tool_field_schedule_id
+    "enabled" -> R.string.tool_field_schedule_enabled
     else -> 0
 }
 
 private val APPROVAL_SUMMARY_FIELDS = setOf("path", "version", "source", "sizeBytes")
+private val SCHEDULE_SUMMARY_KEYS = setOf(
+    ScheduleToolProvider.CARD_CREATE,
+    ScheduleToolProvider.CARD_UPDATE,
+    ScheduleToolProvider.CARD_DELETE,
+)
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

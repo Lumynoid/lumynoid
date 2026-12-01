@@ -12,10 +12,19 @@ import java.util.Locale
 
 /** Single place for formatting timestamps in `:app`, respecting the system 24-hour clock setting. */
 internal object Formatters {
-    fun formatDateTime(context: Context, epochMillis: Long, zoneId: String): String {
-        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+    fun formatDateTime(context: Context, epochMillis: Long, zoneId: String?): String =
+        formatDateTime(epochMillis, zoneId, DateFormat.is24HourFormat(context), Locale.getDefault())
+
+    internal fun formatDateTime(
+        epochMillis: Long,
+        zoneId: String?,
+        is24Hour: Boolean,
+        locale: Locale,
+        defaultZone: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val zone = zoneId?.takeIf { it.isNotBlank() }?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: defaultZone
         val dateTime = Instant.ofEpochMilli(epochMillis).atZone(zone)
-        return formatDateTime(dateTime, DateFormat.is24HourFormat(context), Locale.getDefault())
+        return formatDateTime(dateTime, is24Hour, locale)
     }
 
     internal fun formatDateTime(dateTime: ZonedDateTime, is24Hour: Boolean, locale: Locale): String {

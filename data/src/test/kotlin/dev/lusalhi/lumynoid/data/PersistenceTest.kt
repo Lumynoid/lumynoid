@@ -27,13 +27,18 @@ import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.TaskSchedule
+import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolCall
+import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolRegistry
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.UuidV7
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
@@ -436,7 +441,7 @@ class PersistenceTest {
             assertEquals(1, blobsB.walkTopDown().filter { it.isFile }.count())
             val conversations = conversationPort(second.dao())
             assertEquals(b.copy(lastActivityAt = 4L), conversations.latest())
-            assertEquals(ConversationWorkspace.Project(project.workspaceId), conversations.workspace(b.id))
+            assertEquals(ConversationWorkspace.Project(project.workspaceId, project.id), conversations.workspace(b.id))
             assertEquals(null, conversations.workspace(a.id))
             assertEquals(
                 project.copy(name = "Shared work", instructions = "Keep the output compact."),
@@ -935,7 +940,7 @@ class PersistenceTest {
         assertTrue(projects.saveInstructions(projectA.id, "Check project notes first."))
         val projectChat = conversations.create("Read notes", projectA.id)
         val plainChat = conversations.create("General reminder", null)
-        assertEquals(ConversationWorkspace.Project(projectA.workspaceId), conversations.workspace(projectChat.id))
+        assertEquals(ConversationWorkspace.Project(projectA.workspaceId, projectA.id), conversations.workspace(projectChat.id))
         assertEquals(ConversationWorkspace.Plain, conversations.workspace(plainChat.id))
 
         val projectSchedule = ScheduledTask(
@@ -1035,6 +1040,115 @@ class PersistenceTest {
             assertTrue(reopenedProjects.delete(projectA.id))
         } finally {
             second.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksPropagateVerifiedProjectIdIntoToolContextAndHideScheduleToolsOnScheduledRun() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val conversations = conversationPort(db.dao())
+            val projects = projectPort(db.dao(), conversations)
+            val events = repository(db.dao())
+
+            val projectA = assertNotNull(projects.create("Project A"))
+            assertTrue(projects.saveInstructions(projectA.id, "Use Project A conventions."))
+            val projectChat = conversations.create("Project chat", projectA.id)
+            val plainChat = conversations.create("Plain chat", null)
+
+            assertEquals(ConversationWorkspace.Project(projectA.workspaceId, projectA.id), conversations.workspace(projectChat.id))
+            assertEquals(ConversationWorkspace.Plain, conversations.workspace(plainChat.id))
+
+            val capturedContexts = mutableListOf<ToolContext>()
+            val scheduleProbeTool = object : Tool {
+                override val name = "schedule_list"
+                override val requiresWorkspace = false
+                override val description = "List schedules"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override fun assess(args: JsonObject) = RiskAssessment.READ_ONLY
+                override fun describe(args: JsonObject) = UiText("card.schedule.list")
+                override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
+                    capturedContexts += context
+                    return ToolOutcome("[]", succeeded = true)
+                }
+            }
+            val workspaceProbeTool = object : Tool {
+                override val name = "shell_read_file"
+                override val requiresWorkspace = true
+                override val description = "Read file"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override fun assess(args: JsonObject) = RiskAssessment.READ_ONLY
+                override fun describe(args: JsonObject) = UiText("shell_read_file")
+                override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
+                    capturedContexts += context
+                    return ToolOutcome("ok", succeeded = true)
+                }
+            }
+
+            val capturedRequests = mutableListOf<LlmRequest>()
+            var turn = 0
+            val runner = TaskRunner(
+                LlmPort { req ->
+                    capturedRequests += req
+                    val current = turn++
+                    flow {
+                        when (current) {
+                            0, 2 -> {
+                                emit(LlmChunk.ToolCallDelta(0, nameFragment = "schedule_list", argumentsFragment = "{}"))
+                                emit(LlmChunk.Done)
+                            }
+                            4 -> {
+                                emit(LlmChunk.ToolCallDelta(0, nameFragment = "shell_read_file", argumentsFragment = "{}"))
+                                emit(LlmChunk.Done)
+                            }
+                            else -> {
+                                emit(LlmChunk.TextDelta("done"))
+                                emit(LlmChunk.Done)
+                            }
+                        }
+                    }
+                },
+                events,
+                backgroundScope,
+                tools = ToolRegistry(listOf(ToolProvider { listOf(scheduleProbeTool, workspaceProbeTool) })),
+                resolveWorkspace = conversations::workspace,
+                instructionsForWorkspace = projects::instructionsForWorkspace,
+            )
+            runner.pendingConversations.first { it != null }
+
+            // User turn in Project A chat propagates verified projectId & workspaceId to ToolContext.
+            val projTask = runner.submit(TaskRequest(Origin.User, projectChat.id, "list project schedules"))
+            runner.pendingConversations.first { it!!.isEmpty() }
+            assertEquals(
+                ToolContext(projTask, projectChat.id, projectA.workspaceId, projectA.id),
+                capturedContexts[0],
+            )
+            assertEquals(setOf("schedule_list", "shell_read_file"), capturedRequests[0].tools.map { it.name }.toSet())
+
+            // User turn in plain chat propagates null projectId & null workspaceId, and exposes schedule_list only.
+            val plainTask = runner.submit(TaskRequest(Origin.User, plainChat.id, "list plain schedules"))
+            runner.pendingConversations.first { it!!.isEmpty() }
+            assertEquals(
+                ToolContext(plainTask, plainChat.id, workspaceId = null, projectId = null),
+                capturedContexts[1],
+            )
+            assertEquals(setOf("schedule_list"), capturedRequests[2].tools.map { it.name }.toSet())
+
+            // Scheduled turn in Project A chat resolves Project A's workspace/instructions and excludes schedule_*.
+            val scheduledTask = runner.submit(
+                TaskRequest(Origin.Scheduled("sched-a"), projectChat.id, "scheduled project check"),
+                runKey = "sched-a:1800000000000",
+            )
+            assertNotNull(scheduledTask)
+            runner.pendingConversations.first { it!!.isEmpty() }
+            assertEquals(setOf("shell_read_file"), capturedRequests[4].tools.map { it.name }.toSet())
+            assertEquals(
+                ToolContext(scheduledTask, projectChat.id, projectA.workspaceId, projectA.id),
+                capturedContexts[2],
+            )
+            assertEquals("Use Project A conventions.", capturedRequests[4].messages.first().content)
+        } finally {
+            db.close()
         }
     }
 }

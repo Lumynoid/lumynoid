@@ -149,7 +149,7 @@ class ProjectDeletionTest {
         assertFalse(blobDirectory(a2.id).exists())
         assertEquals(1, first.dao().taskCount())
         assertEquals(listOf(survivor.copy(instructions = "Survivor rules")), projects.observeAll().first())
-        assertEquals(ConversationWorkspace.Project(survivor.workspaceId), chats.workspace(b1.id))
+        assertEquals(ConversationWorkspace.Project(survivor.workspaceId, survivor.id), chats.workspace(b1.id))
         assertEquals(ConversationWorkspace.Plain, chats.workspace(plain.id))
         assertEquals("Survivor rules", projects.instructionsForWorkspace(survivor.workspaceId))
         assertNull(projects.instructionsForWorkspace(doomed.workspaceId))
@@ -206,7 +206,7 @@ class ProjectDeletionTest {
         runner.active.first { it?.conversationId == a.id }
         assertFalse(projects.delete(doomed.id))
         assertEquals(listOf(doomed, other), projects.observeAll().first())
-        assertEquals(ConversationWorkspace.Project(doomed.workspaceId), chats.workspace(a.id))
+        assertEquals(ConversationWorkspace.Project(doomed.workspaceId, doomed.id), chats.workspace(a.id))
         assertTrue(events.history(a.id).isNotEmpty())
         assertEquals(emptyList(), deleted)
 
