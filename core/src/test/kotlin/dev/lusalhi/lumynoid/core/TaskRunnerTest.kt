@@ -1784,6 +1784,22 @@ class TaskRunnerTest {
         assertTrue(scheduleText.contains("\"type\":\"once\""))
         assertEquals(schedule, TaskScheduleJson.decode(scheduleText))
 
+        val daily = TaskSchedule.Daily(hour = 8, minute = 30, zoneId = "Asia/Jakarta")
+        val dailyText = TaskScheduleJson.encode(daily)
+        assertTrue(dailyText.contains("\"type\":\"daily\""))
+        assertEquals(daily, TaskScheduleJson.decode(dailyText))
+
+        val weekly = TaskSchedule.Weekly(
+            days = setOf(ScheduleDayOfWeek.MONDAY, ScheduleDayOfWeek.FRIDAY),
+            hour = 19,
+            minute = 15,
+            zoneId = "America/New_York",
+        )
+        val weeklyText = TaskScheduleJson.encode(weekly)
+        assertTrue(weeklyText.contains("\"type\":\"weekly\""))
+        assertTrue(weeklyText.contains("\"monday\"") && weeklyText.contains("\"friday\""))
+        assertEquals(weekly, TaskScheduleJson.decode(weeklyText))
+
         val future = TaskEventJson.decode("""{"type":"from_the_future","id":"e9","taskId":"t9","at":7,"extra":1}""")
         assertIs<TaskEvent.Unknown>(future)
     }

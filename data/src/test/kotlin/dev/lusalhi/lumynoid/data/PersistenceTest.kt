@@ -19,6 +19,7 @@ import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
+import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -794,6 +795,79 @@ class PersistenceTest {
             )
             assertTrue(reopened.delete(task.id))
             assertNull(reopened.get(task.id))
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksDailyAndWeeklyRoundTripListEnabledAndUpdateScheduleAcrossReopen() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val store = RoomScheduledTaskStore(first.dao())
+        val dailyChat = conversations.create("Daily digest")
+        val weeklyChat = conversations.create("Weekly review")
+        val disabledChat = conversations.create("Disabled once")
+
+        val daily = ScheduledTask(
+            id = "sched-daily",
+            prompt = "Daily digest",
+            schedule = TaskSchedule.Daily(hour = 8, minute = 30, zoneId = "Asia/Jakarta"),
+            conversationId = dailyChat.id,
+            projectId = null,
+            enabled = true,
+            nextFireAtMillis = 1_800_000_000_000L,
+            createdAt = 1_700_000_000_000L,
+        )
+        val weekly = ScheduledTask(
+            id = "sched-weekly",
+            prompt = "Weekly review",
+            schedule = TaskSchedule.Weekly(
+                days = setOf(ScheduleDayOfWeek.MONDAY, ScheduleDayOfWeek.THURSDAY),
+                hour = 19,
+                minute = 0,
+                zoneId = "America/New_York",
+            ),
+            conversationId = weeklyChat.id,
+            projectId = null,
+            enabled = true,
+            nextFireAtMillis = 1_800_100_000_000L,
+            createdAt = 1_700_000_001_000L,
+        )
+        val disabled = ScheduledTask(
+            id = "sched-disabled",
+            prompt = "Disabled once",
+            schedule = TaskSchedule.Once(1_799_000_000_000L, "UTC"),
+            conversationId = disabledChat.id,
+            projectId = null,
+            enabled = false,
+            nextFireAtMillis = null,
+            createdAt = 1_700_000_002_000L,
+        )
+        store.insert(weekly)
+        store.insert(daily)
+        store.insert(disabled)
+
+        assertEquals(listOf(daily, weekly), store.listEnabled())
+
+        val shiftedDaily = TaskSchedule.Daily(hour = 8, minute = 30, zoneId = "Asia/Tokyo")
+        assertTrue(store.updateSchedule(daily.id, shiftedDaily, nextFireAtMillis = 1_799_992_800_000L))
+        assertFalse(store.updateSchedule("missing-id", shiftedDaily, nextFireAtMillis = 1_799_992_800_000L))
+        first.close()
+
+        val second = open(file)
+        try {
+            val reopened = RoomScheduledTaskStore(second.dao())
+            assertEquals(
+                daily.copy(schedule = shiftedDaily, nextFireAtMillis = 1_799_992_800_000L),
+                reopened.get(daily.id),
+            )
+            assertEquals(weekly, reopened.get(weekly.id))
+            assertEquals(
+                listOf(daily.copy(schedule = shiftedDaily, nextFireAtMillis = 1_799_992_800_000L), weekly),
+                reopened.listEnabled(),
+            )
         } finally {
             second.close()
         }

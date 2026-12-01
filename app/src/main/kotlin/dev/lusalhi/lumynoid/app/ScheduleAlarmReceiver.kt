@@ -32,10 +32,25 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
 
         fun actionFireSchedule(context: Context): String = "${context.packageName}.action.FIRE_SCHEDULE"
 
-        fun alarmPendingIntent(context: Context, scheduleId: String, fireAtMillis: Long): PendingIntent {
+        fun alarmPendingIntent(context: Context, scheduleId: String, fireAtMillis: Long): PendingIntent =
+            pendingIntent(context, identifier = scheduleId, scheduleId = scheduleId, fireAtMillis = fireAtMillis)
+
+        /**
+         * Distinct identifier so a 1-second catch-up fallback alarm never overwrites the schedule's
+         * armed future alarm while still carrying the missed [fireAtMillis] for `runKey` dedupe.
+         */
+        fun catchUpPendingIntent(context: Context, scheduleId: String, fireAtMillis: Long): PendingIntent =
+            pendingIntent(context, identifier = "$scheduleId:catchup", scheduleId = scheduleId, fireAtMillis = fireAtMillis)
+
+        private fun pendingIntent(
+            context: Context,
+            identifier: String,
+            scheduleId: String,
+            fireAtMillis: Long,
+        ): PendingIntent {
             val intent = Intent(context, ScheduleAlarmReceiver::class.java)
                 .setAction(actionFireSchedule(context))
-                .setIdentifier(scheduleId)
+                .setIdentifier(identifier)
                 .putExtra(EXTRA_SCHEDULE_ID, scheduleId)
                 .putExtra(EXTRA_FIRE_AT_MILLIS, fireAtMillis)
             return PendingIntent.getBroadcast(

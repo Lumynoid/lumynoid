@@ -65,7 +65,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (application as LumynoidApp).graph.adoptLegacyWorkspaces()
+        val graph = (application as LumynoidApp).graph
+        graph.adoptLegacyWorkspaces()
+        graph.reconcileSchedulesInBackground()
         viewModel.connectAgent()
     }
 
@@ -215,7 +217,7 @@ private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: Provi
             canScheduleExactAlarms = state.canScheduleExactAlarms,
             providerConfigured = state.providerConfigured,
             onOpenProvider = viewModel::openProvider,
-            onCreateOnce = viewModel::createOnceSchedule,
+            onCreateSchedule = viewModel::createSchedule,
             onOpenConversation = viewModel::openConversation,
             onBack = viewModel::openConversations,
         )

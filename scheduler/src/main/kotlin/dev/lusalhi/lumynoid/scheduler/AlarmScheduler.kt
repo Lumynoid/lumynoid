@@ -19,6 +19,7 @@ interface AlarmScheduler {
 class AndroidAlarmScheduler(
     context: Context,
     private val pendingIntentFor: (scheduleId: String, fireAtMillis: Long) -> PendingIntent,
+    private val catchUpPendingIntentFor: ((scheduleId: String, fireAtMillis: Long) -> PendingIntent)? = null,
 ) : AlarmScheduler {
     private val alarmManager = checkNotNull(context.applicationContext.getSystemService(AlarmManager::class.java))
 
@@ -35,7 +36,11 @@ class AndroidAlarmScheduler(
     }
 
     override fun cancel(scheduleId: String) {
-        val pendingIntent = pendingIntentFor(scheduleId, 0L)
+        cancelPendingIntent(pendingIntentFor(scheduleId, 0L))
+        catchUpPendingIntentFor?.invoke(scheduleId, 0L)?.let(::cancelPendingIntent)
+    }
+
+    private fun cancelPendingIntent(pendingIntent: PendingIntent) {
         alarmManager.cancel(pendingIntent)
         pendingIntent.cancel()
     }

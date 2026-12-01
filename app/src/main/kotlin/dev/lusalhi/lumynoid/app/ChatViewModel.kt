@@ -165,7 +165,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     internal fun refreshNotificationPermission() = graph.approvalNotifications.refreshPermission()
 
     internal fun refreshExactAlarmPermission() {
-        canScheduleExactAlarms.value = graph.scheduler.canScheduleExactAlarms()
+        val allowed = graph.scheduler.canScheduleExactAlarms()
+        val changed = canScheduleExactAlarms.value != allowed
+        canScheduleExactAlarms.value = allowed
+        if (changed) {
+            graph.reconcileSchedulesInBackground()
+        }
     }
 
     internal fun connectAgent() {
@@ -264,17 +269,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         screen.value = Screen.SCHEDULES
     }
 
-    fun createOnceSchedule(
+    fun createSchedule(
         prompt: String,
-        triggerAtMillis: Long,
-        zoneId: String,
+        schedule: TaskSchedule,
         onResult: (ScheduleCreateResult?) -> Unit,
     ) {
         viewModelScope.launch {
             val result = try {
                 graph.scheduler.create(
                     prompt = prompt,
-                    schedule = TaskSchedule.Once(triggerAtMillis, zoneId),
+                    schedule = schedule,
                     projectId = null,
                 )
             } catch (e: CancellationException) {

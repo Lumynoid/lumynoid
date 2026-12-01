@@ -62,7 +62,7 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == actionRunScheduled(this)) {
-            // Enter foreground immediately because ScheduleAlarmReceiver launched via startForegroundService.
+            // Enter foreground immediately because ScheduleAlarmReceiver or ScheduleLifecycleReceiver launched via startForegroundService.
             activeHandoffs++
             enterForeground(startedByCaller = true)
             val scheduleId = intent.getStringExtra(EXTRA_SCHEDULE_ID)
