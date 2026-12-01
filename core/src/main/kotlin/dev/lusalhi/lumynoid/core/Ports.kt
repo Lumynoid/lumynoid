@@ -268,6 +268,14 @@ interface ScheduledTaskStore {
     fun observeAll(): Flow<List<ScheduledTask>>
     suspend fun updateEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Boolean
     suspend fun updateSchedule(id: String, schedule: TaskSchedule, nextFireAtMillis: Long?): Boolean
+    suspend fun updateDetails(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+        enabled: Boolean,
+        nextFireAtMillis: Long?,
+    ): Boolean
+
     suspend fun delete(id: String): Boolean
 }
 
@@ -278,7 +286,14 @@ sealed interface ScheduleCreateResult {
     data object ProjectUnavailable : ScheduleCreateResult
 }
 
-/** The UI's only way to read and create scheduled tasks (AD-16, AD-23). */
+sealed interface ScheduleUpdateResult {
+    data class Updated(val task: ScheduledTask) : ScheduleUpdateResult
+    data object NotFound : ScheduleUpdateResult
+    data object InvalidInput : ScheduleUpdateResult
+    data object ExactAlarmPermissionRequired : ScheduleUpdateResult
+}
+
+/** The UI's and chat tools' only way to read and manage scheduled tasks (AD-16, AD-23). */
 interface SchedulerPort {
     fun canScheduleExactAlarms(): Boolean
     fun observeAll(): Flow<List<ScheduledTask>>
@@ -287,6 +302,19 @@ interface SchedulerPort {
         schedule: TaskSchedule,
         projectId: String? = null,
     ): ScheduleCreateResult
+
+    suspend fun update(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+    ): ScheduleUpdateResult
+
+    suspend fun setEnabled(
+        id: String,
+        enabled: Boolean,
+    ): ScheduleUpdateResult
+
+    suspend fun delete(id: String): Boolean
 
     suspend fun rearmAll(
         updateSystemZone: Boolean = false,

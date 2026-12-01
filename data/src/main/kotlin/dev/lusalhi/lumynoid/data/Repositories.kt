@@ -351,6 +351,20 @@ internal class RoomScheduledTaskStore(private val dao: LumynoidDao) : ScheduledT
     override suspend fun updateSchedule(id: String, schedule: TaskSchedule, nextFireAtMillis: Long?): Boolean =
         dao.updateScheduledTaskSchedule(id, TaskScheduleJson.encode(schedule), nextFireAtMillis) > 0
 
+    override suspend fun updateDetails(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+        enabled: Boolean,
+        nextFireAtMillis: Long?,
+    ): Boolean = dao.updateScheduledTaskDetails(
+        id = id,
+        prompt = prompt,
+        scheduleJson = TaskScheduleJson.encode(schedule),
+        enabled = enabled,
+        nextFireAtMillis = nextFireAtMillis,
+    ) > 0
+
     override suspend fun delete(id: String): Boolean = dao.deleteScheduledTask(id) > 0
 
     private fun ScheduledTaskEntity.toDomain() = ScheduledTask(

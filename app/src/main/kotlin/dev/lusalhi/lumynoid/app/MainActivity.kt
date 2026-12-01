@@ -198,26 +198,36 @@ private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: Provi
                 ArtifactTextDialog(selection.value, selection.index, onClose = { selected = null })
             }
         }
-        Screen.CONVERSATIONS -> ConversationListScreen(
-            conversations = remember(state.conversations) { state.conversations.filter { it.projectId == null } },
-            openId = state.conversationId,
-            pendingIds = state.pendingConversationIds,
-            providerConfigured = state.providerConfigured,
-            onOpenProvider = viewModel::openProvider,
-            onOpen = viewModel::openConversation,
-            onNew = viewModel::newConversation,
-            onRename = viewModel::renameConversation,
-            onDelete = viewModel::deleteConversation,
-            onBack = viewModel::closeConversations,
-            onProjects = viewModel::openProjects,
-            onSchedules = viewModel::openSchedules,
-        )
+        Screen.CONVERSATIONS -> {
+            val scheduledConversationIds = remember(state.schedules) {
+                state.schedules.mapTo(HashSet(state.schedules.size)) { it.conversationId }
+            }
+            ConversationListScreen(
+                conversations = remember(state.conversations) { state.conversations.filter { it.projectId == null } },
+                openId = state.conversationId,
+                pendingIds = state.pendingConversationIds,
+                providerConfigured = state.providerConfigured,
+                onOpenProvider = viewModel::openProvider,
+                onOpen = viewModel::openConversation,
+                onNew = viewModel::newConversation,
+                onRename = viewModel::renameConversation,
+                onDelete = viewModel::deleteConversation,
+                onBack = viewModel::closeConversations,
+                onProjects = viewModel::openProjects,
+                onSchedules = viewModel::openSchedules,
+                scheduledConversationIds = scheduledConversationIds,
+            )
+        }
         Screen.SCHEDULES -> ScheduleScreen(
             schedules = state.schedules,
+            projects = state.projects,
             canScheduleExactAlarms = state.canScheduleExactAlarms,
             providerConfigured = state.providerConfigured,
             onOpenProvider = viewModel::openProvider,
             onCreateSchedule = viewModel::createSchedule,
+            onUpdateSchedule = viewModel::updateSchedule,
+            onToggleSchedule = viewModel::setScheduleEnabled,
+            onDeleteSchedule = viewModel::deleteSchedule,
             onOpenConversation = viewModel::openConversation,
             onBack = viewModel::openConversations,
         )
@@ -236,6 +246,9 @@ private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: Provi
             if (project == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             } else {
+                val scheduledConversationIds = remember(state.schedules) {
+                    state.schedules.mapTo(HashSet(state.schedules.size)) { it.conversationId }
+                }
                 ConversationListScreen(
                     conversations = remember(state.conversations, project.id) {
                         state.conversations.filter { it.projectId == project.id }
@@ -254,6 +267,7 @@ private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: Provi
                     onSaveInstructions = { instructions, onComplete ->
                         viewModel.saveProjectInstructions(project.id, instructions, onComplete)
                     },
+                    scheduledConversationIds = scheduledConversationIds,
                 )
             }
         }

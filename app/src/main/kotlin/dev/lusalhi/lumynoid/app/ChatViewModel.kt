@@ -11,6 +11,7 @@ import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
+import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
@@ -272,6 +273,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun createSchedule(
         prompt: String,
         schedule: TaskSchedule,
+        projectId: String?,
         onResult: (ScheduleCreateResult?) -> Unit,
     ) {
         viewModelScope.launch {
@@ -279,7 +281,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 graph.scheduler.create(
                     prompt = prompt,
                     schedule = schedule,
-                    projectId = null,
+                    projectId = projectId,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -289,6 +291,69 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshExactAlarmPermission()
             onResult(result)
+        }
+    }
+
+    fun updateSchedule(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+        onResult: (ScheduleUpdateResult?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                graph.scheduler.update(
+                    id = id,
+                    prompt = prompt,
+                    schedule = schedule,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.schedule_update_failed, Toast.LENGTH_SHORT).show()
+                null
+            }
+            refreshExactAlarmPermission()
+            onResult(result)
+        }
+    }
+
+    fun setScheduleEnabled(
+        id: String,
+        enabled: Boolean,
+        onResult: (ScheduleUpdateResult?) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                graph.scheduler.setEnabled(
+                    id = id,
+                    enabled = enabled,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.schedule_toggle_failed, Toast.LENGTH_SHORT).show()
+                null
+            }
+            refreshExactAlarmPermission()
+            onResult(result)
+        }
+    }
+
+    fun deleteSchedule(
+        id: String,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val deleted = try {
+                graph.scheduler.delete(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.schedule_delete_failed, Toast.LENGTH_SHORT).show()
+                false
+            }
+            onComplete(deleted)
         }
     }
 
@@ -419,7 +484,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             conversationLock.withLock {
                 try {
                     if (!graph.data.conversations.delete(id)) {
-                        Toast.makeText(getApplication(), R.string.conversation_delete_busy, Toast.LENGTH_SHORT).show()
+                        val blockedBySchedule = graph.scheduler.observeAll().first().any { it.conversationId == id }
+                        val messageRes = if (blockedBySchedule) {
+                            R.string.conversation_delete_scheduled
+                        } else {
+                            R.string.conversation_delete_busy
+                        }
+                        Toast.makeText(getApplication(), messageRes, Toast.LENGTH_SHORT).show()
                     } else if (conversation.value.id == id) {
                         conversation.value = ChatSelection()
                     }

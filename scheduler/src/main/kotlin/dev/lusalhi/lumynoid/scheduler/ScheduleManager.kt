@@ -7,6 +7,7 @@ import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
+import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SchedulerPort
@@ -83,31 +84,181 @@ class ScheduleManager(
             nextFireAtMillis = fireAtMillis,
             createdAt = now,
         )
-        try {
-            store.insert(task)
+        var enteredLock = false
+        return try {
+            rearmMutex.withLock {
+                enteredLock = true
+                if (!alarms.canScheduleExactAlarms()) {
+                    withContext(NonCancellable) {
+                        runCatching { conversations.delete(conversation.id) }
+                    }
+                    return@withLock ScheduleCreateResult.ExactAlarmPermissionRequired
+                }
+                try {
+                    store.insert(task)
+                } catch (e: Throwable) {
+                    withContext(NonCancellable) {
+                        runCatching { store.delete(task.id) }
+                        runCatching { conversations.delete(conversation.id) }
+                    }
+                    throw e
+                }
+                try {
+                    alarms.scheduleExact(task.id, fireAtMillis)
+                } catch (_: SecurityException) {
+                    withContext(NonCancellable) {
+                        runCatching { store.delete(task.id) }
+                        runCatching { conversations.delete(conversation.id) }
+                    }
+                    return@withLock ScheduleCreateResult.ExactAlarmPermissionRequired
+                } catch (e: Throwable) {
+                    withContext(NonCancellable) {
+                        runCatching { store.delete(task.id) }
+                        runCatching { conversations.delete(conversation.id) }
+                    }
+                    throw e
+                }
+                ScheduleCreateResult.Created(task)
+            }
         } catch (e: Throwable) {
-            withContext(NonCancellable) {
-                runCatching { store.delete(task.id) }
-                runCatching { conversations.delete(conversation.id) }
+            if (!enteredLock) {
+                withContext(NonCancellable) {
+                    runCatching { conversations.delete(conversation.id) }
+                }
             }
             throw e
         }
+    }
+
+    override suspend fun update(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+    ): ScheduleUpdateResult = rearmMutex.withLock {
+        val existing = store.get(id) ?: return@withLock ScheduleUpdateResult.NotFound
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isEmpty()) return@withLock ScheduleUpdateResult.InvalidInput
+        val now = clock.nowMillis()
+        val computedNextFire = ScheduleCalculator.nextFireAt(schedule, now)
+            ?: return@withLock ScheduleUpdateResult.InvalidInput
+        if (existing.enabled) {
+            if (!alarms.canScheduleExactAlarms()) {
+                return@withLock ScheduleUpdateResult.ExactAlarmPermissionRequired
+            }
+            try {
+                alarms.scheduleExact(existing.id, computedNextFire)
+            } catch (_: SecurityException) {
+                return@withLock ScheduleUpdateResult.ExactAlarmPermissionRequired
+            }
+            val persisted = try {
+                store.updateDetails(
+                    id = existing.id,
+                    prompt = cleanPrompt,
+                    schedule = schedule,
+                    enabled = true,
+                    nextFireAtMillis = computedNextFire,
+                )
+            } catch (e: Throwable) {
+                withContext(NonCancellable) { rollbackAlarm(existing) }
+                throw e
+            }
+            if (!persisted) {
+                alarms.cancel(existing.id)
+                return@withLock ScheduleUpdateResult.NotFound
+            }
+            ScheduleUpdateResult.Updated(
+                existing.copy(
+                    prompt = cleanPrompt,
+                    schedule = schedule,
+                    enabled = true,
+                    nextFireAtMillis = computedNextFire,
+                ),
+            )
+        } else {
+            val persisted = store.updateDetails(
+                id = existing.id,
+                prompt = cleanPrompt,
+                schedule = schedule,
+                enabled = false,
+                nextFireAtMillis = null,
+            )
+            if (!persisted) return@withLock ScheduleUpdateResult.NotFound
+            ScheduleUpdateResult.Updated(
+                existing.copy(
+                    prompt = cleanPrompt,
+                    schedule = schedule,
+                    enabled = false,
+                    nextFireAtMillis = null,
+                ),
+            )
+        }
+    }
+
+    override suspend fun setEnabled(id: String, enabled: Boolean): ScheduleUpdateResult = rearmMutex.withLock {
+        val existing = store.get(id) ?: return@withLock ScheduleUpdateResult.NotFound
+        if (!enabled) {
+            alarms.cancel(existing.id)
+            val persisted = try {
+                store.updateEnabled(existing.id, enabled = false, nextFireAtMillis = null)
+            } catch (e: Throwable) {
+                withContext(NonCancellable) { rollbackAlarm(existing) }
+                throw e
+            }
+            if (!persisted) return@withLock ScheduleUpdateResult.NotFound
+            return@withLock ScheduleUpdateResult.Updated(
+                existing.copy(enabled = false, nextFireAtMillis = null),
+            )
+        }
+
+        val now = clock.nowMillis()
+        val nextFire = ScheduleCalculator.nextFireAt(existing.schedule, now)
+            ?: return@withLock ScheduleUpdateResult.InvalidInput
+        if (!alarms.canScheduleExactAlarms()) {
+            return@withLock ScheduleUpdateResult.ExactAlarmPermissionRequired
+        }
         try {
-            alarms.scheduleExact(task.id, fireAtMillis)
-        } catch (e: SecurityException) {
-            withContext(NonCancellable) {
-                runCatching { store.delete(task.id) }
-                runCatching { conversations.delete(conversation.id) }
-            }
-            return ScheduleCreateResult.ExactAlarmPermissionRequired
+            alarms.scheduleExact(existing.id, nextFire)
+        } catch (_: SecurityException) {
+            return@withLock ScheduleUpdateResult.ExactAlarmPermissionRequired
+        }
+        val persisted = try {
+            store.updateEnabled(existing.id, enabled = true, nextFireAtMillis = nextFire)
         } catch (e: Throwable) {
-            withContext(NonCancellable) {
-                runCatching { store.delete(task.id) }
-                runCatching { conversations.delete(conversation.id) }
-            }
+            withContext(NonCancellable) { rollbackAlarm(existing) }
             throw e
         }
-        return ScheduleCreateResult.Created(task)
+        if (!persisted) {
+            alarms.cancel(existing.id)
+            return@withLock ScheduleUpdateResult.NotFound
+        }
+        ScheduleUpdateResult.Updated(
+            existing.copy(enabled = true, nextFireAtMillis = nextFire),
+        )
+    }
+
+    override suspend fun delete(id: String): Boolean = rearmMutex.withLock {
+        val existing = store.get(id) ?: return@withLock false
+        alarms.cancel(existing.id)
+        try {
+            store.delete(existing.id)
+        } catch (e: Throwable) {
+            withContext(NonCancellable) { rollbackAlarm(existing) }
+            throw e
+        }
+    }
+
+    private fun shouldDisableFiredOnce(latest: ScheduledTask, fireAtMillis: Long): Boolean {
+        val next = latest.nextFireAtMillis
+        return next == null || next == fireAtMillis || next <= maxOf(clock.nowMillis(), fireAtMillis)
+    }
+
+    private fun rollbackAlarm(previous: ScheduledTask) {
+        val previousNext = previous.nextFireAtMillis
+        if (previous.enabled && previousNext != null) {
+            runCatching { alarms.scheduleExact(previous.id, previousNext) }
+        } else {
+            runCatching { alarms.cancel(previous.id) }
+        }
     }
 
     /**
@@ -134,7 +285,7 @@ class ScheduleManager(
             withContext(NonCancellable) {
                 rearmMutex.withLock {
                     val latest = store.get(scheduleId) ?: return@withLock
-                    if (latest.schedule is TaskSchedule.Once) {
+                    if (latest.schedule is TaskSchedule.Once && shouldDisableFiredOnce(latest, fireAtMillis)) {
                         runCatching { store.updateEnabled(scheduleId, enabled = false, nextFireAtMillis = null) }
                     }
                 }
@@ -147,7 +298,9 @@ class ScheduleManager(
                 if (!latest.enabled) return@withLock
                 when (val schedule = latest.schedule) {
                     is TaskSchedule.Once -> {
-                        store.updateEnabled(scheduleId, enabled = false, nextFireAtMillis = null)
+                        if (shouldDisableFiredOnce(latest, fireAtMillis)) {
+                            store.updateEnabled(scheduleId, enabled = false, nextFireAtMillis = null)
+                        }
                     }
                     is TaskSchedule.Daily, is TaskSchedule.Weekly -> {
                         val afterMillis = maxOf(clock.nowMillis(), fireAtMillis)
