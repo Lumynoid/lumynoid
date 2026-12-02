@@ -81,11 +81,6 @@ class ScheduleToolProvider(
                         "Schedule could not be created: invalid schedule or time is not in the future.",
                         succeeded = false,
                     )
-                ScheduleCreateResult.ExactAlarmPermissionRequired ->
-                    ToolOutcome(
-                        "Schedule could not be created: exact alarm permission is required.",
-                        succeeded = false,
-                    )
                 ScheduleCreateResult.ProjectUnavailable ->
                     ToolOutcome(
                         "Schedule could not be created: project is unavailable.",
@@ -179,12 +174,6 @@ class ScheduleToolProvider(
                             target = scheduleId,
                             succeeded = false,
                         )
-                    ScheduleUpdateResult.ExactAlarmPermissionRequired ->
-                        return ToolOutcome(
-                            "Schedule could not be updated: exact alarm permission is required.",
-                            target = scheduleId,
-                            succeeded = false,
-                        )
                 }
                 return when (val result = scheduler.update(scheduleId, spec.prompt, newSchedule)) {
                     is ScheduleUpdateResult.Updated ->
@@ -203,14 +192,6 @@ class ScheduleToolProvider(
                             succeeded = false,
                         )
                     }
-                    ScheduleUpdateResult.ExactAlarmPermissionRequired -> {
-                        withContext(NonCancellable) { runCatching { scheduler.setEnabled(scheduleId, true) } }
-                        ToolOutcome(
-                            "Schedule could not be updated: exact alarm permission is required.",
-                            target = scheduleId,
-                            succeeded = false,
-                        )
-                    }
                 }
             }
             val updateResult = when (val result = scheduler.update(scheduleId, spec.prompt, newSchedule)) {
@@ -220,12 +201,6 @@ class ScheduleToolProvider(
                 ScheduleUpdateResult.InvalidInput ->
                     return ToolOutcome(
                         "Schedule could not be updated: invalid schedule or time is not in the future.",
-                        target = scheduleId,
-                        succeeded = false,
-                    )
-                ScheduleUpdateResult.ExactAlarmPermissionRequired ->
-                    return ToolOutcome(
-                        "Schedule could not be updated: exact alarm permission is required.",
                         target = scheduleId,
                         succeeded = false,
                     )
@@ -245,12 +220,6 @@ class ScheduleToolProvider(
                     ScheduleUpdateResult.InvalidInput ->
                         ToolOutcome(
                             "Schedule updated, but could not be enabled: time is not in the future.",
-                            target = scheduleId,
-                            succeeded = false,
-                        )
-                    ScheduleUpdateResult.ExactAlarmPermissionRequired ->
-                        ToolOutcome(
-                            "Schedule updated, but could not be enabled: exact alarm permission is required.",
                             target = scheduleId,
                             succeeded = false,
                         )
@@ -471,7 +440,7 @@ class ScheduleToolProvider(
                     strictInt(args, ARG_HOUR)?.takeIf { it in 0..23 }?.let { put(UI_HOUR, JsonPrimitive(it)) }
                     strictInt(args, ARG_MINUTE)?.takeIf { it in 0..59 }?.let { put(UI_MINUTE, JsonPrimitive(it)) }
                     strictDays(args, ARG_DAYS)?.let { days ->
-                        put(UI_DAYS, JsonPrimitive(canonicalDays(days).joinToString(",") { it.wireName() }))
+                        put(UI_DAYS, JsonPrimitive(canonicalDays(days).joinToString(",") { it.wireName }))
                     }
                 }
             }
@@ -521,15 +490,15 @@ class ScheduleToolProvider(
         private const val ARG_ZONE_ID = "zone_id"
         private const val ARG_ENABLED = "enabled"
 
-        private const val UI_SCHEDULE_ID = "scheduleId"
-        private const val UI_PROMPT = "prompt"
-        private const val UI_KIND = "kind"
-        private const val UI_TRIGGER_AT_MILLIS = "triggerAtMillis"
-        private const val UI_HOUR = "hour"
-        private const val UI_MINUTE = "minute"
-        private const val UI_DAYS = "days"
-        private const val UI_ZONE_ID = "zoneId"
-        private const val UI_ENABLED = "enabled"
+        const val UI_SCHEDULE_ID = "scheduleId"
+        const val UI_PROMPT = "prompt"
+        const val UI_KIND = "kind"
+        const val UI_TRIGGER_AT_MILLIS = "triggerAtMillis"
+        const val UI_HOUR = "hour"
+        const val UI_MINUTE = "minute"
+        const val UI_DAYS = "days"
+        const val UI_ZONE_ID = "zoneId"
+        const val UI_ENABLED = "enabled"
 
         private const val KIND_ONCE = "once"
         private const val KIND_DAILY = "daily"
@@ -573,31 +542,10 @@ class ScheduleToolProvider(
             for (element in array) {
                 val primitive = element as? JsonPrimitive ?: return null
                 if (!primitive.isString) return null
-                val day = parseDayOfWeek(primitive.content) ?: return null
+                val day = ScheduleDayOfWeek.fromWireName(primitive.content) ?: return null
                 parsed += day
             }
             return canonicalDays(parsed).toCollection(LinkedHashSet())
-        }
-
-        private fun parseDayOfWeek(wireName: String): ScheduleDayOfWeek? = when (wireName) {
-            "monday" -> ScheduleDayOfWeek.MONDAY
-            "tuesday" -> ScheduleDayOfWeek.TUESDAY
-            "wednesday" -> ScheduleDayOfWeek.WEDNESDAY
-            "thursday" -> ScheduleDayOfWeek.THURSDAY
-            "friday" -> ScheduleDayOfWeek.FRIDAY
-            "saturday" -> ScheduleDayOfWeek.SATURDAY
-            "sunday" -> ScheduleDayOfWeek.SUNDAY
-            else -> null
-        }
-
-        private fun ScheduleDayOfWeek.wireName(): String = when (this) {
-            ScheduleDayOfWeek.MONDAY -> "monday"
-            ScheduleDayOfWeek.TUESDAY -> "tuesday"
-            ScheduleDayOfWeek.WEDNESDAY -> "wednesday"
-            ScheduleDayOfWeek.THURSDAY -> "thursday"
-            ScheduleDayOfWeek.FRIDAY -> "friday"
-            ScheduleDayOfWeek.SATURDAY -> "saturday"
-            ScheduleDayOfWeek.SUNDAY -> "sunday"
         }
 
         private fun canonicalDays(days: Set<ScheduleDayOfWeek>): List<ScheduleDayOfWeek> =
@@ -625,7 +573,7 @@ class ScheduleToolProvider(
                     put(ARG_KIND, KIND_WEEKLY)
                     put(ARG_HOUR, schedule.hour)
                     put(ARG_MINUTE, schedule.minute)
-                    put(ARG_DAYS, JsonArray(canonicalDays(schedule.days).map { JsonPrimitive(it.wireName()) }))
+                    put(ARG_DAYS, JsonArray(canonicalDays(schedule.days).map { JsonPrimitive(it.wireName) }))
                     put(ARG_ZONE_ID, schedule.zoneId)
                 }
             }
@@ -681,7 +629,7 @@ class ScheduleToolProvider(
                         put("type", "string")
                         put(
                             "enum",
-                            JsonArray(ScheduleDayOfWeek.entries.map { JsonPrimitive(it.wireName()) }),
+                            JsonArray(ScheduleDayOfWeek.entries.map { JsonPrimitive(it.wireName) }),
                         )
                     })
                     put("description", "Weekdays when kind is weekly.")

@@ -32,8 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import dev.lusalhi.lumynoid.core.ScheduledTask
-import dev.lusalhi.lumynoid.core.isPaused
 import java.util.Locale
 
 internal enum class AutostartBrand {
@@ -108,14 +106,25 @@ internal fun autostartGuideRes(brand: AutostartBrand): AutostartGuideRes = when 
     )
 }
 
-/**
- * A schedule is paused when it is enabled by the user yet cannot be armed because exact-alarm
- * permission is missing or no alarm timestamp is currently armed (`nextFireAtMillis == null`).
- */
-internal fun isSchedulePaused(
-    task: ScheduledTask,
-    canScheduleExactAlarms: Boolean,
-): Boolean = task.isPaused(canScheduleExactAlarms)
+internal fun exactAlarmSettingsTargets(
+    packageName: String,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): List<SettingsTarget> = buildList {
+    if (sdkInt >= Build.VERSION_CODES.S) {
+        add(
+            SettingsTarget.Action(
+                action = Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                dataUri = "package:$packageName",
+            ),
+        )
+    }
+    add(
+        SettingsTarget.Action(
+            action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            dataUri = "package:$packageName",
+        ),
+    )
+}
 
 internal fun batteryOptimizationTargets(packageName: String): List<SettingsTarget> = listOf(
     SettingsTarget.Action(
@@ -256,27 +265,12 @@ internal fun openNotificationSettings(context: Context): Boolean =
         unavailableMessageRes = R.string.schedule_notification_settings_unavailable,
     )
 
-internal fun openExactAlarmSettings(context: Context) {
-    val packageUri = Uri.fromParts("package", context.packageName, null)
-    val exactIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri)
-    } else {
-        null
-    }
-    val fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
-    val opened = runCatching {
-        if (exactIntent != null) {
-            context.startActivity(exactIntent)
-        } else {
-            context.startActivity(fallbackIntent)
-        }
-    }.isSuccess || runCatching {
-        context.startActivity(fallbackIntent)
-    }.isSuccess
-    if (!opened) {
-        Toast.makeText(context, R.string.schedule_settings_unavailable, Toast.LENGTH_SHORT).show()
-    }
-}
+internal fun openExactAlarmSettings(context: Context): Boolean =
+    launchFirstAvailableSettingsTarget(
+        context = context,
+        targets = exactAlarmSettingsTargets(context.packageName),
+        unavailableMessageRes = R.string.schedule_settings_unavailable,
+    )
 
 private fun launchFirstAvailableSettingsTarget(
     context: Context,

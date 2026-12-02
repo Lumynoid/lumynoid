@@ -82,23 +82,23 @@ internal fun formatScheduleTiming(
     formatDaily: (String) -> String,
     formatWeekly: (days: String, time: String) -> String,
 ): String? {
-    val kind = description.args["kind"]?.content ?: return null
-    val explicitZoneId = description.args["zoneId"]?.content?.takeIf { it.isNotBlank() }
+    val kind = description.args[ScheduleToolProvider.UI_KIND]?.content ?: return null
+    val explicitZoneId = description.args[ScheduleToolProvider.UI_ZONE_ID]?.content?.takeIf { it.isNotBlank() }
     val base = when (kind) {
         "once" -> {
-            val triggerAtMillis = description.args["triggerAtMillis"]?.content?.toLongOrNull() ?: return null
+            val triggerAtMillis = description.args[ScheduleToolProvider.UI_TRIGGER_AT_MILLIS]?.content?.toLongOrNull() ?: return null
             val formatted = Formatters.formatDateTime(triggerAtMillis, explicitZoneId, is24Hour, locale, defaultZone)
             formatOnce(formatted)
         }
         "daily" -> {
-            val hour = description.args["hour"]?.content?.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
-            val minute = description.args["minute"]?.content?.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+            val hour = description.args[ScheduleToolProvider.UI_HOUR]?.content?.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+            val minute = description.args[ScheduleToolProvider.UI_MINUTE]?.content?.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
             formatDaily(Formatters.formatTime(hour, minute, is24Hour, locale))
         }
         "weekly" -> {
-            val hour = description.args["hour"]?.content?.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
-            val minute = description.args["minute"]?.content?.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
-            val days = parseScheduleDays(description.args["days"]?.content.orEmpty())
+            val hour = description.args[ScheduleToolProvider.UI_HOUR]?.content?.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+            val minute = description.args[ScheduleToolProvider.UI_MINUTE]?.content?.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+            val days = parseScheduleDays(description.args[ScheduleToolProvider.UI_DAYS]?.content.orEmpty())
             if (days.isEmpty()) return null
             val daysLabel = days.joinToString(", ", transform = dayLabel)
             formatWeekly(daysLabel, Formatters.formatTime(hour, minute, is24Hour, locale))
@@ -119,7 +119,7 @@ internal fun scheduleCardSummary(
     formatWeekly: (days: String, time: String) -> String,
 ): ScheduleCardSummary? {
     if (!isScheduleCard(description)) return null
-    val prompt = description.args["prompt"]?.content?.takeIf { it.isNotEmpty() }
+    val prompt = description.args[ScheduleToolProvider.UI_PROMPT]?.content?.takeIf { it.isNotEmpty() }
     val timing = formatScheduleTiming(
         description = description,
         is24Hour = is24Hour,
@@ -130,8 +130,8 @@ internal fun scheduleCardSummary(
         formatDaily = formatDaily,
         formatWeekly = formatWeekly,
     )
-    val scheduleId = description.args["scheduleId"]?.content?.takeIf { it.isNotEmpty() }
-    val enabled = description.args["enabled"]?.let { primitive ->
+    val scheduleId = description.args[ScheduleToolProvider.UI_SCHEDULE_ID]?.content?.takeIf { it.isNotEmpty() }
+    val enabled = description.args[ScheduleToolProvider.UI_ENABLED]?.let { primitive ->
         if (!primitive.isString) {
             when (primitive.content) {
                 "true" -> true
@@ -166,31 +166,22 @@ internal fun scheduleEntrySummary(summary: ScheduleCardSummary): String? =
 private fun parseScheduleDays(raw: String): List<ScheduleDayOfWeek> {
     if (raw.isBlank()) return emptyList()
     val set = raw.split(',').mapNotNullTo(HashSet()) { token ->
-        when (token.trim()) {
-            "monday" -> ScheduleDayOfWeek.MONDAY
-            "tuesday" -> ScheduleDayOfWeek.TUESDAY
-            "wednesday" -> ScheduleDayOfWeek.WEDNESDAY
-            "thursday" -> ScheduleDayOfWeek.THURSDAY
-            "friday" -> ScheduleDayOfWeek.FRIDAY
-            "saturday" -> ScheduleDayOfWeek.SATURDAY
-            "sunday" -> ScheduleDayOfWeek.SUNDAY
-            else -> null
-        }
+        ScheduleDayOfWeek.fromWireName(token.trim())
     }
     return ScheduleDayOfWeek.entries.filter { it in set }
 }
 
 internal fun ScheduleCardSummary.excludedCallFieldKeys(): Set<String> = buildSet {
-    if (scheduleId != null) add("scheduleId")
-    if (prompt != null) add("prompt")
-    if (enabled != null) add("enabled")
+    if (scheduleId != null) add(ScheduleToolProvider.UI_SCHEDULE_ID)
+    if (prompt != null) add(ScheduleToolProvider.UI_PROMPT)
+    if (enabled != null) add(ScheduleToolProvider.UI_ENABLED)
     if (timing != null) {
-        add("kind")
-        add("triggerAtMillis")
-        add("hour")
-        add("minute")
-        add("days")
-        add("zoneId")
+        add(ScheduleToolProvider.UI_KIND)
+        add(ScheduleToolProvider.UI_TRIGGER_AT_MILLIS)
+        add(ScheduleToolProvider.UI_HOUR)
+        add(ScheduleToolProvider.UI_MINUTE)
+        add(ScheduleToolProvider.UI_DAYS)
+        add(ScheduleToolProvider.UI_ZONE_ID)
     }
 }
 
@@ -377,15 +368,15 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "version" -> R.string.tool_field_version
     "sizeBytes" -> R.string.tool_field_size_bytes
     "source" -> R.string.tool_field_source
-    "prompt" -> R.string.tool_field_schedule_prompt
-    "kind" -> R.string.tool_field_schedule_kind
-    "triggerAtMillis" -> R.string.tool_field_schedule_run_at
-    "hour" -> R.string.tool_field_schedule_hour
-    "minute" -> R.string.tool_field_schedule_minute
-    "days" -> R.string.tool_field_schedule_days
-    "zoneId" -> R.string.tool_field_schedule_zone
-    "scheduleId" -> R.string.tool_field_schedule_id
-    "enabled" -> R.string.tool_field_schedule_enabled
+    ScheduleToolProvider.UI_PROMPT -> R.string.tool_field_schedule_prompt
+    ScheduleToolProvider.UI_KIND -> R.string.tool_field_schedule_kind
+    ScheduleToolProvider.UI_TRIGGER_AT_MILLIS -> R.string.tool_field_schedule_run_at
+    ScheduleToolProvider.UI_HOUR -> R.string.tool_field_schedule_hour
+    ScheduleToolProvider.UI_MINUTE -> R.string.tool_field_schedule_minute
+    ScheduleToolProvider.UI_DAYS -> R.string.tool_field_schedule_days
+    ScheduleToolProvider.UI_ZONE_ID -> R.string.tool_field_schedule_zone
+    ScheduleToolProvider.UI_SCHEDULE_ID -> R.string.tool_field_schedule_id
+    ScheduleToolProvider.UI_ENABLED -> R.string.tool_field_schedule_enabled
     else -> 0
 }
 
