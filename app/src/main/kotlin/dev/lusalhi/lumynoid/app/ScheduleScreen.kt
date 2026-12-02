@@ -99,7 +99,6 @@ internal fun ScheduleScreen(
     var weeklyDayMask by rememberSaveable { mutableIntStateOf(dayMaskOf(initialDateTime.dayOfWeek.toScheduleDayOfWeek())) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<ScheduleFormError?>(null) }
-    var exactAlarmWarning by remember { mutableStateOf(false) }
     var togglingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var deletingId by remember { mutableStateOf<String?>(null) }
@@ -107,13 +106,6 @@ internal fun ScheduleScreen(
     LaunchedEffect(activeProjects) {
         if (selectedProjectId != null && activeProjects.none { it.id == selectedProjectId }) {
             selectedProjectId = null
-        }
-    }
-
-    // Returning from Settings with exact-alarm permission granted clears any earlier permission warning.
-    LaunchedEffect(canScheduleExactAlarms) {
-        if (canScheduleExactAlarms) {
-            exactAlarmWarning = false
         }
     }
 
@@ -167,7 +159,7 @@ internal fun ScheduleScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
 
-                    if (!canScheduleExactAlarms || exactAlarmWarning) {
+                    if (!canScheduleExactAlarms) {
                         ExactAlarmPermissionCard(
                             onOpenSettings = { openExactAlarmSettings(context) },
                         )
@@ -291,7 +283,6 @@ internal fun ScheduleScreen(
                                         triggerAtMillis = defaultOnceTriggerMillis(System.currentTimeMillis())
                                         error = null
                                         if (result.pausedForPermission) {
-                                            exactAlarmWarning = true
                                             Toast.makeText(
                                                 context,
                                                 R.string.schedule_saved_paused,
@@ -347,7 +338,6 @@ internal fun ScheduleScreen(
                                 when (result) {
                                     is ScheduleUpdateResult.Updated -> {
                                         if (result.pausedForPermission) {
-                                            exactAlarmWarning = true
                                             Toast.makeText(
                                                 context,
                                                 R.string.schedule_saved_paused,
@@ -393,7 +383,6 @@ internal fun ScheduleScreen(
             onSave = { updatedPrompt, updatedSchedule, onResult ->
                 onUpdateSchedule(task.id, updatedPrompt, updatedSchedule) { result ->
                     if (result is ScheduleUpdateResult.Updated && result.pausedForPermission) {
-                        exactAlarmWarning = true
                         Toast.makeText(
                             context,
                             R.string.schedule_saved_paused,

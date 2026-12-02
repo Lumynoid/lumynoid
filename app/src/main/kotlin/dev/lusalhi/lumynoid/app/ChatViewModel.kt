@@ -210,12 +210,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         notificationsGranted.value = areNotificationsGranted(getApplication())
     }
 
-    internal fun refreshExactAlarmPermission() {
+    internal fun refreshExactAlarmPermission(forceReconcile: Boolean = false) {
         val allowed = graph.scheduler.canScheduleExactAlarms()
         val changed = canScheduleExactAlarms.value != allowed
         canScheduleExactAlarms.value = allowed
         val hasUnarmedEnabled = allowed && state.value.schedules.any { it.enabled && it.nextFireAtMillis == null }
-        if (changed || hasUnarmedEnabled) {
+        if (changed || hasUnarmedEnabled || (allowed && forceReconcile)) {
             graph.reconcileSchedulesInBackground()
         }
     }
@@ -366,7 +366,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 Toast.makeText(getApplication(), R.string.schedule_create_failed, Toast.LENGTH_SHORT).show()
                 null
             }
-            refreshExactAlarmPermission()
+            refreshExactAlarmPermission(
+                forceReconcile = result is ScheduleCreateResult.Created && result.pausedForPermission,
+            )
             onResult(result)
         }
     }
@@ -390,7 +392,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 Toast.makeText(getApplication(), R.string.schedule_update_failed, Toast.LENGTH_SHORT).show()
                 null
             }
-            refreshExactAlarmPermission()
+            refreshExactAlarmPermission(
+                forceReconcile = result is ScheduleUpdateResult.Updated && result.pausedForPermission,
+            )
             onResult(result)
         }
     }
@@ -412,7 +416,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 Toast.makeText(getApplication(), R.string.schedule_toggle_failed, Toast.LENGTH_SHORT).show()
                 null
             }
-            refreshExactAlarmPermission()
+            refreshExactAlarmPermission(
+                forceReconcile = result is ScheduleUpdateResult.Updated && result.pausedForPermission,
+            )
             onResult(result)
         }
     }
