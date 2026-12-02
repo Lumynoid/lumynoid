@@ -246,6 +246,13 @@ data class ScheduledTask(
     val createdAt: Long,
 )
 
+/**
+ * True when an enabled schedule is not currently armed because exact-alarm permission is denied
+ * or no next fire timestamp is armed yet (`nextFireAtMillis == null`).
+ */
+fun ScheduledTask.isPaused(canScheduleExactAlarms: Boolean): Boolean =
+    enabled && (!canScheduleExactAlarms || nextFireAtMillis == null)
+
 /** One missed schedule occurrence to execute as a catch-up run (AD-16). */
 data class CatchUpRun(
     val scheduleId: String,

@@ -156,8 +156,8 @@ internal fun ScheduleScreen(
             SetupBanner(onOpenProvider, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
 
-        val hasPausedSchedules = remember(schedules, canScheduleExactAlarms) {
-            schedules.any { isSchedulePaused(it, canScheduleExactAlarms) }
+        LaunchedEffect(canScheduleExactAlarms) {
+            if (canScheduleExactAlarms) exactAlarmWarning = false
         }
 
         LazyColumn(
@@ -173,7 +173,7 @@ internal fun ScheduleScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
 
-                    if (!canScheduleExactAlarms || exactAlarmWarning || hasPausedSchedules || error == ScheduleFormError.EXACT_ALARM_REQUIRED) {
+                    if (!canScheduleExactAlarms || exactAlarmWarning || error == ScheduleFormError.EXACT_ALARM_REQUIRED) {
                         ExactAlarmPermissionCard(
                             onOpenSettings = { openExactAlarmSettings(context) },
                         )
@@ -807,19 +807,27 @@ private fun ScheduledTaskRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (paused) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.schedule_paused_badge),
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    TextButton(onClick = onOpenExactAlarmSettings) {
-                        Text(stringResource(R.string.schedule_open_settings_short))
+                if (!canScheduleExactAlarms) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.schedule_paused_badge),
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        TextButton(onClick = onOpenExactAlarmSettings) {
+                            Text(stringResource(R.string.schedule_open_settings_short))
+                        }
                     }
+                } else {
+                    Text(
+                        stringResource(R.string.schedule_rearming_badge),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

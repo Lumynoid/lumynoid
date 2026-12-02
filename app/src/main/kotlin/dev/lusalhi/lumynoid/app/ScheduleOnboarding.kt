@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.lusalhi.lumynoid.core.ScheduledTask
+import dev.lusalhi.lumynoid.core.isPaused
 import java.util.Locale
 
 internal enum class AutostartBrand {
@@ -114,7 +115,7 @@ internal fun autostartGuideRes(brand: AutostartBrand): AutostartGuideRes = when 
 internal fun isSchedulePaused(
     task: ScheduledTask,
     canScheduleExactAlarms: Boolean,
-): Boolean = task.enabled && (!canScheduleExactAlarms || task.nextFireAtMillis == null)
+): Boolean = task.isPaused(canScheduleExactAlarms)
 
 internal fun batteryOptimizationTargets(packageName: String): List<SettingsTarget> = listOf(
     SettingsTarget.Action(

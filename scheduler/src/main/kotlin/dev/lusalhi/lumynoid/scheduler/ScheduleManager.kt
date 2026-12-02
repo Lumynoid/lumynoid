@@ -469,7 +469,12 @@ class ScheduleManager(
                 if (updateSystemZone && isAllowedTarget(task)) {
                     val shifted = ScheduleCalculator.withRecurringZone(task.schedule, effectiveZoneId)
                     if (shifted != task.schedule) {
-                        store.updateSchedule(task.id, shifted, null)
+                        val updatedNext = if (task.nextFireAtMillis == null) {
+                            null
+                        } else {
+                            ScheduleCalculator.nextFireAt(shifted, now) ?: task.nextFireAtMillis
+                        }
+                        store.updateSchedule(task.id, shifted, updatedNext)
                     }
                 }
             }

@@ -292,6 +292,7 @@
     <string name="schedule_settings_unavailable">Could not open exact alarm settings on this device.</string>
     <string name="schedule_saved_paused">Saved as paused until Alarms &amp; reminders permission is allowed.</string>
     <string name="schedule_paused_badge">Paused · Exact alarm needed</string>
+    <string name="schedule_rearming_badge">Scheduling…</string>
     <string name="schedule_open_settings_short">Settings</string>
     <string name="schedule_reliability_action">Background reliability</string>
     <string name="schedules_empty">No scheduled tasks yet.</string>
