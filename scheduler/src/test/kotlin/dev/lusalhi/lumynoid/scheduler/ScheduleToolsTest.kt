@@ -931,4 +931,98 @@ class ScheduleToolsTest {
         assertEquals("Third prompt", storedThird.prompt)
         assertEquals(1, alarms.armed.size)
     }
+
+    @Test
+    fun toolsSavePausedAndReportPausedFlagWhenExactAlarmPermissionIsDenied() = runTest {
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = false)
+        val now = millis(2026, 12, 1, 8, 0, "UTC")
+        val createdCallbacks = mutableListOf<Pair<ScheduledTask, Boolean>>()
+        var seq = 1
+        val manager = ScheduleManager(
+            store = store,
+            conversations = conversations,
+            alarms = alarms,
+            submitScheduled = { _, _ -> "t" },
+            clock = Clock { now },
+            ids = IdGenerator { "sched-${seq++}" },
+            systemZone = { ZoneId.of("UTC") },
+            onScheduleCreated = { task, paused -> createdCallbacks += task to paused },
+        )
+        val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
+        val tools = provider.tools().associateBy { it.name }
+        val createTool = tools.getValue("schedule_create")
+        val listTool = tools.getValue("schedule_list")
+        val updateTool = tools.getValue("schedule_update")
+        val ctx = ToolContext("t1", "c1", workspaceId = null, projectId = null)
+
+        // 1. schedule_create saves paused instead of failing, fires onScheduleCreated, and marks JSON paused.
+        val createdOutcome = createTool.execute(
+            buildJsonObject {
+                put("prompt", "Morning briefing")
+                put("kind", "daily")
+                put("hour", 9)
+                put("minute", 0)
+            },
+            ctx,
+        )
+        assertEquals(true, createdOutcome.succeeded)
+        val createdJson = Json.parseToJsonElement(createdOutcome.output).jsonObject
+        val scheduleId = createdJson["schedule_id"]!!.jsonPrimitive.content
+        assertEquals(JsonPrimitive(true), createdJson["enabled"])
+        assertEquals(JsonPrimitive(true), createdJson["paused_for_exact_alarm_permission"])
+        assertNull(createdJson["next_fire_at_millis"])
+        assertTrue(alarms.armed.isEmpty())
+        val stored = assertNotNull(store.get(scheduleId))
+        assertTrue(stored.enabled)
+        assertNull(stored.nextFireAtMillis)
+        assertEquals(listOf(stored to true), createdCallbacks)
+
+        // 2. schedule_list reports paused_for_exact_alarm_permission = true while paused.
+        val listedPaused = listTool.execute(JsonObject(emptyMap()), ctx)
+        assertEquals(true, listedPaused.succeeded)
+        val listedItem = Json.parseToJsonElement(listedPaused.output).jsonObject["schedules"]!!.jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(true), listedItem["paused_for_exact_alarm_permission"])
+
+        // 3. Disable, then update with enabled = true while still denied -> saves paused (no pre-check failure).
+        manager.setEnabled(scheduleId, false)
+        assertFalse(store.get(scheduleId)!!.enabled)
+        val reenabledOutcome = updateTool.execute(
+            buildJsonObject {
+                put("schedule_id", scheduleId)
+                put("prompt", "Updated briefing")
+                put("kind", "daily")
+                put("hour", 10)
+                put("minute", 30)
+                put("enabled", true)
+            },
+            ctx,
+        )
+        assertEquals(true, reenabledOutcome.succeeded)
+        val reenabledJson = Json.parseToJsonElement(reenabledOutcome.output).jsonObject
+        assertEquals(JsonPrimitive(true), reenabledJson["enabled"])
+        assertEquals(JsonPrimitive(true), reenabledJson["paused_for_exact_alarm_permission"])
+        assertNull(reenabledJson["next_fire_at_millis"])
+        assertTrue(alarms.armed.isEmpty())
+        assertTrue(store.get(scheduleId)!!.enabled)
+        assertNull(store.get(scheduleId)!!.nextFireAtMillis)
+
+        // 4. Grant permission and rearmAll -> schedule arms and schedule_list no longer marks it paused.
+        alarms.allowed = true
+        manager.rearmAll(updateSystemZone = false)
+        assertEquals(1, alarms.armed.size)
+        val listedActive = listTool.execute(JsonObject(emptyMap()), ctx)
+        val activeItem = Json.parseToJsonElement(listedActive.output).jsonObject["schedules"]!!.jsonArray.single().jsonObject
+        assertNull(activeItem["paused_for_exact_alarm_permission"])
+        assertNotNull(activeItem["next_fire_at_millis"])
+
+        // 5. Revoking permission on an already-armed schedule makes schedule_list mark it paused and omit stale next_fire_at_millis.
+        alarms.allowed = false
+        val listedRevoked = listTool.execute(JsonObject(emptyMap()), ctx)
+        assertEquals(true, listedRevoked.succeeded)
+        val revokedItem = Json.parseToJsonElement(listedRevoked.output).jsonObject["schedules"]!!.jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(true), revokedItem["paused_for_exact_alarm_permission"])
+        assertNull(revokedItem["next_fire_at_millis"])
+    }
 }

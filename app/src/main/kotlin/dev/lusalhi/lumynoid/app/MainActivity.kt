@@ -73,8 +73,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshNotificationPermission()
-        viewModel.refreshExactAlarmPermission()
+        viewModel.refreshScheduleReliabilityState()
     }
 
     override fun onStop() {
@@ -100,6 +99,32 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel) {
                 prefs.edit().putBoolean("requested", true).apply()
                 notificationPermission.launch(POST_NOTIFICATIONS)
             }
+        }
+    }
+    LaunchedEffect(state.pendingScheduleNotificationRequest) {
+        if (state.pendingScheduleNotificationRequest) {
+            viewModel.consumeScheduleNotificationRequest()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                val prefs = context.getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
+                prefs.edit().putBoolean("requested", true).apply()
+                notificationPermission.launch(POST_NOTIFICATIONS)
+            }
+        }
+    }
+    val requestOrOpenNotifications: () -> Unit = {
+        val activity = context as? ComponentActivity
+        val prefs = context.getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
+        val askedBefore = prefs.getBoolean("requested", false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            (!askedBefore || activity?.shouldShowRequestPermissionRationale(POST_NOTIFICATIONS) == true)
+        ) {
+            prefs.edit().putBoolean("requested", true).apply()
+            notificationPermission.launch(POST_NOTIFICATIONS)
+        } else {
+            openNotificationSettings(context)
         }
     }
     val crashStore = remember { CrashHandler.store(context) }
@@ -131,6 +156,16 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel) {
         ) {
             Screens(state, viewModel, providers)
         }
+    }
+
+    if (state.showScheduleOnboarding) {
+        ScheduleOnboardingDialog(
+            notificationsGranted = state.notificationsGranted,
+            canScheduleExactAlarms = state.canScheduleExactAlarms,
+            ignoringBatteryOptimizations = state.ignoringBatteryOptimizations,
+            onRequestNotifications = requestOrOpenNotifications,
+            onDismiss = viewModel::dismissScheduleOnboarding,
+        )
     }
 }
 
@@ -224,6 +259,7 @@ private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: Provi
             canScheduleExactAlarms = state.canScheduleExactAlarms,
             providerConfigured = state.providerConfigured,
             onOpenProvider = viewModel::openProvider,
+            onOpenReliabilityGuide = viewModel::openScheduleOnboarding,
             onCreateSchedule = viewModel::createSchedule,
             onUpdateSchedule = viewModel::updateSchedule,
             onToggleSchedule = viewModel::setScheduleEnabled,

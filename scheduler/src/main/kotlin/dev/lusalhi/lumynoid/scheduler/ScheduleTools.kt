@@ -12,6 +12,7 @@ import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.isPaused
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -70,7 +71,11 @@ class ScheduleToolProvider(
             val schedule = spec.toTaskSchedule(spec.zoneId ?: systemZone().id)
             return when (val result = scheduler.create(spec.prompt, schedule, projectId = context.projectId)) {
                 is ScheduleCreateResult.Created ->
-                    ToolOutcome(scheduleJson(result.task).toString(), target = result.task.id, succeeded = true)
+                    ToolOutcome(
+                        scheduleJson(result.task, pausedForPermission = result.pausedForPermission).toString(),
+                        target = result.task.id,
+                        succeeded = true,
+                    )
                 ScheduleCreateResult.InvalidInput ->
                     ToolOutcome(
                         "Schedule could not be created: invalid schedule or time is not in the future.",
@@ -114,9 +119,20 @@ class ScheduleToolProvider(
             if (!hasConsistentScope(context)) {
                 return ToolOutcome("Project scope is unavailable.", succeeded = false)
             }
+            val exactAllowed = scheduler.canScheduleExactAlarms()
             val scoped = scheduler.observeAll().first().filter { it.projectId == context.projectId }
             val output = buildJsonObject {
-                put("schedules", JsonArray(scoped.map(::scheduleJson)))
+                put(
+                    "schedules",
+                    JsonArray(
+                        scoped.map { task ->
+                            scheduleJson(
+                                task,
+                                pausedForPermission = task.isPaused(exactAllowed),
+                            )
+                        },
+                    ),
+                )
             }
             return ToolOutcome(output.toString(), succeeded = true)
         }
@@ -172,7 +188,11 @@ class ScheduleToolProvider(
                 }
                 return when (val result = scheduler.update(scheduleId, spec.prompt, newSchedule)) {
                     is ScheduleUpdateResult.Updated ->
-                        ToolOutcome(scheduleJson(result.task).toString(), target = result.task.id, succeeded = true)
+                        ToolOutcome(
+                            scheduleJson(result.task, pausedForPermission = result.pausedForPermission).toString(),
+                            target = result.task.id,
+                            succeeded = true,
+                        )
                     ScheduleUpdateResult.NotFound ->
                         ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
                     ScheduleUpdateResult.InvalidInput -> {
@@ -193,15 +213,8 @@ class ScheduleToolProvider(
                     }
                 }
             }
-            if (spec.enabled == true && !existing.enabled && !scheduler.canScheduleExactAlarms()) {
-                return ToolOutcome(
-                    "Schedule could not be updated: exact alarm permission is required.",
-                    target = scheduleId,
-                    succeeded = false,
-                )
-            }
-            val updated = when (val result = scheduler.update(scheduleId, spec.prompt, newSchedule)) {
-                is ScheduleUpdateResult.Updated -> result.task
+            val updateResult = when (val result = scheduler.update(scheduleId, spec.prompt, newSchedule)) {
+                is ScheduleUpdateResult.Updated -> result
                 ScheduleUpdateResult.NotFound ->
                     return ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
                 ScheduleUpdateResult.InvalidInput ->
@@ -217,11 +230,16 @@ class ScheduleToolProvider(
                         succeeded = false,
                     )
             }
+            val updated = updateResult.task
             val requestedEnabled = spec.enabled
             if (requestedEnabled != null && requestedEnabled != updated.enabled) {
                 return when (val toggle = scheduler.setEnabled(scheduleId, requestedEnabled)) {
                     is ScheduleUpdateResult.Updated ->
-                        ToolOutcome(scheduleJson(toggle.task).toString(), target = toggle.task.id, succeeded = true)
+                        ToolOutcome(
+                            scheduleJson(toggle.task, pausedForPermission = toggle.pausedForPermission).toString(),
+                            target = toggle.task.id,
+                            succeeded = true,
+                        )
                     ScheduleUpdateResult.NotFound ->
                         ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
                     ScheduleUpdateResult.InvalidInput ->
@@ -238,7 +256,11 @@ class ScheduleToolProvider(
                         )
                 }
             }
-            return ToolOutcome(scheduleJson(updated).toString(), target = updated.id, succeeded = true)
+            return ToolOutcome(
+                scheduleJson(updated, pausedForPermission = updateResult.pausedForPermission).toString(),
+                target = updated.id,
+                succeeded = true,
+            )
         }
     }
 
@@ -581,7 +603,10 @@ class ScheduleToolProvider(
         private fun canonicalDays(days: Set<ScheduleDayOfWeek>): List<ScheduleDayOfWeek> =
             ScheduleDayOfWeek.entries.filter { it in days }
 
-        private fun scheduleJson(task: ScheduledTask): JsonObject = buildJsonObject {
+        private fun scheduleJson(
+            task: ScheduledTask,
+            pausedForPermission: Boolean = false,
+        ): JsonObject = buildJsonObject {
             put(ARG_SCHEDULE_ID, task.id)
             put(ARG_PROMPT, task.prompt)
             when (val schedule = task.schedule) {
@@ -605,7 +630,11 @@ class ScheduleToolProvider(
                 }
             }
             put(ARG_ENABLED, task.enabled)
-            task.nextFireAtMillis?.let { put("next_fire_at_millis", it) }
+            if (pausedForPermission) {
+                put("paused_for_exact_alarm_permission", true)
+            } else {
+                task.nextFireAtMillis?.let { put("next_fire_at_millis", it) }
+            }
             put("conversation_id", task.conversationId)
         }
 

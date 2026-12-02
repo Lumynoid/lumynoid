@@ -38,6 +38,7 @@ class ScheduleManager(
     private val systemZone: () -> ZoneId = ZoneId::systemDefault,
     private val withTargetLifecycle: suspend (suspend () -> Unit) -> Unit = { it() },
     private val isProjectActive: suspend (String) -> Boolean = { true },
+    private val onScheduleCreated: (ScheduledTask, Boolean) -> Unit = { _, _ -> },
 ) : SchedulerPort {
 
     private val rearmMutex = Mutex()
@@ -69,6 +70,7 @@ class ScheduleManager(
 
     private sealed interface PlannedAction {
         data class Cancel(val scheduleId: String) : PlannedAction
+        data class DisableExpiredPausedOnce(val scheduleId: String) : PlannedAction
         data class CatchUpOnce(val scheduleId: String, val missedSlot: Long) : PlannedAction
         data class ArmFuture(
             val task: ScheduledTask,
@@ -92,7 +94,6 @@ class ScheduleManager(
         val now = clock.nowMillis()
         val fireAtMillis = ScheduleCalculator.nextFireAt(schedule, now)
             ?: return ScheduleCreateResult.InvalidInput
-        if (!alarms.canScheduleExactAlarms()) return ScheduleCreateResult.ExactAlarmPermissionRequired
         if (!isTargetActive(projectId)) return ScheduleCreateResult.ProjectUnavailable
 
         val conversation = try {
@@ -103,7 +104,7 @@ class ScheduleManager(
             return ScheduleCreateResult.ProjectUnavailable
         }
 
-        val task = ScheduledTask(
+        val baseTask = ScheduledTask(
             id = ids.next(),
             prompt = cleanPrompt,
             schedule = schedule,
@@ -120,30 +121,48 @@ class ScheduleManager(
                     return@withLifecycleAndRearmLock ScheduleCreateResult.ProjectUnavailable
                 }
                 if (!alarms.canScheduleExactAlarms()) {
-                    return@withLifecycleAndRearmLock ScheduleCreateResult.ExactAlarmPermissionRequired
+                    val pausedTask = baseTask.copy(nextFireAtMillis = null)
+                    try {
+                        store.insert(pausedTask)
+                    } catch (e: Throwable) {
+                        withContext(NonCancellable) {
+                            runCatching { store.delete(pausedTask.id) }
+                        }
+                        throw e
+                    }
+                    return@withLifecycleAndRearmLock ScheduleCreateResult.Created(
+                        task = pausedTask,
+                        pausedForPermission = true,
+                    )
                 }
                 try {
-                    store.insert(task)
+                    store.insert(baseTask)
                 } catch (e: Throwable) {
                     withContext(NonCancellable) {
-                        runCatching { store.delete(task.id) }
+                        runCatching { store.delete(baseTask.id) }
                     }
                     throw e
                 }
                 try {
-                    alarms.scheduleExact(task.id, fireAtMillis)
+                    alarms.scheduleExact(baseTask.id, fireAtMillis)
+                    ScheduleCreateResult.Created(baseTask, pausedForPermission = false)
                 } catch (_: SecurityException) {
-                    withContext(NonCancellable) {
-                        runCatching { store.delete(task.id) }
+                    val pausedTask = baseTask.copy(nextFireAtMillis = null)
+                    try {
+                        store.updateEnabled(baseTask.id, enabled = true, nextFireAtMillis = null)
+                    } catch (e: Throwable) {
+                        withContext(NonCancellable) {
+                            runCatching { store.delete(baseTask.id) }
+                        }
+                        throw e
                     }
-                    return@withLifecycleAndRearmLock ScheduleCreateResult.ExactAlarmPermissionRequired
+                    ScheduleCreateResult.Created(pausedTask, pausedForPermission = true)
                 } catch (e: Throwable) {
                     withContext(NonCancellable) {
-                        runCatching { store.delete(task.id) }
+                        runCatching { store.delete(baseTask.id) }
                     }
                     throw e
                 }
-                ScheduleCreateResult.Created(task)
             }
         } finally {
             if (result !is ScheduleCreateResult.Created) {
@@ -153,7 +172,11 @@ class ScheduleManager(
                 }
             }
         }
-        return result
+        val finalResult = checkNotNull(result)
+        if (finalResult is ScheduleCreateResult.Created) {
+            onScheduleCreated(finalResult.task, finalResult.pausedForPermission)
+        }
+        return finalResult
     }
 
     override suspend fun update(
@@ -172,21 +195,26 @@ class ScheduleManager(
         val computedNextFire = ScheduleCalculator.nextFireAt(schedule, now)
             ?: return@withLifecycleAndRearmLock ScheduleUpdateResult.InvalidInput
         if (existing.enabled) {
-            if (!alarms.canScheduleExactAlarms()) {
-                return@withLifecycleAndRearmLock ScheduleUpdateResult.ExactAlarmPermissionRequired
+            val armed = if (alarms.canScheduleExactAlarms()) {
+                try {
+                    alarms.scheduleExact(existing.id, computedNextFire)
+                    true
+                } catch (_: SecurityException) {
+                    alarms.cancel(existing.id)
+                    false
+                }
+            } else {
+                alarms.cancel(existing.id)
+                false
             }
-            try {
-                alarms.scheduleExact(existing.id, computedNextFire)
-            } catch (_: SecurityException) {
-                return@withLifecycleAndRearmLock ScheduleUpdateResult.ExactAlarmPermissionRequired
-            }
+            val persistedNextFire = if (armed) computedNextFire else null
             val persisted = try {
                 store.updateDetails(
                     id = existing.id,
                     prompt = cleanPrompt,
                     schedule = schedule,
                     enabled = true,
-                    nextFireAtMillis = computedNextFire,
+                    nextFireAtMillis = persistedNextFire,
                 )
             } catch (e: Throwable) {
                 withContext(NonCancellable) { rollbackAlarm(existing) }
@@ -197,12 +225,13 @@ class ScheduleManager(
                 return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
             }
             ScheduleUpdateResult.Updated(
-                existing.copy(
+                task = existing.copy(
                     prompt = cleanPrompt,
                     schedule = schedule,
                     enabled = true,
-                    nextFireAtMillis = computedNextFire,
+                    nextFireAtMillis = persistedNextFire,
                 ),
+                pausedForPermission = !armed,
             )
         } else {
             val persisted = store.updateDetails(
@@ -214,12 +243,13 @@ class ScheduleManager(
             )
             if (!persisted) return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
             ScheduleUpdateResult.Updated(
-                existing.copy(
+                task = existing.copy(
                     prompt = cleanPrompt,
                     schedule = schedule,
                     enabled = false,
                     nextFireAtMillis = null,
                 ),
+                pausedForPermission = false,
             )
         }
     }
@@ -240,23 +270,29 @@ class ScheduleManager(
             }
             if (!persisted) return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
             return@withLifecycleAndRearmLock ScheduleUpdateResult.Updated(
-                existing.copy(enabled = false, nextFireAtMillis = null),
+                task = existing.copy(enabled = false, nextFireAtMillis = null),
+                pausedForPermission = false,
             )
         }
 
         val now = clock.nowMillis()
         val nextFire = ScheduleCalculator.nextFireAt(existing.schedule, now)
             ?: return@withLifecycleAndRearmLock ScheduleUpdateResult.InvalidInput
-        if (!alarms.canScheduleExactAlarms()) {
-            return@withLifecycleAndRearmLock ScheduleUpdateResult.ExactAlarmPermissionRequired
+        val armed = if (alarms.canScheduleExactAlarms()) {
+            try {
+                alarms.scheduleExact(existing.id, nextFire)
+                true
+            } catch (_: SecurityException) {
+                alarms.cancel(existing.id)
+                false
+            }
+        } else {
+            alarms.cancel(existing.id)
+            false
         }
-        try {
-            alarms.scheduleExact(existing.id, nextFire)
-        } catch (_: SecurityException) {
-            return@withLifecycleAndRearmLock ScheduleUpdateResult.ExactAlarmPermissionRequired
-        }
+        val persistedNextFire = if (armed) nextFire else null
         val persisted = try {
-            store.updateEnabled(existing.id, enabled = true, nextFireAtMillis = nextFire)
+            store.updateEnabled(existing.id, enabled = true, nextFireAtMillis = persistedNextFire)
         } catch (e: Throwable) {
             withContext(NonCancellable) { rollbackAlarm(existing) }
             throw e
@@ -266,7 +302,8 @@ class ScheduleManager(
             return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
         }
         ScheduleUpdateResult.Updated(
-            existing.copy(enabled = true, nextFireAtMillis = nextFire),
+            task = existing.copy(enabled = true, nextFireAtMillis = persistedNextFire),
+            pausedForPermission = !armed,
         )
     }
 
@@ -325,7 +362,7 @@ class ScheduleManager(
         if (scheduleId.isBlank() || fireAtMillis <= 0L) return null
         val scheduled = withLifecycleAndRearmLock {
             val current = store.get(scheduleId)
-            if (current == null || !current.enabled || !isTargetActive(current)) {
+            if (current == null || !current.enabled || current.nextFireAtMillis == null || !isTargetActive(current)) {
                 alarms.cancel(scheduleId)
                 return@withLifecycleAndRearmLock null
             }
@@ -373,14 +410,22 @@ class ScheduleManager(
                         val afterMillis = maxOf(clock.nowMillis(), fireAtMillis)
                         val nextFire = ScheduleCalculator.nextFireAt(schedule, afterMillis)
                         if (nextFire != null) {
-                            store.updateEnabled(scheduleId, enabled = true, nextFireAtMillis = nextFire)
-                            if (alarms.canScheduleExactAlarms()) {
+                            val armed = if (alarms.canScheduleExactAlarms()) {
                                 try {
                                     alarms.scheduleExact(scheduleId, nextFire)
+                                    true
                                 } catch (_: SecurityException) {
                                     // Permission revoked between check and arm; never fall back to inexact alarms (C3).
+                                    false
                                 }
+                            } else {
+                                false
                             }
+                            store.updateEnabled(
+                                scheduleId,
+                                enabled = true,
+                                nextFireAtMillis = if (armed) nextFire else null,
+                            )
                         }
                     }
                 }
@@ -424,10 +469,12 @@ class ScheduleManager(
                 if (updateSystemZone && isAllowedTarget(task)) {
                     val shifted = ScheduleCalculator.withRecurringZone(task.schedule, effectiveZoneId)
                     if (shifted != task.schedule) {
-                        val recomputed = ScheduleCalculator.nextFireAt(shifted, now)
-                        if (recomputed != null) {
-                            store.updateSchedule(task.id, shifted, recomputed)
+                        val updatedNext = if (task.nextFireAtMillis == null) {
+                            null
+                        } else {
+                            ScheduleCalculator.nextFireAt(shifted, now) ?: task.nextFireAtMillis
                         }
+                        store.updateSchedule(task.id, shifted, updatedNext)
                     }
                 }
             }
@@ -447,8 +494,17 @@ class ScheduleManager(
             when (val schedule = task.schedule) {
                 is TaskSchedule.Once -> {
                     actions += when {
+                        currentNext == null -> {
+                            // Paused Once row: arm if still in the future; otherwise disable with zero catch-up.
+                            val futureFire = ScheduleCalculator.nextFireAt(schedule, now)
+                            if (futureFire != null) {
+                                PlannedAction.ArmFuture(task, schedule, futureFire, missedSlot = null)
+                            } else {
+                                PlannedAction.DisableExpiredPausedOnce(task.id)
+                            }
+                        }
                         missedSlot != null -> PlannedAction.CatchUpOnce(task.id, missedSlot)
-                        currentNext != null && currentNext > now ->
+                        currentNext > now ->
                             PlannedAction.ArmFuture(task, schedule, currentNext, missedSlot = null)
                         else -> PlannedAction.Cancel(task.id)
                     }
@@ -477,7 +533,7 @@ class ScheduleManager(
             }
         }
 
-        // Phase 2: arming succeeded; cancel non-armed alarms, persist Daily/Weekly updates, and emit catch-ups.
+        // Phase 2: arming succeeded; cancel non-armed alarms, persist schedule/nextFire updates, and emit catch-ups.
         var armedCount = 0
         var cancelledCount = 0
         val catchUps = mutableListOf<CatchUpRun>()
@@ -486,6 +542,11 @@ class ScheduleManager(
             when (action) {
                 is PlannedAction.Cancel -> {
                     alarms.cancel(action.scheduleId)
+                    cancelledCount++
+                }
+                is PlannedAction.DisableExpiredPausedOnce -> {
+                    alarms.cancel(action.scheduleId)
+                    store.updateEnabled(action.scheduleId, enabled = false, nextFireAtMillis = null)
                     cancelledCount++
                 }
                 is PlannedAction.CatchUpOnce -> {
@@ -497,12 +558,10 @@ class ScheduleManager(
                 is PlannedAction.ArmFuture -> {
                     armedCount++
                     val task = action.task
-                    if (task.schedule is TaskSchedule.Daily || task.schedule is TaskSchedule.Weekly) {
-                        if (action.updatedSchedule != task.schedule) {
-                            store.updateSchedule(task.id, action.updatedSchedule, action.nextFireAtMillis)
-                        } else if (action.nextFireAtMillis != task.nextFireAtMillis) {
-                            store.updateEnabled(task.id, enabled = true, nextFireAtMillis = action.nextFireAtMillis)
-                        }
+                    if (action.updatedSchedule != task.schedule) {
+                        store.updateSchedule(task.id, action.updatedSchedule, action.nextFireAtMillis)
+                    } else if (action.nextFireAtMillis != task.nextFireAtMillis) {
+                        store.updateEnabled(task.id, enabled = true, nextFireAtMillis = action.nextFireAtMillis)
                     }
                     if (action.missedSlot != null) {
                         catchUps += CatchUpRun(task.id, action.missedSlot)

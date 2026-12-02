@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.app
 
 import android.content.Intent
+import android.provider.Settings
 import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.CompletedTask
 import dev.lusalhi.lumynoid.core.FailureReason
@@ -8,7 +9,9 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.PendingApproval
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.UiText
@@ -354,5 +357,117 @@ class ScheduleSupportTest {
             assertEquals("Unexpected kind for $reason", expectedKind, scheduleResultKind(task))
             assertEquals("Unexpected body for $reason", ScheduleResultBody.Resource(reason.messageRes()), scheduleResultBody(task))
         }
+    }
+
+    @Test
+    fun autostartBrandClassifierMapsSupportedOemsAndGenericFallback() {
+        assertEquals(AutostartBrand.XIAOMI, autostartBrandFor("Xiaomi", "Redmi"))
+        assertEquals(AutostartBrand.XIAOMI, autostartBrandFor("Xiaomi", "POCO"))
+        assertEquals(AutostartBrand.XIAOMI, autostartBrandFor("POCO", null))
+        assertEquals(AutostartBrand.XIAOMI, autostartBrandFor("redmi", ""))
+        assertEquals(AutostartBrand.SAMSUNG, autostartBrandFor("samsung", "samsung"))
+        assertEquals(AutostartBrand.SAMSUNG, autostartBrandFor("Samsung Electronics", null))
+        assertEquals(AutostartBrand.OPPO_REALME_ONEPLUS, autostartBrandFor("OPPO", "OPPO"))
+        assertEquals(AutostartBrand.OPPO_REALME_ONEPLUS, autostartBrandFor("realme", "realme"))
+        assertEquals(AutostartBrand.OPPO_REALME_ONEPLUS, autostartBrandFor("OnePlus", "OnePlus"))
+        assertEquals(AutostartBrand.VIVO, autostartBrandFor("vivo", "vivo"))
+        assertEquals(AutostartBrand.VIVO, autostartBrandFor("vivo", "iQOO"))
+        assertEquals(AutostartBrand.VIVO, autostartBrandFor("iQOO", null))
+        assertEquals(AutostartBrand.GENERIC, autostartBrandFor("Google", "google"))
+        assertEquals(AutostartBrand.GENERIC, autostartBrandFor("Nothing", "Nothing"))
+        assertEquals(AutostartBrand.GENERIC, autostartBrandFor(null, null))
+        assertEquals(AutostartBrand.GENERIC, autostartBrandFor("   ", ""))
+
+        // Every brand resolves to distinct non-zero label and steps string resources.
+        val guides = AutostartBrand.entries.map { autostartGuideRes(it) }
+        assertEquals(AutostartBrand.entries.size, guides.map { it.brandLabelRes }.toSet().size)
+        assertEquals(AutostartBrand.entries.size, guides.map { it.stepsRes }.toSet().size)
+    }
+
+    @Test
+    fun isSchedulePausedClassifiesActivePausedAndDisabledTasks() {
+        val base = ScheduledTask(
+            id = "sched-1",
+            prompt = "Digest",
+            schedule = TaskSchedule.Daily(9, 0, "UTC"),
+            conversationId = "conv-1",
+            enabled = true,
+            nextFireAtMillis = 10_000L,
+            createdAt = 1_000L,
+        )
+        assertFalse(isSchedulePaused(base, canScheduleExactAlarms = true))
+        assertTrue(isSchedulePaused(base, canScheduleExactAlarms = false))
+        assertTrue(isSchedulePaused(base.copy(nextFireAtMillis = null), canScheduleExactAlarms = false))
+        assertTrue(isSchedulePaused(base.copy(nextFireAtMillis = null), canScheduleExactAlarms = true))
+        assertFalse(isSchedulePaused(base.copy(enabled = false, nextFireAtMillis = null), canScheduleExactAlarms = false))
+        assertFalse(isSchedulePaused(base.copy(enabled = false, nextFireAtMillis = null), canScheduleExactAlarms = true))
+    }
+
+    @Test
+    fun batteryAndAutostartSettingsTargetsUseCallerPackageNameAndResolveFallback() {
+        val pkg = "dev.lusalhi.lumynoid.debug"
+
+        val batteryTargets = batteryOptimizationTargets(pkg)
+        assertEquals(
+            listOf(
+                SettingsTarget.Action(
+                    action = Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    dataUri = "package:$pkg",
+                ),
+                SettingsTarget.Action(
+                    action = Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                ),
+                SettingsTarget.Action(
+                    action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    dataUri = "package:$pkg",
+                ),
+            ),
+            batteryTargets,
+        )
+        assertEquals(
+            batteryTargets[0],
+            resolveFirstAvailableTarget(batteryTargets) { true },
+        )
+        assertEquals(
+            batteryTargets[1],
+            resolveFirstAvailableTarget(batteryTargets) { it != batteryTargets[0] },
+        )
+        assertEquals(
+            batteryTargets[2],
+            resolveFirstAvailableTarget(batteryTargets) { it == batteryTargets[2] },
+        )
+        assertNull(resolveFirstAvailableTarget(batteryTargets) { false })
+
+        val expectedAppDetails = SettingsTarget.Action(
+            action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            dataUri = "package:$pkg",
+        )
+        for (brand in AutostartBrand.entries) {
+            val targets = autostartSettingsTargets(brand, pkg)
+            assertEquals("Last fallback for $brand must be app details", expectedAppDetails, targets.last())
+            if (brand == AutostartBrand.GENERIC) {
+                assertEquals(listOf(expectedAppDetails), targets)
+            } else {
+                assertTrue("Expected OEM component targets for $brand", targets.size > 1)
+                assertTrue(targets.dropLast(1).all { it is SettingsTarget.Component })
+                // When OEM component targets do not resolve, fallback selects app details.
+                assertEquals(
+                    expectedAppDetails,
+                    resolveFirstAvailableTarget(targets) { it is SettingsTarget.Action },
+                )
+            }
+        }
+
+        val notifTargets = notificationSettingsTargets(pkg)
+        assertEquals(
+            listOf(
+                SettingsTarget.Action(
+                    action = Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                    extras = mapOf(Settings.EXTRA_APP_PACKAGE to pkg),
+                ),
+                expectedAppDetails,
+            ),
+            notifTargets,
+        )
     }
 }

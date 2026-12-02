@@ -246,6 +246,13 @@ data class ScheduledTask(
     val createdAt: Long,
 )
 
+/**
+ * True when an enabled schedule is not currently armed because exact-alarm permission is denied
+ * or no next fire timestamp is armed yet (`nextFireAtMillis == null`).
+ */
+fun ScheduledTask.isPaused(canScheduleExactAlarms: Boolean): Boolean =
+    enabled && (!canScheduleExactAlarms || nextFireAtMillis == null)
+
 /** One missed schedule occurrence to execute as a catch-up run (AD-16). */
 data class CatchUpRun(
     val scheduleId: String,
@@ -281,14 +288,20 @@ interface ScheduledTaskStore {
 }
 
 sealed interface ScheduleCreateResult {
-    data class Created(val task: ScheduledTask) : ScheduleCreateResult
+    data class Created(
+        val task: ScheduledTask,
+        val pausedForPermission: Boolean = false,
+    ) : ScheduleCreateResult
     data object InvalidInput : ScheduleCreateResult
     data object ExactAlarmPermissionRequired : ScheduleCreateResult
     data object ProjectUnavailable : ScheduleCreateResult
 }
 
 sealed interface ScheduleUpdateResult {
-    data class Updated(val task: ScheduledTask) : ScheduleUpdateResult
+    data class Updated(
+        val task: ScheduledTask,
+        val pausedForPermission: Boolean = false,
+    ) : ScheduleUpdateResult
     data object NotFound : ScheduleUpdateResult
     data object InvalidInput : ScheduleUpdateResult
     data object ExactAlarmPermissionRequired : ScheduleUpdateResult
