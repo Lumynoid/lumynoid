@@ -242,7 +242,7 @@ internal fun ActivityCard(row: ChatRow.Activity, conversationId: String?, onOpen
                 }
             }
             ToolDetails {
-                CallFields(description)
+                CallFields(description, exclude = scheduleSummary?.excludedCallFieldKeys().orEmpty())
                 if (outcome != null) {
                     for (source in outcome.sourceUrls) ToolField(R.string.tool_field_source, source)
                     outcome.truncationHint?.let { ToolField(R.string.tool_field_note, it) }
@@ -305,7 +305,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                     else -> R.string.tool_unknown
                 }
                 ToolField(R.string.tool_field_risk, stringResource(riskLabel))
-                CallFields(description, exclude = if (scheduleSummary != null) emptySet() else APPROVAL_SUMMARY_FIELDS)
+                CallFields(description, exclude = scheduleSummary?.excludedCallFieldKeys() ?: APPROVAL_SUMMARY_FIELDS)
                 if (approval.call.call.name == "shell_replace_file") {
                     val proposed = remember(approval.call.call.argsJson) {
                         (parseToolArguments(approval.call.call.argsJson)?.get("content") as? JsonPrimitive)?.content
