@@ -154,7 +154,17 @@ internal interface LumynoidDao {
 
     @Query(
         "SELECT * FROM scheduled_task " +
-            "ORDER BY enabled DESC, COALESCE(next_fire_at_millis, 9223372036854775807) ASC, created_at DESC, id DESC",
+            "WHERE project_id = :projectId " +
+            "OR conversation_id IN (SELECT id FROM conversation WHERE project_id = :projectId) " +
+            "ORDER BY created_at ASC, id ASC",
+    )
+    suspend fun scheduledTasksForProject(projectId: String): List<ScheduledTaskEntity>
+
+    @Query(
+        "SELECT s.* FROM scheduled_task s " +
+            "LEFT JOIN project p ON p.id = s.project_id " +
+            "WHERE s.project_id IS NULL OR p.deleting = 0 " +
+            "ORDER BY s.enabled DESC, COALESCE(s.next_fire_at_millis, 9223372036854775807) ASC, s.created_at DESC, s.id DESC",
     )
     fun observeScheduledTasks(): Flow<List<ScheduledTaskEntity>>
 
@@ -181,14 +191,6 @@ internal interface LumynoidDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM scheduled_task WHERE conversation_id = :conversationId)")
     suspend fun hasScheduledTaskForConversation(conversationId: String): Boolean
-
-    @Query(
-        "SELECT EXISTS(" +
-            "SELECT 1 FROM scheduled_task WHERE project_id = :projectId " +
-            "OR conversation_id IN (SELECT id FROM conversation WHERE project_id = :projectId)" +
-            ")",
-    )
-    suspend fun hasScheduledTaskForProject(projectId: String): Boolean
 
     /** Writes only while the conversation row exists, atomically against [deleteConversation]. */
     @Query(

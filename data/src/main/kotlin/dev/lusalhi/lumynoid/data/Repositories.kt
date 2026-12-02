@@ -157,6 +157,7 @@ internal class RoomProjectPort(
     private val conversations: RoomConversationPort,
     private val withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     private val deleteWorkspace: suspend (String) -> Unit,
+    private val deleteProjectSchedules: suspend (String) -> Unit = {},
 ) : ProjectPort {
     private val cleaning = ConcurrentHashMap.newKeySet<String>()
 
@@ -185,12 +186,6 @@ internal class RoomProjectPort(
             var busy = false
             withLifecycle { pending ->
                 val project = dao.project(id) ?: return@withLifecycle
-                // Defensive guard until Story 3.6 cancels/deletes project schedules inside this gate:
-                // refuse deletion before marking DELETING or removing blobs so FK constraints never wedge cleanup.
-                if (dao.hasScheduledTaskForProject(id)) {
-                    busy = true
-                    return@withLifecycle
-                }
                 if (!project.deleting) {
                     if (pending.isNotEmpty() && dao.projectConversationIds(id).any { it in pending }) {
                         busy = true
@@ -202,6 +197,7 @@ internal class RoomProjectPort(
             }
             if (busy) return false
             val project = target ?: return true
+            deleteProjectSchedules(id)
             for (chatId in dao.projectConversationIds(id)) conversations.deleteOwnedData(chatId)
             deleteWorkspace(project.workspaceId)
             dao.deleteProject(id)
@@ -347,6 +343,9 @@ internal class RoomScheduledTaskStore(private val dao: LumynoidDao) : ScheduledT
 
     override suspend fun listEnabled(): List<ScheduledTask> =
         dao.enabledScheduledTasks().map { it.toDomain() }
+
+    override suspend fun listForProject(projectId: String): List<ScheduledTask> =
+        dao.scheduledTasksForProject(projectId).map { it.toDomain() }
 
     override fun observeAll(): Flow<List<ScheduledTask>> =
         dao.observeScheduledTasks().map { rows -> rows.map { it.toDomain() } }

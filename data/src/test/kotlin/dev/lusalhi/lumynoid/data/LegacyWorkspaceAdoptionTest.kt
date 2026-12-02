@@ -54,7 +54,7 @@ class LegacyWorkspaceAdoptionTest {
         RoomConversationPort(db.dao(), UuidV7, Clock { 10L }, blobs, { action -> action(emptySet()) }) { _, delete -> delete(); true }
 
     private fun projects(db: LumynoidDatabase, chats: RoomConversationPort) =
-        RoomProjectPort(db.dao(), UuidV7, chats, { action -> action(emptySet()) }) { }
+        RoomProjectPort(db.dao(), UuidV7, chats, withLifecycle = { action -> action(emptySet()) }, deleteWorkspace = { })
 
     @Test
     fun baselineUpgradeSurvivesReadFailureAndInterruptionWithoutLosingChatData() = runTest {

@@ -24,12 +24,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Test
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -40,6 +43,8 @@ class ScheduleManagerTest {
     private class FakeStore : ScheduledTaskStore {
         val rows = MutableStateFlow<Map<String, ScheduledTask>>(emptyMap())
         var onInsert: (suspend (ScheduledTask) -> Unit)? = null
+        var onUpdateEnabled: (suspend (String, Boolean, Long?) -> Unit)? = null
+        var onDelete: (suspend (String) -> Unit)? = null
         var yieldOnDelete: Boolean = false
         var yieldOnUpdate: Boolean = false
 
@@ -59,10 +64,16 @@ class ScheduleManagerTest {
                         .thenBy { it.id },
                 )
 
+        override suspend fun listForProject(projectId: String): List<ScheduledTask> =
+            rows.value.values
+                .filter { it.projectId == projectId }
+                .sortedWith(compareBy<ScheduledTask> { it.createdAt }.thenBy { it.id })
+
         override fun observeAll(): Flow<List<ScheduledTask>> = rows.map { it.values.toList() }
 
         override suspend fun updateEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Boolean {
             if (yieldOnUpdate) yield()
+            onUpdateEnabled?.invoke(id, enabled, nextFireAtMillis)
             val existing = rows.value[id] ?: return false
             rows.value = rows.value + (id to existing.copy(enabled = enabled, nextFireAtMillis = nextFireAtMillis))
             return true
@@ -97,6 +108,7 @@ class ScheduleManagerTest {
 
         override suspend fun delete(id: String): Boolean {
             if (yieldOnDelete) yield()
+            onDelete?.invoke(id)
             if (id !in rows.value) return false
             rows.value = rows.value - id
             return true
@@ -108,12 +120,15 @@ class ScheduleManagerTest {
         val deleted = mutableListOf<String>()
         var failProject: Boolean = false
         var yieldOnDelete: Boolean = false
+        var onCreate: (suspend (String?) -> Unit)? = null
+        var onDelete: (suspend (String) -> Unit)? = null
         private var nextId = 1
 
         override suspend fun create(firstMessage: String, projectId: String?): Conversation {
             if (failProject && projectId != null) error("Project unavailable")
             val conversation = Conversation("conv-${nextId++}", ConversationTitle.from(firstMessage), 100L, 100L, projectId)
             created += conversation
+            onCreate?.invoke(projectId)
             return conversation
         }
 
@@ -123,6 +138,7 @@ class ScheduleManagerTest {
         override suspend fun rename(id: String, title: String): Boolean = true
         override suspend fun delete(id: String): Boolean {
             if (yieldOnDelete) yield()
+            onDelete?.invoke(id)
             deleted += id
             created.removeAll { it.id == id }
             return true
@@ -162,6 +178,8 @@ class ScheduleManagerTest {
         alarms: FakeAlarms = FakeAlarms(),
         systemZone: () -> ZoneId = { ZoneId.of("UTC") },
         submit: suspend (TaskRequest, String) -> String? = { _, _ -> "task-1" },
+        withTargetLifecycle: suspend (suspend () -> Unit) -> Unit = { it() },
+        isProjectActive: suspend (String) -> Boolean = { true },
     ): ScheduleManager {
         var seq = 1
         return ScheduleManager(
@@ -172,6 +190,8 @@ class ScheduleManagerTest {
             clock = Clock { now() },
             ids = IdGenerator { "sched-${seq++}" },
             systemZone = systemZone,
+            withTargetLifecycle = withTargetLifecycle,
+            isProjectActive = isProjectActive,
         )
     }
 
@@ -1057,5 +1077,213 @@ class ScheduleManagerTest {
         assertTrue(deleted)
         assertNull(store.get("sched-1"))
         assertEquals(listOf("arm:sched-1:61000", "cancel:sched-1"), alarmEvents)
+    }
+
+    @Test
+    fun cancelAndDeleteForProjectDisablesCancelsThenDeletesOnlyTargetProjectAndRetriesAfterFailure() = runTest {
+        val log = mutableListOf<String>()
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        val now = millis(2026, 12, 1, 8, 0, "UTC")
+        val mgr = manager(now = { now }, store = store, conversations = conversations, alarms = alarms)
+
+        val aOnce = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Project A once", TaskSchedule.Once(millis(2026, 12, 1, 9, 0, "UTC"), "UTC"), projectId = "proj-a"),
+        ).task
+        val aDaily = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Project A daily", TaskSchedule.Daily(10, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        val bDaily = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Project B daily", TaskSchedule.Daily(11, 0, "UTC"), projectId = "proj-b"),
+        ).task
+        alarms.armed.clear()
+        alarms.cancelled.clear()
+
+        // Fail mid-Phase 1 during alarm cancellation on the second schedule.
+        var failCancel = true
+        store.onUpdateEnabled = { id, enabled, _ -> log += "disable:$id:$enabled" }
+        alarms.onCancel = { id ->
+            log += "cancel:$id"
+            if (failCancel && id == aDaily.id) error("AlarmManager transient failure")
+        }
+        store.onDelete = { id -> log += "delete:$id" }
+
+        assertFailsWith<IllegalStateException> { mgr.cancelAndDeleteForProject("proj-a") }
+        // Phase 2 never started; both Project A rows remain (already disabled) for retry.
+        assertFalse(store.get(aOnce.id)!!.enabled)
+        assertFalse(store.get(aDaily.id)!!.enabled)
+        assertTrue(store.get(bDaily.id)!!.enabled)
+        assertFalse(log.any { it.startsWith("delete:") })
+
+        // Retry with failure mid-Phase 2 (during delete of second row).
+        failCancel = false
+        var failDelete = true
+        store.onDelete = { id ->
+            log += "delete:$id"
+            if (failDelete && id == aDaily.id) error("DB transient failure")
+        }
+        log.clear()
+        assertFailsWith<IllegalStateException> { mgr.cancelAndDeleteForProject("proj-a") }
+        assertNull(store.get(aOnce.id))
+        assertFalse(store.get(aDaily.id)!!.enabled)
+        assertTrue(store.get(bDaily.id)!!.enabled)
+
+        // Final retry finds the remaining already-disabled schedule, cancels its alarm, and deletes it.
+        failDelete = false
+        log.clear()
+        mgr.cancelAndDeleteForProject("proj-a")
+        assertNull(store.get(aOnce.id))
+        assertNull(store.get(aDaily.id))
+        assertEquals(bDaily, store.get(bDaily.id))
+        assertEquals(
+            listOf("disable:${aDaily.id}:false", "cancel:${aDaily.id}", "delete:${aDaily.id}"),
+            log,
+        )
+    }
+
+    @Test
+    fun deletingProjectRejectsCreateUpdateSetEnabledAndRearmAllWithoutDeadlock() = runTest {
+        val admissionLock = Mutex()
+        val activeProjects = mutableSetOf("proj-a", "proj-b")
+        val store = FakeStore()
+        val conversations = FakeConversations().apply {
+            // Simulate RoomConversationPort.delete acquiring admissionLock (deleteWhenIdle).
+            onDelete = { admissionLock.withLock { /* must not deadlock */ } }
+        }
+        val alarms = FakeAlarms(allowed = true)
+        var currentTime = millis(2026, 12, 1, 8, 0, "UTC")
+        val mgr = manager(
+            now = { currentTime },
+            store = store,
+            conversations = conversations,
+            alarms = alarms,
+            withTargetLifecycle = { action -> admissionLock.withLock { action() } },
+            isProjectActive = { it in activeProjects },
+        )
+
+        val aDaily = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Project A daily", TaskSchedule.Daily(9, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        val bDaily = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Project B daily", TaskSchedule.Daily(10, 0, "UTC"), projectId = "proj-b"),
+        ).task
+        alarms.armed.clear()
+        alarms.cancelled.clear()
+
+        // Race: project becomes DELETING right after conversations.create succeeds, before lifecycle lock.
+        conversations.onCreate = { projectId ->
+            if (projectId == "proj-a") activeProjects.remove("proj-a")
+        }
+        val racedCreate = mgr.create("Late schedule", TaskSchedule.Once(millis(2026, 12, 1, 12, 0, "UTC"), "UTC"), projectId = "proj-a")
+        assertEquals(ScheduleCreateResult.ProjectUnavailable, racedCreate)
+        assertEquals(setOf(aDaily.id, bDaily.id), store.rows.value.keys)
+        assertTrue(alarms.armed.isEmpty())
+        assertEquals(listOf("conv-3"), conversations.deleted)
+        assertTrue(conversations.created.none { it.id == "conv-3" })
+
+        // Fast-path create when project is already DELETING creates zero conversations/schedules/alarms.
+        conversations.onCreate = null
+        val blockedCreate = mgr.create("After deleting", TaskSchedule.Once(millis(2026, 12, 1, 12, 0, "UTC"), "UTC"), projectId = "proj-a")
+        assertEquals(ScheduleCreateResult.ProjectUnavailable, blockedCreate)
+        assertEquals(2, conversations.created.size)
+
+        // update, setEnabled, and delete cancel stale alarms and reject without mutating store or re-arming.
+        store.onDelete = { error("store.delete must not run for DELETING project") }
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.update(aDaily.id, "Edited", TaskSchedule.Daily(12, 0, "UTC")))
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.setEnabled(aDaily.id, false))
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.setEnabled(aDaily.id, true))
+        assertFalse(mgr.delete(aDaily.id))
+        store.onDelete = null
+        assertEquals(aDaily, store.get(aDaily.id))
+        assertEquals(listOf(aDaily.id, aDaily.id, aDaily.id, aDaily.id), alarms.cancelled)
+        assertTrue(alarms.armed.isEmpty())
+
+        // Advance time so BOTH Project A and Project B schedules are overdue; rearmAll cancels A with zero
+        // catch-ups while still arming B and returning B's catch-up.
+        currentTime = millis(2026, 12, 1, 11, 0, "UTC")
+        alarms.armed.clear()
+        alarms.cancelled.clear()
+        val rearm = mgr.rearmAll(updateSystemZone = false)
+        assertEquals(
+            RearmResult(
+                exactAlarmAllowed = true,
+                armedCount = 1,
+                cancelledCount = 1,
+                catchUps = listOf(CatchUpRun(bDaily.id, millis(2026, 12, 1, 10, 0, "UTC"))),
+            ),
+            rearm,
+        )
+        assertEquals(listOf(aDaily.id), alarms.cancelled)
+        assertEquals(listOf(bDaily.id to millis(2026, 12, 2, 10, 0, "UTC")), alarms.armed)
+    }
+
+    @Test
+    fun staleAlarmFireForMissingDisabledOrDeletingProjectCancelsAlarmAndNeverRearms() = runTest {
+        val admissionLock = Mutex()
+        val activeProjects = mutableSetOf("proj-a")
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        val submissions = mutableListOf<Pair<TaskRequest, String>>()
+        val fireAt = millis(2026, 12, 1, 9, 0, "UTC")
+        var currentTime = millis(2026, 12, 1, 8, 0, "UTC")
+        var onSubmit: (suspend () -> String?)? = null
+        val mgr = manager(
+            now = { currentTime },
+            store = store,
+            conversations = conversations,
+            alarms = alarms,
+            submit = { req, key ->
+                submissions += req to key
+                val handler = onSubmit
+                if (handler != null) handler() else "task-${submissions.size}"
+            },
+            withTargetLifecycle = { action -> admissionLock.withLock { action() } },
+            isProjectActive = { it in activeProjects },
+        )
+
+        // 1) Missing schedule cancels stale alarm and submits nothing.
+        assertNull(mgr.onAlarmFired("ghost-schedule", fireAt))
+        assertEquals(listOf("ghost-schedule"), alarms.cancelled)
+        assertTrue(submissions.isEmpty())
+
+        // 2) Disabled schedule cancels stale alarm and submits nothing.
+        val disabled = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Disabled daily", TaskSchedule.Daily(9, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        assertIs<ScheduleUpdateResult.Updated>(mgr.setEnabled(disabled.id, false))
+        alarms.armed.clear()
+        alarms.cancelled.clear()
+        assertNull(mgr.onAlarmFired(disabled.id, fireAt))
+        assertEquals(listOf(disabled.id), alarms.cancelled)
+        assertTrue(alarms.armed.isEmpty())
+        assertTrue(submissions.isEmpty())
+
+        // 3) DELETING project detected at pre-check cancels alarm, submits nothing, and does not re-arm.
+        val daily = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("Project A daily", TaskSchedule.Daily(9, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        alarms.armed.clear()
+        alarms.cancelled.clear()
+        activeProjects.remove("proj-a")
+        currentTime = fireAt
+        assertNull(mgr.onAlarmFired(daily.id, fireAt))
+        assertEquals(listOf(daily.id), alarms.cancelled)
+        assertTrue(alarms.armed.isEmpty())
+        assertTrue(submissions.isEmpty())
+
+        // 4) Concurrent race: project becomes DELETING between pre-check and TaskRunner.submit returning null.
+        activeProjects.add("proj-a")
+        alarms.armed.clear()
+        alarms.cancelled.clear()
+        onSubmit = {
+            activeProjects.remove("proj-a")
+            null
+        }
+        assertNull(mgr.onAlarmFired(daily.id, fireAt))
+        assertEquals(listOf(daily.id), alarms.cancelled)
+        assertTrue(alarms.armed.isEmpty())
+        assertEquals(fireAt, store.get(daily.id)!!.nextFireAtMillis)
     }
 }

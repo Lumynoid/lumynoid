@@ -45,6 +45,7 @@ class AppGraph(private val application: Application) {
         deleteWhenIdle = { id, delete -> runner.deleteWhenIdle(id, delete) },
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
         deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(application, id) },
+        deleteProjectSchedules = { id -> scheduleManager.cancelAndDeleteForProject(id) },
     )
 
     private val httpClient = HttpClient(OkHttp) {
@@ -79,6 +80,8 @@ class AppGraph(private val application: Application) {
             conversations = data.conversations,
             alarms = alarmScheduler,
             submitScheduled = { request, runKey -> runner.submit(request, runKey) },
+            withTargetLifecycle = { action -> runner.withConversationLifecycle { action() } },
+            isProjectActive = data::isProjectActive,
         )
     }
     val scheduler: SchedulerPort get() = scheduleManager
@@ -99,6 +102,10 @@ class AppGraph(private val application: Application) {
                     }.getOrNull()
                     scheduleResultNotifications.notifyCompleted(completed, title)
                 }
+            },
+            isScheduledRunActive = { scheduleId ->
+                val task = data.scheduledTasks.get(scheduleId)
+                task != null && task.enabled && (task.projectId?.let { data.isProjectActive(it) } ?: true)
             },
         ).also { approvalNotifications.observe(it, agentScope) }
     }
