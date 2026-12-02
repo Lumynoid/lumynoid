@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
+import dev.lusalhi.lumynoid.app.skill.AndroidCliSkillRuntime
 import dev.lusalhi.lumynoid.app.web.DuckDuckGoSearch
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebTools
@@ -72,6 +73,7 @@ class AppGraph(private val application: Application) {
         SkillArtifact.fromDocument(document)
     }
 
+    internal val cliSkills by lazy { AndroidCliSkillRuntime(application) }
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application)
@@ -85,6 +87,7 @@ class AppGraph(private val application: Application) {
             resolveWorkspace = data.conversations::workspace,
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
             skillCatalog = data.skills,
+            cliSkillRuntime = cliSkills,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
 
@@ -133,6 +136,8 @@ internal suspend fun resolvePublishedArtifact(
 class LumynoidApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // A bindIsolatedService instance has its own UID and cannot access app storage.
+        if (getProcessName().startsWith("$packageName:skill")) return
         if (Build.VERSION.SDK_INT >= 30 && getProcessName() == "$packageName:preview") {
             WebView.setDataDirectorySuffix("preview")
         }

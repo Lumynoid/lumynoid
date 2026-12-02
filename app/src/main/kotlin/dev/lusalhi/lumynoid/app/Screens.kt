@@ -61,6 +61,9 @@ internal fun ChatScreen(
     onApprovalDecision: (String, ApprovalDecision) -> Unit,
     onOpenActionLog: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
+    onInstallSkillPackage: (() -> Unit)? = null,
+    onPickSkillInput: (() -> Unit)? = null,
+    onClearSkillInput: () -> Unit = {},
 ) {
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
     var draft by draftState
@@ -111,7 +114,7 @@ internal fun ChatScreen(
                 Text(stringResource(R.string.chat_action_log))
             }
             TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new)) }
-            ChatSettingsMenu(onOpenProvider, onOpenWebSearchSettings, onInstallSampleSkill)
+            ChatSettingsMenu(onOpenProvider, onOpenWebSearchSettings, onInstallSampleSkill, onInstallSkillPackage, onPickSkillInput)
         }
 
         Box(Modifier.weight(1f)) {
@@ -155,6 +158,16 @@ internal fun ChatScreen(
             // An empty chat already shows the prompt and its button above.
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
         } else {
+            state.skillInputName?.let { name ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.chat_skill_input_selected, name), Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = onClearSkillInput) { Text(stringResource(R.string.chat_skill_input_remove)) }
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -192,6 +205,8 @@ private fun ChatSettingsMenu(
     onOpenProvider: () -> Unit,
     onOpenWebSearchSettings: () -> Unit,
     onInstallSampleSkill: (() -> Unit)?,
+    onInstallSkillPackage: (() -> Unit)?,
+    onPickSkillInput: (() -> Unit)?,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -218,6 +233,18 @@ private fun ChatSettingsMenu(
                         expanded = false
                         onInstallSampleSkill()
                     },
+                )
+            }
+            if (onInstallSkillPackage != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_skill_package)) },
+                    onClick = { expanded = false; onInstallSkillPackage() },
+                )
+            }
+            if (onPickSkillInput != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_skill_input_pick)) },
+                    onClick = { expanded = false; onPickSkillInput() },
                 )
             }
         }

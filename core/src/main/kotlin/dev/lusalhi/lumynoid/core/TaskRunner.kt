@@ -56,6 +56,7 @@ class TaskRunner(
     /** Read once per fresh request; repair and approval continuations keep the captured instructions. */
     private val instructionsForWorkspace: suspend (String) -> String? = { null },
     private val skillCatalog: SkillCatalog? = null,
+    private val cliSkillRuntime: CliSkillRuntime? = null,
 ) : ApprovalPort {
     private class Task(
         val taskId: String,
@@ -63,6 +64,7 @@ class TaskRunner(
         val maxLlmCalls: Int,
         val workspace: ConversationWorkspace,
         val skill: SkillArtifact?,
+        val skillInput: SkillInput?,
     ) {
         val context = ToolContext(taskId, request.conversationId, (workspace as? ConversationWorkspace.Project)?.workspaceId)
         var llmCalls = 0
@@ -173,24 +175,31 @@ class TaskRunner(
     }
 
     /** Records the task and its user message, queues it, and returns the task id. */
-    suspend fun submit(request: TaskRequest): String {
+    suspend fun submit(request: TaskRequest, skillInput: SkillInput? = null): String {
         val limit = maxLlmCalls()
         require(limit > 0) { "The LLM call limit must be positive" }
-        return enqueue(request, limit)
+        require(skillInput == null || request.origin == Origin.User) { "Only chat users can select skill input" }
+        return enqueue(request, limit, skillInput = skillInput)
     }
 
     /** Queues an app-selected immutable artifact outside the model conversation and tool registry. */
     suspend fun submitSkillInstall(conversationId: String, artifact: SkillArtifact): String {
         checkNotNull(skillCatalog) { "Skill catalog unavailable" }
+        require(artifact.cli == null || cliSkillRuntime?.available == true) { "CLI skill runtime unavailable" }
         return enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = artifact)
     }
 
-    private suspend fun enqueue(request: TaskRequest, limit: Int, skill: SkillArtifact? = null): String {
+    private suspend fun enqueue(
+        request: TaskRequest,
+        limit: Int,
+        skill: SkillArtifact? = null,
+        skillInput: SkillInput? = null,
+    ): String {
         recovered.await()
         val now = clock.nowMillis()
         val task = admissionLock.withLock {
             val workspace = checkNotNull(resolveWorkspace(request.conversationId)) { "Conversation workspace unavailable" }
-            val task = Task(ids.next(), request, limit, workspace, skill)
+            val task = Task(ids.next(), request, limit, workspace, skill, skillInput)
             synchronized(stateLock) {
                 tasks[task.taskId] = task
                 runnable++
@@ -590,15 +599,15 @@ class TaskRunner(
             if (declined) return replyAfterDecline(task, checkNotNull(waiting.continuation))
         }
         val resumed = waiting?.continuation
-        val registry = resumed?.registry ?: tools.snapshot(task.context, task.request).let {
-            if (SKILL_INSTALL in it) it - SKILL_INSTALL else it
-        }
-        val prompt = resumed?.prompt ?: run {
-            val skills = try {
+        val skills = if (resumed == null) {
+            try {
                 skillCatalog?.active().orEmpty()
             } catch (_: IOException) {
                 return SliceResult.Failed(FailureReason.SKILL_CATALOG_UNREADABLE)
             }
+        } else emptyList()
+        val registry = resumed?.registry ?: registryFor(task, skills)
+        val prompt = resumed?.prompt ?: run {
             ContextAssembler.capture(
                 events.history(task.request.conversationId),
                 task.taskId,
@@ -671,6 +680,8 @@ class TaskRunner(
                 val original = round.calls[round.nextCall]
                 val call = round.fallback ?: original
                 val risk = call.tool.assess(call.args)
+                val skillRun = call.tool as? SkillRunTool
+                val approvalDeadline = resumedApproval?.elapsedDeadline
                 if (resumedApproval != null) {
                     val approval = resumedApproval.approval
                     if (risk == RiskAssessment.DENIED) recordToolDenial(task, call.call.id)
@@ -699,8 +710,12 @@ class TaskRunner(
                 }
                 ensureRunnable(task)
                 val outcome = try {
-                    call.tool.execute(call.args, task.context)
-                } catch (_: FallbackDestinationChangedException) {
+                    if (skillRun == null) call.tool.execute(call.args, task.context)
+                    else skillRun.executeApproved(call.args, task.context, checkNotNull(approvalDeadline))
+                } catch (_: SkillApprovalExpiredException) {
+                    return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+                } catch (e: Exception) {
+                    if (e !is FallbackDestinationChangedException && e !is SkillRevisionChangedException) throw e
                     recordToolDenial(task, call.call.id)
                     return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
                 }
@@ -725,17 +740,36 @@ class TaskRunner(
         }
     }
 
+    private fun registryFor(task: Task, skills: List<SkillArtifact>): Map<String, ToolRegistry.Entry> {
+        val snapshot = tools.snapshot(task.context, task.request)
+        val base = if (SKILL_INSTALL !in snapshot && SKILL_RUN !in snapshot) snapshot else {
+            snapshot.filterKeys { it != SKILL_INSTALL && it != SKILL_RUN }
+        }
+        val runtime = cliSkillRuntime ?: return base
+        val catalog = skillCatalog ?: return base
+        if (!runtime.available || task.request.origin != Origin.User) return base
+        val cli = skills.filter { it.cli != null }
+        if (cli.isEmpty()) return base
+        val tool = SkillRunTool(cli, catalog, runtime, task.context, task.skillInput, elapsedMillis)
+        return base + (tool.name to ToolRegistry.Entry(ToolDefinition(tool.name, tool.description, tool.inputSchema), tool))
+    }
+
     private suspend fun runSkillInstall(
         task: Task,
         artifact: SkillArtifact,
         waiting: WaitingApproval?,
     ): SliceResult {
         if (waiting == null) {
-            val args = mapOf(
-                "skill" to JsonPrimitive(artifact.id),
-                "skillVersion" to JsonPrimitive(artifact.version),
-                "skillSha256" to JsonPrimitive(artifact.sha256),
-            )
+            val args = buildMap {
+                put("skill", JsonPrimitive(artifact.id))
+                put("skillVersion", JsonPrimitive(artifact.version))
+                put("skillSha256", JsonPrimitive(artifact.sha256))
+                artifact.cli?.let {
+                    put("package", JsonPrimitive(it.packageName))
+                    put("skillArchiveSha256", JsonPrimitive(it.sha256))
+                    put("skillEntrypoint", JsonPrimitive(it.entrypoint))
+                }
+            }
             val call = TaskEvent.RequestedToolCall(
                 ToolCall(ids.next(), SKILL_INSTALL, JsonObject(args).toString()),
                 UiText(SKILL_INSTALL, args),
@@ -752,9 +786,19 @@ class TaskRunner(
         }
         ensureRunnable(task)
         if (elapsedMillis() >= waiting.elapsedDeadline) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+        val verified = try {
+            artifact.cli?.let { checkNotNull(cliSkillRuntime).verifyInstall(it) }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        ensureRunnable(task)
         // Once the commit begins, finish its audit even if cancellation arrives during the write.
         withContext(NonCancellable) {
             val outcome = try {
+                check(verified) { "Offline npm install failed" }
                 checkNotNull(skillCatalog).install(artifact)
                 ToolOutcome("Skill installed.", succeeded = true)
             } catch (e: CancellationException) {
@@ -882,6 +926,7 @@ class TaskRunner(
 
     private companion object {
         const val SKILL_INSTALL = "skill_install"
+        const val SKILL_RUN = "skill_run"
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
         const val MAX_SEARCH_BACKUPS = 2

@@ -63,10 +63,10 @@ jobs:
         with:
           packages: 'platforms;android-37.0 build-tools;37.0.0 ndk;28.2.13676358'
 
-      - name: Install rootfs build tools
+      - name: Install native runtime build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static
+          sudo apt-get install -y qemu-user-static patchelf
 
       - name: Keep :core free of Android, Ktor and Room (AD-1)
         run: |
@@ -116,10 +116,18 @@ jobs:
         with:
           packages: 'platforms;android-37.0 build-tools;37.0.0 ndk;28.2.13676358'
 
+      - name: Install skill runtime build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+
       - uses: actions/download-artifact@v7
         with:
           name: userland-rootfs
           path: runtime-dist
+
+      - name: Generate fresh pinned skill runtime binaries
+        run: ./gradlew :userland:buildSkillRuntime --rerun-tasks
 
       - name: Build the signed release APK
         env:
@@ -139,17 +147,19 @@ jobs:
           tools="$ANDROID_HOME/build-tools/37.0.0"
           apk="$(ls app/build/outputs/apk/release/*.apk)"
           test "$(echo "$apk" | wc -l)" = 1
-          "$tools/zipalign" -c -P 16 4 "$apk"
-          python3 tools/userland/verify-apk.py "$apk" runtime-dist
-          "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/certs.txt"
-          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          mkdir dist
+          staged="dist/lumynoid-$TAG.apk"
+          cp "$apk" "$staged"
+          "$tools/zipalign" -c -P 16 4 "$staged"
+          python3 tools/userland/verify-apk.py "$staged" runtime-dist \
+            --skill-jni-dir userland/build/userland/skill-runtime/jni/arm64-v8a
+          "$tools/apksigner" verify --print-certs "$staged" > "$RUNNER_TEMP/certs.txt"
+          "$tools/aapt2" dump badging "$staged" > "$RUNNER_TEMP/badging.txt"
           if grep -q 'application-debuggable' "$RUNNER_TEMP/badging.txt"; then
             echo "::error::the release APK is debuggable"
             exit 1
           fi
           python3 .github/scripts/check_release.py apk --certs "$RUNNER_TEMP/certs.txt" --badging "$RUNNER_TEMP/badging.txt"
-          mkdir dist
-          cp "$apk" "dist/lumynoid-$TAG.apk"
           cp runtime-dist/* userland/build/userland/native/sources/* dist/
           if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
             cp app/build/outputs/mapping/release/mapping.txt dist/mapping.txt

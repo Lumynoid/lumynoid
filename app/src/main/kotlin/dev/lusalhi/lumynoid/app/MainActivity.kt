@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -154,6 +155,18 @@ private fun Screens(
         Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS -> {
             // Keep the unsent draft when opening the action log or Web Search settings.
             val chatSaveable = rememberSaveableStateHolder()
+            var packagePickerChat by rememberSaveable { mutableStateOf<String?>(null) }
+            var inputPickerChat by rememberSaveable { mutableStateOf<String?>(null) }
+            val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                val chat = packagePickerChat
+                packagePickerChat = null
+                if (uri != null && chat != null) viewModel.pickSkillPackage(chat, uri)
+            }
+            val inputPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                val chat = inputPickerChat
+                inputPickerChat = null
+                if (uri != null && chat != null) viewModel.pickSkillInput(chat, uri)
+            }
             var selected by remember(state.conversationId, state.screen, state.approvalFocus) {
                 mutableStateOf<IndexedValue<ArtifactIdentity>?>(null)
             }
@@ -180,6 +193,19 @@ private fun Screens(
                         onApprovalDecision = viewModel::resolveApproval,
                         onOpenActionLog = viewModel::openActionLog,
                         onOpenArtifact = openArtifact,
+                        onInstallSkillPackage = if (viewModel.cliSkillsAvailable) {
+                            {
+                                packagePickerChat = state.composerKey
+                                packagePicker.launch(arrayOf("*/*"))
+                            }
+                        } else null,
+                        onPickSkillInput = if (viewModel.cliSkillsAvailable && state.providerConfigured) {
+                            {
+                                inputPickerChat = state.composerKey
+                                inputPicker.launch(arrayOf("*/*"))
+                            }
+                        } else null,
+                        onClearSkillInput = viewModel::clearSkillInput,
                     )
                 }
             } else if (state.screen == Screen.WEB_SEARCH_SETTINGS) {

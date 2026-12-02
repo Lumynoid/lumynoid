@@ -28,3 +28,11 @@ If the catalog cannot be read due to a storage error, the task stops with a loca
 At the start of each chat task, `ContextAssembler.capture` pins the project instruction followed by the approved skill bodies in skill-ID order. The runner reloads the catalog for a new task, but the same `ContextRequest` retains its snapshot across tool rounds, repair, provider failover, and approval resume.
 
 Pinned messages count toward the context limit before historical turns are fitted. They are never shortened. If required context exceeds the available window, the task fails before sending a provider request.
+
+## Epic 6: local CLI skills
+
+On arm64 Android, open **Settings → Install local npm skill** and choose a local `.tgz`. A package must contain `SKILL.md`, match its declared version, and declare a JavaScript entrypoint. Self-contained packages install offline without lifecycle scripts; registry dependencies and native addons are not supported. The approval card identifies the exact archive and entrypoint. Selecting a file is not approval.
+
+Optional: use **Select file for next skill run** before sending a chat message. The app snapshots up to 1 MiB for that message only. Each `skill_run` has a separate app approval card showing the installed revision, exact command arguments, selected file, and whether the run is offline or allowed public internet. The isolated worker receives a read-only copy, not the file path or access to the project. Its output can enter the model context and action log.
+
+Inside the skill, `lumynoid.readInput()` returns a `Buffer` or `null`. The app brokers `lumynoid.request({op: "get", url})` for HTTPS GET (reply has `status` and `bodyBase64`), and `wss-open`, `wss-send` (`text`), `wss-receive`, and `wss-close` for secure WebSocket text. Replies have `ok` or an error. The grant lasts for the displayed run only; direct sockets, redirects, private network routes, and account credentials are not available.

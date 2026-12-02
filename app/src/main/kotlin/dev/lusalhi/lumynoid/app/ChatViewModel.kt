@@ -1,23 +1,31 @@
 package dev.lusalhi.lumynoid.app
 
 import android.app.Application
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
+import dev.lusalhi.lumynoid.core.CliSkillPackage
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
+import dev.lusalhi.lumynoid.core.SkillArtifact
+import dev.lusalhi.lumynoid.core.SkillInput
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +67,7 @@ data class ChatState(
     val runningTaskId: String? = null,
     val approvalDeadlines: Map<String, Long> = emptyMap(),
     val approvalFocus: ApprovalFocus? = null,
+    val skillInputName: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -73,6 +82,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val id: String? = null,
         val draftProjectId: String? = null,
         val composerKey: String,
+        val pickerScope: Any = Any(),
     ) {
         // Under conversationLock. Actions queued for a draft share its eventual saved ID.
         var savedId: String? = id
@@ -82,6 +92,17 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val projectPageId = MutableStateFlow<String?>(null)
     private val deletingProjects = MutableStateFlow<Set<String>>(emptySet())
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
+    private val selectedSkillInput = MutableStateFlow<SkillSelection?>(null)
+    private var pendingSkillInput: Job? = null
+    internal val cliSkillsAvailable: Boolean get() = graph.cliSkills.available
+
+    private data class SkillSelection(val composerKey: String, val input: SkillInput)
+    private data class HeaderSelection(
+        val chat: ChatSelection,
+        val focus: ApprovalFocus?,
+        val projectPageId: String?,
+        val skillInputName: String?,
+    )
 
     private val events = conversation.map { it.id }.distinctUntilChanged().flatMapLatest { id ->
         // Tagged with its conversation so a stale list is never shown under another conversation.
@@ -97,11 +118,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val conversationLock = Mutex()
     private var activityStarted = false
 
-    private val selection = combine(conversation, approvalFocus, projectPageId, ::Triple)
+    private val selection = combine(conversation, approvalFocus, projectPageId, selectedSkillInput) { chat, focus, page, input ->
+        HeaderSelection(chat, focus, page, input?.takeIf { it.composerKey == chat.composerKey }?.input?.name)
+    }
     private val lists = combine(conversations, projects, deletingProjects) { all, projects, deleting -> Triple(all, projects, deleting) }
     private val header = combine(
         screen, providerConfigured, selection, lists, graph.runner.pendingApprovals,
-    ) { screen, configured, (chat, focus, projectPageId), (all, projects, deleting), approvals ->
+    ) { screen, configured, (chat, focus, projectPageId, skillInputName), (all, projects, deleting), approvals ->
         val id = chat.id
         val current = all.firstOrNull { it.id == id }
         val chatProjectId = current?.projectId ?: chat.draftProjectId
@@ -122,6 +145,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 }
             },
             approvalFocus = focus,
+            skillInputName = skillInputName,
         )
     }
 
@@ -396,14 +420,71 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
+    internal fun pickSkillPackage(composerKey: String, uri: Uri) {
+        val chat = pickerChat(composerKey) ?: return
+        readSkillSelection(chat, R.string.chat_skill_package_invalid, read = {
+            getApplication<Application>().contentResolver.withSkillDocument(uri, CliSkillPackage.MAX_ARCHIVE_BYTES) { bytes, _ ->
+                SkillArtifact.fromNpmArchive(bytes)
+            }
+        }) { artifact ->
+            submitConversationAction("", R.string.chat_skill_package_install_failed) { runner, id ->
+                runner.submitSkillInstall(id, artifact)
+            }
+        }
+    }
+
+    internal fun pickSkillInput(composerKey: String, uri: Uri) {
+        val chat = pickerChat(composerKey) ?: return
+        cancelSkillInputRead()
+        val app = getApplication<Application>()
+        pendingSkillInput = readSkillSelection(chat, R.string.chat_skill_input_invalid, read = {
+            app.contentResolver.withSkillDocument(uri, SkillInput.MAX_BYTES, resolveName = true) { bytes, name ->
+                SkillInput.snapshot(name ?: app.getString(R.string.chat_skill_input_default), bytes)
+            }
+        }) { selectedSkillInput.value = SkillSelection(composerKey, it) }
+    }
+
+    internal fun clearSkillInput() {
+        cancelSkillInputRead()
+        selectedSkillInput.value = null
+    }
+
+    private fun cancelSkillInputRead() {
+        pendingSkillInput?.cancel()
+        pendingSkillInput = null
+    }
+
+    private fun pickerChat(composerKey: String): ChatSelection? =
+        conversation.value.takeIf { cliSkillsAvailable && screen.value == Screen.CHAT && it.composerKey == composerKey }
+
+    private fun <T> readSkillSelection(chat: ChatSelection, failure: Int, read: suspend () -> T, accept: (T) -> Unit): Job =
+        viewModelScope.launch {
+            fun isCurrent() = screen.value == Screen.CHAT && conversation.value.pickerScope === chat.pickerScope
+            try {
+                val snapshot = read()
+                currentCoroutineContext().ensureActive()
+                if (isCurrent()) accept(snapshot)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (isCurrent()) Toast.makeText(getApplication(), failure, Toast.LENGTH_SHORT).show()
+            }
+        }
+
     fun send(text: String, onComplete: (Boolean) -> Unit = {}) {
         val input = text.trim()
         if (input.isEmpty() || !providerConfigured.value) {
             onComplete(false)
             return
         }
-        submitConversationAction(input, R.string.chat_send_failed, onComplete) { runner, id ->
-            runner.submit(TaskRequest(Origin.User, id, input))
+        cancelSkillInputRead()
+        val selected = selectedSkillInput.value?.takeIf { it.composerKey == conversation.value.composerKey }
+        submitConversationAction(input, R.string.chat_send_failed, onComplete = { accepted ->
+            if (accepted && selected != null) selectedSkillInput.compareAndSet(selected, null)
+            onComplete(accepted)
+        }) { runner, id ->
+            runner.submit(TaskRequest(Origin.User, id, input), selected?.input)
         }
     }
 
@@ -430,7 +511,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                             putString(PROMOTED_CHAT_ID, id)
                             putString(COMPOSER_KEY, selection.composerKey)
                         }
-                        conversation.value = ChatSelection(id, composerKey = selection.composerKey)
+                        conversation.value = ChatSelection(id, composerKey = selection.composerKey, pickerScope = selection.pickerScope)
                     }
                     true
                 } catch (e: CancellationException) {

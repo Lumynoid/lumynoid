@@ -17,6 +17,14 @@
     <string name="chat_action_log">Log</string>
     <string name="chat_sample_skill">Install sample skill</string>
     <string name="chat_sample_skill_request_failed">Could not request sample skill installation.</string>
+    <string name="chat_skill_package">Install local npm skill</string>
+    <string name="chat_skill_package_invalid">Choose a supported local npm package containing SKILL.md.</string>
+    <string name="chat_skill_package_install_failed">Could not request npm skill installation.</string>
+    <string name="chat_skill_input_pick">Select file for next skill run</string>
+    <string name="chat_skill_input_selected">Next message, skill input: %1$s</string>
+    <string name="chat_skill_input_remove">Remove</string>
+    <string name="chat_skill_input_invalid">Could not select this file. Choose a file up to 1 MiB.</string>
+    <string name="chat_skill_input_default">Selected file</string>
 
     <string name="conversation_untitled">New conversation</string>
     <string name="conversations_title">Conversations</string>
@@ -226,9 +234,18 @@
     <string name="tool_web_search">Search the web</string>
     <string name="tool_web_read">Read a web page</string>
     <string name="tool_skill_install">Install skill</string>
+    <string name="tool_skill_run">Run isolated CLI skill</string>
     <string name="tool_field_skill">Skill</string>
     <string name="tool_field_skill_version">Skill version</string>
     <string name="tool_field_skill_hash">Skill SHA-256</string>
+    <string name="tool_field_skill_archive_hash">npm archive SHA-256</string>
+    <string name="tool_field_skill_input">Selected read-only input</string>
+    <string name="tool_field_skill_input_hash">Selected input SHA-256</string>
+    <string name="tool_field_skill_command">Command and arguments</string>
+    <string name="tool_field_skill_entrypoint">Node entrypoint</string>
+    <string name="tool_field_skill_internet">Network access</string>
+    <string name="tool_skill_public_internet">Public HTTPS and secure WebSocket for this run only. The skill can send its selected input.</string>
+    <string name="tool_skill_offline">Offline. The tool output can still be sent to your AI provider.</string>
     <string name="tool_field_query">Search query</string>
     <string name="tool_field_search_destination">Search destination</string>
     <string name="tool_field_url">URL</string>
@@ -240,6 +257,7 @@
     <string name="tool_field_new_content">Proposed file contents</string>
     <string name="tool_risk_destructive">Changes or removes existing data</string>
     <string name="tool_risk_egress">Makes an external request</string>
+    <string name="tool_risk_skill_run">Runs code supplied by the installed skill</string>
     <string name="tool_risk_financial">Financial action</string>
     <string name="tool_risk_persistent">Continues beyond this task</string>
 

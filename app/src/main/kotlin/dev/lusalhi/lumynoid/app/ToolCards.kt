@@ -51,6 +51,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "web_search" -> R.string.tool_web_search
     "web_read" -> R.string.tool_web_read
     "skill_install" -> R.string.tool_skill_install
+    "skill_run" -> R.string.tool_skill_run
     else -> R.string.tool_unknown
 }
 
@@ -120,12 +121,12 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
             Text(stringResource(toolTitle(description)), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(label), style = MaterialTheme.typography.labelLarge)
             for (key in APPROVAL_SUMMARY_FIELDS) {
-                description.args[key]?.let { ToolField(fieldLabel(key), it.content) }
+                description.args[key]?.let { CallField(key, it) }
             }
             ToolDetails {
                 val riskLabel = when (approval.risk) {
                     RiskAssessment.DESTRUCTIVE -> R.string.tool_risk_destructive
-                    RiskAssessment.EGRESS -> R.string.tool_risk_egress
+                    RiskAssessment.EGRESS -> if (description.key == "skill_run") R.string.tool_risk_skill_run else R.string.tool_risk_egress
                     RiskAssessment.FINANCIAL -> R.string.tool_risk_financial
                     RiskAssessment.PERSISTENT -> R.string.tool_risk_persistent
                     else -> R.string.tool_unknown
@@ -162,9 +163,17 @@ private fun ToolDetails(content: @Composable () -> Unit) {
 internal fun CallFields(description: UiText, exclude: Set<String> = emptySet()) {
     for ((key, value) in description.args) {
         if (key in exclude) continue
-        val label = fieldLabel(key)
-        if (label == 0) LabeledValue(key, value.content) else ToolField(label, value.content)
+        CallField(key, value)
     }
+}
+
+@Composable
+private fun CallField(key: String, value: JsonPrimitive) {
+    val label = fieldLabel(key)
+    val text = if (key == "skillInternet") {
+        stringResource(if (value.content == "true") R.string.tool_skill_public_internet else R.string.tool_skill_offline)
+    } else value.content
+    if (label == 0) LabeledValue(key, text) else ToolField(label, text)
 }
 
 @Composable
@@ -204,6 +213,12 @@ private fun fieldLabel(key: String): Int = when (key) {
     "skill" -> R.string.tool_field_skill
     "skillVersion" -> R.string.tool_field_skill_version
     "skillSha256" -> R.string.tool_field_skill_hash
+    "skillArchiveSha256" -> R.string.tool_field_skill_archive_hash
+    "skillInput" -> R.string.tool_field_skill_input
+    "skillInputSha256" -> R.string.tool_field_skill_input_hash
+    "skillCommand" -> R.string.tool_field_skill_command
+    "skillEntrypoint" -> R.string.tool_field_skill_entrypoint
+    "skillInternet" -> R.string.tool_field_skill_internet
     "sizeBytes" -> R.string.tool_field_size_bytes
     "source" -> R.string.tool_field_source
     "query" -> R.string.tool_field_query
@@ -213,5 +228,6 @@ private fun fieldLabel(key: String): Int = when (key) {
 }
 
 private val APPROVAL_SUMMARY_FIELDS =
-    setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "skill", "skillVersion")
+    setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "skill", "skillVersion",
+        "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

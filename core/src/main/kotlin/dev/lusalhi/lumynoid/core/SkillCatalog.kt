@@ -2,13 +2,14 @@ package dev.lusalhi.lumynoid.core
 
 import java.security.MessageDigest
 
-/** The exact instruction-only document presented for installation. */
+/** The exact instruction document and optional offline npm package presented for installation. */
 class SkillArtifact private constructor(
     val id: String,
     val version: String,
     val document: String,
     val sha256: String,
     val instructions: String,
+    val cli: CliSkillPackage? = null,
 ) {
     companion object {
         private const val MAX_INSTRUCTION_CHARS = 4_096
@@ -16,6 +17,11 @@ class SkillArtifact private constructor(
         private val nameLine = Regex("(?m)^name: ([a-z0-9]+(?:-[a-z0-9]+)*)\\r?$")
         private val versionLine = Regex("(?m)^metadata:\\r?\\n  version: ([A-Za-z0-9][A-Za-z0-9._+-]{0,63})\\r?$")
         private val frontMatterBoundary = Regex("(?m)^---\\r?\\n")
+
+        fun fromNpmArchive(bytes: ByteArray): SkillArtifact {
+            val (skill, cli) = CliSkillPackage.parse(bytes)
+            return SkillArtifact(skill.id, skill.version, skill.document, skill.sha256, skill.instructions, cli)
+        }
 
         /** Reads the bundled subset: a plain name and metadata.version in the document's front matter. */
         fun fromDocument(document: String): SkillArtifact {

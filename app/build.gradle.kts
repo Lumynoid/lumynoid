@@ -67,6 +67,8 @@ android {
         // PRoot and its loader run from the installed native library directory.
         useLegacyPackaging = true
         keepDebugSymbols += setOf("**/libproot.so", "**/libproot_loader.so", "**/libuserland_supervisor.so")
+        // Stripping rewrites the pinned Termux ELF LOAD offsets and breaks 16 KiB congruence.
+        keepDebugSymbols += "**/libskill_*.so"
     }
 
     dependenciesInfo {

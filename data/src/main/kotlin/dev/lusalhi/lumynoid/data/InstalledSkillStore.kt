@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.data
 
+import dev.lusalhi.lumynoid.core.CliSkillPackage
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillCatalog
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.Base64
 
 /** One private, atomically published record per skill ID. Readers never see staging files. */
 internal class InstalledSkillStore(
@@ -40,7 +42,15 @@ internal class InstalledSkillStore(
                 put("id", artifact.id)
                 put("version", artifact.version)
                 put("sha256", artifact.sha256)
-                put("document", artifact.document)
+                val cli = artifact.cli
+                if (cli == null) {
+                    put("document", artifact.document)
+                } else {
+                    put("cli", buildJsonObject {
+                        put("sha256", cli.sha256)
+                        put("archive", Base64.getEncoder().encodeToString(cli.openArchive().use { it.readBytes() }))
+                    })
+                }
             }
             FileOutputStream(temporary.toFile()).use { output ->
                 output.write(record.toString().encodeToByteArray())
@@ -123,10 +133,19 @@ internal class InstalledSkillStore(
             val id = record.string("id") ?: return null
             if (id != file.fileName.toString().removeSuffix(".json")) return null
             val version = record.string("version") ?: return null
-            val document = record.string("document") ?: return null
-            SkillArtifact.fromDocument(document).takeIf {
-                it.id == id && it.version == version && it.sha256 == record.string("sha256")
+            val artifact = if ("cli" in record) {
+                if ("document" in record) return null
+                val cli = record["cli"] as? JsonObject ?: return null
+                val archiveSha256 = cli.string("sha256") ?: return null
+                val archive = cli.string("archive") ?: return null
+                if (archive.length > MAX_ENCODED_ARCHIVE_CHARS) return null
+                SkillArtifact.fromNpmArchive(Base64.getDecoder().decode(archive)).takeIf {
+                    it.cli?.sha256 == archiveSha256
+                } ?: return null
+            } else {
+                SkillArtifact.fromDocument(record.string("document") ?: return null)
             }
+            artifact.takeIf { it.id == id && it.version == version && it.sha256 == record.string("sha256") }
         } catch (_: IllegalArgumentException) {
             null
         } catch (_: CharacterCodingException) {
@@ -138,6 +157,8 @@ internal class InstalledSkillStore(
         (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private companion object {
+        const val MAX_ENCODED_ARCHIVE_CHARS = (CliSkillPackage.MAX_ARCHIVE_BYTES + 2) / 3 * 4
+
         // Store instances in this process must not read or replace a record mid-publication.
         val publishLock = Any()
     }

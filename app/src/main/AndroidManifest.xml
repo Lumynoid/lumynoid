@@ -20,6 +20,9 @@
             <process android:process=":preview">
                 <deny-permission android:name="android.permission.INTERNET" />
             </process>
+            <process android:process=":skill">
+                <deny-permission android:name="android.permission.INTERNET" />
+            </process>
         </processes>
 
         <activity
