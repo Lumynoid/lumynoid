@@ -152,7 +152,7 @@ interface ProjectPort {
 
 sealed interface ConversationWorkspace {
     data object Plain : ConversationWorkspace
-    data class Project(val workspaceId: String) : ConversationWorkspace
+    data class Project(val workspaceId: String, val projectId: String? = null) : ConversationWorkspace
 }
 
 /** The UI's only way to read and write conversations (AD-23). Messages are written by `TaskRunner` alone. */

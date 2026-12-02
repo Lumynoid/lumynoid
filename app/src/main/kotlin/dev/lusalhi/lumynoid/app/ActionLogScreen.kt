@@ -31,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -110,7 +111,9 @@ internal fun ActionLogScreen(
 @Composable
 private fun ActionEntry(row: ActionLogRow.Action, onOpen: () -> Unit) {
     val status = row.status()
-    val target = actionTarget(row.call, row.outcome)
+    val context = LocalContext.current
+    val scheduleSummary = scheduleCardSummary(context, row.call.description)
+    val target = scheduleSummary?.let(::scheduleEntrySummary) ?: actionTarget(row.call, row.outcome)
     Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(toolTitle(row.call.description)), style = MaterialTheme.typography.titleMedium)
@@ -197,9 +200,16 @@ private fun ActionDetail(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 item(key = "fields") {
+                    val context = LocalContext.current
+                    val scheduleSummary = scheduleCardSummary(context, row.call.description)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(status.labelRes()), style = MaterialTheme.typography.labelLarge, color = status.color())
-                        CallFields(row.call.description)
+                        if (scheduleSummary != null) {
+                            ScheduleSummaryBlock(scheduleSummary, selectablePrompt = false)
+                            CallFields(row.call.description, exclude = scheduleSummary.excludedCallFieldKeys())
+                        } else {
+                            CallFields(row.call.description)
+                        }
                         if (row.approvalId != null) {
                             val label = row.approvalResolution?.approvalLabelRes()
                                 ?: if (row.taskEnd != null) R.string.approval_inactive else R.string.approval_required
