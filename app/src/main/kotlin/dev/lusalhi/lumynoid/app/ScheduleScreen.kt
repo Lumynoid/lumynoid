@@ -3,10 +3,6 @@ package dev.lusalhi.lumynoid.app
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import android.text.format.DateFormat
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -75,6 +71,7 @@ internal fun ScheduleScreen(
     canScheduleExactAlarms: Boolean,
     providerConfigured: Boolean,
     onOpenProvider: () -> Unit,
+    onOpenReliabilityGuide: () -> Unit,
     onCreateSchedule: (prompt: String, schedule: TaskSchedule, projectId: String?, onResult: (ScheduleCreateResult?) -> Unit) -> Unit,
     onUpdateSchedule: (id: String, prompt: String, schedule: TaskSchedule, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
     onToggleSchedule: (id: String, enabled: Boolean, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
@@ -148,8 +145,19 @@ internal fun ScheduleScreen(
             TextButton(onClick = onBack) { Text(stringResource(R.string.conversations_back)) }
         }
 
+        TextButton(
+            onClick = onOpenReliabilityGuide,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) {
+            Text(stringResource(R.string.schedule_reliability_action))
+        }
+
         if (!providerConfigured) {
             SetupBanner(onOpenProvider, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+
+        val hasPausedSchedules = remember(schedules, canScheduleExactAlarms) {
+            schedules.any { isSchedulePaused(it, canScheduleExactAlarms) }
         }
 
         LazyColumn(
@@ -165,7 +173,7 @@ internal fun ScheduleScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
 
-                    if (!canScheduleExactAlarms || exactAlarmWarning || error == ScheduleFormError.EXACT_ALARM_REQUIRED) {
+                    if (!canScheduleExactAlarms || exactAlarmWarning || hasPausedSchedules || error == ScheduleFormError.EXACT_ALARM_REQUIRED) {
                         ExactAlarmPermissionCard(
                             onOpenSettings = { openExactAlarmSettings(context) },
                         )
@@ -288,6 +296,14 @@ internal fun ScheduleScreen(
                                         prompt = ""
                                         triggerAtMillis = defaultOnceTriggerMillis(System.currentTimeMillis())
                                         error = null
+                                        if (result.pausedForPermission) {
+                                            exactAlarmWarning = true
+                                            Toast.makeText(
+                                                context,
+                                                R.string.schedule_saved_paused,
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
                                     }
                                     ScheduleCreateResult.InvalidInput -> {
                                         error = ScheduleFormError.INVALID_INPUT
@@ -329,15 +345,26 @@ internal fun ScheduleScreen(
                     ScheduledTaskRow(
                         task = task,
                         targetLabel = targetLabel,
+                        canScheduleExactAlarms = canScheduleExactAlarms,
                         toggling = task.id in togglingIds,
                         onOpen = { onOpenConversation(task.conversationId) },
+                        onOpenExactAlarmSettings = { openExactAlarmSettings(context) },
                         onToggle = { checked ->
                             if (task.id in togglingIds) return@ScheduledTaskRow
                             togglingIds = togglingIds + task.id
                             onToggleSchedule(task.id, checked) { result ->
                                 togglingIds = togglingIds - task.id
                                 when (result) {
-                                    is ScheduleUpdateResult.Updated -> Unit
+                                    is ScheduleUpdateResult.Updated -> {
+                                        if (result.pausedForPermission) {
+                                            exactAlarmWarning = true
+                                            Toast.makeText(
+                                                context,
+                                                R.string.schedule_saved_paused,
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
                                     ScheduleUpdateResult.ExactAlarmPermissionRequired -> {
                                         exactAlarmWarning = true
                                         Toast.makeText(
@@ -386,6 +413,13 @@ internal fun ScheduleScreen(
                 onUpdateSchedule(task.id, updatedPrompt, updatedSchedule) { result ->
                     if (result == ScheduleUpdateResult.ExactAlarmPermissionRequired) {
                         exactAlarmWarning = true
+                    } else if (result is ScheduleUpdateResult.Updated && result.pausedForPermission) {
+                        exactAlarmWarning = true
+                        Toast.makeText(
+                            context,
+                            R.string.schedule_saved_paused,
+                            Toast.LENGTH_LONG,
+                        ).show()
                     }
                     onResult(result)
                 }
@@ -681,30 +715,41 @@ private fun ExactAlarmPermissionCard(onOpenSettings: () -> Unit) {
 private fun ScheduledTaskRow(
     task: ScheduledTask,
     targetLabel: String,
+    canScheduleExactAlarms: Boolean,
     toggling: Boolean,
     onOpen: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
+    val paused = isSchedulePaused(task, canScheduleExactAlarms)
     val subtitle = when (val schedule = task.schedule) {
         is TaskSchedule.Once -> {
-            val next = task.nextFireAtMillis?.takeIf { task.enabled }
-            if (task.enabled) {
-                val formatted = Formatters.formatDateTime(context, next ?: schedule.triggerAtMillis, schedule.zoneId)
-                stringResource(R.string.schedule_status_scheduled, formatted)
-            } else {
-                val formatted = Formatters.formatDateTime(context, schedule.triggerAtMillis, schedule.zoneId)
-                stringResource(R.string.schedule_status_disabled, formatted)
+            val next = task.nextFireAtMillis?.takeIf { task.enabled && !paused }
+            when {
+                paused -> {
+                    val formatted = Formatters.formatDateTime(context, schedule.triggerAtMillis, schedule.zoneId)
+                    stringResource(R.string.schedule_status_once_paused, formatted)
+                }
+                task.enabled -> {
+                    val formatted = Formatters.formatDateTime(context, next ?: schedule.triggerAtMillis, schedule.zoneId)
+                    stringResource(R.string.schedule_status_scheduled, formatted)
+                }
+                else -> {
+                    val formatted = Formatters.formatDateTime(context, schedule.triggerAtMillis, schedule.zoneId)
+                    stringResource(R.string.schedule_status_disabled, formatted)
+                }
             }
         }
         is TaskSchedule.Daily -> {
             val time = Formatters.formatTime(context, schedule.hour, schedule.minute)
-            val next = task.nextFireAtMillis?.takeIf { task.enabled }
+            val next = task.nextFireAtMillis?.takeIf { task.enabled && !paused }
             when {
                 !task.enabled -> stringResource(R.string.schedule_status_daily_disabled, time)
+                paused -> stringResource(R.string.schedule_status_daily_paused, time)
                 next != null -> {
                     val nextFormatted = Formatters.formatDateTime(context, next, schedule.zoneId)
                     stringResource(R.string.schedule_status_daily_next, time, nextFormatted)
@@ -717,9 +762,10 @@ private fun ScheduledTaskRow(
             val daysLabel = ScheduleDayOfWeek.entries
                 .filter { it in schedule.days }
                 .joinToString(", ") { day -> context.getString(dayShortLabelRes(day)) }
-            val next = task.nextFireAtMillis?.takeIf { task.enabled }
+            val next = task.nextFireAtMillis?.takeIf { task.enabled && !paused }
             when {
                 !task.enabled -> stringResource(R.string.schedule_status_weekly_disabled, daysLabel, time)
+                paused -> stringResource(R.string.schedule_status_weekly_paused, daysLabel, time)
                 next != null -> {
                     val nextFormatted = Formatters.formatDateTime(context, next, schedule.zoneId)
                     stringResource(R.string.schedule_status_weekly_next, daysLabel, time, nextFormatted)
@@ -760,6 +806,22 @@ private fun ScheduledTaskRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (paused) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.schedule_paused_badge),
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(onClick = onOpenExactAlarmSettings) {
+                        Text(stringResource(R.string.schedule_open_settings_short))
+                    }
+                }
+            }
         }
         Switch(
             checked = task.enabled,
@@ -1034,26 +1096,4 @@ internal fun defaultOnceTriggerMillis(nowMillis: Long, zoneId: ZoneId = ZoneId.s
     val base = now.plusMinutes(2).truncatedTo(ChronoUnit.MINUTES)
     val candidate = if (base.toInstant().toEpochMilli() > nowMillis) base else base.plusMinutes(1)
     return candidate.toInstant().toEpochMilli()
-}
-
-private fun openExactAlarmSettings(context: Context) {
-    val packageUri = Uri.fromParts("package", context.packageName, null)
-    val exactIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri)
-    } else {
-        null
-    }
-    val fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
-    val opened = runCatching {
-        if (exactIntent != null) {
-            context.startActivity(exactIntent)
-        } else {
-            context.startActivity(fallbackIntent)
-        }
-    }.isSuccess || runCatching {
-        context.startActivity(fallbackIntent)
-    }.isSuccess
-    if (!opened) {
-        Toast.makeText(context, R.string.schedule_settings_unavailable, Toast.LENGTH_SHORT).show()
-    }
 }

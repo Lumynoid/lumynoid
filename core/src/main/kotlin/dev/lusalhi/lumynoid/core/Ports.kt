@@ -281,14 +281,20 @@ interface ScheduledTaskStore {
 }
 
 sealed interface ScheduleCreateResult {
-    data class Created(val task: ScheduledTask) : ScheduleCreateResult
+    data class Created(
+        val task: ScheduledTask,
+        val pausedForPermission: Boolean = false,
+    ) : ScheduleCreateResult
     data object InvalidInput : ScheduleCreateResult
     data object ExactAlarmPermissionRequired : ScheduleCreateResult
     data object ProjectUnavailable : ScheduleCreateResult
 }
 
 sealed interface ScheduleUpdateResult {
-    data class Updated(val task: ScheduledTask) : ScheduleUpdateResult
+    data class Updated(
+        val task: ScheduledTask,
+        val pausedForPermission: Boolean = false,
+    ) : ScheduleUpdateResult
     data object NotFound : ScheduleUpdateResult
     data object InvalidInput : ScheduleUpdateResult
     data object ExactAlarmPermissionRequired : ScheduleUpdateResult

@@ -47,6 +47,10 @@ data class ChatState(
     val projects: List<Project> = emptyList(),
     val schedules: List<ScheduledTask> = emptyList(),
     val canScheduleExactAlarms: Boolean = true,
+    val ignoringBatteryOptimizations: Boolean = false,
+    val notificationsGranted: Boolean = true,
+    val showScheduleOnboarding: Boolean = false,
+    val pendingScheduleNotificationRequest: Boolean = false,
     val projectPage: Project? = null,
     /** Projects whose cleanup call is running in this session; their Resume deletion action is disabled. */
     val deletingProjectIds: Set<String> = emptySet(),
@@ -93,21 +97,41 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val projects = graph.data.projects.observeAll()
     private val schedules = graph.scheduler.observeAll()
     private val canScheduleExactAlarms = MutableStateFlow(graph.scheduler.canScheduleExactAlarms())
+    private val ignoringBatteryOptimizations = MutableStateFlow(isIgnoringBatteryOptimizations(application))
+    private val notificationsGranted = MutableStateFlow(areNotificationsGranted(application))
+    private val showScheduleOnboarding = MutableStateFlow(false)
+    private val pendingScheduleNotificationRequest = MutableStateFlow(false)
     // Serialize conversation changes and durable task handoffs with unbinding from the service.
     private val conversationLock = Mutex()
     private var activityStarted = false
+
+    private data class ScheduleReliabilityState(
+        val canScheduleExactAlarms: Boolean,
+        val ignoringBatteryOptimizations: Boolean,
+        val notificationsGranted: Boolean,
+        val showScheduleOnboarding: Boolean,
+        val pendingScheduleNotificationRequest: Boolean,
+    )
 
     private data class ListsSnapshot(
         val conversations: List<Conversation>,
         val projects: List<Project>,
         val deletingProjects: Set<String>,
         val schedules: List<ScheduledTask>,
-        val canScheduleExactAlarms: Boolean,
+        val reliability: ScheduleReliabilityState,
     )
 
     private val selection = combine(conversation, approvalFocus, projectPageId, ::Triple)
+    private val reliability = combine(
+        canScheduleExactAlarms,
+        ignoringBatteryOptimizations,
+        notificationsGranted,
+        showScheduleOnboarding,
+        pendingScheduleNotificationRequest,
+        ::ScheduleReliabilityState,
+    )
     private val lists = combine(
-        conversations, projects, deletingProjects, schedules, canScheduleExactAlarms, ::ListsSnapshot,
+        conversations, projects, deletingProjects, schedules, reliability, ::ListsSnapshot,
     )
     private val header = combine(
         screen, providerConfigured, selection, lists, graph.runner.pendingApprovals,
@@ -124,7 +148,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             conversations = all,
             projects = projects,
             schedules = snapshot.schedules,
-            canScheduleExactAlarms = snapshot.canScheduleExactAlarms,
+            canScheduleExactAlarms = snapshot.reliability.canScheduleExactAlarms,
+            ignoringBatteryOptimizations = snapshot.reliability.ignoringBatteryOptimizations,
+            notificationsGranted = snapshot.reliability.notificationsGranted,
+            showScheduleOnboarding = snapshot.reliability.showScheduleOnboarding,
+            pendingScheduleNotificationRequest = snapshot.reliability.pendingScheduleNotificationRequest,
             projectPage = projects.firstOrNull { it.id == projectPageId },
             deletingProjectIds = deleting,
             conversationId = id,
@@ -163,15 +191,56 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         screen.value = if (refreshConfigured()) Screen.CHAT else Screen.PROVIDER
     }
 
-    internal fun refreshNotificationPermission() = graph.approvalNotifications.refreshPermission()
+    init {
+        viewModelScope.launch {
+            graph.pendingFirstScheduleOnboarding.collect { pending ->
+                if (pending && graph.consumeFirstScheduleOnboarding()) {
+                    refreshScheduleReliabilityState()
+                    if (!notificationsGranted.value) {
+                        pendingScheduleNotificationRequest.value = true
+                    }
+                    showScheduleOnboarding.value = true
+                }
+            }
+        }
+    }
+
+    internal fun refreshNotificationPermission() {
+        graph.approvalNotifications.refreshPermission()
+        notificationsGranted.value = areNotificationsGranted(getApplication())
+    }
 
     internal fun refreshExactAlarmPermission() {
         val allowed = graph.scheduler.canScheduleExactAlarms()
         val changed = canScheduleExactAlarms.value != allowed
         canScheduleExactAlarms.value = allowed
-        if (changed) {
+        val hasUnarmedEnabled = allowed && state.value.schedules.any { it.enabled && it.nextFireAtMillis == null }
+        if (changed || hasUnarmedEnabled) {
             graph.reconcileSchedulesInBackground()
         }
+    }
+
+    internal fun refreshBatteryOptimizationStatus() {
+        ignoringBatteryOptimizations.value = isIgnoringBatteryOptimizations(getApplication())
+    }
+
+    internal fun refreshScheduleReliabilityState() {
+        refreshNotificationPermission()
+        refreshExactAlarmPermission()
+        refreshBatteryOptimizationStatus()
+    }
+
+    fun openScheduleOnboarding() {
+        refreshScheduleReliabilityState()
+        showScheduleOnboarding.value = true
+    }
+
+    fun dismissScheduleOnboarding() {
+        showScheduleOnboarding.value = false
+    }
+
+    internal fun consumeScheduleNotificationRequest() {
+        pendingScheduleNotificationRequest.value = false
     }
 
     internal fun connectAgent() {
@@ -274,7 +343,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun openProjects() { screen.value = Screen.PROJECTS }
 
     fun openSchedules() {
-        refreshExactAlarmPermission()
+        refreshScheduleReliabilityState()
         screen.value = Screen.SCHEDULES
     }
 

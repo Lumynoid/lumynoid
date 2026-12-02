@@ -36,6 +36,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -66,6 +69,37 @@ class AppGraph(private val application: Application) {
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
     internal val scheduleResultNotifications = ScheduleResultNotifications(application)
+    private val scheduleOnboardingLock = Any()
+    private val scheduleOnboardingPrefs by lazy {
+        application.getSharedPreferences(SCHEDULE_ONBOARDING_PREFS, Context.MODE_PRIVATE)
+    }
+    private val _pendingFirstScheduleOnboarding = MutableStateFlow(
+        scheduleOnboardingPrefs.getBoolean(KEY_SCHEDULE_ONBOARDING_PENDING, false) &&
+            !scheduleOnboardingPrefs.getBoolean(KEY_SCHEDULE_ONBOARDING_SHOWN, false),
+    )
+    internal val pendingFirstScheduleOnboarding: StateFlow<Boolean> = _pendingFirstScheduleOnboarding.asStateFlow()
+
+    private fun markFirstScheduleOnboardingPendingIfUnshown() {
+        synchronized(scheduleOnboardingLock) {
+            if (scheduleOnboardingPrefs.getBoolean(KEY_SCHEDULE_ONBOARDING_SHOWN, false)) return
+            scheduleOnboardingPrefs.edit()
+                .putBoolean(KEY_SCHEDULE_ONBOARDING_PENDING, true)
+                .apply()
+            _pendingFirstScheduleOnboarding.value = true
+        }
+    }
+
+    internal fun consumeFirstScheduleOnboarding(): Boolean = synchronized(scheduleOnboardingLock) {
+        val wasPending = _pendingFirstScheduleOnboarding.value &&
+            !scheduleOnboardingPrefs.getBoolean(KEY_SCHEDULE_ONBOARDING_SHOWN, false)
+        scheduleOnboardingPrefs.edit()
+            .putBoolean(KEY_SCHEDULE_ONBOARDING_SHOWN, true)
+            .putBoolean(KEY_SCHEDULE_ONBOARDING_PENDING, false)
+            .apply()
+        _pendingFirstScheduleOnboarding.value = false
+        wasPending
+    }
+
     internal val scheduleManager: ScheduleManager by lazy {
         val alarmScheduler = AndroidAlarmScheduler(
             context = application,
@@ -83,6 +117,7 @@ class AppGraph(private val application: Application) {
             submitScheduled = { request, runKey -> runner.submit(request, runKey) },
             withTargetLifecycle = { action -> runner.withConversationLifecycle { action() } },
             isProjectActive = data::isProjectActive,
+            onScheduleCreated = { _, _ -> markFirstScheduleOnboardingPendingIfUnshown() },
         )
     }
     val scheduler: SchedulerPort get() = scheduleManager
@@ -106,7 +141,7 @@ class AppGraph(private val application: Application) {
             },
             isScheduledRunActive = { scheduleId ->
                 val task = data.scheduledTasks.get(scheduleId)
-                task != null && task.enabled &&
+                task != null && task.enabled && task.nextFireAtMillis != null &&
                     (task.projectId?.let { data.isProjectActive(it) } ?: true) &&
                     data.conversations.workspace(task.conversationId) != null
             },
@@ -207,6 +242,12 @@ class AppGraph(private val application: Application) {
 
     internal suspend fun previewArtifact(conversationId: String, resultId: String, index: Int): PublishedArtifact? =
         resolvePublishedArtifact(data, application, conversationId, resultId, index)
+
+    private companion object {
+        const val SCHEDULE_ONBOARDING_PREFS = "schedule_onboarding"
+        const val KEY_SCHEDULE_ONBOARDING_SHOWN = "shown"
+        const val KEY_SCHEDULE_ONBOARDING_PENDING = "pending"
+    }
 }
 
 internal data class PublishedArtifact(val artifact: ArtifactIdentity, val workspace: WorkspacePreview)
