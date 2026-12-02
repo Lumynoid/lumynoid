@@ -9,11 +9,75 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import dev.lusalhi.lumynoid.core.CompletedTask
+import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.Origin
 
-/** Posts `task_result` notifications for finished scheduled tasks and hands off the target chat in-process (AD-10). */
+internal enum class ScheduleResultKind {
+    FINISHED,
+    DECLINED,
+    EXPIRED,
+    FAILED,
+    CANCELLED,
+}
+
+internal sealed interface ScheduleResultBody {
+    data class Preview(val text: String) : ScheduleResultBody
+    data class Resource(@StringRes val resId: Int) : ScheduleResultBody
+}
+
+internal fun scheduleResultKind(completed: CompletedTask): ScheduleResultKind = when {
+    completed.cancelled -> ScheduleResultKind.CANCELLED
+    completed.failureReason == FailureReason.APPROVAL_EXPIRED -> ScheduleResultKind.EXPIRED
+    completed.failureReason == FailureReason.APPROVAL_DENIED -> ScheduleResultKind.DECLINED
+    completed.failureReason != null -> ScheduleResultKind.FAILED
+    completed.approvalDeclined -> ScheduleResultKind.DECLINED
+    else -> ScheduleResultKind.FINISHED
+}
+
+@StringRes
+internal fun scheduleResultTitleRes(kind: ScheduleResultKind): Int = when (kind) {
+    ScheduleResultKind.FINISHED -> R.string.notification_task_result_title
+    ScheduleResultKind.DECLINED -> R.string.notification_task_result_declined_title
+    ScheduleResultKind.EXPIRED -> R.string.notification_task_result_expired_title
+    ScheduleResultKind.FAILED -> R.string.notification_task_result_failed_title
+    ScheduleResultKind.CANCELLED -> R.string.notification_task_result_cancelled_title
+}
+
+@StringRes
+internal fun scheduleResultNamedTitleRes(kind: ScheduleResultKind): Int? = when (kind) {
+    ScheduleResultKind.FINISHED -> null
+    ScheduleResultKind.DECLINED -> R.string.notification_task_result_named_declined_title
+    ScheduleResultKind.EXPIRED -> R.string.notification_task_result_named_expired_title
+    ScheduleResultKind.FAILED -> R.string.notification_task_result_named_failed_title
+    ScheduleResultKind.CANCELLED -> R.string.notification_task_result_named_cancelled_title
+}
+
+internal fun scheduleResultBody(completed: CompletedTask): ScheduleResultBody = when (scheduleResultKind(completed)) {
+    ScheduleResultKind.FINISHED -> {
+        val preview = completed.answerText?.let(::resultPreview).orEmpty()
+        if (preview.isNotBlank()) ScheduleResultBody.Preview(preview)
+        else ScheduleResultBody.Resource(R.string.notification_task_result_ready)
+    }
+    ScheduleResultKind.DECLINED -> {
+        val preview = completed.answerText?.let(::resultPreview).orEmpty()
+        if (preview.isNotBlank()) ScheduleResultBody.Preview(preview)
+        else ScheduleResultBody.Resource(
+            (completed.failureReason ?: FailureReason.APPROVAL_DENIED).messageRes(),
+        )
+    }
+    ScheduleResultKind.EXPIRED -> ScheduleResultBody.Resource(
+        (completed.failureReason ?: FailureReason.APPROVAL_EXPIRED).messageRes(),
+    )
+    ScheduleResultKind.FAILED -> ScheduleResultBody.Resource(
+        (completed.failureReason ?: FailureReason.SERVER).messageRes(),
+    )
+    ScheduleResultKind.CANCELLED -> ScheduleResultBody.Resource(R.string.task_cancelled)
+}
+
+/** Posts `task_result` notifications for completed scheduled tasks and hands off the target chat in-process (AD-10). */
 internal class ScheduleResultNotifications(private val context: Context) {
     private val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
 
@@ -32,12 +96,10 @@ internal class ScheduleResultNotifications(private val context: Context) {
 
     fun notifyCompleted(completed: CompletedTask, title: String? = null) {
         if (completed.origin !is Origin.Scheduled) return
-        if (completed.failureReason != null || completed.cancelled) return
-        val answer = completed.answerText ?: return
         createChannel()
         if (!manager.areNotificationsEnabled()) return
         if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
-        val notification = buildNotification(completed, title, answer)
+        val notification = buildNotification(completed, title)
         try {
             manager.notify(completed.taskId, NOTIFICATION_ID, notification)
         } catch (e: SecurityException) {
@@ -45,7 +107,7 @@ internal class ScheduleResultNotifications(private val context: Context) {
         }
     }
 
-    private fun buildNotification(completed: CompletedTask, title: String?, answer: String): Notification {
+    private fun buildNotification(completed: CompletedTask, title: String?): Notification {
         val intent = Intent(context, ResultLinkActivity::class.java)
             .setIdentifier(completed.taskId)
             .putExtra(EXTRA_CONVERSATION_ID, completed.conversationId)
@@ -56,15 +118,22 @@ internal class ScheduleResultNotifications(private val context: Context) {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val contentTitle = title?.takeIf { it.isNotBlank() }
-            ?: context.getString(R.string.notification_task_result_title)
-        val preview = resultPreview(answer)
-            .ifBlank { context.getString(R.string.notification_task_result_ready) }
+        val kind = scheduleResultKind(completed)
+        val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+        val contentTitle = if (cleanTitle != null) {
+            scheduleResultNamedTitleRes(kind)?.let { context.getString(it, cleanTitle) } ?: cleanTitle
+        } else {
+            context.getString(scheduleResultTitleRes(kind))
+        }
+        val body = when (val resolved = scheduleResultBody(completed)) {
+            is ScheduleResultBody.Preview -> resolved.text
+            is ScheduleResultBody.Resource -> context.getString(resolved.resId)
+        }
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_task)
             .setContentTitle(contentTitle)
-            .setContentText(preview)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)

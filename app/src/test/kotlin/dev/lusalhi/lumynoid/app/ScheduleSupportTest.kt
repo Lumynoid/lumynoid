@@ -2,9 +2,19 @@ package dev.lusalhi.lumynoid.app
 
 import android.content.Intent
 import dev.lusalhi.lumynoid.core.CatchUpRun
+import dev.lusalhi.lumynoid.core.CompletedTask
+import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.PendingApproval
 import dev.lusalhi.lumynoid.core.Project
+import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.ToolApproval
+import dev.lusalhi.lumynoid.core.ToolCall
+import dev.lusalhi.lumynoid.core.UiText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
@@ -75,6 +85,8 @@ class ScheduleSupportTest {
             .map { doc.getElementsByTagName("activity").item(it) as Element }
         val resultLink = activities.single { it.getAttribute("android:name") == ".ResultLinkActivity" }
         assertEquals("false", resultLink.getAttribute("android:exported"))
+        val approvalLink = activities.single { it.getAttribute("android:name") == ".ApprovalLinkActivity" }
+        assertEquals("false", approvalLink.getAttribute("android:exported"))
     }
 
     @Test
@@ -178,5 +190,169 @@ class ScheduleSupportTest {
         assertTrue(canDeleteConversation("conv-plain", pendingIds = emptySet(), scheduledConversationIds = scheduledIds))
         // Once the schedule is deleted, its result conversation leaves scheduledConversationIds and becomes deletable.
         assertTrue(canDeleteConversation("conv-sched", pendingIds = emptySet(), scheduledConversationIds = emptySet()))
+    }
+
+    @Test
+    fun approvalNotificationContentIncludesScheduleTitleForScheduledOriginAndGenericForUser() {
+        val userContent = approvalNotificationContent(
+            origin = Origin.User,
+            scheduleTitle = "Ignored",
+            toolTitleText = "Replace a project file",
+            userTitle = "Tool action needs approval",
+            scheduledTitle = "Scheduled task needs approval",
+            scheduledNamedTitle = { "$it · Approval needed" },
+        )
+        assertEquals(
+            ApprovalNotificationContent("Tool action needs approval", "Replace a project file"),
+            userContent,
+        )
+
+        val namedScheduled = approvalNotificationContent(
+            origin = Origin.Scheduled("sched-1"),
+            scheduleTitle = "  Nightly backup  ",
+            toolTitleText = "Replace a project file",
+            userTitle = "Tool action needs approval",
+            scheduledTitle = "Scheduled task needs approval",
+            scheduledNamedTitle = { "$it · Approval needed" },
+        )
+        assertEquals(
+            ApprovalNotificationContent("Nightly backup · Approval needed", "Replace a project file"),
+            namedScheduled,
+        )
+
+        val unnamedScheduled = approvalNotificationContent(
+            origin = Origin.Scheduled("sched-1"),
+            scheduleTitle = "   ",
+            toolTitleText = "Replace a project file",
+            userTitle = "Tool action needs approval",
+            scheduledTitle = "Scheduled task needs approval",
+            scheduledNamedTitle = { "$it · Approval needed" },
+        )
+        assertEquals(
+            ApprovalNotificationContent("Scheduled task needs approval", "Replace a project file"),
+            unnamedScheduled,
+        )
+    }
+
+    @Test
+    fun approvalTargetMatchesLiveApprovalAndFallsBackToConversationWhenExpired() {
+        val call = TaskEvent.RequestedToolCall(
+            ToolCall("call-1", "shell_replace_file", "{}"),
+            UiText("shell_replace_file"),
+        )
+        val event = TaskEvent.ApprovalRequested(
+            id = "ev-1",
+            taskId = "task-1",
+            at = 1_000L,
+            approval = ToolApproval("apr-1", call, RiskAssessment.DESTRUCTIVE, 43_201_000L),
+        )
+        val live = PendingApproval(
+            conversationId = "conv-sched-a",
+            event = event,
+            elapsedDeadline = 43_200_000L,
+            origin = Origin.Scheduled("sched-a"),
+        )
+        val target = ApprovalTarget(taskId = "task-1", eventId = "ev-1", conversationId = "conv-sched-a")
+        assertTrue(target.matches(live))
+        assertEquals(
+            ApprovalNavigation.FocusCard("conv-sched-a", "ev-1"),
+            resolveApprovalNavigation(target, mapOf("ev-1" to live)),
+        )
+
+        // Mismatched taskId against a live approval does not navigate.
+        val wrongTask = ApprovalTarget(taskId = "other-task", eventId = "ev-1", conversationId = "conv-sched-a")
+        assertFalse(wrongTask.matches(live))
+        assertNull(resolveApprovalNavigation(wrongTask, mapOf("ev-1" to live)))
+
+        // When the approval already expired (no longer in pendingApprovals), falls back to opening the result chat.
+        assertEquals(
+            ApprovalNavigation.OpenConversation("conv-sched-a"),
+            resolveApprovalNavigation(target, emptyMap()),
+        )
+
+        // Without fallback conversationId, an expired approval resolves to null.
+        assertNull(resolveApprovalNavigation(ApprovalTarget("task-1", "ev-1", null), emptyMap()))
+    }
+
+    @Test
+    fun hasUnsettledApprovalsHoldsForegroundUntilPendingApprovalsAreSettledOrRemoved() {
+        assertFalse(hasUnsettledApprovals(pendingIds = emptySet(), settledIds = emptySet()))
+        // New pending approval is unsettled -> holds foreground/wake lock until notification settles.
+        assertTrue(hasUnsettledApprovals(pendingIds = setOf("ev-1"), settledIds = emptySet()))
+        // Once settled, foreground releases.
+        assertFalse(hasUnsettledApprovals(pendingIds = setOf("ev-1"), settledIds = setOf("ev-1")))
+        // A second pending approval holds foreground again until it settles too.
+        assertTrue(hasUnsettledApprovals(pendingIds = setOf("ev-1", "ev-2"), settledIds = setOf("ev-1")))
+        assertFalse(hasUnsettledApprovals(pendingIds = setOf("ev-1", "ev-2"), settledIds = setOf("ev-1", "ev-2")))
+        // Removing a pending approval releases foreground even before settledIds catches up.
+        assertFalse(hasUnsettledApprovals(pendingIds = emptySet(), settledIds = setOf("ev-1")))
+    }
+
+    @Test
+    fun scheduleResultHelpersClassifyAndFormatAllScheduledOutcomesExhaustively() {
+        val origin = Origin.Scheduled("sched-1")
+
+        // Finished with answer text and with blank answer.
+        val finished = CompletedTask("t1", "c1", origin, answerText = "  All\n  good  ")
+        assertEquals(ScheduleResultKind.FINISHED, scheduleResultKind(finished))
+        assertEquals(R.string.notification_task_result_title, scheduleResultTitleRes(ScheduleResultKind.FINISHED))
+        assertNull(scheduleResultNamedTitleRes(ScheduleResultKind.FINISHED))
+        assertEquals(ScheduleResultBody.Preview("All good"), scheduleResultBody(finished))
+
+        val finishedBlank = CompletedTask("t2", "c1", origin, answerText = "   ")
+        assertEquals(ScheduleResultKind.FINISHED, scheduleResultKind(finishedBlank))
+        assertEquals(ScheduleResultBody.Resource(R.string.notification_task_result_ready), scheduleResultBody(finishedBlank))
+
+        // Declined with Story 2.13 text-only alternative reply.
+        val declinedWithReply = CompletedTask(
+            "t3", "c1", origin,
+            answerText = "Skipped replacing the file. Try reading it first.",
+            approvalDeclined = true,
+        )
+        assertEquals(ScheduleResultKind.DECLINED, scheduleResultKind(declinedWithReply))
+        assertEquals(R.string.notification_task_result_declined_title, scheduleResultTitleRes(ScheduleResultKind.DECLINED))
+        assertEquals(R.string.notification_task_result_named_declined_title, scheduleResultNamedTitleRes(ScheduleResultKind.DECLINED))
+        assertEquals(
+            ScheduleResultBody.Preview("Skipped replacing the file. Try reading it first."),
+            scheduleResultBody(declinedWithReply),
+        )
+
+        // Declined without alternative reply (budget spent or reply failed).
+        val declinedNoReply = CompletedTask(
+            "t4", "c1", origin,
+            answerText = null,
+            failureReason = FailureReason.APPROVAL_DENIED,
+            approvalDeclined = true,
+        )
+        assertEquals(ScheduleResultKind.DECLINED, scheduleResultKind(declinedNoReply))
+        assertEquals(ScheduleResultBody.Resource(R.string.error_approval_denied), scheduleResultBody(declinedNoReply))
+
+        // Expired after 12 hours.
+        val expired = CompletedTask("t5", "c1", origin, answerText = null, failureReason = FailureReason.APPROVAL_EXPIRED)
+        assertEquals(ScheduleResultKind.EXPIRED, scheduleResultKind(expired))
+        assertEquals(R.string.notification_task_result_expired_title, scheduleResultTitleRes(ScheduleResultKind.EXPIRED))
+        assertEquals(R.string.notification_task_result_named_expired_title, scheduleResultNamedTitleRes(ScheduleResultKind.EXPIRED))
+        assertEquals(ScheduleResultBody.Resource(R.string.error_approval_expired), scheduleResultBody(expired))
+
+        // Stopped / cancelled (takes precedence even if approvalDeclined was set).
+        val cancelled = CompletedTask("t6", "c1", origin, answerText = null, cancelled = true, approvalDeclined = true)
+        assertEquals(ScheduleResultKind.CANCELLED, scheduleResultKind(cancelled))
+        assertEquals(R.string.notification_task_result_cancelled_title, scheduleResultTitleRes(ScheduleResultKind.CANCELLED))
+        assertEquals(R.string.notification_task_result_named_cancelled_title, scheduleResultNamedTitleRes(ScheduleResultKind.CANCELLED))
+        assertEquals(ScheduleResultBody.Resource(R.string.task_cancelled), scheduleResultBody(cancelled))
+
+        // Exhaustive check across every FailureReason entry via FailureReason.messageRes().
+        assertEquals(R.string.notification_task_result_failed_title, scheduleResultTitleRes(ScheduleResultKind.FAILED))
+        assertEquals(R.string.notification_task_result_named_failed_title, scheduleResultNamedTitleRes(ScheduleResultKind.FAILED))
+        for (reason in FailureReason.entries) {
+            val task = CompletedTask("tf-${reason.name}", "c1", origin, answerText = null, failureReason = reason)
+            val expectedKind = when (reason) {
+                FailureReason.APPROVAL_EXPIRED -> ScheduleResultKind.EXPIRED
+                FailureReason.APPROVAL_DENIED -> ScheduleResultKind.DECLINED
+                else -> ScheduleResultKind.FAILED
+            }
+            assertEquals("Unexpected kind for $reason", expectedKind, scheduleResultKind(task))
+            assertEquals("Unexpected body for $reason", ScheduleResultBody.Resource(reason.messageRes()), scheduleResultBody(task))
+        }
     }
 }

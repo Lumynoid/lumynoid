@@ -63,7 +63,7 @@ class AppGraph(private val application: Application) {
 
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    internal val approvalNotifications = ApprovalNotifications(application)
+    internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
     internal val scheduleResultNotifications = ScheduleResultNotifications(application)
     internal val scheduleManager: ScheduleManager by lazy {
         val alarmScheduler = AndroidAlarmScheduler(
@@ -94,14 +94,22 @@ class AppGraph(private val application: Application) {
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
             onTaskCompleted = { completed ->
                 val origin = completed.origin
-                if (origin is Origin.Scheduled && completed.failureReason == null && !completed.cancelled) {
-                    val title = runCatching {
-                        data.scheduledTasks.get(origin.scheduleId)?.prompt?.let(ConversationTitle::from)
-                    }.getOrNull()
-                    scheduleResultNotifications.notifyCompleted(completed, title)
+                if (origin is Origin.Scheduled) {
+                    scheduleResultNotifications.notifyCompleted(
+                        completed,
+                        scheduleNotificationTitle(origin.scheduleId),
+                    )
                 }
             },
         ).also { approvalNotifications.observe(it, agentScope) }
+    }
+
+    private suspend fun scheduleNotificationTitle(scheduleId: String): String? = try {
+        data.scheduledTasks.get(scheduleId)?.prompt?.let(ConversationTitle::from)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     internal fun adoptLegacyWorkspaces() {

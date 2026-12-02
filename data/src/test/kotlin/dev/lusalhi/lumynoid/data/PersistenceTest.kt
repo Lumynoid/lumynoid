@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.Clock
+import dev.lusalhi.lumynoid.core.CompletedTask
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
@@ -35,6 +36,7 @@ import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolRegistry
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.UnfinishedTask
 import dev.lusalhi.lumynoid.core.UuidV7
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -1038,6 +1040,120 @@ class PersistenceTest {
             assertTrue(reopenedConversations.delete(plainChat.id))
             assertTrue(reopenedConversations.delete(projectChat.id))
             assertTrue(reopenedProjects.delete(projectA.id))
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun unfinishedTasksDecodesPersistedOriginsAndNotifiesScheduledRecoveryAcrossRestart() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val events = repository(first.dao())
+        val scheduledChat = conversations.create("Morning summary")
+        val userChat = conversations.create("User chat")
+        val corruptChat = conversations.create("Corrupt origin chat")
+
+        val scheduledOrigin = Origin.Scheduled("sched-recover-1")
+        assertTrue(
+            events.createTask(
+                "task-sched-flight",
+                TaskRequest(scheduledOrigin, scheduledChat.id, "summarize"),
+                1L,
+                workspaceId = null,
+            ),
+        )
+        events.append(scheduledChat.id, TaskEvent.UserMessage("u1", "task-sched-flight", 2L, scheduledOrigin, "summarize"))
+
+        val awaitingCall = TaskEvent.RequestedToolCall(
+            ToolCall("call-1", "shell_replace_file", "{}"),
+            UiText("shell_replace_file"),
+        )
+        val awaitingOrigin = Origin.Scheduled("sched-recover-2")
+        assertTrue(
+            events.createTask(
+                "task-sched-approval",
+                TaskRequest(awaitingOrigin, scheduledChat.id, "replace file"),
+                3L,
+                workspaceId = null,
+            ),
+        )
+        events.append(
+            scheduledChat.id,
+            TaskEvent.ApprovalRequested(
+                "apr-ev-1",
+                "task-sched-approval",
+                4L,
+                ToolApproval("apr-1", awaitingCall, RiskAssessment.DESTRUCTIVE, 43_200_004L),
+            ),
+        )
+
+        assertTrue(
+            events.createTask(
+                "task-user",
+                TaskRequest(Origin.User, userChat.id, "hi"),
+                5L,
+                workspaceId = null,
+            ),
+        )
+        events.append(userChat.id, TaskEvent.TaskQueued("q-user", "task-user", 5L))
+
+        // Seed a task row with unreadable origin JSON to confirm safe fallback to Origin.User.
+        assertTrue(
+            first.dao().insertTaskIfConversationExists(
+                id = "task-corrupt-origin",
+                conversationId = corruptChat.id,
+                workspaceId = null,
+                origin = "{not-valid-origin",
+                createdAt = 6L,
+                runKey = null,
+            ) != -1L,
+        )
+        first.close()
+
+        val second = open(file)
+        try {
+            val reopened = repository(second.dao())
+            val unfinished = reopened.unfinishedTasks().associateBy { it.taskId }
+            assertEquals(
+                mapOf(
+                    "task-sched-flight" to UnfinishedTask("task-sched-flight", scheduledChat.id, scheduledOrigin),
+                    "task-sched-approval" to UnfinishedTask("task-sched-approval", scheduledChat.id, awaitingOrigin),
+                    "task-user" to UnfinishedTask("task-user", userChat.id, Origin.User),
+                    "task-corrupt-origin" to UnfinishedTask("task-corrupt-origin", corruptChat.id, Origin.User),
+                ),
+                unfinished,
+            )
+
+            val recoveredCompletions = mutableListOf<CompletedTask>()
+            val runner = TaskRunner(
+                LlmPort { emptyFlow() },
+                reopened,
+                backgroundScope,
+                resolveWorkspace = conversationPort(second.dao())::workspace,
+                onTaskCompleted = { recoveredCompletions += it },
+            )
+            runner.pendingConversations.first { it != null }
+
+            assertTrue(reopened.unfinishedTasks().isEmpty())
+            val byTask = recoveredCompletions.associateBy { it.taskId }
+            assertEquals(
+                CompletedTask("task-sched-flight", scheduledChat.id, scheduledOrigin, null, FailureReason.INTERRUPTED),
+                byTask["task-sched-flight"],
+            )
+            assertEquals(
+                CompletedTask("task-sched-approval", scheduledChat.id, awaitingOrigin, null, FailureReason.INTERRUPTED),
+                byTask["task-sched-approval"],
+            )
+            assertEquals(
+                CompletedTask("task-user", userChat.id, Origin.User, null, FailureReason.INTERRUPTED),
+                byTask["task-user"],
+            )
+            assertEquals(
+                CompletedTask("task-corrupt-origin", corruptChat.id, Origin.User, null, FailureReason.INTERRUPTED),
+                byTask["task-corrupt-origin"],
+            )
         } finally {
             second.close()
         }
