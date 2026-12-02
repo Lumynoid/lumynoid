@@ -26,6 +26,7 @@ import dev.lusalhi.lumynoid.llm.ProviderAdapters
 import dev.lusalhi.lumynoid.llm.ProviderAdmin
 import dev.lusalhi.lumynoid.scheduler.AndroidAlarmScheduler
 import dev.lusalhi.lumynoid.scheduler.ScheduleManager
+import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
 import dev.lusalhi.lumynoid.userland.UserlandRuntime
 import dev.lusalhi.lumynoid.userland.WorkspacePreview
 import io.ktor.client.HttpClient
@@ -85,7 +86,7 @@ class AppGraph(private val application: Application) {
     val runner: TaskRunner by lazy {
         TaskRunner(
             llm, data.events, agentScope,
-            tools = ToolRegistry(listOfNotNull(userland)),
+            tools = ToolRegistry(listOfNotNull(userland) + ScheduleToolProvider(scheduleManager)),
             toolSessions = userland ?: ToolSessionRelease {},
             elapsedMillis = SystemClock::elapsedRealtime,
             maxLlmCalls = data.taskSettings::maxLlmCalls,

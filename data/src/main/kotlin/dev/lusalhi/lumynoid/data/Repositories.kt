@@ -258,7 +258,7 @@ internal class RoomConversationPort(
         val row = dao.conversationWorkspace(id) ?: return null
         if (!row.hasResolvedScope()) return null
         if (row.projectId == null) return ConversationWorkspace.Plain
-        return row.workspaceId?.let { ConversationWorkspace.Project(it) }
+        return row.workspaceId?.let { ConversationWorkspace.Project(it, row.projectId) }
     }
 
     override suspend fun latest(): Conversation? = dao.latestConversation()?.toConversation()

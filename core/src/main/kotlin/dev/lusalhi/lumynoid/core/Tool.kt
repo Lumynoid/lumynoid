@@ -50,7 +50,12 @@ enum class RiskAssessment {
     @SerialName("denied") DENIED,
 }
 
-data class ToolContext(val taskId: String, val conversationId: String, val workspaceId: String?)
+data class ToolContext(
+    val taskId: String,
+    val conversationId: String,
+    val workspaceId: String?,
+    val projectId: String? = null,
+)
 
 /** Releases task-owned tool resources before the runner hands the execution slot to another turn. */
 fun interface ToolSessionRelease {

@@ -74,7 +74,12 @@ class TaskRunner(
         val maxLlmCalls: Int,
         val workspace: ConversationWorkspace,
     ) {
-        val context = ToolContext(taskId, request.conversationId, (workspace as? ConversationWorkspace.Project)?.workspaceId)
+        val context = ToolContext(
+            taskId = taskId,
+            conversationId = request.conversationId,
+            workspaceId = (workspace as? ConversationWorkspace.Project)?.workspaceId,
+            projectId = (workspace as? ConversationWorkspace.Project)?.projectId,
+        )
         var llmCalls = 0
         var repaired = false
         var cancelled = false

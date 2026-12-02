@@ -484,7 +484,7 @@ private fun DayOfWeek.toScheduleDayOfWeek(): ScheduleDayOfWeek = when (this) {
     DayOfWeek.SUNDAY -> ScheduleDayOfWeek.SUNDAY
 }
 
-private fun dayShortLabelRes(day: ScheduleDayOfWeek): Int = when (day) {
+internal fun dayShortLabelRes(day: ScheduleDayOfWeek): Int = when (day) {
     ScheduleDayOfWeek.MONDAY -> R.string.schedule_day_mon
     ScheduleDayOfWeek.TUESDAY -> R.string.schedule_day_tue
     ScheduleDayOfWeek.WEDNESDAY -> R.string.schedule_day_wed

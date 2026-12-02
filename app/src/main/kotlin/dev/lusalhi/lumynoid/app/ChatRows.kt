@@ -162,6 +162,8 @@ internal fun actionTarget(call: TaskEvent.RequestedToolCall, outcome: ToolOutcom
         ?: call.description.args["operation"]?.content
         ?: call.description.args["version"]?.content
         ?: call.description.args["source"]?.content
+        ?: call.description.args["prompt"]?.content
+        ?: call.description.args["scheduleId"]?.content
 
 /**
  * The read-only action log: every requested call keeps its request position, joined to its result,
