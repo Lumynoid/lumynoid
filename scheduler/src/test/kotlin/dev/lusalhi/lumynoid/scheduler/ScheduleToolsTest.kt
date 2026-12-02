@@ -69,6 +69,9 @@ class ScheduleToolsTest {
         override suspend fun listEnabled(): List<ScheduledTask> =
             rows.value.values.filter { it.enabled }.sortedBy { it.createdAt }
 
+        override suspend fun listForProject(projectId: String): List<ScheduledTask> =
+            rows.value.values.filter { it.projectId == projectId }.sortedBy { it.createdAt }
+
         override fun observeAll(): Flow<List<ScheduledTask>> =
             rows.map { map -> map.values.sortedBy { it.createdAt } }
 

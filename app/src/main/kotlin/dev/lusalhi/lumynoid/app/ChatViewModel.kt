@@ -415,13 +415,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     removed = graph.data.projects.delete(id)
                     busy = !removed
                     if (busy) {
-                        val blockedBySchedule = graph.scheduler.observeAll().first().any { it.projectId == id }
-                        val messageRes = if (blockedBySchedule) {
-                            R.string.project_delete_scheduled
-                        } else {
-                            R.string.project_delete_busy
-                        }
-                        Toast.makeText(getApplication(), messageRes, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(getApplication(), R.string.project_delete_busy, Toast.LENGTH_SHORT).show()
                     }
                 } catch (e: CancellationException) {
                     throw e

@@ -67,6 +67,8 @@ class TaskRunner(
     private val instructionsForWorkspace: suspend (String) -> String? = { null },
     /** Invoked after terminal events are persisted and before `busy` clears. */
     private val onTaskCompleted: suspend (CompletedTask) -> Unit = {},
+    /** Checked inside [admissionLock] for [Origin.Scheduled] requests so deleted/disabled schedules never admit tasks (AD-16). */
+    private val isScheduledRunActive: suspend (String) -> Boolean = { true },
 ) : ApprovalPort {
     private class Task(
         val taskId: String,
@@ -217,7 +219,15 @@ class TaskRunner(
         recovered.await()
         val now = clock.nowMillis()
         val task = admissionLock.withLock {
-            val workspace = checkNotNull(resolveWorkspace(request.conversationId)) { "Conversation workspace unavailable" }
+            if (request.origin is Origin.Scheduled && !isScheduledRunActive(request.origin.scheduleId)) {
+                return@withLock null
+            }
+            val workspace = resolveWorkspace(request.conversationId)
+                ?: if (request.origin is Origin.Scheduled) {
+                    return@withLock null
+                } else {
+                    error("Conversation workspace unavailable")
+                }
             val task = Task(ids.next(), request, limit, workspace)
             synchronized(stateLock) {
                 tasks[task.taskId] = task
@@ -225,7 +235,7 @@ class TaskRunner(
                 updatePending()
             }
             task
-        }
+        } ?: return null
         try {
             val created = events.createTask(task.taskId, request, now, task.context.workspaceId)
             if (!created) {

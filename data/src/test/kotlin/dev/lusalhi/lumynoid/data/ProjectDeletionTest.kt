@@ -12,10 +12,12 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
+import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
+import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolContext
@@ -76,7 +78,8 @@ class ProjectDeletionTest {
         chats: RoomConversationPort,
         withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit = { action -> action(emptySet()) },
         deleteWorkspace: suspend (String) -> Unit = {},
-    ): RoomProjectPort = RoomProjectPort(dao, UuidV7, chats, withLifecycle, deleteWorkspace)
+        deleteProjectSchedules: (suspend (String) -> Unit)? = null,
+    ): RoomProjectPort = RoomProjectPort(dao, UuidV7, chats, withLifecycle, deleteWorkspace, deleteProjectSchedules)
 
     private fun blobDirectory(conversationId: String) =
         File(blobRoot, Base64.getUrlEncoder().withoutPadding().encodeToString(conversationId.encodeToByteArray()))
@@ -492,6 +495,76 @@ class ProjectDeletionTest {
         workspaceTree(other.workspaceId).forEach { assertTrue(it.exists()) }
         assertEquals(listOf(other), projects.observeAll().first())
         assertEquals(0, dao.taskCount())
+        db.close()
+    }
+
+    @Test
+    fun deletingAProjectCancelsAndDeletesItsSchedulesBeforeRemovingBlobsWorkspaceAndMetadata() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val dao = db.dao()
+        val chats = conversationPort(dao)
+        val events = repository(dao)
+        val store = RoomScheduledTaskStore(dao)
+        val cleaned = mutableListOf<String>()
+        val deletedWorkspaces = mutableListOf<String>()
+        val projects = projectPort(
+            dao,
+            chats,
+            deleteWorkspace = { id -> deletedWorkspaces += id; removeWorkspace(id) },
+            deleteProjectSchedules = { projectId ->
+                val tasks = store.listForProject(projectId)
+                for (t in tasks) {
+                    store.updateEnabled(t.id, enabled = false, nextFireAtMillis = null)
+                    cleaned += t.id
+                }
+                for (t in tasks) {
+                    store.delete(t.id)
+                }
+            },
+        )
+        val doomed = assertNotNull(projects.create("Doomed"))
+        val survivor = assertNotNull(projects.create("Survivor"))
+        val doomedChat = chats.create("Doomed schedule", doomed.id)
+        val survivorChat = chats.create("Survivor schedule", survivor.id)
+        seedWorkspace(doomed.workspaceId)
+        seedWorkspace(survivor.workspaceId)
+        seedChat(events, doomedChat.id, "t-doomed", doomed.workspaceId)
+        seedChat(events, survivorChat.id, "t-survivor", survivor.workspaceId)
+        val doomedSchedule = ScheduledTask(
+            id = "sched-doomed",
+            prompt = "Doomed schedule",
+            schedule = TaskSchedule.Daily(9, 0, "UTC"),
+            conversationId = doomedChat.id,
+            projectId = doomed.id,
+            enabled = true,
+            nextFireAtMillis = 1_800_000_000_000L,
+            createdAt = 10L,
+        )
+        val survivorSchedule = ScheduledTask(
+            id = "sched-survivor",
+            prompt = "Survivor schedule",
+            schedule = TaskSchedule.Daily(10, 0, "UTC"),
+            conversationId = survivorChat.id,
+            projectId = survivor.id,
+            enabled = true,
+            nextFireAtMillis = 1_800_010_000_000L,
+            createdAt = 20L,
+        )
+        store.insert(doomedSchedule)
+        store.insert(survivorSchedule)
+
+        assertTrue(projects.delete(doomed.id))
+
+        assertEquals(listOf(doomedSchedule.id), cleaned)
+        assertEquals(listOf(doomed.workspaceId), deletedWorkspaces)
+        assertNull(store.get(doomedSchedule.id))
+        assertEquals(listOf(survivorSchedule), store.observeAll().first())
+        assertFalse(blobDirectory(doomedChat.id).exists())
+        assertTrue(blobDirectory(survivorChat.id).exists())
+        workspaceTree(doomed.workspaceId).forEach { assertFalse(it.exists()) }
+        workspaceTree(survivor.workspaceId).forEach { assertTrue(it.exists()) }
+        assertEquals(listOf(survivor), projects.observeAll().first())
+        assertFalse(chats.delete(survivorChat.id))
         db.close()
     }
 }

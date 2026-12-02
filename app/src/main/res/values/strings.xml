@@ -34,11 +34,10 @@
     <string name="project_instructions_save_failed">Could not save the instructions. Try again.</string>
     <string name="project_delete">Delete project</string>
     <string name="project_delete_title">Delete “%1$s”?</string>
-    <string name="project_delete_body">This permanently removes the project’s conversations, their messages and action logs, its instructions, workspace files, and installed packages. Other projects, your AI providers, and the shared Linux runtime are kept.</string>
+    <string name="project_delete_body">This permanently removes the project’s scheduled tasks, conversations, their messages and action logs, its instructions, workspace files, and installed packages. Other projects, your AI providers, and the shared Linux runtime are kept.</string>
     <string name="project_delete_resume">Resume deletion</string>
     <string name="project_deleting_status">Deletion unfinished</string>
     <string name="project_delete_busy">This project isn’t ready to delete. Wait for its running tasks to finish or reopen the app, then try again.</string>
-    <string name="project_delete_scheduled">This project has scheduled tasks. Delete its scheduled tasks first, then you can delete the project.</string>
     <string name="project_delete_failed">Could not delete the project. Try again.</string>
     <string name="project_more_actions">More actions for %1$s</string>
     <string name="project_resume_deletion">Resume deletion of %1$s</string>

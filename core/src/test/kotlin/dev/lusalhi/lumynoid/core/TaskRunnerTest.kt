@@ -1898,6 +1898,79 @@ class TaskRunnerTest {
     }
 
     @Test
+    fun submitScheduledReturnsNullWithZeroEventsWhenInactiveOrWorkspaceUnavailableInsideAdmissionLock() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        var llmCalls = 0
+        val llm = LlmPort {
+            llmCalls++
+            flow {
+                emit(LlmChunk.TextDelta("should not run"))
+                emit(LlmChunk.Done)
+            }
+        }
+        var scheduleActive = false
+        var workspace: ConversationWorkspace? = ConversationWorkspace.Project("ws-1")
+        val runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(),
+            resolveWorkspace = { workspace },
+            isScheduledRunActive = { scheduleActive },
+        )
+
+        // Inactive/deleted/disabled schedule returns null with zero task/event/LLM call.
+        val inactiveResult = runner.submit(TaskRequest(Origin.Scheduled("s-deleted"), "conv-1", "run"), "s-deleted:1000")
+        advanceUntilIdle()
+        assertEquals(null, inactiveResult)
+        assertEquals(0, llmCalls)
+        assertEquals(emptyList(), events.tasks)
+        assertEquals(emptyList(), events.state.value)
+        assertFalse(runner.busy.value)
+        assertEquals(emptySet(), runner.pendingConversations.value)
+
+        // Unavailable workspace (e.g. DELETING project) also rejects scheduled admission cleanly.
+        scheduleActive = true
+        workspace = null
+        val deletingProjectResult = runner.submit(TaskRequest(Origin.Scheduled("s-deleting"), "conv-1", "run"), "s-deleting:2000")
+        advanceUntilIdle()
+        assertEquals(null, deletingProjectResult)
+        assertEquals(0, llmCalls)
+        assertEquals(emptyList(), events.tasks)
+        assertEquals(emptyList(), events.state.value)
+        assertFalse(runner.busy.value)
+
+        // Plain user submission still throws IllegalStateException when workspace is unavailable.
+        assertFailsWith<IllegalStateException> {
+            runner.submit(TaskRequest(Origin.User, "conv-1", "hello"))
+        }
+
+        // Concurrent race: withConversationLifecycle marks target inactive before submit acquires admissionLock.
+        workspace = ConversationWorkspace.Project("ws-1")
+        val enteredLifecycle = CompletableDeferred<Unit>()
+        val releaseLifecycle = CompletableDeferred<Unit>()
+        val lifecycleJob = scope.launch {
+            runner.withConversationLifecycle {
+                enteredLifecycle.complete(Unit)
+                releaseLifecycle.await()
+                scheduleActive = false
+            }
+        }
+        enteredLifecycle.await()
+        var racedResult: String? = "sentinel"
+        val submitJob = scope.launch {
+            racedResult = runner.submit(TaskRequest(Origin.Scheduled("s-race"), "conv-1", "run"), "s-race:3000")
+        }
+        runCurrent()
+        assertEquals("sentinel", racedResult)
+        releaseLifecycle.complete(Unit)
+        lifecycleJob.join()
+        submitJob.join()
+        advanceUntilIdle()
+        assertEquals(null, racedResult)
+        assertEquals(0, llmCalls)
+        assertEquals(emptyList(), events.tasks)
+        assertEquals(emptyList(), events.state.value)
+    }
+
+    @Test
     fun scheduledRunPausesForGatedToolReleasesBusyExposesOriginAndCompletesOnApprove() = runnerTest { scope ->
         val events = InMemoryEvents()
         var toolExecuted = 0

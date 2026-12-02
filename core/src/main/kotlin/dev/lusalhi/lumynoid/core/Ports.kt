@@ -265,6 +265,7 @@ interface ScheduledTaskStore {
     suspend fun insert(task: ScheduledTask)
     suspend fun get(id: String): ScheduledTask?
     suspend fun listEnabled(): List<ScheduledTask>
+    suspend fun listForProject(projectId: String): List<ScheduledTask>
     fun observeAll(): Flow<List<ScheduledTask>>
     suspend fun updateEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Boolean
     suspend fun updateSchedule(id: String, schedule: TaskSchedule, nextFireAtMillis: Long?): Boolean
@@ -315,6 +316,8 @@ interface SchedulerPort {
     ): ScheduleUpdateResult
 
     suspend fun delete(id: String): Boolean
+
+    suspend fun cancelAndDeleteForProject(projectId: String)
 
     suspend fun rearmAll(
         updateSystemZone: Boolean = false,

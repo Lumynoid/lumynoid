@@ -35,6 +35,7 @@ class LumynoidData(
     deleteWhenIdle: suspend (String, suspend () -> Unit) -> Boolean,
     withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     deleteWorkspace: suspend (String) -> Unit,
+    deleteProjectSchedules: (suspend (String) -> Unit)? = null,
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val database: LumynoidDatabase =
@@ -51,7 +52,9 @@ class LumynoidData(
     val events: EventRepository = eventRepository
     private val conversationRepository = RoomConversationPort(database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle)
     val conversations: ConversationPort = conversationRepository
-    val projects: ProjectPort = RoomProjectPort(database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace)
+    val projects: ProjectPort = RoomProjectPort(
+        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules,
+    )
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())
     val secrets: SecretPort = KeystoreSecretStore(appContext)
@@ -63,6 +66,9 @@ class LumynoidData(
 
     /** Opens a single persisted event without reading unrelated conversation blobs. */
     suspend fun event(conversationId: String, eventId: String): TaskEvent? = eventRepository.event(conversationId, eventId)
+
+    /** True while [id] exists and has not been marked deleting (AD-16, AD-27). */
+    suspend fun isProjectActive(id: String): Boolean = database.dao().isProjectActive(id)
 
     override fun close() = database.close()
 }
