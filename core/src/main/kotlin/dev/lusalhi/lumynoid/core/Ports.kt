@@ -185,14 +185,19 @@ data class TaskRequest(
 
 /** Day of week for [TaskSchedule.Weekly], persisted as snake_case `@SerialName` (AD-16, AD-19). */
 @Serializable
-enum class ScheduleDayOfWeek {
-    @SerialName("monday") MONDAY,
-    @SerialName("tuesday") TUESDAY,
-    @SerialName("wednesday") WEDNESDAY,
-    @SerialName("thursday") THURSDAY,
-    @SerialName("friday") FRIDAY,
-    @SerialName("saturday") SATURDAY,
-    @SerialName("sunday") SUNDAY,
+enum class ScheduleDayOfWeek(val wireName: String) {
+    @SerialName("monday") MONDAY("monday"),
+    @SerialName("tuesday") TUESDAY("tuesday"),
+    @SerialName("wednesday") WEDNESDAY("wednesday"),
+    @SerialName("thursday") THURSDAY("thursday"),
+    @SerialName("friday") FRIDAY("friday"),
+    @SerialName("saturday") SATURDAY("saturday"),
+    @SerialName("sunday") SUNDAY("sunday"),
+    ;
+
+    companion object {
+        fun fromWireName(name: String): ScheduleDayOfWeek? = entries.firstOrNull { it.wireName == name }
+    }
 }
 
 /** When a [ScheduledTask] runs (AD-16). Persisted as versioned JSON with snake_case `@SerialName`. */
@@ -293,7 +298,6 @@ sealed interface ScheduleCreateResult {
         val pausedForPermission: Boolean = false,
     ) : ScheduleCreateResult
     data object InvalidInput : ScheduleCreateResult
-    data object ExactAlarmPermissionRequired : ScheduleCreateResult
     data object ProjectUnavailable : ScheduleCreateResult
 }
 
@@ -304,7 +308,6 @@ sealed interface ScheduleUpdateResult {
     ) : ScheduleUpdateResult
     data object NotFound : ScheduleUpdateResult
     data object InvalidInput : ScheduleUpdateResult
-    data object ExactAlarmPermissionRequired : ScheduleUpdateResult
 }
 
 /** The UI's and chat tools' only way to read and manage scheduled tasks (AD-16, AD-23). */

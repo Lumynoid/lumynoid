@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.app
 
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.CompletedTask
@@ -9,12 +10,15 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.PendingApproval
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSchedule
+import dev.lusalhi.lumynoid.core.TaskScheduleJson
 import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.isPaused
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -385,7 +389,7 @@ class ScheduleSupportTest {
     }
 
     @Test
-    fun isSchedulePausedClassifiesActivePausedAndDisabledTasks() {
+    fun isPausedClassifiesActivePausedAndDisabledTasks() {
         val base = ScheduledTask(
             id = "sched-1",
             prompt = "Digest",
@@ -395,12 +399,12 @@ class ScheduleSupportTest {
             nextFireAtMillis = 10_000L,
             createdAt = 1_000L,
         )
-        assertFalse(isSchedulePaused(base, canScheduleExactAlarms = true))
-        assertTrue(isSchedulePaused(base, canScheduleExactAlarms = false))
-        assertTrue(isSchedulePaused(base.copy(nextFireAtMillis = null), canScheduleExactAlarms = false))
-        assertTrue(isSchedulePaused(base.copy(nextFireAtMillis = null), canScheduleExactAlarms = true))
-        assertFalse(isSchedulePaused(base.copy(enabled = false, nextFireAtMillis = null), canScheduleExactAlarms = false))
-        assertFalse(isSchedulePaused(base.copy(enabled = false, nextFireAtMillis = null), canScheduleExactAlarms = true))
+        assertFalse(base.isPaused(canScheduleExactAlarms = true))
+        assertTrue(base.isPaused(canScheduleExactAlarms = false))
+        assertTrue(base.copy(nextFireAtMillis = null).isPaused(canScheduleExactAlarms = false))
+        assertTrue(base.copy(nextFireAtMillis = null).isPaused(canScheduleExactAlarms = true))
+        assertFalse(base.copy(enabled = false, nextFireAtMillis = null).isPaused(canScheduleExactAlarms = false))
+        assertFalse(base.copy(enabled = false, nextFireAtMillis = null).isPaused(canScheduleExactAlarms = true))
     }
 
     @Test
@@ -469,5 +473,61 @@ class ScheduleSupportTest {
             ),
             notifTargets,
         )
+    }
+
+    @Test
+    fun exactAlarmSettingsTargetsMatchApi31AndBelowApi31() {
+        val pkg = "dev.lusalhi.lumynoid.debug"
+        val expectedExact = SettingsTarget.Action(
+            action = Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+            dataUri = "package:$pkg",
+        )
+        val expectedAppDetails = SettingsTarget.Action(
+            action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            dataUri = "package:$pkg",
+        )
+
+        val api31Targets = exactAlarmSettingsTargets(pkg, sdkInt = Build.VERSION_CODES.S)
+        assertEquals(listOf(expectedExact, expectedAppDetails), api31Targets)
+        assertEquals(expectedExact, resolveFirstAvailableTarget(api31Targets) { true })
+        assertEquals(expectedAppDetails, resolveFirstAvailableTarget(api31Targets) { it != expectedExact })
+        assertNull(resolveFirstAvailableTarget(api31Targets) { false })
+
+        val api34Targets = exactAlarmSettingsTargets(pkg, sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+        assertEquals(listOf(expectedExact, expectedAppDetails), api34Targets)
+
+        val api30Targets = exactAlarmSettingsTargets(pkg, sdkInt = Build.VERSION_CODES.S - 1)
+        assertEquals(listOf(expectedAppDetails), api30Targets)
+
+        val api29Targets = exactAlarmSettingsTargets(pkg, sdkInt = Build.VERSION_CODES.Q)
+        assertEquals(listOf(expectedAppDetails), api29Targets)
+    }
+
+    @Test
+    fun scheduleDayOfWeekWireNameRoundTripsAndRejectsInvalidValues() {
+        assertEquals(
+            listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"),
+            ScheduleDayOfWeek.entries.map { it.wireName },
+        )
+        for (day in ScheduleDayOfWeek.entries) {
+            assertEquals(day, ScheduleDayOfWeek.fromWireName(day.wireName))
+        }
+        assertNull(ScheduleDayOfWeek.fromWireName(""))
+        assertNull(ScheduleDayOfWeek.fromWireName("MONDAY"))
+        assertNull(ScheduleDayOfWeek.fromWireName("mon"))
+        assertNull(ScheduleDayOfWeek.fromWireName(" monday"))
+        assertNull(ScheduleDayOfWeek.fromWireName("funday"))
+
+        val weekly = TaskSchedule.Weekly(
+            days = ScheduleDayOfWeek.entries.toSet(),
+            hour = 8,
+            minute = 30,
+            zoneId = "UTC",
+        )
+        val encoded = TaskScheduleJson.encode(weekly)
+        for (day in ScheduleDayOfWeek.entries) {
+            assertTrue("Expected ${day.wireName} in $encoded", encoded.contains("\"${day.wireName}\""))
+        }
+        assertEquals(weekly, TaskScheduleJson.decode(encoded))
     }
 }

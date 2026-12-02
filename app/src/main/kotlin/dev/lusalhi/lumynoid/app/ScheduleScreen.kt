@@ -59,6 +59,7 @@ import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.TaskSchedule
+import dev.lusalhi.lumynoid.core.isPaused
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
@@ -98,7 +99,6 @@ internal fun ScheduleScreen(
     var weeklyDayMask by rememberSaveable { mutableIntStateOf(dayMaskOf(initialDateTime.dayOfWeek.toScheduleDayOfWeek())) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<ScheduleFormError?>(null) }
-    var exactAlarmWarning by remember { mutableStateOf(false) }
     var togglingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var deletingId by remember { mutableStateOf<String?>(null) }
@@ -106,16 +106,6 @@ internal fun ScheduleScreen(
     LaunchedEffect(activeProjects) {
         if (selectedProjectId != null && activeProjects.none { it.id == selectedProjectId }) {
             selectedProjectId = null
-        }
-    }
-
-    // Returning from Settings with exact-alarm permission granted clears any earlier permission warning.
-    LaunchedEffect(canScheduleExactAlarms) {
-        if (canScheduleExactAlarms) {
-            exactAlarmWarning = false
-            if (error == ScheduleFormError.EXACT_ALARM_REQUIRED) {
-                error = null
-            }
         }
     }
 
@@ -156,10 +146,6 @@ internal fun ScheduleScreen(
             SetupBanner(onOpenProvider, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
 
-        LaunchedEffect(canScheduleExactAlarms) {
-            if (canScheduleExactAlarms) exactAlarmWarning = false
-        }
-
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
@@ -173,7 +159,7 @@ internal fun ScheduleScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
 
-                    if (!canScheduleExactAlarms || exactAlarmWarning || error == ScheduleFormError.EXACT_ALARM_REQUIRED) {
+                    if (!canScheduleExactAlarms) {
                         ExactAlarmPermissionCard(
                             onOpenSettings = { openExactAlarmSettings(context) },
                         )
@@ -297,7 +283,6 @@ internal fun ScheduleScreen(
                                         triggerAtMillis = defaultOnceTriggerMillis(System.currentTimeMillis())
                                         error = null
                                         if (result.pausedForPermission) {
-                                            exactAlarmWarning = true
                                             Toast.makeText(
                                                 context,
                                                 R.string.schedule_saved_paused,
@@ -307,10 +292,6 @@ internal fun ScheduleScreen(
                                     }
                                     ScheduleCreateResult.InvalidInput -> {
                                         error = ScheduleFormError.INVALID_INPUT
-                                    }
-                                    ScheduleCreateResult.ExactAlarmPermissionRequired -> {
-                                        exactAlarmWarning = true
-                                        error = ScheduleFormError.EXACT_ALARM_REQUIRED
                                     }
                                     ScheduleCreateResult.ProjectUnavailable -> {
                                         error = ScheduleFormError.PROJECT_UNAVAILABLE
@@ -357,21 +338,12 @@ internal fun ScheduleScreen(
                                 when (result) {
                                     is ScheduleUpdateResult.Updated -> {
                                         if (result.pausedForPermission) {
-                                            exactAlarmWarning = true
                                             Toast.makeText(
                                                 context,
                                                 R.string.schedule_saved_paused,
                                                 Toast.LENGTH_LONG,
                                             ).show()
                                         }
-                                    }
-                                    ScheduleUpdateResult.ExactAlarmPermissionRequired -> {
-                                        exactAlarmWarning = true
-                                        Toast.makeText(
-                                            context,
-                                            R.string.schedule_exact_alarm_needed_title,
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
                                     }
                                     ScheduleUpdateResult.InvalidInput -> {
                                         Toast.makeText(
@@ -408,13 +380,9 @@ internal fun ScheduleScreen(
         EditScheduleDialog(
             task = task,
             targetLabel = targetLabel,
-            canScheduleExactAlarms = canScheduleExactAlarms,
             onSave = { updatedPrompt, updatedSchedule, onResult ->
                 onUpdateSchedule(task.id, updatedPrompt, updatedSchedule) { result ->
-                    if (result == ScheduleUpdateResult.ExactAlarmPermissionRequired) {
-                        exactAlarmWarning = true
-                    } else if (result is ScheduleUpdateResult.Updated && result.pausedForPermission) {
-                        exactAlarmWarning = true
+                    if (result is ScheduleUpdateResult.Updated && result.pausedForPermission) {
                         Toast.makeText(
                             context,
                             R.string.schedule_saved_paused,
@@ -474,7 +442,7 @@ private fun formatScheduleTargetLabel(context: Context, target: ScheduleTargetDi
 
 private enum class ScheduleKind { ONCE, DAILY, WEEKLY }
 
-private enum class ScheduleFormError { INVALID_INPUT, EXACT_ALARM_REQUIRED, PROJECT_UNAVAILABLE }
+private enum class ScheduleFormError { INVALID_INPUT, PROJECT_UNAVAILABLE }
 
 private fun invalidInputMessageRes(kind: ScheduleKind): Int = when (kind) {
     ScheduleKind.ONCE -> R.string.schedule_invalid_input
@@ -725,7 +693,7 @@ private fun ScheduledTaskRow(
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    val paused = isSchedulePaused(task, canScheduleExactAlarms)
+    val paused = task.isPaused(canScheduleExactAlarms)
     val subtitle = when (val schedule = task.schedule) {
         is TaskSchedule.Once -> {
             val next = task.nextFireAtMillis?.takeIf { task.enabled && !paused }
@@ -862,7 +830,6 @@ private fun ScheduledTaskRow(
 private fun EditScheduleDialog(
     task: ScheduledTask,
     targetLabel: String,
-    canScheduleExactAlarms: Boolean,
     onSave: (prompt: String, schedule: TaskSchedule, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -922,12 +889,6 @@ private fun EditScheduleDialog(
     var saving by remember(task.id) { mutableStateOf(false) }
     var error by remember(task.id) { mutableStateOf<ScheduleFormError?>(null) }
 
-    LaunchedEffect(canScheduleExactAlarms) {
-        if (canScheduleExactAlarms && error == ScheduleFormError.EXACT_ALARM_REQUIRED) {
-            error = null
-        }
-    }
-
     val zoneId = ZoneId.systemDefault().id
 
     AlertDialog(
@@ -947,12 +908,6 @@ private fun EditScheduleDialog(
                         stringResource(R.string.schedule_edit_target_note),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                if (error == ScheduleFormError.EXACT_ALARM_REQUIRED) {
-                    ExactAlarmPermissionCard(
-                        onOpenSettings = { openExactAlarmSettings(context) },
                     )
                 }
 
@@ -1030,8 +985,6 @@ private fun EditScheduleDialog(
                         when (result) {
                             is ScheduleUpdateResult.Updated -> onDismiss()
                             ScheduleUpdateResult.InvalidInput -> error = ScheduleFormError.INVALID_INPUT
-                            ScheduleUpdateResult.ExactAlarmPermissionRequired ->
-                                error = ScheduleFormError.EXACT_ALARM_REQUIRED
                             ScheduleUpdateResult.NotFound -> {
                                 Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
                                 onDismiss()

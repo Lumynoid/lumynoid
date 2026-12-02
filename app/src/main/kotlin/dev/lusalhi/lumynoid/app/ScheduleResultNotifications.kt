@@ -111,7 +111,6 @@ internal class ScheduleResultNotifications(private val context: Context) {
         val intent = Intent(context, ResultLinkActivity::class.java)
             .setIdentifier(completed.taskId)
             .putExtra(EXTRA_CONVERSATION_ID, completed.conversationId)
-            .putExtra(EXTRA_TASK_ID, completed.taskId)
         val open = PendingIntent.getActivity(
             context,
             0,
@@ -172,4 +171,3 @@ internal fun resultPreview(answer: String, maxChars: Int = RESULT_PREVIEW_MAX_CH
 
 private const val RESULT_PREVIEW_MAX_CHARS = 200
 private const val EXTRA_CONVERSATION_ID = "conversation_id"
-private const val EXTRA_TASK_ID = "task_id"

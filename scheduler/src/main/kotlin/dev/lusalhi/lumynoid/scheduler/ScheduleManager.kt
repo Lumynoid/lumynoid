@@ -122,27 +122,13 @@ class ScheduleManager(
                 }
                 if (!alarms.canScheduleExactAlarms()) {
                     val pausedTask = baseTask.copy(nextFireAtMillis = null)
-                    try {
-                        store.insert(pausedTask)
-                    } catch (e: Throwable) {
-                        withContext(NonCancellable) {
-                            runCatching { store.delete(pausedTask.id) }
-                        }
-                        throw e
-                    }
+                    insertOrRollback(pausedTask)
                     return@withLifecycleAndRearmLock ScheduleCreateResult.Created(
                         task = pausedTask,
                         pausedForPermission = true,
                     )
                 }
-                try {
-                    store.insert(baseTask)
-                } catch (e: Throwable) {
-                    withContext(NonCancellable) {
-                        runCatching { store.delete(baseTask.id) }
-                    }
-                    throw e
-                }
+                insertOrRollback(baseTask)
                 try {
                     alarms.scheduleExact(baseTask.id, fireAtMillis)
                     ScheduleCreateResult.Created(baseTask, pausedForPermission = false)
@@ -195,18 +181,7 @@ class ScheduleManager(
         val computedNextFire = ScheduleCalculator.nextFireAt(schedule, now)
             ?: return@withLifecycleAndRearmLock ScheduleUpdateResult.InvalidInput
         if (existing.enabled) {
-            val armed = if (alarms.canScheduleExactAlarms()) {
-                try {
-                    alarms.scheduleExact(existing.id, computedNextFire)
-                    true
-                } catch (_: SecurityException) {
-                    alarms.cancel(existing.id)
-                    false
-                }
-            } else {
-                alarms.cancel(existing.id)
-                false
-            }
+            val armed = tryArmOrCancel(existing.id, computedNextFire)
             val persistedNextFire = if (armed) computedNextFire else null
             val persisted = try {
                 store.updateDetails(
@@ -278,18 +253,7 @@ class ScheduleManager(
         val now = clock.nowMillis()
         val nextFire = ScheduleCalculator.nextFireAt(existing.schedule, now)
             ?: return@withLifecycleAndRearmLock ScheduleUpdateResult.InvalidInput
-        val armed = if (alarms.canScheduleExactAlarms()) {
-            try {
-                alarms.scheduleExact(existing.id, nextFire)
-                true
-            } catch (_: SecurityException) {
-                alarms.cancel(existing.id)
-                false
-            }
-        } else {
-            alarms.cancel(existing.id)
-            false
-        }
+        val armed = tryArmOrCancel(existing.id, nextFire)
         val persistedNextFire = if (armed) nextFire else null
         val persisted = try {
             store.updateEnabled(existing.id, enabled = true, nextFireAtMillis = persistedNextFire)
@@ -336,6 +300,30 @@ class ScheduleManager(
         for (task in tasks) {
             store.delete(task.id)
         }
+    }
+
+    private suspend fun insertOrRollback(task: ScheduledTask) {
+        try {
+            store.insert(task)
+        } catch (e: Throwable) {
+            withContext(NonCancellable) {
+                runCatching { store.delete(task.id) }
+            }
+            throw e
+        }
+    }
+
+    private fun tryArmOrCancel(scheduleId: String, triggerAtMillis: Long): Boolean {
+        if (alarms.canScheduleExactAlarms()) {
+            try {
+                alarms.scheduleExact(scheduleId, triggerAtMillis)
+                return true
+            } catch (_: SecurityException) {
+                // Permission revoked between check and arm; never fall back to inexact alarms (C3).
+            }
+        }
+        alarms.cancel(scheduleId)
+        return false
     }
 
     private fun shouldDisableFiredOnce(latest: ScheduledTask, fireAtMillis: Long): Boolean {

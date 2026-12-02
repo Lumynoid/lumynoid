@@ -94,9 +94,9 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel) {
             state.screen == Screen.CHAT && state.providerConfigured &&
             context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            val prefs = context.getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
-            if (!prefs.getBoolean("requested", false)) {
-                prefs.edit().putBoolean("requested", true).apply()
+            val prefs = context.getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, false)) {
+                prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true).apply()
                 notificationPermission.launch(POST_NOTIFICATIONS)
             }
         }
@@ -107,21 +107,21 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
-                val prefs = context.getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
-                prefs.edit().putBoolean("requested", true).apply()
+                val prefs = context.getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, Context.MODE_PRIVATE)
+                prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true).apply()
                 notificationPermission.launch(POST_NOTIFICATIONS)
             }
         }
     }
     val requestOrOpenNotifications: () -> Unit = {
         val activity = context as? ComponentActivity
-        val prefs = context.getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
-        val askedBefore = prefs.getBoolean("requested", false)
+        val prefs = context.getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, Context.MODE_PRIVATE)
+        val askedBefore = prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
             (!askedBefore || activity?.shouldShowRequestPermissionRationale(POST_NOTIFICATIONS) == true)
         ) {
-            prefs.edit().putBoolean("requested", true).apply()
+            prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true).apply()
             notificationPermission.launch(POST_NOTIFICATIONS)
         } else {
             openNotificationSettings(context)
@@ -322,3 +322,6 @@ internal fun LumynoidTheme(content: @Composable () -> Unit) {
     }
     MaterialTheme(colorScheme = colors, content = content)
 }
+
+private const val PREFS_NOTIFICATION_PERMISSION = "notification_permission"
+private const val KEY_NOTIFICATION_PERMISSION_REQUESTED = "requested"
