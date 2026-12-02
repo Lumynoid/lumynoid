@@ -26,6 +26,7 @@ import dev.lusalhi.lumynoid.llm.ProviderAdapters
 import dev.lusalhi.lumynoid.llm.ProviderAdmin
 import dev.lusalhi.lumynoid.scheduler.AndroidAlarmScheduler
 import dev.lusalhi.lumynoid.scheduler.ScheduleManager
+import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
 import dev.lusalhi.lumynoid.userland.UserlandRuntime
 import dev.lusalhi.lumynoid.userland.WorkspacePreview
 import io.ktor.client.HttpClient
@@ -63,7 +64,7 @@ class AppGraph(private val application: Application) {
 
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    internal val approvalNotifications = ApprovalNotifications(application)
+    internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
     internal val scheduleResultNotifications = ScheduleResultNotifications(application)
     internal val scheduleManager: ScheduleManager by lazy {
         val alarmScheduler = AndroidAlarmScheduler(
@@ -88,7 +89,7 @@ class AppGraph(private val application: Application) {
     val runner: TaskRunner by lazy {
         TaskRunner(
             llm, data.events, agentScope,
-            tools = ToolRegistry(listOfNotNull(userland)),
+            tools = ToolRegistry(listOfNotNull(userland) + ScheduleToolProvider(scheduleManager)),
             toolSessions = userland ?: ToolSessionRelease {},
             elapsedMillis = SystemClock::elapsedRealtime,
             maxLlmCalls = data.taskSettings::maxLlmCalls,
@@ -96,18 +97,28 @@ class AppGraph(private val application: Application) {
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
             onTaskCompleted = { completed ->
                 val origin = completed.origin
-                if (origin is Origin.Scheduled && completed.failureReason == null && !completed.cancelled) {
-                    val title = runCatching {
-                        data.scheduledTasks.get(origin.scheduleId)?.prompt?.let(ConversationTitle::from)
-                    }.getOrNull()
-                    scheduleResultNotifications.notifyCompleted(completed, title)
+                if (origin is Origin.Scheduled) {
+                    scheduleResultNotifications.notifyCompleted(
+                        completed,
+                        scheduleNotificationTitle(origin.scheduleId),
+                    )
                 }
             },
             isScheduledRunActive = { scheduleId ->
                 val task = data.scheduledTasks.get(scheduleId)
-                task != null && task.enabled && (task.projectId?.let { data.isProjectActive(it) } ?: true)
+                task != null && task.enabled &&
+                    (task.projectId?.let { data.isProjectActive(it) } ?: true) &&
+                    data.conversations.workspace(task.conversationId) != null
             },
         ).also { approvalNotifications.observe(it, agentScope) }
+    }
+
+    private suspend fun scheduleNotificationTitle(scheduleId: String): String? = try {
+        data.scheduledTasks.get(scheduleId)?.prompt?.let(ConversationTitle::from)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     internal fun adoptLegacyWorkspaces() {

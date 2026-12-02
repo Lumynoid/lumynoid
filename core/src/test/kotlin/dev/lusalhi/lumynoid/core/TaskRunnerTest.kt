@@ -33,11 +33,13 @@ private class InMemoryEvents : EventRepository {
     val state = MutableStateFlow<List<TaskEvent>>(emptyList())
     val tasks = mutableListOf<String>()
     val conversations = linkedMapOf<String, String>()
+    val origins = linkedMapOf<String, Origin>()
     val runKeys = mutableSetOf<String>()
     override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
         if (request.runKey != null && !runKeys.add(request.runKey)) return false
         tasks += taskId
         conversations[taskId] = request.conversationId
+        origins[taskId] = request.origin
         return true
     }
     override suspend fun append(conversationId: String, event: TaskEvent) { state.value = state.value + event }
@@ -49,12 +51,13 @@ private class InMemoryEvents : EventRepository {
     override suspend fun unfinishedTasks(): List<UnfinishedTask> = conversations.mapNotNull { (taskId, conv) ->
         val last = state.value.lastOrNull { it.taskId == taskId }
         val open = last == null || last.needsRecovery
-        if (open) UnfinishedTask(taskId, conv) else null
+        if (open) UnfinishedTask(taskId, conv, origins[taskId] ?: Origin.User) else null
     }
 
     /** Seeds a task of a previous run. */
-    fun seed(taskId: String, vararg events: TaskEvent) {
-        conversations[taskId] = "conv-1"
+    fun seed(taskId: String, vararg events: TaskEvent, conversationId: String = "conv-1", origin: Origin = Origin.User) {
+        conversations[taskId] = conversationId
+        origins[taskId] = origin
         state.value = state.value + events
     }
 }
@@ -1965,5 +1968,320 @@ class TaskRunnerTest {
         assertEquals(0, llmCalls)
         assertEquals(emptyList(), events.tasks)
         assertEquals(emptyList(), events.state.value)
+    }
+
+    @Test
+    fun scheduledRunPausesForGatedToolReleasesBusyExposesOriginAndCompletesOnApprove() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        var toolExecuted = 0
+        var sessionReleases = 0
+        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, requiresWorkspace = true) { _, _ ->
+            toolExecuted++
+            ToolOutcome("replaced")
+        }
+        val completed = mutableListOf<CompletedTask>()
+        val runner = TaskRunner(
+            toolReply(tool),
+            events,
+            scope,
+            Clock { 10_000L },
+            Counter(),
+            registryFor(tool),
+            toolSessions = ToolSessionRelease { sessionReleases++ },
+            elapsedMillis = { testScheduler.currentTime },
+            resolveWorkspace = fixtureWorkspace,
+            onTaskCompleted = { completed += it },
+        )
+        val origin = Origin.Scheduled("sched-proj-a")
+        val pendingWhenBusyCleared = mutableListOf<Set<String>>()
+        var sawBusy = false
+        val busyWatcher = scope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            runner.busy.collect { isBusy ->
+                if (isBusy) sawBusy = true
+                else if (sawBusy) pendingWhenBusyCleared += runner.pendingApprovals.value.keys
+            }
+        }
+        val taskId = runner.submit(TaskRequest(origin, "conv-sched-a", "update config"), "sched-proj-a:1000")!!
+        runCurrent()
+
+        assertFalse(runner.busy.value)
+        assertEquals(0, toolExecuted)
+        assertEquals(1, sessionReleases)
+        assertTrue(completed.isEmpty())
+        val pending = runner.pendingApprovals.value.values.single()
+        assertEquals(listOf(setOf(pending.event.id)), pendingWhenBusyCleared)
+        assertEquals("conv-sched-a", pending.conversationId)
+        assertEquals(origin, pending.origin)
+        assertEquals(43_200_000L, pending.elapsedDeadline)
+        assertEquals(taskId, pending.event.taskId)
+
+        assertTrue(runner.resolve(pending.event.approval.id, ApprovalDecision.APPROVE))
+        advanceUntilIdle()
+        busyWatcher.cancel()
+
+        assertEquals(1, toolExecuted)
+        assertTrue(runner.pendingApprovals.value.isEmpty())
+        assertFalse(runner.busy.value)
+        assertEquals(
+            listOf(
+                CompletedTask(
+                    taskId = taskId,
+                    conversationId = "conv-sched-a",
+                    origin = origin,
+                    answerText = "answer",
+                    failureReason = null,
+                    cancelled = false,
+                    approvalDeclined = false,
+                ),
+            ),
+            completed,
+        )
+    }
+
+    @Test
+    fun scheduledRunDeclineProducesAlternativeReplyOrDenialCompletionWithoutExecutingTool() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        var toolExecuted = 0
+        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, requiresWorkspace = true) { _, _ ->
+            toolExecuted++
+            ToolOutcome("should never run")
+        }
+        val seenToolLists = mutableListOf<List<String>>()
+        val llm = LlmPort { req ->
+            seenToolLists += req.tools.map { it.name }
+            if (req.messages.any { it.role == Role.TOOL }) {
+                flow { emit(LlmChunk.TextDelta("Skipped replacing the file. Here is a safe alternative.")); emit(LlmChunk.Done) }
+            } else {
+                toolReply(tool).stream(req)
+            }
+        }
+        val completed = mutableListOf<CompletedTask>()
+        val runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(), registryFor(tool),
+            elapsedMillis = { testScheduler.currentTime },
+            resolveWorkspace = fixtureWorkspace,
+            onTaskCompleted = { completed += it },
+        )
+        val origin = Origin.Scheduled("sched-decline")
+        val taskId = runner.submit(TaskRequest(origin, "conv-decline", "replace file"), "sched-decline:1")!!
+        runCurrent()
+        val approval = runner.pendingApprovals.value.values.single()
+        assertTrue(runner.resolve(approval.event.approval.id, ApprovalDecision.DENY))
+        advanceUntilIdle()
+
+        assertEquals(0, toolExecuted)
+        assertEquals(listOf(listOf("shell_replace_file"), emptyList()), seenToolLists)
+        assertEquals(
+            listOf(
+                CompletedTask(
+                    taskId = taskId,
+                    conversationId = "conv-decline",
+                    origin = origin,
+                    answerText = "Skipped replacing the file. Here is a safe alternative.",
+                    failureReason = null,
+                    cancelled = false,
+                    approvalDeclined = true,
+                ),
+            ),
+            completed,
+        )
+
+        // When call budget is already spent (maxLlmCalls = 1), Decline fails with APPROVAL_DENIED and still notifies.
+        val budgetEvents = InMemoryEvents()
+        val budgetCompleted = mutableListOf<CompletedTask>()
+        val budgetRunner = TaskRunner(
+            toolReply(tool), budgetEvents, scope, Clock { 1L }, Counter(), registryFor(tool),
+            elapsedMillis = { testScheduler.currentTime },
+            maxLlmCalls = { 1 },
+            resolveWorkspace = fixtureWorkspace,
+            onTaskCompleted = { budgetCompleted += it },
+        )
+        val budgetTaskId = budgetRunner.submit(TaskRequest(origin, "conv-decline-budget", "replace"), "sched-decline:2")!!
+        runCurrent()
+        val budgetApproval = budgetRunner.pendingApprovals.value.values.single()
+        assertTrue(budgetRunner.resolve(budgetApproval.event.approval.id, ApprovalDecision.DENY))
+        advanceUntilIdle()
+
+        assertEquals(0, toolExecuted)
+        assertEquals(
+            listOf(
+                CompletedTask(
+                    taskId = budgetTaskId,
+                    conversationId = "conv-decline-budget",
+                    origin = origin,
+                    answerText = null,
+                    failureReason = FailureReason.APPROVAL_DENIED,
+                    cancelled = false,
+                    approvalDeclined = true,
+                ),
+            ),
+            budgetCompleted,
+        )
+    }
+
+    @Test
+    fun scheduledRunApprovalExpiresAfterTwelveMonotonicHoursAndNotifies() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, requiresWorkspace = true) { _, _ ->
+            error("Unexpected execution")
+        }
+        var wallTime = 5_000L
+        val completed = mutableListOf<CompletedTask>()
+        val runner = TaskRunner(
+            toolReply(tool), events, scope, Clock { wallTime }, Counter(), registryFor(tool),
+            elapsedMillis = { testScheduler.currentTime },
+            resolveWorkspace = fixtureWorkspace,
+            onTaskCompleted = { completed += it },
+        )
+        val origin = Origin.Scheduled("sched-expire")
+        val taskId = runner.submit(TaskRequest(origin, "conv-expire", "replace"), "sched-expire:1")!!
+        runCurrent()
+        assertEquals(1, runner.pendingApprovals.value.size)
+
+        // Wall-clock jump backward or forward must not disturb the 12-hour monotonic deadline.
+        wallTime += 86_400_000L
+        advanceTimeBy(43_199_999L)
+        runCurrent()
+        assertEquals(1, runner.pendingApprovals.value.size)
+        assertTrue(completed.isEmpty())
+
+        wallTime = 1_000L
+        advanceTimeBy(1L)
+        runCurrent()
+
+        assertTrue(runner.pendingApprovals.value.isEmpty())
+        assertEquals(
+            ApprovalResolution.EXPIRED,
+            events.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().decision,
+        )
+        assertEquals(
+            FailureReason.APPROVAL_EXPIRED,
+            events.state.value.filterIsInstance<TaskEvent.TaskFailed>().single().reason,
+        )
+        assertEquals(
+            listOf(
+                CompletedTask(
+                    taskId = taskId,
+                    conversationId = "conv-expire",
+                    origin = origin,
+                    answerText = null,
+                    failureReason = FailureReason.APPROVAL_EXPIRED,
+                    cancelled = false,
+                    approvalDeclined = false,
+                ),
+            ),
+            completed,
+        )
+    }
+
+    @Test
+    fun scheduledRunNotifiesOnProviderFailureAndCancellation() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val gate = CompletableDeferred<Unit>()
+        var mode = "auth"
+        val llm = LlmPort {
+            flow {
+                when (mode) {
+                    "auth" -> emit(LlmChunk.Failed(LlmError.AuthFailed))
+                    "hang" -> awaitCancellation()
+                    else -> {
+                        gate.await()
+                        emit(LlmChunk.Done)
+                    }
+                }
+            }
+        }
+        val completed = mutableListOf<CompletedTask>()
+        val runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(),
+            resolveWorkspace = fixtureWorkspace,
+            onTaskCompleted = { completed += it },
+        )
+        val origin = Origin.Scheduled("sched-fail")
+        val failedId = runner.submit(TaskRequest(origin, "conv-fail", "run"), "sched-fail:1")!!
+        advanceUntilIdle()
+
+        mode = "hang"
+        val cancelledId = runner.submit(TaskRequest(origin, "conv-fail", "run again"), "sched-fail:2")!!
+        runCurrent()
+        runner.cancel(cancelledId)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                CompletedTask(
+                    taskId = failedId,
+                    conversationId = "conv-fail",
+                    origin = origin,
+                    answerText = null,
+                    failureReason = FailureReason.AUTH_FAILED,
+                    cancelled = false,
+                ),
+                CompletedTask(
+                    taskId = cancelledId,
+                    conversationId = "conv-fail",
+                    origin = origin,
+                    answerText = null,
+                    failureReason = null,
+                    cancelled = true,
+                ),
+            ),
+            completed,
+        )
+    }
+
+    @Test
+    fun recoverInterruptedNotifiesOnTaskCompletedWithScheduledOrigin() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val scheduledOrigin = Origin.Scheduled("sched-interrupted")
+        events.seed(
+            "t-sched",
+            queued("t-sched"),
+            TaskEvent.UserMessage("u-sched", "t-sched", 2L, scheduledOrigin, "run report"),
+            conversationId = "conv-sched",
+            origin = scheduledOrigin,
+        )
+        events.seed(
+            "t-user",
+            queued("t-user"),
+            user("t-user"),
+            conversationId = "conv-user",
+            origin = Origin.User,
+        )
+        val completed = mutableListOf<CompletedTask>()
+        val runner = TaskRunner(
+            LlmPort { flowOf(LlmChunk.Done) },
+            events,
+            scope,
+            Clock { 10L },
+            Counter(),
+            resolveWorkspace = fixtureWorkspace,
+            onTaskCompleted = { completed += it },
+        )
+        advanceUntilIdle()
+
+        assertFalse(runner.busy.value)
+        assertEquals(
+            listOf(
+                CompletedTask(
+                    taskId = "t-sched",
+                    conversationId = "conv-sched",
+                    origin = scheduledOrigin,
+                    answerText = null,
+                    failureReason = FailureReason.INTERRUPTED,
+                ),
+                CompletedTask(
+                    taskId = "t-user",
+                    conversationId = "conv-user",
+                    origin = Origin.User,
+                    answerText = null,
+                    failureReason = FailureReason.INTERRUPTED,
+                ),
+            ),
+            completed,
+        )
+        val failedEvents = events.state.value.filterIsInstance<TaskEvent.TaskFailed>()
+        assertEquals(listOf("t-sched", "t-user"), failedEvents.map { it.taskId })
+        assertTrue(failedEvents.all { it.reason == FailureReason.INTERRUPTED })
     }
 }

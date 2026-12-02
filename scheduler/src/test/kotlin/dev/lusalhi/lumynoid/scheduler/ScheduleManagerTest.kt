@@ -122,6 +122,7 @@ class ScheduleManagerTest {
         var yieldOnDelete: Boolean = false
         var onCreate: (suspend (String?) -> Unit)? = null
         var onDelete: (suspend (String) -> Unit)? = null
+        var workspaceFor: (String) -> ConversationWorkspace? = { ConversationWorkspace.Plain }
         private var nextId = 1
 
         override suspend fun create(firstMessage: String, projectId: String?): Conversation {
@@ -132,7 +133,7 @@ class ScheduleManagerTest {
             return conversation
         }
 
-        override suspend fun workspace(id: String): ConversationWorkspace? = ConversationWorkspace.Plain
+        override suspend fun workspace(id: String): ConversationWorkspace? = workspaceFor(id)
         override suspend fun latest(): Conversation? = created.lastOrNull()
         override fun observeAll(): Flow<List<Conversation>> = MutableStateFlow(created.toList())
         override suspend fun rename(id: String, title: String): Boolean = true
@@ -1285,5 +1286,76 @@ class ScheduleManagerTest {
         assertEquals(listOf(daily.id), alarms.cancelled)
         assertTrue(alarms.armed.isEmpty())
         assertEquals(fireAt, store.get(daily.id)!!.nextFireAtMillis)
+    }
+
+    @Test
+    fun taskWithNullOrStaleProjectIdWhoseConversationBelongsToDeletingProjectIsTreatedAsInactive() = runTest {
+        val activeProjects = mutableSetOf("proj-active")
+        val store = FakeStore()
+        val conversations = FakeConversations()
+        val alarms = FakeAlarms(allowed = true)
+        val submissions = mutableListOf<Pair<TaskRequest, String>>()
+        val fireAt = millis(2026, 12, 1, 9, 0, "UTC")
+        val now = millis(2026, 12, 1, 8, 0, "UTC")
+        val mgr = manager(
+            now = { now },
+            store = store,
+            conversations = conversations,
+            alarms = alarms,
+            submit = { req, key ->
+                submissions += req to key
+                "task-1"
+            },
+            isProjectActive = { it in activeProjects },
+        )
+
+        // Seed two rows: one with projectId = null whose conversation workspace is null (project DELETING),
+        // and one with a stale active projectId whose conversation workspace resolves to a DELETING project.
+        val nullProjTask = ScheduledTask(
+            id = "sched-null-proj",
+            prompt = "Orphaned null projectId",
+            schedule = TaskSchedule.Daily(9, 0, "UTC"),
+            conversationId = "conv-deleting-null",
+            projectId = null,
+            enabled = true,
+            nextFireAtMillis = fireAt,
+            createdAt = 10L,
+        )
+        val staleProjTask = ScheduledTask(
+            id = "sched-stale-proj",
+            prompt = "Stale projectId",
+            schedule = TaskSchedule.Daily(10, 0, "UTC"),
+            conversationId = "conv-deleting-stale",
+            projectId = "proj-active",
+            enabled = true,
+            nextFireAtMillis = fireAt,
+            createdAt = 20L,
+        )
+        store.insert(nullProjTask)
+        store.insert(staleProjTask)
+        conversations.workspaceFor = { id ->
+            when (id) {
+                "conv-deleting-null" -> null
+                "conv-deleting-stale" -> ConversationWorkspace.Project("ws-del", projectId = "proj-deleting")
+                else -> ConversationWorkspace.Plain
+            }
+        }
+
+        val rearm = mgr.rearmAll(updateSystemZone = false)
+        assertEquals(0, rearm.armedCount)
+        assertEquals(2, rearm.cancelledCount)
+        assertTrue(rearm.catchUps.isEmpty())
+        assertEquals(listOf(nullProjTask.id, staleProjTask.id), alarms.cancelled)
+
+        alarms.cancelled.clear()
+        assertNull(mgr.onAlarmFired(nullProjTask.id, fireAt))
+        assertNull(mgr.onAlarmFired(staleProjTask.id, fireAt))
+        assertTrue(submissions.isEmpty())
+        assertEquals(listOf(nullProjTask.id, staleProjTask.id), alarms.cancelled)
+
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.update(nullProjTask.id, "Edit", TaskSchedule.Daily(11, 0, "UTC")))
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.setEnabled(staleProjTask.id, true))
+        assertFalse(mgr.delete(nullProjTask.id))
+        assertTrue(alarms.armed.isEmpty())
     }
 }

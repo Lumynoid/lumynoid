@@ -195,10 +195,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             initialized.join()
             conversationLock.withLock {
-                val approval = graph.runner.pendingApprovals.value[target.eventId] ?: return@withLock
-                if (!target.matches(approval)) return@withLock
-                openConversation(approval.conversationId)
-                approvalFocus.value = ApprovalFocus(target.eventId)
+                when (val navigation = resolveApprovalNavigation(target, graph.runner.pendingApprovals.value)) {
+                    is ApprovalNavigation.FocusCard -> {
+                        openConversation(navigation.conversationId)
+                        approvalFocus.value = ApprovalFocus(navigation.eventId)
+                    }
+                    is ApprovalNavigation.OpenConversation -> {
+                        if (graph.data.conversations.workspace(navigation.conversationId) != null) {
+                            openConversation(navigation.conversationId)
+                        }
+                    }
+                    null -> Unit
+                }
             }
         }
     }

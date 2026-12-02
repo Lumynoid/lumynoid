@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.scheduler
 import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.ConversationPort
+import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RearmResult
@@ -59,8 +60,12 @@ class ScheduleManager(
     private suspend fun isTargetActive(projectId: String?): Boolean =
         projectId == null || isProjectActive(projectId)
 
-    private suspend fun isTargetActive(task: ScheduledTask): Boolean =
-        isTargetActive(task.projectId)
+    private suspend fun isTargetActive(task: ScheduledTask): Boolean {
+        if (!isTargetActive(task.projectId)) return false
+        val workspace = conversations.workspace(task.conversationId) ?: return false
+        val workspaceProjectId = (workspace as? ConversationWorkspace.Project)?.projectId
+        return workspaceProjectId == null || isProjectActive(workspaceProjectId)
+    }
 
     private sealed interface PlannedAction {
         data class Cancel(val scheduleId: String) : PlannedAction

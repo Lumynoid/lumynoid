@@ -102,7 +102,7 @@ class LegacyWorkspaceAdoptionTest {
                 val readerEvents = RoomEventRepository(reader.dao(), blobs)
                 assertNull(readerChats.workspace("a-file")) // Independent reader used by preview.
                 assertNull(readerChats.workspace("d-untitled"))
-                assertEquals(ConversationWorkspace.Project("b-package"), readerChats.workspace("b-package"))
+                assertEquals(ConversationWorkspace.Project("b-package", "b-package"), readerChats.workspace("b-package"))
                 assertEquals(ConversationWorkspace.Plain, readerChats.workspace("c-empty"))
                 assertFalse(readerChats.delete("a-file"))
                 val runner = TaskRunner(LlmPort { error("Pending chat reached provider") }, readerEvents, backgroundScope,
@@ -140,7 +140,7 @@ class LegacyWorkspaceAdoptionTest {
             val membership = chats.observeAll().first().associate { it.id to it.projectId }
             for (project in adopted) {
                 assertEquals(project.id, membership[project.workspaceId])
-                assertEquals(ConversationWorkspace.Project(project.workspaceId), chats.workspace(project.workspaceId))
+                assertEquals(ConversationWorkspace.Project(project.workspaceId, project.id), chats.workspace(project.workspaceId))
             }
             assertNull(membership.getValue("c-empty"))
             chats.adoptLegacyWorkspaces("Other title") { error("Adoption ran after completion: $it") }
@@ -172,7 +172,7 @@ class LegacyWorkspaceAdoptionTest {
         val db = open()
         try {
             val chats = conversations(db)
-            assertEquals(ConversationWorkspace.Project("scope"), chats.workspace("member"))
+            assertEquals(ConversationWorkspace.Project("scope", "p"), chats.workspace("member"))
             assertNull(chats.workspace("unassigned"))
             chats.adoptLegacyWorkspaces("Untitled Project") { id ->
                 assertEquals("unassigned", id)

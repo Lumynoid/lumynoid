@@ -216,7 +216,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 expectEqual(null, reader.data.conversations.workspace("a-file"), "pending file chat scope")
                 expectEqual(null, resolvePublishedArtifact(reader.data, context, "a-file", originalPreview.id, 0), "pending preview scope")
                 expectEqual(null, reader.data.conversations.workspace("d-untitled"), "interrupted chat scope")
-                expectEqual(ConversationWorkspace.Project("b-package"), reader.data.conversations.workspace("b-package"), "package chat scope")
+                expectEqual(ConversationWorkspace.Project("b-package", "b-package"), reader.data.conversations.workspace("b-package"), "package chat scope")
                 expectEqual(ConversationWorkspace.Plain, reader.data.conversations.workspace("c-empty"), "empty chat scope")
                 expect(!reader.data.conversations.delete("a-file")) { "A pending chat must not be deletable" }
                 val blocked = runCatching {
@@ -255,7 +255,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 val membership = reopened.data.conversations.observeAll().first().associate { it.id to it.projectId }
                 for (project in adopted) {
                     expectEqual(project.id, membership[project.workspaceId], "membership of ${project.workspaceId}")
-                    expectEqual(ConversationWorkspace.Project(project.workspaceId), reopened.data.conversations.workspace(project.workspaceId), "adopted scope")
+                    expectEqual(ConversationWorkspace.Project(project.workspaceId, project.id), reopened.data.conversations.workspace(project.workspaceId), "adopted scope")
                 }
                 expectEqual(null, membership.getValue("c-empty"), "empty chat stays plain")
                 expectEqual(ConversationWorkspace.Plain, reopened.data.conversations.workspace("c-empty"), "empty chat scope after resume")

@@ -129,7 +129,12 @@ internal class RoomEventRepository(
                     TaskEventJson.decode(payload).needsRecovery
                 }
             }.getOrDefault(false)
-        }.map { UnfinishedTask(it.taskId, it.conversationId) }
+        }.map { row ->
+            val origin = runCatching {
+                TaskEventJson.json.decodeFromString(Origin.serializer(), row.origin)
+            }.getOrDefault(Origin.User)
+            UnfinishedTask(row.taskId, row.conversationId, origin)
+        }
 
     private suspend fun TaskEventEntity.toEvent(): TaskEvent = try {
         if (StoredEventBlob.isEnvelope(payload)) {
@@ -157,7 +162,7 @@ internal class RoomProjectPort(
     private val conversations: RoomConversationPort,
     private val withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     private val deleteWorkspace: suspend (String) -> Unit,
-    private val deleteProjectSchedules: suspend (String) -> Unit = {},
+    private val deleteProjectSchedules: (suspend (String) -> Unit)? = null,
 ) : ProjectPort {
     private val cleaning = ConcurrentHashMap.newKeySet<String>()
 
@@ -186,6 +191,10 @@ internal class RoomProjectPort(
             var busy = false
             withLifecycle { pending ->
                 val project = dao.project(id) ?: return@withLifecycle
+                if (deleteProjectSchedules == null && dao.hasScheduledTaskForProject(id)) {
+                    busy = true
+                    return@withLifecycle
+                }
                 if (!project.deleting) {
                     if (pending.isNotEmpty() && dao.projectConversationIds(id).any { it in pending }) {
                         busy = true
@@ -197,7 +206,7 @@ internal class RoomProjectPort(
             }
             if (busy) return false
             val project = target ?: return true
-            deleteProjectSchedules(id)
+            deleteProjectSchedules?.invoke(id)
             for (chatId in dao.projectConversationIds(id)) conversations.deleteOwnedData(chatId)
             deleteWorkspace(project.workspaceId)
             dao.deleteProject(id)
@@ -249,7 +258,7 @@ internal class RoomConversationPort(
         val row = dao.conversationWorkspace(id) ?: return null
         if (!row.hasResolvedScope()) return null
         if (row.projectId == null) return ConversationWorkspace.Plain
-        return row.workspaceId?.let { ConversationWorkspace.Project(it) }
+        return row.workspaceId?.let { ConversationWorkspace.Project(it, row.projectId) }
     }
 
     override suspend fun latest(): Conversation? = dao.latestConversation()?.toConversation()

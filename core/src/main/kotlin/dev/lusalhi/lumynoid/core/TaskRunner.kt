@@ -34,6 +34,7 @@ data class PendingApproval(
     val event: TaskEvent.ApprovalRequested,
     /** Monotonic deadline in the same clock domain as the runner's elapsedMillis. */
     val elapsedDeadline: Long,
+    val origin: Origin = Origin.User,
 )
 
 /** Summary delivered to [TaskRunner]'s completion hook after terminal events are written, before `busy` clears. */
@@ -44,6 +45,7 @@ data class CompletedTask(
     val answerText: String?,
     val failureReason: FailureReason? = null,
     val cancelled: Boolean = false,
+    val approvalDeclined: Boolean = false,
 )
 
 /**
@@ -74,10 +76,17 @@ class TaskRunner(
         val maxLlmCalls: Int,
         val workspace: ConversationWorkspace,
     ) {
-        val context = ToolContext(taskId, request.conversationId, (workspace as? ConversationWorkspace.Project)?.workspaceId)
+        val context = ToolContext(
+            taskId = taskId,
+            conversationId = request.conversationId,
+            workspaceId = (workspace as? ConversationWorkspace.Project)?.workspaceId,
+            projectId = (workspace as? ConversationWorkspace.Project)?.projectId,
+        )
         var llmCalls = 0
         var repaired = false
         var cancelled = false
+        @Volatile
+        var approvalDeclined = false
         var job: Job? = null
         var waiting: WaitingApproval? = null
     }
@@ -168,6 +177,15 @@ class TaskRunner(
                 events.append(
                     task.conversationId,
                     TaskEvent.TaskFailed(ids.next(), task.taskId, clock.nowMillis(), FailureReason.INTERRUPTED),
+                )
+                notifyCompleted(
+                    CompletedTask(
+                        taskId = task.taskId,
+                        conversationId = task.conversationId,
+                        origin = task.origin,
+                        answerText = null,
+                        failureReason = FailureReason.INTERRUPTED,
+                    ),
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -304,7 +322,10 @@ class TaskRunner(
                     append(task, TaskEvent.AssistantMessage(ids.next(), task.taskId, clock.nowMillis(), result.text))
                     append(task, TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis()))
                     notifyCompleted(
-                        CompletedTask(task.taskId, task.request.conversationId, task.request.origin, answerText = result.text),
+                        CompletedTask(
+                            task.taskId, task.request.conversationId, task.request.origin,
+                            answerText = result.text, approvalDeclined = task.approvalDeclined,
+                        ),
                     )
                 }
                 is SliceResult.Failed -> withContext(NonCancellable) {
@@ -312,7 +333,7 @@ class TaskRunner(
                     notifyCompleted(
                         CompletedTask(
                             task.taskId, task.request.conversationId, task.request.origin,
-                            answerText = null, failureReason = result.reason,
+                            answerText = null, failureReason = result.reason, approvalDeclined = task.approvalDeclined,
                         ),
                     )
                 }
@@ -332,7 +353,7 @@ class TaskRunner(
                             notifyCompleted(
                                 CompletedTask(
                                     task.taskId, task.request.conversationId, task.request.origin,
-                                    answerText = null, cancelled = true,
+                                    answerText = null, cancelled = true, approvalDeclined = task.approvalDeclined,
                                 ),
                             )
                         } else {
@@ -341,6 +362,7 @@ class TaskRunner(
                                 CompletedTask(
                                     task.taskId, task.request.conversationId, task.request.origin,
                                     answerText = null, failureReason = FailureReason.SERVER,
+                                    approvalDeclined = task.approvalDeclined,
                                 ),
                             )
                         }
@@ -378,6 +400,12 @@ class TaskRunner(
             val waiting = WaitingApproval(task, approval, paused.continuation, elapsedDeadline, ids.next(), event.id)
             appendOrConfirm(task, event)
             approvals[approval.id] = waiting
+            _pendingApprovals.value += event.id to PendingApproval(
+                conversationId = task.request.conversationId,
+                event = event,
+                elapsedDeadline = elapsedDeadline,
+                origin = task.request.origin,
+            )
             synchronized(stateLock) {
                 task.waiting = waiting
                 task.job = null
@@ -385,7 +413,6 @@ class TaskRunner(
                 runnable--
                 updatePending()
             }
-            _pendingApprovals.value += event.id to PendingApproval(task.request.conversationId, event, elapsedDeadline)
             waiting.expiryJob = scope.launch { resolveWhenDue(waiting) }
         }
     }
@@ -439,6 +466,7 @@ class TaskRunner(
         when (decision) {
             ApprovalResolution.APPROVED -> enqueueContinuation(waiting, approved)
             ApprovalResolution.DENIED -> {
+                task.approvalDeclined = true
                 if (task.llmCalls < task.maxLlmCalls) enqueueContinuation(waiting, queue)
                 else closeWaiting(task, failedEvent(task, FailureReason.APPROVAL_DENIED))
             }
@@ -478,11 +506,11 @@ class TaskRunner(
         val completed = when (event) {
             is TaskEvent.TaskFailed -> CompletedTask(
                 task.taskId, task.request.conversationId, task.request.origin,
-                answerText = null, failureReason = event.reason,
+                answerText = null, failureReason = event.reason, approvalDeclined = task.approvalDeclined,
             )
             is TaskEvent.TaskCancelled -> CompletedTask(
                 task.taskId, task.request.conversationId, task.request.origin,
-                answerText = null, cancelled = true,
+                answerText = null, cancelled = true, approvalDeclined = task.approvalDeclined,
             )
             else -> null
         }

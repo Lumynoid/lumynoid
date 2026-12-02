@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -29,9 +30,10 @@ import kotlinx.coroutines.withContext
  * Exposes the process-scoped [TaskRunner] and keeps active answers streaming when the screen goes away (AD-2).
  *
  * The service is a bound service while idle. Only while the runner is busy (a task queued or
- * running) or an incoming scheduled-task handoff is in flight it starts foreground with the
- * `task_running` notification and holds a partial wake lock; when both clear it drops all three (C5).
- * Failing to go foreground is logged and never stops the task.
+ * running), an incoming scheduled-task handoff is in flight, or pending approval notifications
+ * have not yet settled does it start foreground with the `task_running` notification and hold
+ * a partial wake lock; when all three clear it drops the foreground state, wake lock, and
+ * started service (C5). Failing to go foreground is logged and never stops the task.
  */
 class AgentService : Service() {
 
@@ -54,7 +56,11 @@ class AgentService : Service() {
         runner = graph.runner
         createChannel()
         mainScope.launch {
-            runner.busy.collect { updateForeground() }
+            combine(
+                runner.busy,
+                runner.pendingApprovals,
+                graph.approvalNotifications.settledApprovals,
+            ) { _, _, _ -> }.collect { updateForeground() }
         }
     }
 
@@ -94,7 +100,11 @@ class AgentService : Service() {
     }
 
     private fun updateForeground() {
-        if (activeHandoffs > 0 || runner.busy.value) {
+        val hasUnsettled = hasUnsettledApprovals(
+            runner.pendingApprovals.value.keys,
+            graph.approvalNotifications.settledApprovals.value,
+        )
+        if (activeHandoffs > 0 || runner.busy.value || hasUnsettled) {
             enterForeground(startedByCaller = false)
         } else {
             leaveForeground()

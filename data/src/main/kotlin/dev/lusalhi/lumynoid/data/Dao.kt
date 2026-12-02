@@ -163,7 +163,10 @@ internal interface LumynoidDao {
     @Query(
         "SELECT s.* FROM scheduled_task s " +
             "LEFT JOIN project p ON p.id = s.project_id " +
-            "WHERE s.project_id IS NULL OR p.deleting = 0 " +
+            "LEFT JOIN conversation c ON c.id = s.conversation_id " +
+            "LEFT JOIN project cp ON cp.id = c.project_id " +
+            "WHERE (s.project_id IS NULL OR p.deleting = 0) " +
+            "AND (c.project_id IS NULL OR cp.deleting = 0) " +
             "ORDER BY s.enabled DESC, COALESCE(s.next_fire_at_millis, 9223372036854775807) ASC, s.created_at DESC, s.id DESC",
     )
     fun observeScheduledTasks(): Flow<List<ScheduledTaskEntity>>
@@ -192,6 +195,14 @@ internal interface LumynoidDao {
     @Query("SELECT EXISTS(SELECT 1 FROM scheduled_task WHERE conversation_id = :conversationId)")
     suspend fun hasScheduledTaskForConversation(conversationId: String): Boolean
 
+    @Query(
+        "SELECT EXISTS(" +
+            "SELECT 1 FROM scheduled_task WHERE project_id = :projectId " +
+            "OR conversation_id IN (SELECT id FROM conversation WHERE project_id = :projectId)" +
+            ")",
+    )
+    suspend fun hasScheduledTaskForProject(projectId: String): Boolean
+
     /** Writes only while the conversation row exists, atomically against [deleteConversation]. */
     @Query(
         "INSERT INTO task_event (id, task_id, conversation_id, at, payload) " +
@@ -212,9 +223,9 @@ internal interface LumynoidDao {
     @Query("SELECT * FROM task_event WHERE conversation_id = :conversationId ORDER BY seq")
     fun observeEvents(conversationId: String): Flow<List<TaskEventEntity>>
 
-    /** Every task with the payload of its last event (null when it has none). */
+    /** Every task with its origin and the payload of its last event (null when it has none). */
     @Query(
-        "SELECT t.id AS task_id, t.conversation_id AS conversation_id, " +
+        "SELECT t.id AS task_id, t.conversation_id AS conversation_id, t.origin AS origin, " +
             "(SELECT e.payload FROM task_event e WHERE e.conversation_id = t.conversation_id AND e.task_id = t.id " +
             "ORDER BY e.seq DESC LIMIT 1) AS last_payload FROM task t",
     )

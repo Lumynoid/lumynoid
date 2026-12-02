@@ -143,6 +143,8 @@
 
     <string name="notification_channel_approval">Tool approvals</string>
     <string name="notification_approval_title">Tool action needs approval</string>
+    <string name="notification_approval_scheduled_title">Scheduled task needs approval</string>
+    <string name="notification_approval_scheduled_named_title">%1$s · Approval needed</string>
     <string name="approval_required">Approval required</string>
     <string name="approval_approved">Approved</string>
     <string name="approval_denied">Declined</string>
@@ -160,6 +162,10 @@
     <string name="tool_run_script">Run the built-in JSON formatter</string>
     <string name="tool_runtime_setup">Download and set up the Linux runtime</string>
     <string name="tool_runtime_probe">Inspect the Linux runtime</string>
+    <string name="tool_schedule_create">Create a scheduled task</string>
+    <string name="tool_schedule_list">List scheduled tasks</string>
+    <string name="tool_schedule_update">Update a scheduled task</string>
+    <string name="tool_schedule_delete">Delete a scheduled task</string>
     <string name="tool_unknown">Tool action</string>
     <string name="tool_no_result">No result recorded</string>
     <string name="tool_no_artifact">No output file was published.</string>
@@ -184,6 +190,19 @@
     <string name="tool_field_note">Note</string>
     <string name="tool_field_output">Output</string>
     <string name="tool_field_new_content">Proposed file contents</string>
+    <string name="tool_field_schedule_prompt">Task</string>
+    <string name="tool_field_schedule_timing">Schedule</string>
+    <string name="tool_field_schedule_kind">Schedule type</string>
+    <string name="tool_field_schedule_run_at">Runs at</string>
+    <string name="tool_field_schedule_hour">Hour</string>
+    <string name="tool_field_schedule_minute">Minute</string>
+    <string name="tool_field_schedule_days">Days</string>
+    <string name="tool_field_schedule_zone">Time zone</string>
+    <string name="tool_field_schedule_id">Schedule ID</string>
+    <string name="tool_field_schedule_enabled">Status</string>
+    <string name="tool_schedule_timing_once">Once · %1$s</string>
+    <string name="tool_schedule_status_enabled">Enabled</string>
+    <string name="tool_schedule_status_disabled">Disabled</string>
     <string name="tool_risk_destructive">Changes or removes existing data</string>
     <string name="tool_risk_egress">Makes an external request</string>
     <string name="tool_risk_financial">Financial action</string>
@@ -283,5 +302,13 @@
 
     <string name="notification_channel_task_result">Scheduled task results</string>
     <string name="notification_task_result_title">Scheduled task finished</string>
+    <string name="notification_task_result_declined_title">Scheduled task declined</string>
+    <string name="notification_task_result_expired_title">Scheduled task approval expired</string>
+    <string name="notification_task_result_failed_title">Scheduled task failed</string>
+    <string name="notification_task_result_cancelled_title">Scheduled task stopped</string>
+    <string name="notification_task_result_named_declined_title">%1$s · Declined</string>
+    <string name="notification_task_result_named_expired_title">%1$s · Approval expired</string>
+    <string name="notification_task_result_named_failed_title">%1$s · Failed</string>
+    <string name="notification_task_result_named_cancelled_title">%1$s · Stopped</string>
     <string name="notification_task_result_ready">Tap to view the answer.</string>
 </resources>

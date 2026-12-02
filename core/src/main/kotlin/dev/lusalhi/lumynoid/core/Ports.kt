@@ -152,7 +152,7 @@ interface ProjectPort {
 
 sealed interface ConversationWorkspace {
     data object Plain : ConversationWorkspace
-    data class Project(val workspaceId: String) : ConversationWorkspace
+    data class Project(val workspaceId: String, val projectId: String? = null) : ConversationWorkspace
 }
 
 /** The UI's only way to read and write conversations (AD-23). Messages are written by `TaskRunner` alone. */
@@ -343,7 +343,11 @@ interface ApprovalPort {
 }
 
 /** A task that has no terminal event yet: a crash or kill cut it off, or it never started. */
-data class UnfinishedTask(val taskId: String, val conversationId: String)
+data class UnfinishedTask(
+    val taskId: String,
+    val conversationId: String,
+    val origin: Origin = Origin.User,
+)
 
 /** Event log storage. Only [TaskRunner] may call the write functions (AD-4, AD-5). */
 interface EventRepository {

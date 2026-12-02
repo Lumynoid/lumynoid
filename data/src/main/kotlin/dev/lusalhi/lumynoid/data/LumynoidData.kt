@@ -35,7 +35,7 @@ class LumynoidData(
     deleteWhenIdle: suspend (String, suspend () -> Unit) -> Boolean,
     withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     deleteWorkspace: suspend (String) -> Unit,
-    deleteProjectSchedules: suspend (String) -> Unit = {},
+    deleteProjectSchedules: (suspend (String) -> Unit)? = null,
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val database: LumynoidDatabase =
