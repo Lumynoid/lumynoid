@@ -52,6 +52,8 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "web_read" -> R.string.tool_web_read
     "skill_install" -> R.string.tool_skill_install
     "skill_run" -> R.string.tool_skill_run
+    "skill_financial_preview" -> R.string.tool_skill_financial_preview
+    "skill_financial_execute" -> R.string.tool_skill_financial_execute
     else -> R.string.tool_unknown
 }
 
@@ -219,6 +221,10 @@ private fun fieldLabel(key: String): Int = when (key) {
     "skillCommand" -> R.string.tool_field_skill_command
     "skillEntrypoint" -> R.string.tool_field_skill_entrypoint
     "skillInternet" -> R.string.tool_field_skill_internet
+    "financialAsset" -> R.string.tool_field_financial_asset
+    "financialAmount" -> R.string.tool_field_financial_amount
+    "financialDestination" -> R.string.tool_field_financial_destination
+    "financialNetwork" -> R.string.tool_field_financial_network
     "sizeBytes" -> R.string.tool_field_size_bytes
     "source" -> R.string.tool_field_source
     "query" -> R.string.tool_field_query
@@ -229,5 +235,6 @@ private fun fieldLabel(key: String): Int = when (key) {
 
 private val APPROVAL_SUMMARY_FIELDS =
     setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "skill", "skillVersion",
-        "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet")
+        "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet",
+        "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

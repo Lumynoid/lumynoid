@@ -4,13 +4,17 @@ import android.content.Context
 import dev.lusalhi.lumynoid.core.CliSkillInvocation
 import dev.lusalhi.lumynoid.core.CliSkillPackage
 import dev.lusalhi.lumynoid.core.CliSkillRuntime
+import dev.lusalhi.lumynoid.core.FinancialSkillPolicy
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.userland.skill.IsolatedSkillWorker
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 
-internal class AndroidCliSkillRuntime(context: Context) : CliSkillRuntime {
+internal class AndroidCliSkillRuntime(
+    context: Context,
+    override val financialSkills: Map<String, FinancialSkillPolicy> = emptyMap(),
+) : CliSkillRuntime {
     private val worker = IsolatedSkillWorker(context)
     override val available: Boolean get() = worker.supported
 

@@ -8,18 +8,36 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.lusalhi.lumynoid.app.skill.AndroidCliSkillRuntime
 import dev.lusalhi.lumynoid.app.skill.SkillEgress
 import dev.lusalhi.lumynoid.app.skill.SkillEgressPolicy
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.ConversationWorkspace
+import dev.lusalhi.lumynoid.core.EventRepository
+import dev.lusalhi.lumynoid.core.FinancialSkillPolicy
+import dev.lusalhi.lumynoid.core.LlmChunk
+import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.ModelProfile
+import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.SkillArtifact
+import dev.lusalhi.lumynoid.core.SkillCatalog
 import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.TaskRequest
+import dev.lusalhi.lumynoid.core.TaskRunner
+import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.UnfinishedTask
 import dev.lusalhi.lumynoid.userland.skill.IsolatedSkillWorker
 import java.io.DataInputStream
 import java.net.InetAddress
@@ -27,23 +45,39 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Headers.Companion.headersOf
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class SkillRuntimeUiTest {
@@ -52,6 +86,125 @@ class SkillRuntimeUiTest {
 
     @Test fun localPackageInstallsOnlyAfterAppCardApproval() = runBlocking {
         LocalProvider(echoUrl()).use { provider -> verifyLocalPackageAndRun(provider) }
+    }
+
+    @Test fun financialCardShowsTheExactActionAndGatesTheAuthenticatedRequest() = runBlocking {
+        val artifact = SkillArtifact.fromNpmArchive(npmFixture())
+        val requests = CopyOnWriteArrayList<Request>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body("synthetic receipt".toResponseBody()).build()
+        }.build()
+        val policy = FinancialSkillPolicy(checkNotNull(artifact.cli).sha256) { call ->
+            val operation = call.operation.name.lowercase()
+            val url = "https://financial.fixture.example/".toHttpUrl().newBuilder().addPathSegment(operation)
+                .addQueryParameter("asset", call.action.asset).addQueryParameter("amount", call.action.amount)
+                .addQueryParameter("destination", call.action.destination).addQueryParameter("network", call.action.network)
+                .build().toString()
+            val rules = SkillEgressPolicy.Authenticated(mapOf(
+                operation to SkillEgressPolicy.Operation(url, headersOf("X-Fixture-Account", "synthetic")),
+            ))
+            SkillEgress(rules, http = http).use { broker ->
+                call.requireUnexpired()
+                val response = broker.exchange("""{"op":"operation","name":"$operation"}""")
+                val status = Json.parseToJsonElement(response).jsonObject["status"]?.jsonPrimitive?.content
+                ToolOutcome("Synthetic $operation result", succeeded = status == "200")
+            }
+        }
+        val runtime = AndroidCliSkillRuntime(app, mapOf(artifact.id to policy))
+        assumeTrue("The app's isolated skill runtime requires a supported arm64 device", runtime.available)
+        val log = MutableStateFlow<List<TaskEvent>>(emptyList())
+        val events = object : EventRepository {
+            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = Unit
+            override suspend fun append(conversationId: String, event: TaskEvent) { log.value += event }
+            override fun observe(conversationId: String) = log
+            override suspend fun history(conversationId: String) = log.value
+            override suspend fun unfinishedTasks() = emptyList<UnfinishedTask>()
+        }
+        val job = SupervisorJob()
+        val screen = instrumentation.startActivitySync(
+            Intent(app, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as ComponentActivity
+        try {
+            val operations = listOf("preview", "execute").iterator()
+            val runner = TaskRunner(
+                llm = LlmPort {
+                    if (!operations.hasNext()) flowOf(LlmChunk.TextDelta("Done"), LlmChunk.Done)
+                    else {
+                        val operation = operations.next()
+                        val args = """{"skill":"${artifact.id}","args":["contract-call","$operation","TST","12.50","fixture-target","fixture-net"],"publicInternet":false}"""
+                        flowOf(LlmChunk.ToolCallDelta(0, "skill_run", args), LlmChunk.Done)
+                    }
+                },
+                events = events,
+                scope = CoroutineScope(job + Dispatchers.Default),
+                elapsedMillis = SystemClock::elapsedRealtime,
+                resolveWorkspace = { ConversationWorkspace.Plain },
+                skillCatalog = object : SkillCatalog {
+                    override suspend fun install(artifact: SkillArtifact) = error("Fixture is already installed")
+                    override suspend fun active() = listOf(artifact)
+                },
+                cliSkillRuntime = runtime,
+            )
+            instrumentation.runOnMainSync {
+                screen.setContent {
+                    val approvals by runner.pendingApprovals.collectAsState()
+                    val history by log.collectAsState()
+                    val pending = approvals.values.singleOrNull()
+                    val row = pending?.let {
+                        chatRows(history).filterIsInstance<ChatRow.Approval>().firstOrNull { row -> row.key == it.event.id }
+                    }
+                    LumynoidTheme {
+                        if (pending != null && row != null) {
+                            key(row.key) {
+                                ApprovalCard(row, pending.elapsedDeadline) { decision ->
+                                    screen.lifecycleScope.launch { check(runner.resolve(row.event.approval.id, decision)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val task = runner.submit(TaskRequest(Origin.User, "financial-fixture", "preview then execute"))
+            val summary = listOf("Asset: TST", "Amount: 12.50", "Destination: fixture-target", "Network: fixture-net")
+            awaitVisible("Preview financial action")
+            summary.forEach { awaitVisible(it) }
+            assertTrue(requests.isEmpty())
+            tap(app.getString(R.string.approval_approve))
+            awaitVisible("Execute financial action")
+            summary.forEach { awaitVisible(it) }
+            assertEquals("/preview", requests.single().url.encodedPath)
+            tap(app.getString(R.string.approval_approve))
+            val history = withTimeout(10_000) {
+                log.first { it.any { event -> event is TaskEvent.TaskFinished && event.taskId == task } }
+            }
+            assertEquals(listOf("/preview", "/execute"), requests.map { it.url.encodedPath })
+            for (request in requests) {
+                assertEquals("financial.fixture.example", request.url.host)
+                assertEquals("synthetic", request.header("X-Fixture-Account"))
+                assertEquals("TST", request.url.queryParameter("asset"))
+                assertEquals("12.50", request.url.queryParameter("amount"))
+                assertEquals("fixture-target", request.url.queryParameter("destination"))
+                assertEquals("fixture-net", request.url.queryParameter("network"))
+            }
+            val approvals = history.filterIsInstance<TaskEvent.ApprovalRequested>().map { it.approval }
+            val actions = actionLogRows(history).filterIsInstance<ActionLogRow.Action>()
+            assertEquals(2, approvals.map { it.id }.toSet().size)
+            assertEquals(2, approvals.map { it.call.call.id }.toSet().size)
+            assertEquals(2, actions.size)
+            for ((approval, action) in approvals.zip(actions)) {
+                val result = history.filterIsInstance<TaskEvent.ToolResult>().single { it.callId == approval.call.call.id }
+                assertEquals(approval.id, action.approvalId)
+                assertEquals(ApprovalResolution.APPROVED, action.approvalResolution)
+                assertEquals(result.id, action.resultEventId)
+                assertEquals(ActionStatus.SUCCEEDED, action.status())
+            }
+        } finally {
+            job.cancelAndJoin()
+            instrumentation.runOnMainSync { screen.finish() }
+        }
     }
 
     private suspend fun verifyLocalPackageAndRun(provider: LocalProvider) {

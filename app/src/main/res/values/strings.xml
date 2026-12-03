@@ -235,6 +235,8 @@
     <string name="tool_web_read">Read a web page</string>
     <string name="tool_skill_install">Install skill</string>
     <string name="tool_skill_run">Run isolated CLI skill</string>
+    <string name="tool_skill_financial_preview">Preview financial action</string>
+    <string name="tool_skill_financial_execute">Execute financial action</string>
     <string name="tool_field_skill">Skill</string>
     <string name="tool_field_skill_version">Skill version</string>
     <string name="tool_field_skill_hash">Skill SHA-256</string>
@@ -246,6 +248,10 @@
     <string name="tool_field_skill_internet">Network access</string>
     <string name="tool_skill_public_internet">Public HTTPS and secure WebSocket for this run only. The skill can send its selected input.</string>
     <string name="tool_skill_offline">Offline. The tool output can still be sent to your AI provider.</string>
+    <string name="tool_field_financial_asset">Asset</string>
+    <string name="tool_field_financial_amount">Amount</string>
+    <string name="tool_field_financial_destination">Destination</string>
+    <string name="tool_field_financial_network">Network</string>
     <string name="tool_field_query">Search query</string>
     <string name="tool_field_search_destination">Search destination</string>
     <string name="tool_field_url">URL</string>

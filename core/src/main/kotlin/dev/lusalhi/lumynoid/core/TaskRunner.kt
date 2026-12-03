@@ -698,6 +698,10 @@ class TaskRunner(
                     resumedApproval = null
                 } else {
                     check(round.fallback == null) { "Backup execution must resume from its own approval" }
+                    if (risk == RiskAssessment.FINANCIAL && skillRun != null && !skillRun.hasActiveRevision(call.args)) {
+                        recordToolDenial(task, call.call.id)
+                        return SliceResult.Failed(FailureReason.TOOL_DENIED)
+                    }
                     when (risk) {
                         RiskAssessment.READ_ONLY, RiskAssessment.LOCAL_WRITE -> Unit
                         RiskAssessment.DENIED -> {
@@ -715,7 +719,7 @@ class TaskRunner(
                 } catch (_: SkillApprovalExpiredException) {
                     return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
                 } catch (e: Exception) {
-                    if (e !is FallbackDestinationChangedException && e !is SkillRevisionChangedException) throw e
+                    if (e !is FallbackDestinationChangedException && e !is SkillApprovalChangedException) throw e
                     recordToolDenial(task, call.call.id)
                     return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
                 }
@@ -724,7 +728,18 @@ class TaskRunner(
                     ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
                     modelCallId = if (failedSearch == null) original.call.id else null,
                 )
-                withContext(NonCancellable) { append(task, result) }
+                val recorded = withContext(NonCancellable) {
+                    if (skillRun == null || risk != RiskAssessment.FINANCIAL) {
+                        append(task, result)
+                    } else if (!tryAppendAudit(task, result)) {
+                        // Never replay an execute whose outcome could not be recorded.
+                        parkActiveTask(task)
+                        retryTerminalAudit(task, failedEvent(task, FailureReason.SERVER), result)
+                        return@withContext false
+                    }
+                    true
+                }
+                if (!recorded) return SliceResult.Recorded
                 if (failedSearch != null) {
                     ensureRunnable(task)
                     val backup = round.nextBackup(failedSearch, original, ids)
