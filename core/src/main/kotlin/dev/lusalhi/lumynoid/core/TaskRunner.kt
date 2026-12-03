@@ -24,6 +24,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
 import java.util.TreeMap
 
+internal const val MAX_SEARCH_BACKUPS = 5 // Three remaining anonymous providers, SearXNG, and Brave.
+
 /** The answer currently streaming. Deltas are hot state, never persisted (AD-4). */
 data class LiveAnswer(val taskId: String, val conversationId: String, val text: String)
 
@@ -944,7 +946,6 @@ class TaskRunner(
         const val SKILL_RUN = "skill_run"
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
-        const val MAX_SEARCH_BACKUPS = 2
         val REPAIR_INSTRUCTION = LlmMessage(
             Role.SYSTEM,
             "Your previous tool call reply was malformed. Reply with complete calls to the available tools " +

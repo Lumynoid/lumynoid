@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.SearchResult
 import dev.lusalhi.lumynoid.app.web.WebResponse
 import dev.lusalhi.lumynoid.app.web.WebSearchBackend
+import dev.lusalhi.lumynoid.app.web.WebSearchRoute
 import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.WebTransport
 import dev.lusalhi.lumynoid.app.web.publicWebClient
@@ -299,7 +300,8 @@ class WebReaderTest {
     private suspend fun read(transport: WebTransport, url: String = START, scope: Set<String> = setOf(url)): ToolOutcome {
         val context = ToolContext("reader-task", "chat", null)
         val request = TaskRequest(Origin.User, context.conversationId, scope.joinToString(" "))
-        val tool = WebTools(unusedSearch, transport).tools(ToolTask(context, request)).single { it.name == "web_read" }
+        val tools = WebTools(transport) { WebSearchRoute(unusedSearch) }
+        val tool = tools.tools(ToolTask(context, request)).single { it.name == "web_read" }
         return tool.execute(buildJsonObject { put("url", url) }, context)
     }
 

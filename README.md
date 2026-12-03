@@ -40,14 +40,19 @@ when Lumynoid's process restarts; neither is written to the chat log.
 
 ## Browse the public web from chat
 
-Web browsing is available in ordinary and project chats. It searches with DuckDuckGo HTML first and
-reads public HTML pages directly on the device. DuckDuckGo needs no account or API key; you still
-need to configure your chat model. The search card shows the exact query and destination before
-sending it. Only exact URLs supplied in the current message or returned by a search in the same task
-can be read without another card. Lumynoid checks every redirect before sending a request. If the
-next URL is outside that scope, the read stops and a separate call needs approval for that exact
-destination. Approval does not carry over to other calls or tasks. Source links show the full URL
-before opening externally.
+Web browsing is available in ordinary and project chats. It searches without a separate API key
+and reads public HTML directly on the device. You still need to configure your chat model.
+
+In **Web Search** settings, **Automatic (no API key)** rotates the starting service across Exa,
+Parallel, Firecrawl, and Keenable. If an attempt fails, the remaining services are offered one at
+a time. Choose a fixed service to skip rotation. Tavily and DuckDuckGo HTML are available as fixed
+choices. Anonymous services have usage limits.
+
+The search card shows the exact query and destination before sending it. Only exact URLs supplied
+in the current message or returned by a search in the same task can be read without another card.
+Lumynoid checks every redirect before sending a request. If the next URL is outside that scope,
+the read stops and a separate call needs approval for that exact destination. Approval does not
+carry over to other calls or tasks. Source links show the full URL before opening externally.
 
 For backup search, open **Web Search** from chat settings. Enable SearXNG and enter its public HTTPS
 `/search` endpoint (for example, `https://search.example.org/search`); the instance must allow JSON
@@ -55,12 +60,12 @@ search. Enable Brave and enter a Brave Search API key to use its fixed API endpo
 settings. The app stores the key encrypted and never shows it again. Leave the key field blank when
 saving to keep the existing key, or enter a new one to replace it.
 
-If an approved search fails, Lumynoid offers enabled backups in order: SearXNG, then Brave. Each
-backup has its own approval card with the same query and its exact endpoint. The query goes nowhere
-else unless you approve that card. A valid empty search does not trigger a backup. Denying or letting
-a card expire stops the search route; so does changing the approved destination before it runs.
-**Log** shows each attempt and its outcome. If all available attempts fail, chat shows **Open Web
-Search settings** instead of a model-generated answer.
+After the selected route, Lumynoid offers enabled backups in order: SearXNG, then Brave. Each
+attempt has its own approval card with the same query and its exact endpoint. The query goes
+nowhere else unless you approve that card. A valid empty search does not trigger a backup.
+Denying or letting a card expire stops the route; so does changing its approved destination
+before it runs. **Log** shows each attempt and its outcome. If all available attempts fail,
+chat shows **Open Web Search settings** instead of a model-generated answer.
 
 Search shows up to four results, with titles capped at 120 characters and snippets at 240. URLs
 longer than 1,024 characters are omitted, never shortened. Only shown result URLs grant read access.
@@ -71,15 +76,14 @@ page assets. Unsupported responses and HTML larger than 2 MiB after decompressio
 error rather than a partial result. For long pages, the model receives a marked excerpt with the
 source URL. **Log** keeps the full captured page text and URL, including after relaunch.
 
-**Owner check on Android:** Install the debug APK on a test handset and select a chat model that
-supports tools. With no search credentials configured, ask Lumynoid to find a current public fact,
-read one result, and cite it as a clickable Markdown link. Confirm the search card shows the exact
-query and DuckDuckGo HTML, then approve. Check that the read uses a returned URL and that the answer
-links to that source. Tap the link, compare the full URL in the confirmation dialog, and choose **Open**.
-Record the installed version name and code, Android version, query, source URL, and outcome of each step.
-If DuckDuckGo returns a challenge or fails, record the failed search's **Log → Output** and the step
-reached. The output reports a network error category or HTTP status when known. The offline fixture is
-not a substitute for this live check.
+**Owner check on Android:** Install the debug APK, leave Android on its default DNS, and select a
+chat model that supports tools. In **Web Search**, leave **Automatic (no API key)** selected and
+disable SearXNG and Brave. Ask Lumynoid to find a current public fact, read one result, and cite it
+as a clickable link. Verify each card's query and destination before approving. Check that the read
+uses a returned URL, then tap the cited link, compare the full URL, and choose **Open**.
+Record the installed version name and code, Android version, query, provider, source URL, and
+outcome. If an attempt fails, record **Log → Output**; it shows a network error category or HTTP
+status when known. An offline fixture does not replace this live check.
 
 ## Coding in chat
 

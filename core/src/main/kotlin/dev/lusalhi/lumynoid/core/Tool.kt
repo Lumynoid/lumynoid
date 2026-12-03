@@ -100,7 +100,7 @@ interface Tool {
 
 /**
  * An app-owned search route. Only an explicit technical failure (`succeeded == false`) advances it.
- * The runner consults two ordered slots after failures. Return null for an unconfigured slot;
+ * The runner checks a bounded sequence of ordered slots. Return null for an unconfigured slot;
  * a selected backup must assess as [RiskAssessment.EGRESS] and keep its exact destination fixed.
  */
 interface FallbackTool : Tool {

@@ -1669,8 +1669,8 @@ class TaskRunnerTest {
     }
 
     @Test
-    fun exhaustedSearchStopsWithoutAModelReplyAndCannotExceedTwoBackups() = runnerTest { scope ->
-        for (backups in listOf(0, 3)) {
+    fun exhaustedSearchStopsWithoutAModelReplyOrExceedingBackupLimit() = runnerTest { scope ->
+        for (backups in listOf(0, MAX_SEARCH_BACKUPS + 1)) {
             val events = InMemoryEvents()
             val invocations = mutableListOf<Pair<String, String>>()
             val attempts = List(backups + 1) { SearchAttempt("https://attempt-$it.example/search", false, invocations) }
@@ -1682,7 +1682,7 @@ class TaskRunnerTest {
             }
             val runner = runnerFor(llm, events, scope, registryFor(search))
             runner.submit(request)
-            val expectedAttempts = attempts.take(3).map { it.endpoint to SEARCH_QUERY }
+            val expectedAttempts = attempts.take(MAX_SEARCH_BACKUPS + 1).map { it.endpoint to SEARCH_QUERY }
             for (index in expectedAttempts.indices) {
                 runCurrent()
                 assertEquals(expectedAttempts.take(index), invocations)
