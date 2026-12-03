@@ -54,6 +54,12 @@ android {
             matchingFallbacks += "debug"
             ndk { abiFilters += "arm64-v8a" }
         }
+        create("skillCheck") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".skill.checks"
+            matchingFallbacks += "debug"
+            ndk { abiFilters += "arm64-v8a" }
+        }
         release {
             signingConfigs.findByName("release")?.let { signingConfig = it }
             // AD-25: the release APK is arm64-v8a only; debug keeps every ABI for emulators.
@@ -83,6 +89,9 @@ android {
     sourceSets {
         getByName("test").kotlin.srcDir("src/sharedTest/kotlin")
         getByName("androidTest").kotlin.srcDir("src/sharedTest/kotlin")
+        val skillFixture = "src/skillTestCommon/kotlin"
+        getByName("androidTest").kotlin.directories += skillFixture
+        getByName("skillCheck").kotlin.directories += skillFixture
     }
 
     buildFeatures {
