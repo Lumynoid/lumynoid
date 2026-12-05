@@ -137,16 +137,13 @@ private class SkillApprovalTrace(
         }
 
         val approvedInstall = requestInstall(artifact, archiveSha256)
-        val installEvents = decide(approvedInstall, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS)
-        val installResult = installEvents.resultFor(approvedInstall)
+        val installEvents = decide(approvedInstall, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS, "Instalasi lokal")
+        val installResult = installEvents.resultFor(approvedInstall, "Instalasi lokal")
         // The fixture's postinstall exits 71 if npm runs it; successful verification must skip it.
         check(runtime.installs.get() == 1 && installResult.modelCallId == null &&
             installResult.outcome.succeeded == true && installEvents.last() is TaskEvent.TaskFinished
         ) { "Instalasi tanpa postinstall gagal: ${installResult.outcome.output}" }
-        val installed = data.skills.active().singleOrNull()
-        check(installed != null && installed.id == artifact.id && installed.version == artifact.version &&
-            installed.sha256 == artifact.sha256 && installed.cli?.sha256 == archiveSha256
-        ) { "Revisi yang tersimpan tidak cocok dengan arsip yang disetujui." }
+        verifyInstalled(artifact, SkillArtifact.LOCAL_SOURCE, "Instalasi lokal")
 
         val input = SkillInput.snapshot("selected.txt", SkillRuntimeFixture.INPUT.encodeToByteArray())
         val declinedRun = requestRun(DENY_PROMPT, input, archiveSha256)
@@ -163,23 +160,22 @@ private class SkillApprovalTrace(
         val remote = SkillDownloads().proposal(archiveUrl)
         check(remote.artifact.cli?.sha256 == archiveSha256) { "Arsip HTTPS berbeda dari fixture lokal." }
         val fromUrl = requestInstall(remote.artifact, archiveSha256, remote.source)
-        check(decide(fromUrl, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS).resultFor(fromUrl).outcome.succeeded == true)
-        val active = data.skills.active().single { it.id == artifact.id }
-        check(active.installSource == remote.source && active.approvedOfflineCommands == listOf(listOf("offline-check"))) {
-            "Sumber atau izin instalasi HTTPS tidak tersimpan."
-        }
+        approveInstall(fromUrl, "Instalasi HTTPS")
+        verifyInstalled(remote.artifact, remote.source, "Instalasi HTTPS")
         repeat(2) { runWithoutCard("$OFFLINE_PROMPT HTTPS $it", SkillRuntimeFixture.OFFLINE_MARKER) }
 
-        check(account.requests.isEmpty())
+        check(account.requests.isEmpty()) { "Permintaan akun terkirim sebelum pairing." }
         pairAccount(artifact, account)
 
         val workerRunsBeforeAccount = runtime.runs.get()
         runWithoutCard(accountPrompt(SkillAccountRead.STATUS.command), """{"active":true}""")
         runWithoutCard(accountPrompt(SkillAccountRead.ACCESS.command), """{"allowed":false}""")
         runWithoutCard(accountPrompt(SkillAccountRead.STATUS.command), "The account read did not complete.", succeeded = false)
-        check(runtime.runs.get() == workerRunsBeforeAccount)
+        check(runtime.runs.get() == workerRunsBeforeAccount) { "Pembacaan akun masuk ke worker CLI." }
         val expectedRequests = listOf("/status", "/access", "/status")
-        check(account.requests.map { it.url.encodedPath } == expectedRequests)
+        check(account.requests.map { it.url.encodedPath } == expectedRequests) {
+            "Urutan atau tujuan pembacaan akun uji tidak cocok."
+        }
 
         data.skills.install(SkillArtifact.fromNpmArchive(SkillRuntimeFixture.archive(OTHER_SKILL)))
         rejectAccountRead(accountPrompt(SkillAccountRead.STATUS.command, skillId = OTHER_SKILL))
@@ -193,8 +189,8 @@ private class SkillApprovalTrace(
             approvedRun.approval.call.call.id != declinedRun.approval.call.call.id &&
             runtime.runs.get() == workerRunsBeforeAccount
         ) { "Eksekusi baru tidak menunggu persetujuan tersendiri." }
-        val runEvents = decide(approvedRun, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS)
-        val result = runEvents.resultFor(approvedRun)
+        val runEvents = decide(approvedRun, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS, "Eksekusi CLI publik")
+        val result = runEvents.resultFor(approvedRun, "Eksekusi CLI publik")
         check(runtime.runs.get() == workerRunsBeforeAccount + 1 &&
             result.outcome.succeeded == true && result.outcome.exitCode == 0 &&
             result.outcome.target == artifact.id && NETWORK_MARKER in result.outcome.output
@@ -202,7 +198,7 @@ private class SkillApprovalTrace(
         check(result.modelCallId == result.callId && model.returnedCallId.get() == result.callId &&
             runEvents.last() is TaskEvent.TaskFinished
         ) { "Hasil eksekusi tidak kembali tepat sekali dengan ID panggilan yang disetujui." }
-        check(account.requests.map { it.url.encodedPath } == expectedRequests)
+        check(account.requests.size == expectedRequests.size) { "CLI publik mencapai layanan akun uji." }
 
         val status = accountPrompt(SkillAccountRead.STATUS.command)
         expireAccount()
@@ -213,10 +209,15 @@ private class SkillApprovalTrace(
         pairAccount(artifact, account)
         val replacement = SkillArtifact.fromNpmArchive(SkillRuntimeFixture.archive(version = "1.0.1"))
         val changed = requestInstall(replacement, checkNotNull(replacement.cli).sha256)
-        check(decide(changed, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS).resultFor(changed).outcome.succeeded == true)
+        approveInstall(changed, "Pemasangan revisi pengganti")
+        verifyInstalled(replacement, SkillArtifact.LOCAL_SOURCE, "Pemasangan revisi pengganti")
         rejectAccountRead(status)
-        check(account.requests.map { it.url.encodedPath } == expectedRequests && runtime.runs.get() == workerRunsBeforeAccount + 1)
-        check(data.events.history(conversationId).none { SkillAccountFixture.MARKER in it.toString() })
+        check(account.requests.size == expectedRequests.size && runtime.runs.get() == workerRunsBeforeAccount + 1) {
+            "Sesi yang kedaluwarsa, dicabut, atau diganti mencoba mengakses akun atau worker."
+        }
+        check(data.events.history(conversationId).none { SkillAccountFixture.MARKER in it.toString() }) {
+            "Token akun uji muncul di log."
+        }
     }
 
     private suspend fun pairAccount(artifact: SkillArtifact, account: SkillAccountFixture) {
@@ -224,32 +225,64 @@ private class SkillApprovalTrace(
             runner.submitSkillPair(conversationId, account.sessions.proposal(artifact.id, SkillAccountFixture.MARKER))
         }
         val reads = pairing.approval.call.description.args.getValue("skillAccountReads").content
-        check(account.policy.destinations.all { (read, url) -> "${read.command}: GET $url" in reads })
-        check(decide(pairing, ApprovalDecision.APPROVE).resultFor(pairing).outcome.succeeded == true)
-        check(account.sessions.hasSession(account.policy, SkillAccountRead.STATUS))
+        check(account.policy.destinations.all { (read, url) -> "${read.command}: GET $url" in reads }) {
+            "Kartu pairing tidak menampilkan operasi dan tujuan yang diizinkan."
+        }
+        val result = decide(pairing, ApprovalDecision.APPROVE, phase = "Pairing akun").resultFor(pairing, "Pairing akun")
+        check(result.outcome.succeeded == true &&
+            account.sessions.hasSession(account.policy, SkillAccountRead.STATUS)
+        ) { "Pairing disetujui tetapi sesi akun uji tidak aktif." }
     }
 
     private suspend fun rejectAccountRead(prompt: String) {
-        val history = taskHistory(runner.submit(TaskRequest(Origin.User, conversationId, prompt)))
+        val history = taskHistory(runner.submit(TaskRequest(Origin.User, conversationId, prompt)), prompt)
         check((history.last() as? TaskEvent.TaskFailed)?.reason == FailureReason.TOOL_DENIED &&
-            history.none { it is TaskEvent.ApprovalRequested || it is TaskEvent.ToolResult }
+            history.none { it is TaskEvent.ToolResult }
         ) { "Akses di luar izin akun tidak ditolak: $prompt" }
     }
 
     private suspend fun runWithoutCard(prompt: String, output: String, succeeded: Boolean = true) {
         val task = runner.submit(TaskRequest(Origin.User, conversationId, prompt))
-        val history = taskHistory(task)
-        check(history.none { it is TaskEvent.ApprovalRequested } && history.last() is TaskEvent.TaskFinished)
-        val result = history.filterIsInstance<TaskEvent.ToolResult>().single().outcome
-        check(result.succeeded == succeeded && output in result.output)
+        val history = taskHistory(task, prompt)
+        val terminal = history.last()
+        check(terminal is TaskEvent.TaskFinished) {
+            val failure = (terminal as? TaskEvent.TaskFailed)?.reason ?: terminal.javaClass.simpleName
+            "$prompt: tugas tidak selesai ($failure)."
+        }
+        val result = checkNotNull(history.filterIsInstance<TaskEvent.ToolResult>().singleOrNull()) {
+            "$prompt: tidak ada tepat satu hasil."
+        }.outcome
+        check(result.succeeded == succeeded && output in result.output) {
+            "$prompt: hasil tidak sesuai (sukses=${result.succeeded}, kode keluar=${result.exitCode})."
+        }
     }
 
-    private suspend fun taskHistory(task: String): List<TaskEvent> =
-        approvalWait(WORKER_TIMEOUT_MS, "menunggu tugas yang tidak perlu kartu") {
-            data.events.observe(conversationId).first { history ->
-                history.any { it.taskId == task && (it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed) }
+    private suspend fun taskHistory(task: String, phase: String): List<TaskEvent> =
+        approvalWait(WORKER_TIMEOUT_MS, phase) {
+            val events = data.events.observe(conversationId).first { history ->
+                history.any { it.taskId == task && (it is TaskEvent.ApprovalRequested || !it.needsRecovery) }
             }.filter { it.taskId == task }
+            check(events.none { it is TaskEvent.ApprovalRequested }) { "$phase: izin tambahan diminta." }
+            events
         }
+
+    private suspend fun approveInstall(pending: TaskEvent.ApprovalRequested, phase: String) {
+        val events = decide(pending, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS, phase)
+        val terminal = events.last()
+        check(terminal is TaskEvent.TaskFinished) {
+            val failure = (terminal as? TaskEvent.TaskFailed)?.reason ?: terminal.javaClass.simpleName
+            "$phase gagal setelah persetujuan ($failure)."
+        }
+        check(events.resultFor(pending, phase).outcome.succeeded == true) { "$phase: instalasi tidak berhasil." }
+    }
+
+    private suspend fun verifyInstalled(artifact: SkillArtifact, source: String, phase: String) {
+        val installed = data.skills.active().singleOrNull { it.id == artifact.id }
+        check(installed != null && installed.version == artifact.version && installed.sha256 == artifact.sha256 &&
+            installed.cli?.sha256 == checkNotNull(artifact.cli).sha256 && installed.installSource == source &&
+            installed.approvedOfflineCommands == listOf(listOf("offline-check"))
+        ) { "$phase: revisi, sumber, atau izin yang disetujui tidak tersimpan." }
+    }
 
     private suspend fun requestInstall(
         artifact: SkillArtifact,
@@ -301,25 +334,28 @@ private class SkillApprovalTrace(
         pending: TaskEvent.ApprovalRequested,
         decision: ApprovalDecision,
         timeout: Long = GATE_TIMEOUT_MS,
-    ): List<TaskEvent> = approvalWait(timeout, "menunggu $decision untuk ${pending.approval.call.call.name}") {
-        check(runner.resolve(pending.approval.id, decision)) { "Keputusan $decision ditolak oleh runner." }
+        phase: String = pending.approval.call.call.name,
+    ): List<TaskEvent> = approvalWait(timeout, "menunggu $decision untuk $phase") {
+        check(runner.resolve(pending.approval.id, decision)) { "$phase: keputusan $decision ditolak oleh runner." }
         runner.pendingConversations.first { it != null && conversationId !in it }
         val events = data.events.history(conversationId).filter { it.taskId == pending.taskId }
-        val resolution = events.filterIsInstance<TaskEvent.ApprovalResolved>().single()
+        val resolution = checkNotNull(events.filterIsInstance<TaskEvent.ApprovalResolved>().singleOrNull()) {
+            "$phase: tidak ada tepat satu resolusi untuk $decision."
+        }
         val expected = if (decision == ApprovalDecision.APPROVE) ApprovalResolution.APPROVED else ApprovalResolution.DENIED
         check(resolution.approvalId == pending.approval.id && resolution.callId == pending.approval.call.call.id &&
             resolution.decision == expected && pending in events && events.indexOf(resolution) > events.indexOf(pending) &&
             !events.last().needsRecovery
-        ) { "Resolusi persetujuan tidak cocok dengan permintaan atau tugas belum selesai." }
+        ) { "$phase: resolusi persetujuan tidak cocok atau tugas belum selesai." }
         events
     }
 }
 
-private fun List<TaskEvent>.resultFor(pending: TaskEvent.ApprovalRequested): TaskEvent.ToolResult {
+private fun List<TaskEvent>.resultFor(pending: TaskEvent.ApprovalRequested, phase: String): TaskEvent.ToolResult {
     val result = filterIsInstance<TaskEvent.ToolResult>().singleOrNull()
     val resolution = filterIsInstance<TaskEvent.ApprovalResolved>().single()
     check(result != null && result.callId == pending.approval.call.call.id && indexOf(result) > indexOf(resolution)) {
-        "Tidak ada tepat satu hasil setelah persetujuan: ${last()}"
+        "$phase: tidak ada tepat satu hasil setelah persetujuan."
     }
     return result
 }

@@ -135,6 +135,33 @@ class InstalledSkillStoreTest {
         assertEquals(listOf("alpha.json"), root.list()?.toList())
     }
 
+    @Test fun failedPublicationSyncRestoresThePreviouslyApprovedArchiveAndPermissions() = runTest {
+        val root = files.newFolder()
+        val manifest = npmManifest(""""bin":"index.cjs","lumynoid":{"offlineCommands":[["status"]]}""")
+        val archive = npmArchive(manifest = manifest)
+        val prior = SkillArtifact.fromNpmArchive(archive)
+            .withInstallApproval("https://downloads.example/prior.tgz", listOf(listOf("status")))
+        InstalledSkillStore(root).install(prior)
+
+        val replacement = SkillArtifact.fromNpmArchive(npmArchive(manifest = manifest, js = "module.exports = 'replacement'"))
+            .withInstallApproval(SkillArtifact.LOCAL_SOURCE, listOf(listOf("status")))
+        val error = "Catalog directory sync failed"
+        var rejected = false
+        val store = InstalledSkillStore(root, beforeSyncDirectory = { directory ->
+            if (directory == root.toPath() && !rejected) {
+                rejected = true
+                throw IOException(error)
+            }
+        })
+        assertEquals(error, assertFailsWith<IOException> { store.install(replacement) }.message)
+
+        val restored = InstalledSkillStore(root).active().single()
+        assertContentEquals(archive, assertNotNull(restored.cli).openArchive().use { it.readBytes() })
+        assertEquals(prior.installSource, restored.installSource)
+        assertEquals(prior.approvedOfflineCommands, restored.approvedOfflineCommands)
+        assertEquals(listOf("alpha.json"), root.list()?.toList())
+    }
+
     @Test fun archiveDeclarationsAloneDoNotBecomeInstalledPermissions() = runTest {
         val root = files.newFolder()
         val archive = npmArchive(manifest = npmManifest(

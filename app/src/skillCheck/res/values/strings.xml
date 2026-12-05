@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="skill_check_name">Lumynoid Skill Test</string>
-    <string name="skill_check_story">STORY 6.11 · DIAGNOSTIK</string>
+    <string name="skill_check_story">STORY 6.11 · DIAGNOSTIK R2</string>
     <string name="skill_check_intro">Tekan Run Test dan biarkan layar terbuka. Perlu koneksi internet. Semua tes memakai data contoh; tidak perlu akun, komputer, atau ADB.</string>
     <string name="skill_check_run">Run Test</string>
     <string name="skill_check_copy">Salin laporan</string>
@@ -19,5 +19,5 @@
     <string name="skill_check_isolation">Isolasi file dan penghentian proses</string>
     <string name="skill_check_network">Internet hanya untuk satu eksekusi</string>
     <string name="skill_check_total">%1$d / %2$d lulus</string>
-    <string name="skill_check_report_heading">Lumynoid Story 6.11 · %1$s · Android %2$s (API %3$d) · %4$s</string>
+    <string name="skill_check_report_heading">Lumynoid Story 6.11 R2 · %1$s · Android %2$s (API %3$d) · %4$s</string>
 </resources>

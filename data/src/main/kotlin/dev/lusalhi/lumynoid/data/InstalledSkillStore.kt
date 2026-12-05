@@ -25,12 +25,14 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
+import java.nio.file.StandardOpenOption.WRITE
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Base64
 
 /** One private, atomically published record per skill ID. Readers never see staging files. */
 internal class InstalledSkillStore(
     private val root: File,
+    private val beforeSyncDirectory: (Path) -> Unit = {},
     private val beforePublish: (Path) -> Unit = {},
 ) : SkillCatalog {
     override suspend fun install(artifact: SkillArtifact): Unit = withContext(Dispatchers.IO) {
@@ -75,16 +77,19 @@ internal class InstalledSkillStore(
     }
 
     private fun publish(staged: Path, active: Path) {
-        // Hold the old inode without copying it. The directory sync commits the rename.
+        // Android's app sandbox denies hard links. Sync a rollback copy before replacing the active record.
         val backup = staged.resolveSibling("${staged.fileName}.rollback")
-        val hasBackup = try {
-            Files.createLink(backup, active)
-            true
-        } catch (_: NoSuchFileException) {
-            false
-        }
         var keepBackup = false
         try {
+            val hasBackup = try {
+                Files.copy(active, backup, NOFOLLOW_LINKS)
+                true
+            } catch (_: NoSuchFileException) {
+                false
+            }
+            if (hasBackup && Files.readAttributes(backup, BasicFileAttributes::class.java, NOFOLLOW_LINKS).isRegularFile) {
+                FileChannel.open(backup, WRITE, NOFOLLOW_LINKS).use { it.force(true) }
+            }
             beforePublish(staged)
             Files.move(staged, active, ATOMIC_MOVE, REPLACE_EXISTING)
             try {
@@ -102,12 +107,13 @@ internal class InstalledSkillStore(
                 throw publicationError
             }
         } finally {
-            // Cleanup is not part of the commit. If rollback failed, retain any prior inode.
-            if (hasBackup && !keepBackup) runCatching { Files.deleteIfExists(backup) }
+            // Cleanup is not part of the commit. Retain any backup still available after a failed rollback.
+            if (!keepBackup) runCatching { Files.deleteIfExists(backup) }
         }
     }
 
     private fun syncDirectory(directory: Path) {
+        beforeSyncDirectory(directory)
         FileChannel.open(directory, READ).use { it.force(true) }
     }
 
