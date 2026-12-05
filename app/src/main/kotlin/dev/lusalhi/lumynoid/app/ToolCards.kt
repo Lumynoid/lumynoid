@@ -29,11 +29,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import kotlinx.coroutines.delay
@@ -52,6 +54,8 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "web_read" -> R.string.tool_web_read
     "skill_install" -> R.string.tool_skill_install
     "skill_run" -> R.string.tool_skill_run
+    "skill_account_pair" -> R.string.tool_skill_account_pair
+    "skill_account_read" -> R.string.tool_skill_account_read
     "skill_financial_preview" -> R.string.tool_skill_financial_preview
     "skill_financial_execute" -> R.string.tool_skill_financial_execute
     else -> R.string.tool_unknown
@@ -122,9 +126,10 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(toolTitle(description)), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(label), style = MaterialTheme.typography.labelLarge)
-            for (key in APPROVAL_SUMMARY_FIELDS) {
-                description.args[key]?.let { CallField(key, it) }
-            }
+            val summaryFields = if (description.key == "skill_install" || description.key == "skill_account_pair") {
+                SKILL_GRANT_SUMMARY_FIELDS
+            } else APPROVAL_SUMMARY_FIELDS
+            for (key in summaryFields) description.args[key]?.let { CallField(key, it) }
             ToolDetails {
                 val riskLabel = when (approval.risk) {
                     RiskAssessment.DESTRUCTIVE -> R.string.tool_risk_destructive
@@ -134,7 +139,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                     else -> R.string.tool_unknown
                 }
                 ToolField(R.string.tool_field_risk, stringResource(riskLabel))
-                CallFields(description, exclude = APPROVAL_SUMMARY_FIELDS)
+                CallFields(description, exclude = summaryFields)
                 if (approval.call.call.name == "shell_replace_file") {
                     val proposed = remember(approval.call.call.argsJson) {
                         (parseToolArguments(approval.call.call.argsJson)?.get("content") as? JsonPrimitive)?.content
@@ -172,10 +177,22 @@ internal fun CallFields(description: UiText, exclude: Set<String> = emptySet()) 
 @Composable
 private fun CallField(key: String, value: JsonPrimitive) {
     val label = fieldLabel(key)
-    val text = if (key == "skillInternet") {
-        stringResource(if (value.content == "true") R.string.tool_skill_public_internet else R.string.tool_skill_offline)
-    } else value.content
-    if (label == 0) LabeledValue(key, text) else ToolField(label, text)
+    val text = when (key) {
+        "skillInternet" -> stringResource(if (value.content == "true") R.string.tool_skill_public_internet else R.string.tool_skill_offline)
+        "skillOfflineCommands" -> if (value.content == "[]") stringResource(R.string.tool_skill_no_offline_commands) else value.content
+        "source" -> when (value.content) {
+            SkillArtifact.BUNDLED_SOURCE -> stringResource(R.string.tool_skill_source_bundled)
+            SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.tool_skill_source_local)
+            else -> value.content
+        }
+        else -> value.content
+    }
+    when {
+        key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> ToolText(label, text)
+        key == "source" && value.content.startsWith("https://") -> ToolText(label, text, maxHeight = 112.dp)
+        label == 0 -> LabeledValue(key, text)
+        else -> ToolField(label, text)
+    }
 }
 
 @Composable
@@ -187,9 +204,9 @@ private fun LabeledValue(label: String, value: String) {
 }
 
 @Composable
-private fun ToolText(@StringRes label: Int, value: String) {
+private fun ToolText(@StringRes label: Int, value: String, maxHeight: Dp = 240.dp) {
     Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
-    SelectionContainer(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+    SelectionContainer(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
         Text(value, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
     }
 }
@@ -221,6 +238,9 @@ private fun fieldLabel(key: String): Int = when (key) {
     "skillCommand" -> R.string.tool_field_skill_command
     "skillEntrypoint" -> R.string.tool_field_skill_entrypoint
     "skillInternet" -> R.string.tool_field_skill_internet
+    "skillOfflineCommands" -> R.string.tool_field_skill_offline_commands
+    "skillSourceDocument" -> R.string.tool_field_skill_source_document
+    "skillAccountReads" -> R.string.tool_field_skill_account_reads
     "financialAsset" -> R.string.tool_field_financial_asset
     "financialAmount" -> R.string.tool_field_financial_amount
     "financialDestination" -> R.string.tool_field_financial_destination
@@ -237,4 +257,6 @@ private val APPROVAL_SUMMARY_FIELDS =
     setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "skill", "skillVersion",
         "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet",
         "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
+private val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
+    setOf("skillSourceDocument", "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

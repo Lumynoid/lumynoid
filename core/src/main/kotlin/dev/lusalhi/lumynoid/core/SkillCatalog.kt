@@ -10,8 +10,34 @@ class SkillArtifact private constructor(
     val sha256: String,
     val instructions: String,
     val cli: CliSkillPackage? = null,
+    val installSource: String? = null,
+    val localDocumentName: String? = null,
+    val approvedOfflineCommands: List<List<String>> = emptyList(),
 ) {
+    /** Bind an installation decision to this immutable archive, never to a future proposal. */
+    fun withInstallApproval(
+        source: String,
+        commands: List<List<String>>,
+        localDocumentName: String? = null,
+    ): SkillArtifact {
+        val validSource = when {
+            cli == null -> source == BUNDLED_SOURCE
+            source == LOCAL_SOURCE -> true
+            else -> source.startsWith("https://") && source.length <= 2_048 &&
+                source.none { it.isWhitespace() || it.isISOControl() }
+        }
+        require(validSource) { "Invalid skill install source" }
+        val proposed = cli?.proposedOfflineCommands.orEmpty()
+        require(commands.isEmpty() || commands == proposed) { "Approval does not match the archive" }
+        val name = localDocumentName?.takeIf { source == LOCAL_SOURCE && it.isSkillDocumentName() }
+        return SkillArtifact(id, version, document, sha256, instructions, cli, source, name,
+            if (commands.isEmpty()) emptyList() else proposed)
+    }
+
     companion object {
+        const val BUNDLED_SOURCE = "bundled"
+        const val LOCAL_SOURCE = "local-document"
+
         private const val MAX_INSTRUCTION_CHARS = 4_096
 
         private val nameLine = Regex("(?m)^name: ([a-z0-9]+(?:-[a-z0-9]+)*)\\r?$")

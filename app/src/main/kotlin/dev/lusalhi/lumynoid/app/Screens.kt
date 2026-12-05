@@ -17,6 +17,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,12 +67,26 @@ internal fun ChatScreen(
     onOpenActionLog: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
     onInstallSkillPackage: (() -> Unit)? = null,
+    onInstallSkillUrl: ((String) -> Unit)? = null,
+    skillAccountIds: Set<String> = emptySet(),
+    onConnectSkillAccount: (String, String) -> Unit = { _, _ -> },
+    onRevokeSkillAccount: (String) -> Unit = {},
     onPickSkillInput: (() -> Unit)? = null,
     onClearSkillInput: () -> Unit = {},
 ) {
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
     var draft by draftState
     var sending by remember(draftState) { mutableStateOf(false) }
+    var enteringSkillUrl by remember(state.composerKey) { mutableStateOf(false) }
+    var connectingAccount by remember(state.composerKey) { mutableStateOf<String?>(null) }
+    if (enteringSkillUrl && onInstallSkillUrl != null) {
+        SkillSettingInput(R.string.chat_skill_package_url, R.string.chat_skill_url_label, KeyboardType.Uri,
+            onDismiss = { enteringSkillUrl = false }, onSubmit = onInstallSkillUrl)
+    }
+    connectingAccount?.let { skill ->
+        SkillSettingInput(R.string.chat_skill_pair_title, R.string.chat_skill_credential, KeyboardType.Password,
+            onDismiss = { connectingAccount = null }, onSubmit = { onConnectSkillAccount(skill, it) })
+    }
     val listState = rememberLazyListState()
     val liveText = state.live?.text.orEmpty()
     val rows = remember(state.events) { chatRows(state.events) }
@@ -114,7 +133,11 @@ internal fun ChatScreen(
                 Text(stringResource(R.string.chat_action_log))
             }
             TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new)) }
-            ChatSettingsMenu(onOpenProvider, onOpenWebSearchSettings, onInstallSampleSkill, onInstallSkillPackage, onPickSkillInput)
+            ChatSettingsMenu(
+                onOpenProvider, onOpenWebSearchSettings, onInstallSampleSkill, onInstallSkillPackage, onPickSkillInput,
+                onInstallSkillUrl?.let { { enteringSkillUrl = true } },
+                skillAccountIds, { connectingAccount = it }, onRevokeSkillAccount,
+            )
         }
 
         Box(Modifier.weight(1f)) {
@@ -207,6 +230,10 @@ private fun ChatSettingsMenu(
     onInstallSampleSkill: (() -> Unit)?,
     onInstallSkillPackage: (() -> Unit)?,
     onPickSkillInput: (() -> Unit)?,
+    onInstallSkillUrl: (() -> Unit)?,
+    skillAccountIds: Set<String>,
+    onConnectSkillAccount: (String) -> Unit,
+    onRevokeSkillAccount: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -241,6 +268,22 @@ private fun ChatSettingsMenu(
                     onClick = { expanded = false; onInstallSkillPackage() },
                 )
             }
+            if (onInstallSkillUrl != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_skill_package_url)) },
+                    onClick = { expanded = false; onInstallSkillUrl() },
+                )
+            }
+            for (skill in skillAccountIds) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_skill_pair_menu, skill)) },
+                    onClick = { expanded = false; onConnectSkillAccount(skill) },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_skill_revoke_menu, skill)) },
+                    onClick = { expanded = false; onRevokeSkillAccount(skill) },
+                )
+            }
             if (onPickSkillInput != null) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_skill_input_pick)) },
@@ -249,6 +292,40 @@ private fun ChatSettingsMenu(
             }
         }
     }
+}
+
+@Composable
+private fun SkillSettingInput(
+    @StringRes title: Int,
+    @StringRes label: Int,
+    keyboardType: KeyboardType,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    // A credential must not be stored in saved instance state.
+    var value by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(title)) },
+        text = {
+            OutlinedTextField(
+                value, { if (it.length <= 2_048) value = it },
+                label = { Text(stringResource(label)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = if (keyboardType == KeyboardType.Password) PasswordVisualTransformation()
+                    else VisualTransformation.None,
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = value.isNotBlank(), onClick = { onSubmit(value.trim()); onDismiss() }) {
+                Text(stringResource(R.string.chat_skill_review))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.conversation_cancel)) }
+        },
+    )
 }
 
 @Composable

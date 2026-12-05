@@ -25,7 +25,6 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dns
-import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -36,14 +35,6 @@ import kotlin.coroutines.resume
 internal sealed interface SkillEgressPolicy {
     data object Offline : SkillEgressPolicy
     data object Public : SkillEgressPolicy
-
-    /** This lane receives only named, app-owned requests. A worker supplies neither the URL nor credentials. */
-    class Authenticated(operations: Map<String, Operation>) : SkillEgressPolicy {
-        private val rules = operations.toMap()
-        fun operation(name: String): Operation? = rules[name]
-    }
-
-    data class Operation(val url: String, val headers: Headers)
 }
 
 /** A fresh, non-transferable broker attached to one isolated worker after runner approval. */
@@ -62,7 +53,7 @@ internal class SkillEgress(
         if (synchronized(lock) { closed } || policy == SkillEgressPolicy.Offline) return failure("No network grant")
         val request = parseToolArguments(line) ?: return failure("Invalid network request")
         val op = request.string("op") ?: return failure("Invalid network request")
-        return when (val scope = policy) {
+        return when (policy) {
             SkillEgressPolicy.Offline -> failure("No network grant")
             SkillEgressPolicy.Public -> when (op) {
                 "get" -> request.onlyString("url")?.let { get(it) } ?: failure("Invalid HTTPS request")
@@ -80,17 +71,12 @@ internal class SkillEgress(
                 } else failure("Invalid network request")
                 else -> failure("Operation is outside the public grant")
             }
-            is SkillEgressPolicy.Authenticated -> {
-                val rule = request.onlyString("name")?.takeIf { op == "operation" }?.let(scope::operation)
-                    ?: return failure("Operation is outside authenticated policy")
-                get(rule.url, rule.headers)
-            }
         }
     }
 
-    private suspend fun get(raw: String, headers: Headers? = null): String {
+    private suspend fun get(raw: String): String {
         val url = publicSkillUrl(raw) ?: return failure("HTTPS destination is not public")
-        val request = Request.Builder().url(url).apply { if (headers != null) headers(headers) }.build()
+        val request = Request.Builder().url(url).build()
         val operation = client.newCall(request)
         synchronized(lock) {
             if (closed || call != null) return failure("Network grant is unavailable")

@@ -90,6 +90,7 @@ android {
         getByName("test").kotlin.srcDir("src/sharedTest/kotlin")
         getByName("androidTest").kotlin.srcDir("src/sharedTest/kotlin")
         val skillFixture = "src/skillTestCommon/kotlin"
+        getByName("test").kotlin.directories += skillFixture
         getByName("androidTest").kotlin.directories += skillFixture
         getByName("skillCheck").kotlin.directories += skillFixture
     }

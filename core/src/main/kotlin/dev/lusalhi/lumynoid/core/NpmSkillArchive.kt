@@ -17,6 +17,7 @@ class CliSkillPackage private constructor(
     val packageName: String,
     val entrypoint: String,
     val sha256: String,
+    val proposedOfflineCommands: List<List<String>>,
     private val archive: ByteArray,
 ) {
     fun openArchive(): InputStream = object : InputStream() {
@@ -48,7 +49,7 @@ class CliSkillPackage private constructor(
                 val entrypoint = manifest.entrypoint()
                 require(tar.paths["package/$entrypoint"] == TarPath.FILE) { "Declared npm entrypoint is missing" }
                 val digest = MessageDigest.getInstance("SHA-256").digest(archive).toHexString()
-                skill to CliSkillPackage(name, entrypoint, digest, archive)
+                skill to CliSkillPackage(name, entrypoint, digest, manifest.offlineCommands(), archive)
             } catch (e: IOException) {
                 throw IllegalArgumentException("Invalid gzip/tar npm archive", e)
             }
@@ -76,6 +77,20 @@ private val dependencyFields = listOf("dependencies", "devDependencies", "option
 private fun JsonObject.string(key: String): String? = get(key)?.strictString()
 private fun JsonElement.strictString(): String? =
     (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+private fun JsonObject.offlineCommands(): List<List<String>> {
+    // Existing npm archives may use this namespace for unrelated data. Unknown or invalid metadata grants nothing.
+    val metadata = get("lumynoid") as? JsonObject ?: return emptyList()
+    if (metadata.size != 1) return emptyList()
+    val commands = metadata["offlineCommands"] as? JsonArray ?: return emptyList()
+    if (commands.size > 16) return emptyList()
+    val parsed = commands.map { command ->
+        if (command !is JsonArray || FinancialCommand.isReserved(command) || isAccountCommand(command)) return emptyList()
+        java.util.Collections.unmodifiableList(command.skillArguments() ?: return emptyList())
+    }
+    if (parsed.toSet().size != parsed.size) return emptyList()
+    return java.util.Collections.unmodifiableList(parsed)
+}
 
 private fun requireOfflineMetadata(manifest: JsonObject) {
     // This offline lane supports vendored relative JS files, not npm dependency resolution.

@@ -1,20 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="skill_check_name">Lumynoid Skill Test</string>
-    <string name="skill_check_story">STORY 6.4 · DIAGNOSTIK</string>
-    <string name="skill_check_intro">Tekan Run Test dan biarkan layar terbuka. Tes butuh internet dan hanya memakai data contoh. Tidak perlu akun atau API key.</string>
+    <string name="skill_check_story">STORY 6.11 · DIAGNOSTIK</string>
+    <string name="skill_check_intro">Tekan Run Test dan biarkan layar terbuka. Tes butuh internet, tetapi hanya memakai akun contoh. Untuk menguji pemasangan dari HTTPS, unggah fixture yang diekspor dan berikan URL melalui skillArchiveUrl.</string>
     <string name="skill_check_run">Run Test</string>
     <string name="skill_check_copy">Salin laporan</string>
+    <string name="skill_check_export">Ekspor fixture npm</string>
+    <string name="skill_check_exported">Fixture npm disimpan.</string>
+    <string name="skill_check_export_failed">Fixture npm gagal disimpan.</string>
     <string name="skill_check_copied">Laporan disalin</string>
     <string name="skill_check_waiting">Menunggu</string>
     <string name="skill_check_running">Sedang diuji</string>
     <string name="skill_check_pass">LULUS</string>
     <string name="skill_check_fail">GAGAL</string>
+    <string name="skill_check_incomplete">BELUM LENGKAP</string>
     <string name="skill_check_run_again">Run Test lagi</string>
     <string name="skill_check_timeout">Waktu tunggu habis.</string>
     <string name="skill_check_approval">Instalasi dan persetujuan</string>
     <string name="skill_check_isolation">Isolasi file dan penghentian proses</string>
     <string name="skill_check_network">Internet hanya untuk satu eksekusi</string>
     <string name="skill_check_total">%1$d / %2$d lulus</string>
-    <string name="skill_check_report_heading">Lumynoid Story 6.4 · %1$s · Android %2$s (API %3$d) · %4$s</string>
+    <string name="skill_check_report_heading">Lumynoid Story 6.11 · %1$s · Android %2$s (API %3$d) · %4$s</string>
 </resources>

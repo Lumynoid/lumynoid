@@ -135,6 +135,57 @@ class InstalledSkillStoreTest {
         assertEquals(listOf("alpha.json"), root.list()?.toList())
     }
 
+    @Test fun archiveDeclarationsAloneDoNotBecomeInstalledPermissions() = runTest {
+        val root = files.newFolder()
+        val archive = npmArchive(manifest = npmManifest(
+            """"bin":"index.cjs","lumynoid":{"offlineCommands":[["status","for display only \uD83D\uDE00"]]}""",
+        ))
+        val artifact = SkillArtifact.fromNpmArchive(archive)
+        val commands = listOf(listOf("status", "for display only \uD83D\uDE00"))
+        InstalledSkillStore(root).install(artifact)
+        val legacy = InstalledSkillStore(root).active().single()
+        assertNull(legacy.installSource)
+        assertEquals(emptyList(), legacy.approvedOfflineCommands)
+        val source = "https://downloads.example/archive.tgz"
+        InstalledSkillStore(root).install(artifact.withInstallApproval(source, commands))
+        val approved = InstalledSkillStore(root).active().single()
+        assertEquals(source, approved.installSource)
+        assertEquals(commands, approved.approvedOfflineCommands)
+        assertNull(approved.localDocumentName)
+        InstalledSkillStore(root).install(artifact.withInstallApproval(SkillArtifact.LOCAL_SOURCE, commands, "archive.tgz"))
+        assertEquals("archive.tgz", InstalledSkillStore(root).active().single().localDocumentName)
+        assertFailsWith<IllegalArgumentException> { artifact.withInstallApproval(source, listOf(listOf("status", "for display only"))) }
+    }
+
+    @Test fun invalidOfflineMetadataLeavesLegacyArchivesLoadableAndGrantsNothing() = runTest {
+        val root = files.newFolder()
+        val store = InstalledSkillStore(root)
+        val invalid = listOf("true", """{"unrelated":true,"offlineCommands":[["status"]]}""") + listOf(
+            """[["status"],["status"]]""",
+            """[["status"],["account","status"]]""",
+            """[["status"],["contract-call","execute"]]""",
+            """[["status"],["wrong",true]]""",
+            """[["status"],["wrong","\u001b"]]""",
+            """[["status"],["wrong","\uD800"]]""",
+            """[["status"],["wrong","\uDC00"]]""",
+            """[["${"x".repeat(1_025)}"]]""",
+            List(17) { """["$it"]""" }.joinToString(",", "[", "]"),
+        ).map { """{"offlineCommands":$it}""" }
+        for (metadata in invalid) {
+            val artifact = SkillArtifact.fromNpmArchive(npmArchive(manifest = npmManifest(
+                """"bin":"index.cjs","lumynoid":$metadata""",
+            )))
+            store.install(artifact)
+            val reopened = InstalledSkillStore(root).active().single()
+            assertEquals(artifact.cli?.sha256, reopened.cli?.sha256, metadata)
+            assertEquals(emptyList(), reopened.cli?.proposedOfflineCommands, metadata)
+            assertEquals(emptyList(), reopened.approvedOfflineCommands, metadata)
+            assertFailsWith<IllegalArgumentException>(metadata) {
+                reopened.withInstallApproval(SkillArtifact.LOCAL_SOURCE, listOf(listOf("status", "\uD800")))
+            }
+        }
+    }
+
     @Test fun corruptOrNoLongerAdmissibleArchivesAreExcludedOnReopen() = runTest {
         val root = files.newFolder()
         val store = InstalledSkillStore(root)

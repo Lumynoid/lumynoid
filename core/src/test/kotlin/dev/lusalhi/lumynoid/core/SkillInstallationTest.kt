@@ -77,6 +77,8 @@ class SkillInstallationTest {
             assertEquals("skill_install", pending.call.description.key)
             assertEquals(JsonPrimitive(sample.id), pending.call.description.args["skill"])
             assertEquals(JsonPrimitive(sample.version), pending.call.description.args["skillVersion"])
+            assertEquals(JsonPrimitive(SkillArtifact.BUNDLED_SOURCE), pending.call.description.args["source"])
+            assertEquals(JsonPrimitive("[]"), pending.call.description.args["skillOfflineCommands"])
             assertTrue(fixture.store.records.isEmpty())
             assertTrue(runner.resolve(approvalId, ApprovalDecision.APPROVE))
             assertFalse(runner.resolve(approvalId, ApprovalDecision.APPROVE))

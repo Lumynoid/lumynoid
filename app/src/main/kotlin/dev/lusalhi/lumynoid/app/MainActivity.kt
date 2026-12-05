@@ -199,6 +199,12 @@ private fun Screens(
                                 packagePicker.launch(arrayOf("*/*"))
                             }
                         } else null,
+                        onInstallSkillUrl = if (viewModel.cliSkillsAvailable) {
+                            { url -> state.composerKey?.let { viewModel.installSkillUrl(it, url) } }
+                        } else null,
+                        skillAccountIds = viewModel.skillAccountIds,
+                        onConnectSkillAccount = viewModel::connectSkillAccount,
+                        onRevokeSkillAccount = viewModel::revokeSkillAccount,
                         onPickSkillInput = if (viewModel.cliSkillsAvailable && state.providerConfigured) {
                             {
                                 inputPickerChat = state.composerKey

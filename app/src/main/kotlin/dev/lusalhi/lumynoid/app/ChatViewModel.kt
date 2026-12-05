@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import dev.lusalhi.lumynoid.app.skill.SkillInstallProposal
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
@@ -95,6 +96,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val selectedSkillInput = MutableStateFlow<SkillSelection?>(null)
     private var pendingSkillInput: Job? = null
     internal val cliSkillsAvailable: Boolean get() = graph.cliSkills.available
+    internal val skillAccountIds: Set<String> get() = graph.skillAccounts.registrations.keys
 
     private data class SkillSelection(val composerKey: String, val input: SkillInput)
     private data class HeaderSelection(
@@ -421,16 +423,39 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     internal fun pickSkillPackage(composerKey: String, uri: Uri) {
-        val chat = pickerChat(composerKey) ?: return
-        readSkillSelection(chat, R.string.chat_skill_package_invalid, read = {
-            getApplication<Application>().contentResolver.withSkillDocument(uri, CliSkillPackage.MAX_ARCHIVE_BYTES) { bytes, _ ->
-                SkillArtifact.fromNpmArchive(bytes)
-            }
-        }) { artifact ->
-            submitConversationAction("", R.string.chat_skill_package_install_failed) { runner, id ->
-                runner.submitSkillInstall(id, artifact)
+        proposeSkillInstall(composerKey, R.string.chat_skill_package_invalid) {
+            getApplication<Application>().contentResolver.withSkillDocument(
+                uri, CliSkillPackage.MAX_ARCHIVE_BYTES, resolveName = true,
+            ) { bytes, name ->
+                SkillInstallProposal(SkillArtifact.fromNpmArchive(bytes), SkillArtifact.LOCAL_SOURCE, name)
             }
         }
+    }
+
+    internal fun installSkillUrl(composerKey: String, url: String) {
+        proposeSkillInstall(composerKey, R.string.chat_skill_url_invalid) { graph.skillDownloads.proposal(url) }
+    }
+
+    private fun proposeSkillInstall(composerKey: String, failure: Int, read: suspend () -> SkillInstallProposal) {
+        val chat = pickerChat(composerKey) ?: return
+        readSkillSelection(chat, failure, read) { proposal ->
+            submitConversationAction("", R.string.chat_skill_package_install_failed) { runner, id ->
+                runner.submitSkillInstall(id, proposal.artifact, proposal.source, proposal.localDocumentName)
+            }
+        }
+    }
+
+    internal fun connectSkillAccount(skillId: String, credential: String) {
+        if (screen.value != Screen.CHAT || skillId !in skillAccountIds) return
+        submitConversationAction("", R.string.chat_skill_pair_failed) { runner, id ->
+            runner.submitSkillPair(id, graph.skillAccounts.proposal(skillId, credential))
+        }
+    }
+
+    internal fun revokeSkillAccount(skillId: String) {
+        if (skillId !in skillAccountIds) return
+        graph.skillAccounts.revoke(skillId)
+        Toast.makeText(getApplication(), R.string.chat_skill_account_revoked, Toast.LENGTH_SHORT).show()
     }
 
     internal fun pickSkillInput(composerKey: String, uri: Uri) {

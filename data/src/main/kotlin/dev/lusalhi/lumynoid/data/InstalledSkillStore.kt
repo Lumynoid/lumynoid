@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.SkillCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -42,6 +43,15 @@ internal class InstalledSkillStore(
                 put("id", artifact.id)
                 put("version", artifact.version)
                 put("sha256", artifact.sha256)
+                artifact.installSource?.let { source ->
+                    put("installApproval", buildJsonObject {
+                        put("source", source)
+                        artifact.localDocumentName?.let { put("localDocumentName", it) }
+                        put("offlineCommands", JsonArray(artifact.approvedOfflineCommands.map { command ->
+                            JsonArray(command.map(::JsonPrimitive))
+                        }))
+                    })
+                }
                 val cli = artifact.cli
                 if (cli == null) {
                     put("document", artifact.document)
@@ -145,7 +155,19 @@ internal class InstalledSkillStore(
             } else {
                 SkillArtifact.fromDocument(record.string("document") ?: return null)
             }
-            artifact.takeIf { it.id == id && it.version == version && it.sha256 == record.string("sha256") }
+            if (artifact.id != id || artifact.version != version || artifact.sha256 != record.string("sha256")) return null
+            if ("installApproval" !in record) return artifact
+            val approval = record["installApproval"] as? JsonObject ?: return null
+            val source = approval.string("source") ?: return null
+            val name = approval.string("localDocumentName")
+            val commands = approval["offlineCommands"] as? JsonArray ?: return null
+            // Match the recorded grant to the verified archive, not whatever an older record might now propose.
+            if (commands.isEmpty()) artifact.withInstallApproval(source, emptyList(), name)
+            else {
+                val proposed = artifact.cli?.proposedOfflineCommands ?: return null
+                if (commands != JsonArray(proposed.map { JsonArray(it.map(::JsonPrimitive)) })) return null
+                artifact.withInstallApproval(source, proposed, name)
+            }
         } catch (_: IllegalArgumentException) {
             null
         } catch (_: CharacterCodingException) {

@@ -8,11 +8,12 @@ internal object SkillRuntimeFixture {
     const val ID = "runtime-fixture"
     const val INPUT = "chosen-marker"
     const val ECHO = "wss://ws.postman-echo.com/raw"
+    const val OFFLINE_MARKER = "offline command has no input or egress"
 
-    fun archive(): ByteArray {
+    fun archive(id: String = ID, version: String = "1.0.0"): ByteArray {
         val files = mapOf(
-            "SKILL.md" to "---\nname: $ID\nmetadata:\n  version: 1.0.0\n---\nRun the isolated fixture.\n",
-            "package.json" to """{"name":"$ID","version":"1.0.0","bin":"index.cjs","scripts":{"postinstall":"exit 71"}}""",
+            "SKILL.md" to "---\nname: $id\nmetadata:\n  version: $version\n---\nRun the isolated fixture.\n",
+            "package.json" to """{"name":"$id","version":"$version","bin":"index.cjs","scripts":{"postinstall":"exit 71"},"lumynoid":{"offlineCommands":[["offline-check"]]}}""",
             "index.cjs" to """
                 const assert = require('node:assert/strict');
                 const fs = require('node:fs');
@@ -20,6 +21,12 @@ internal object SkillRuntimeFixture {
                 const req = (op, fields = {}) => lumynoid.request({op, ...fields});
                 const [mode, path, profile] = process.argv.slice(2);
                 async function main() {
+                    if (mode === 'offline-check') {
+                        assert.equal(lumynoid.readInput(), null);
+                        assert.equal(req('operation', {name: 'status'}).ok, false);
+                        assert.equal(req('get', {url: 'https://example.com/'}).ok, false);
+                        console.log('$OFFLINE_MARKER'); return;
+                    }
                     if (mode === 'network') {
                         if (process.argv[5] === 'selected') {
                             assert.equal(lumynoid.readInput().toString(), '$INPUT');
