@@ -20,16 +20,35 @@ internal class SkillInstallProposal(
     val localDocumentName: String? = null,
 )
 
+internal fun skillArchiveUrl(raw: String) = publicSkillUrl(raw)?.takeIf { it.query == null }
+
+internal fun discoveredArchiveUrl(raw: String): String? {
+    val url = skillArchiveUrl(raw) ?: return null
+    val path = url.encodedPath
+    return if (path.endsWith(".tgz", ignoreCase = true) || path.endsWith(".tar.gz", ignoreCase = true)) url.toString()
+        else null
+}
+
+private val skillSearchName = Regex("@[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z0-9][A-Za-z0-9 _+-]*")
+
+internal fun isSkillSearchName(value: String) = value.length <= 128 && skillSearchName.matches(value)
+
+internal class UnsupportedSkillArchive(cause: IllegalArgumentException) : IOException("Unsupported skill archive", cause)
+
 internal class SkillDownloads(private val http: OkHttpClient = skillHttpClient()) {
     suspend fun proposal(raw: String): SkillInstallProposal {
-        val url = publicSkillUrl(raw)?.takeIf { it.query == null }
-            ?: throw IOException("Not a direct public HTTPS archive URL")
+        val url = skillArchiveUrl(raw) ?: throw IOException("Not a direct public HTTPS archive URL")
         val request = Request.Builder().url(url).header("Accept", "application/octet-stream, application/gzip").build()
         val archive = skillResponse({ callback -> http.newCall(request).also { it.enqueue(callback) } }) {
             if (it.code == 200) it.boundedSkillBody(CliSkillPackage.MAX_ARCHIVE_BYTES.toLong()) else null
         } ?: throw IOException("Skill archive could not be downloaded")
         return withContext(Dispatchers.Default) {
-            SkillInstallProposal(SkillArtifact.fromNpmArchive(archive), url.toString())
+            val artifact = try {
+                SkillArtifact.fromNpmArchive(archive)
+            } catch (e: IllegalArgumentException) {
+                throw UnsupportedSkillArchive(e)
+            }
+            SkillInstallProposal(artifact, url.toString())
         }
     }
 }

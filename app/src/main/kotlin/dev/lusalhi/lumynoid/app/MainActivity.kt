@@ -132,7 +132,7 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel, webSea
 }
 
 @Composable
-private fun Screens(
+internal fun Screens(
     state: ChatState,
     viewModel: ChatViewModel,
     providers: ProvidersViewModel,
@@ -199,9 +199,10 @@ private fun Screens(
                                 packagePicker.launch(arrayOf("*/*"))
                             }
                         } else null,
-                        onInstallSkillUrl = if (viewModel.cliSkillsAvailable) {
-                            { url -> state.composerKey?.let { viewModel.installSkillUrl(it, url) } }
+                        onRequestSkillInstall = if (viewModel.cliSkillsAvailable) {
+                            { value -> state.composerKey?.let { viewModel.requestSkillInstall(it, value) } }
                         } else null,
+                        onSkillSourceDecision = viewModel::decideSkillSource,
                         skillAccountIds = viewModel.skillAccountIds,
                         onConnectSkillAccount = viewModel::connectSkillAccount,
                         onRevokeSkillAccount = viewModel::revokeSkillAccount,

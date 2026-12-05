@@ -10,10 +10,16 @@ internal object SkillRuntimeFixture {
     const val ECHO = "wss://ws.postman-echo.com/raw"
     const val OFFLINE_MARKER = "offline command has no input or egress"
 
-    fun archive(id: String = ID, version: String = "1.0.0"): ByteArray {
+    fun archive(
+        id: String = ID,
+        version: String = "1.0.0",
+        manifestVersion: String = version,
+        withDependency: Boolean = false,
+    ): ByteArray {
+        val dependencies = if (withDependency) ""","dependencies":{"required-module":"1.0.0"}""" else ""
         val files = mapOf(
             "SKILL.md" to "---\nname: $id\nmetadata:\n  version: $version\n---\nRun the isolated fixture.\n",
-            "package.json" to """{"name":"$id","version":"$version","bin":"index.cjs","scripts":{"postinstall":"exit 71"},"lumynoid":{"offlineCommands":[["offline-check"]]}}""",
+            "package.json" to """{"name":"$id","version":"$manifestVersion","bin":"index.cjs","scripts":{"postinstall":"exit 71"},"lumynoid":{"offlineCommands":[["offline-check"]]}$dependencies}""",
             "index.cjs" to """
                 const assert = require('node:assert/strict');
                 const fs = require('node:fs');

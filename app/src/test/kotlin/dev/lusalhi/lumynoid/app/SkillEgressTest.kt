@@ -5,6 +5,7 @@ import dev.lusalhi.lumynoid.app.skill.SkillEgress
 import dev.lusalhi.lumynoid.app.skill.SkillEgressPolicy
 import dev.lusalhi.lumynoid.app.skill.SkillWebSocketFrames
 import dev.lusalhi.lumynoid.app.skill.SkillDownloads
+import dev.lusalhi.lumynoid.app.skill.UnsupportedSkillArchive
 import dev.lusalhi.lumynoid.app.skill.dialSkillRoute
 import dev.lusalhi.lumynoid.app.skill.publicSkillUrl
 import dev.lusalhi.lumynoid.app.skill.skillDns
@@ -212,6 +213,26 @@ class SkillEgressTest {
         assertEquals(SkillArtifact.fromNpmArchive(bytes).cli?.sha256, proposal.artifact.cli?.sha256)
         assertEquals(listOf(url, url, url), requests.map { it.url.toString() })
         assertTrue(requests.all { it.method == "GET" && it.header("Authorization") == null && it.header("Cookie") == null })
+    }
+
+    @Test fun downloadsRejectMismatchedSkillMetadataAndUnsupportedDependencies() = runBlocking {
+        val packages = mapOf(
+            "https://downloads.example/wrong-version.tgz" to SkillRuntimeFixture.archive(manifestVersion = "2.0.0"),
+            "https://downloads.example/dependency.tgz" to SkillRuntimeFixture.archive(withDependency = true),
+        )
+        val installer = SkillDownloads(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(packages.getValue(request.url.toString()).toResponseBody()).build()
+        }.build())
+        for (url in packages.keys) {
+            try {
+                installer.proposal(url)
+                throw AssertionError("Unsupported archive produced an installation proposal: $url")
+            } catch (_: UnsupportedSkillArchive) {
+                // Only a supported, immutable archive can reach the approval card.
+            }
+        }
     }
 
     @Test fun disallowsAmbiguousAndPrivateRoutesBeforeDnsAndRejectsMixedAnswers() = runBlocking {

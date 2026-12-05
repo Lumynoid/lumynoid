@@ -348,7 +348,7 @@ class SkillRuntimeUiTest {
             verifyReusableOfflineRuns(viewModel, conversation, 0)
 
             InstrumentationRegistry.getArguments().getString("skillArchiveUrl")?.let { url ->
-                instrumentation.runOnMainSync { viewModel.installSkillUrl(key, url) }
+                instrumentation.runOnMainSync { viewModel.requestSkillInstall(key, url) }
                 val remote = withTimeout(30_000) { graph.runner.pendingApprovals.first { approvals ->
                     approvals.values.any { it.conversationId == conversation && it.event.approval.call.call.name == "skill_install" }
                 } }.values.single { it.conversationId == conversation && it.event.approval.call.call.name == "skill_install" }.event

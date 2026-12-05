@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -84,25 +85,31 @@ private class SearchAttempt(
     val endpoint: String,
     private val succeeded: Boolean,
     private val invocations: MutableList<Pair<String, String>>,
-) : Tool {
+) : SearchAttemptTool {
     override val name = "web_search"
     override val description = "Fixture web search"
     override val inputSchema = JsonObject(emptyMap())
     var configured = true
     var changedAtExecution = false
+    var beforeDispatch: suspend () -> Unit = {}
     override fun assess(args: JsonObject) = if (configured) RiskAssessment.EGRESS else RiskAssessment.DENIED
     override fun describe(args: JsonObject) =
         UiText("card.fixture.search", mapOf("destination" to JsonPrimitive(endpoint), "query" to args.getValue("query").jsonPrimitive))
 
-    override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
+    override suspend fun execute(args: JsonObject, context: ToolContext) = executeApproved(args) {}
+
+    override suspend fun executeApproved(args: JsonObject, requireApproval: () -> Unit): ToolOutcome {
+        beforeDispatch()
+        requireApproval()
         if (changedAtExecution) throw FallbackDestinationChangedException()
         invocations += endpoint to args.getValue("query").jsonPrimitive.content
         return ToolOutcome(if (succeeded) "final results" else "technical failure", target = endpoint, succeeded = succeeded)
     }
 }
 
-private class SearchRoute(primary: Tool, private vararg val backups: Tool) : Tool by primary, FallbackTool {
-    override fun fallbackAttempt(slot: Int): Tool? = backups.getOrNull(slot)
+private class SearchRoute(primary: SearchAttemptTool, private vararg val backups: SearchAttemptTool) :
+    SearchAttemptTool by primary, FallbackTool {
+    override fun fallbackAttempt(slot: Int): SearchAttemptTool? = backups.getOrNull(slot)
 }
 
 private val SEARCH_QUERY = "the original  query?"
@@ -1666,6 +1673,144 @@ class TaskRunnerTest {
                 assertEquals(1, requests.size, scenario)
             }
         }
+    }
+
+    @Test
+    fun skillDiscoveryApprovesEachDestinationWithoutCreatingAModelTurn() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val sent = mutableListOf<Pair<String, String>>()
+        val primary = SearchAttempt("https://primary.example/search", false, sent)
+        val backup = SearchAttempt("https://backup.example/search", true, sent)
+        val modelRequests = mutableListOf<LlmRequest>()
+        val runner = TaskRunner(
+            LlmPort { modelRequests += it; flowOf(LlmChunk.TextDelta("reply"), LlmChunk.Done) },
+            events, scope, resolveWorkspace = fixtureWorkspace, skillSearch = { SearchRoute(primary, backup) },
+        )
+        val task = runner.submitSkillSearch(request.conversationId, SEARCH_QUERY)
+        runCurrent()
+        for ((index, attempt) in listOf(primary, backup).withIndex()) {
+            val approval = runner.pendingApprovals.value.values.single().event.approval
+            assertEquals(index, sent.size)
+            assertEquals(attempt.endpoint, approval.call.description.args.getValue("destination").content)
+            assertEquals(SEARCH_QUERY, approval.call.description.args.getValue("query").content)
+            assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+            runCurrent()
+        }
+        assertEquals(listOf(primary, backup).map { it.endpoint to SEARCH_QUERY }, sent)
+        val audit = events.history(request.conversationId).filter { it.taskId == task }
+        val calls = audit.filterIsInstance<TaskEvent.ToolCallRequested>()
+        val outcomes = audit.filterIsInstance<TaskEvent.ToolResult>()
+        assertEquals(2, calls.size)
+        assertTrue(calls.all { it.auditOnly })
+        assertEquals(calls.map { it.calls.single().call.id }, outcomes.map { it.callId })
+        assertTrue(outcomes.all { it.modelCallId == null })
+        assertIs<TaskEvent.TaskFinished>(audit.last())
+        assertTrue(modelRequests.isEmpty())
+        runner.submit(request)
+        runCurrent()
+        assertEquals(listOf("hello"), modelRequests.single().messages.map { it.content })
+    }
+
+    @Test
+    fun skillDiscoveryStopsWithoutDispatchOnDeclineCancelExpiryOrRouteChange() = runnerTest { scope ->
+        val scenarios = mapOf(
+            "decline" to FailureReason.APPROVAL_DENIED,
+            "cancel" to null,
+            "expire" to FailureReason.APPROVAL_EXPIRED,
+            "reconfigure" to FailureReason.APPROVAL_CHANGED,
+            "change during dispatch" to FailureReason.APPROVAL_CHANGED,
+        )
+        for ((scenario, expected) in scenarios) {
+            val events = InMemoryEvents()
+            val sent = mutableListOf<Pair<String, String>>()
+            val primary = SearchAttempt("https://primary.example/search", false, sent)
+            val backup = SearchAttempt("https://backup.example/search", true, sent)
+            var modelRequests = 0
+            val runner = TaskRunner(
+                LlmPort { modelRequests++; flowOf(LlmChunk.Done) }, events, scope,
+                elapsedMillis = { testScheduler.currentTime }, resolveWorkspace = fixtureWorkspace,
+                skillSearch = { SearchRoute(primary, backup) },
+            )
+            val task = runner.submitSkillSearch(request.conversationId, SEARCH_QUERY)
+            runCurrent()
+            val approval = runner.pendingApprovals.value.values.single().event.approval
+            when (scenario) {
+                "decline" -> assertTrue(runner.resolve(approval.id, ApprovalDecision.DENY))
+                "cancel" -> runner.cancel(task)
+                "expire" -> advanceTimeBy(12 * 60 * 60 * 1_000L)
+                else -> {
+                    primary.configured = scenario != "reconfigure"
+                    primary.changedAtExecution = scenario == "change during dispatch"
+                    assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+                }
+            }
+            runCurrent()
+            assertTrue(sent.isEmpty(), scenario)
+            assertTrue(runner.pendingApprovals.value.isEmpty(), scenario)
+            assertEquals(0, modelRequests, scenario)
+            val terminal = events.history(request.conversationId).last { it.taskId == task }
+            if (expected == null) assertIs<TaskEvent.TaskCancelled>(terminal, scenario)
+            else assertEquals(expected, assertIs<TaskEvent.TaskFailed>(terminal).reason, scenario)
+        }
+    }
+
+    @Test
+    fun skillDiscoveryRechecksExpiryWhenAnApprovedBackupIsReadyToSend() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val sent = mutableListOf<Pair<String, String>>()
+        val primary = SearchAttempt("https://primary.example/search", false, sent)
+        val lookup = CompletableDeferred<Unit>()
+        val backup = SearchAttempt("https://backup.example/search", true, sent).apply {
+            beforeDispatch = { lookup.await() }
+        }
+        val runner = TaskRunner(
+            LlmPort { error("Discovery must not ask a model") }, events, scope,
+            elapsedMillis = { testScheduler.currentTime }, resolveWorkspace = fixtureWorkspace,
+            skillSearch = { SearchRoute(primary, backup) },
+        )
+        val task = runner.submitSkillSearch(request.conversationId, SEARCH_QUERY)
+        runCurrent()
+        repeat(2) {
+            assertTrue(runner.resolve(runner.pendingApprovals.value.values.single().event.approval.id, ApprovalDecision.APPROVE))
+            runCurrent()
+        }
+        advanceTimeBy(12 * 60 * 60 * 1_000L)
+        lookup.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(primary.endpoint to SEARCH_QUERY), sent)
+        assertEquals(FailureReason.APPROVAL_EXPIRED,
+            assertIs<TaskEvent.TaskFailed>(events.history(request.conversationId).last { it.taskId == task }).reason)
+    }
+
+    @Test
+    fun skillDiscoveryRetriesResultAuditButDoesNotResendTheQuery() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        var rejectedResult = false
+        val flaky = object : EventRepository by events {
+            override suspend fun append(conversationId: String, event: TaskEvent) {
+                if (event is TaskEvent.ToolResult && !rejectedResult) {
+                    rejectedResult = true
+                    throw IOException("Fixture result storage temporarily unavailable")
+                }
+                events.append(conversationId, event)
+            }
+        }
+        val sent = mutableListOf<Pair<String, String>>()
+        val primary = SearchAttempt("https://primary.example/search", true, sent)
+        val runner = TaskRunner(
+            LlmPort { error("Discovery must not ask a model") }, flaky, scope, resolveWorkspace = fixtureWorkspace,
+            skillSearch = { SearchRoute(primary) },
+        )
+        val task = runner.submitSkillSearch(request.conversationId, SEARCH_QUERY)
+        runCurrent()
+        assertTrue(runner.resolve(runner.pendingApprovals.value.values.single().event.approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+        advanceTimeBy(2_000)
+        runCurrent()
+        val audit = events.history(request.conversationId).filter { it.taskId == task }
+        assertEquals(listOf(primary.endpoint to SEARCH_QUERY), sent)
+        assertEquals(true, audit.filterIsInstance<TaskEvent.ToolResult>().single().outcome.succeeded)
+        assertEquals(FailureReason.SERVER, assertIs<TaskEvent.TaskFailed>(audit.last()).reason)
     }
 
     @Test

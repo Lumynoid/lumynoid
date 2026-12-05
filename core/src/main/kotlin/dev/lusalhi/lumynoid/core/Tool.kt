@@ -98,17 +98,24 @@ interface Tool {
     suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome
 }
 
+interface SearchAttemptTool : Tool {
+    /** Recheck approval before dispatch, including after a suspending credential read. */
+    suspend fun executeApproved(args: JsonObject, requireApproval: () -> Unit): ToolOutcome
+}
+
 /**
  * An app-owned search route. Only an explicit technical failure (`succeeded == false`) advances it.
  * The runner checks a bounded sequence of ordered slots. Return null for an unconfigured slot;
  * a selected backup must assess as [RiskAssessment.EGRESS] and keep its exact destination fixed.
  */
-interface FallbackTool : Tool {
-    fun fallbackAttempt(slot: Int): Tool?
+interface FallbackTool : SearchAttemptTool {
+    fun fallbackAttempt(slot: Int): SearchAttemptTool?
 }
 
 /** The approved destination became unavailable after assessment but before sending the request. */
 class FallbackDestinationChangedException : Exception()
+
+class SearchApprovalExpiredException : Exception()
 
 data class ToolTask(val context: ToolContext, val request: TaskRequest)
 

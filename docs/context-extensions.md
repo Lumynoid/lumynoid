@@ -31,7 +31,9 @@ Pinned messages count toward the context limit before historical turns are fitte
 
 ## Epic 6: local CLI skills
 
-On arm64 Android, open **Settings → Install local npm skill** and select a `.tgz`, or choose **Install npm skill from HTTPS** and enter a direct public HTTPS URL. The download accepts an archive up to 2 MiB and does not follow redirects or accept URL credentials or query strings. Both options show one card with the source (the local filename when available, or the HTTPS URL), exact revision, digest, entrypoint, and reusable permissions. Approval uses the inspected bytes; it does not download the archive again.
+On arm64 Android, open chat's **Settings → Install skill by name or link**. Enter a name, approve the displayed search query and destination, then pick a `.tgz` or `.tar.gz` source from the results. If a search backup is offered, it needs its own approval. A direct public HTTPS archive URL skips search and does not need an archive suffix. The selected URL is downloaded once, up to 2 MiB, without redirects, credentials, query strings, or fragments.
+
+For a local `.tgz`, choose **Install local npm skill** instead. Both paths show one install card with the source, exact revision, digest, entrypoint, and reusable permissions. Approval uses the inspected bytes; it does not download the archive again or start a runtime call.
 
 A package must contain `SKILL.md`, match its declared version, and declare a JavaScript entrypoint. Self-contained packages install offline without lifecycle scripts; registry dependencies and native addons are not supported. In `package.json`, a skill may propose an exact argument list under `lumynoid.offlineCommands`, for example `{"lumynoid":{"offlineCommands":[["status","--brief"]]}}`. If the install is approved, that exact command can run again on that revision without another card, without a selected file, and without network access. An older installation does not gain permission from a proposal on disk.
 

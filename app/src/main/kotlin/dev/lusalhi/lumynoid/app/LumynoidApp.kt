@@ -91,6 +91,7 @@ class AppGraph(private val application: Application) {
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
             skillCatalog = data.skills,
             cliSkillRuntime = cliSkills,
+            skillSearch = webTools::skillSearch,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
 

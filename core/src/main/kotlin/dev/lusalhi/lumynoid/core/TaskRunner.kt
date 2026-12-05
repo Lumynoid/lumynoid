@@ -60,10 +60,13 @@ class TaskRunner(
     private val instructionsForWorkspace: suspend (String) -> String? = { null },
     private val skillCatalog: SkillCatalog? = null,
     private val cliSkillRuntime: CliSkillRuntime? = null,
+    private val skillSearch: (() -> FallbackTool)? = null,
 ) : ApprovalPort {
     private sealed interface SkillAction {
-        class Install(val artifact: SkillArtifact) : SkillAction
-        class Pair(val pairing: SkillAccountPairing) : SkillAction
+        class Search(val query: String) : SkillAction
+        sealed interface Proposal : SkillAction
+        class Install(val artifact: SkillArtifact) : Proposal
+        class Pair(val pairing: SkillAccountPairing) : Proposal
     }
 
     private class Task(
@@ -188,6 +191,12 @@ class TaskRunner(
         require(limit > 0) { "The LLM call limit must be positive" }
         require(skillInput == null || request.origin == Origin.User) { "Only chat users can select skill input" }
         return enqueue(request, limit, skillInput = skillInput)
+    }
+
+    /** Discovery is a chat action, not a model turn or an install authorization. */
+    suspend fun submitSkillSearch(conversationId: String, query: String): String {
+        require(query.isNotBlank() && query.length <= 128 && query.none { it.isISOControl() })
+        return enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = SkillAction.Search(query))
     }
 
     /** Queues an app-selected immutable artifact outside the model conversation and tool registry. */
@@ -316,9 +325,11 @@ class TaskRunner(
                 SliceResult.Recorded -> Unit
                 is SliceResult.Finished -> withContext(NonCancellable) {
                     recordProviderSwitch(task, result.providerSwitch)
-                    append(task, TaskEvent.AssistantMessage(
-                        ids.next(), task.taskId, clock.nowMillis(), result.text, textOnlyFallback = result.textOnlyFallback,
-                    ))
+                    result.text?.let { text ->
+                        append(task, TaskEvent.AssistantMessage(
+                            ids.next(), task.taskId, clock.nowMillis(), text, textOnlyFallback = result.textOnlyFallback,
+                        ))
+                    }
                     append(task, TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis()))
                 }
                 is SliceResult.Failed -> withContext(NonCancellable) { fail(task, result.reason) }
@@ -597,17 +608,18 @@ class TaskRunner(
         }
     }
 
+    private class ModelTurn(val prompt: ContextRequest, val registry: Map<String, ToolRegistry.Entry>)
+
     private class Continuation(
-        val prompt: ContextRequest,
-        val registry: Map<String, ToolRegistry.Entry>,
+        val model: ModelTurn?,
         val round: ToolRound,
     )
 
     private sealed interface SliceResult {
         data object Recorded : SliceResult
         data class Finished(
-            val text: String,
-            val providerSwitch: ProviderSwitch?,
+            val text: String? = null,
+            val providerSwitch: ProviderSwitch? = null,
             val textOnlyFallback: Boolean = false,
         ) : SliceResult
         data class Failed(val reason: FailureReason) : SliceResult
@@ -621,7 +633,11 @@ class TaskRunner(
     private suspend fun runSlice(work: Work): SliceResult {
         val task = work.task
         val waiting = work.resumed
-        task.skill?.let { return runSkillAction(task, it, waiting) }
+        when (val action = task.skill) {
+            is SkillAction.Search -> return runSkillSearch(task, action, waiting)
+            is SkillAction.Proposal -> return runSkillAction(task, action, waiting)
+            null -> Unit
+        }
         if (waiting != null) {
             val declined = waiting.resolution?.decision == ApprovalResolution.DENIED
             if (resolveWorkspace(task.request.conversationId) != task.workspace) {
@@ -630,30 +646,25 @@ class TaskRunner(
             if (declined) return replyAfterDecline(task, checkNotNull(waiting.continuation))
         }
         val resumed = waiting?.continuation
-        val skills = if (resumed == null) {
-            try {
+        val model = resumed?.model ?: run {
+            val skills = try {
                 skillCatalog?.active().orEmpty()
             } catch (_: IOException) {
                 return SliceResult.Failed(FailureReason.SKILL_CATALOG_UNREADABLE)
             }
-        } else emptyList()
-        val registry = resumed?.registry ?: registryFor(task, skills)
-        val prompt = resumed?.prompt ?: run {
-            ContextAssembler.capture(
+            val registry = registryFor(task, skills)
+            val prompt = ContextAssembler.capture(
                 events.history(task.request.conversationId),
                 task.taskId,
                 task.context.workspaceId?.let { instructionsForWorkspace(it) },
                 skills,
             ).copy(tools = registry.values.map { it.definition })
+            ModelTurn(prompt, registry)
         }
+        val prompt = model.prompt
+        val registry = model.registry
         var round = resumed?.round
         var resumedApproval = work.resumed
-        // Changes during the wait can invalidate later calls. Check them before running the approved call.
-        val deniedLaterCall = resumed?.round?.let {
-            it.calls.subList(it.nextCall + 1, it.calls.size).firstOrNull { call ->
-                call.tool.assess(call.args) == RiskAssessment.DENIED
-            }
-        }
         var toolTurn = round != null
         var repairNext = false
         while (true) {
@@ -706,84 +717,114 @@ class TaskRunner(
                 round = ToolRound(calls)
             }
 
-            while (round.nextCall < round.calls.size) {
-                ensureRunnable(task)
-                val original = round.calls[round.nextCall]
-                val call = round.fallback ?: original
-                val risk = call.tool.assess(call.args)
-                val skillRun = call.tool as? SkillRunTool
-                val approvalDeadline = resumedApproval?.elapsedDeadline
-                if (resumedApproval != null) {
-                    val approval = resumedApproval.approval
-                    if (risk == RiskAssessment.DENIED) recordToolDenial(task, call.call.id)
-                    if (risk != approval.risk || call.describe() != approval.call) {
-                        return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
-                    }
-                    if (elapsedMillis() >= resumedApproval.elapsedDeadline) {
-                        return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
-                    }
-                    if (deniedLaterCall != null) {
-                        recordToolDenial(task, deniedLaterCall.call.id)
-                        return SliceResult.Failed(FailureReason.TOOL_DENIED)
-                    }
-                    resumedApproval = null
-                } else {
-                    check(round.fallback == null) { "Backup execution must resume from its own approval" }
-                    if (risk == RiskAssessment.FINANCIAL && skillRun != null && !skillRun.hasActiveRevision(call.args)) {
-                        recordToolDenial(task, call.call.id)
-                        return SliceResult.Failed(FailureReason.TOOL_DENIED)
-                    }
-                    when (risk) {
-                        RiskAssessment.READ_ONLY, RiskAssessment.LOCAL_WRITE -> Unit
-                        RiskAssessment.DENIED -> {
-                            recordToolDenial(task, call.call.id)
-                            return SliceResult.Failed(FailureReason.TOOL_DENIED)
-                        }
-                        RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS, RiskAssessment.PERSISTENT ->
-                            return SliceResult.Paused(call.describe(), risk, Continuation(prompt, registry, round))
-                    }
-                }
-                ensureRunnable(task)
-                val outcome = try {
-                    if (skillRun == null) call.tool.execute(call.args, task.context)
-                    else skillRun.executeWithApproval(call.args, task.context, approvalDeadline)
-                } catch (_: SkillApprovalExpiredException) {
-                    return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
-                } catch (e: Exception) {
-                    if (e !is FallbackDestinationChangedException && e !is SkillApprovalChangedException) throw e
-                    recordToolDenial(task, call.call.id)
-                    return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
-                }
-                val failedSearch = if (outcome.succeeded == false) original.tool as? FallbackTool else null
-                val result = TaskEvent.ToolResult(
-                    ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
-                    modelCallId = if (failedSearch == null) original.call.id else null,
-                )
-                val recorded = withContext(NonCancellable) {
-                    if (skillRun == null || risk != RiskAssessment.FINANCIAL) {
-                        append(task, result)
-                    } else if (!tryAppendAudit(task, result)) {
-                        // Never replay an execute whose outcome could not be recorded.
-                        parkActiveTask(task)
-                        retryTerminalAudit(task, failedEvent(task, FailureReason.SERVER), result)
-                        return@withContext false
-                    }
-                    true
-                }
-                if (!recorded) return SliceResult.Recorded
-                if (failedSearch != null) {
-                    ensureRunnable(task)
-                    val backup = round.nextBackup(failedSearch, original, ids)
-                        ?: return SliceResult.Failed(FailureReason.WEB_SEARCH_EXHAUSTED)
-                    return pauseForBackup(task, prompt, registry, round, backup)
-                }
-                prompt.append(result)
-                round.completeCall()
-            }
+            runToolRound(task, round, model, resumedApproval)?.let { return it }
+            resumedApproval = null
             round = null
             toolTurn = true
             _live.value = null
         }
+    }
+
+    /** Shares approval and fallback handling between model calls and audit-only chat actions. */
+    private suspend fun runToolRound(
+        task: Task,
+        round: ToolRound,
+        model: ModelTurn?,
+        resumed: WaitingApproval?,
+    ): SliceResult? {
+        var resumedApproval = resumed
+        // Recheck later calls as well before resuming any approved call in a model batch.
+        val deniedLaterCall = if (resumed == null) null else {
+            round.calls.subList(round.nextCall + 1, round.calls.size).firstOrNull { call ->
+                call.tool.assess(call.args) == RiskAssessment.DENIED
+            }
+        }
+        while (round.nextCall < round.calls.size) {
+            ensureRunnable(task)
+            val original = round.calls[round.nextCall]
+            val call = round.fallback ?: original
+            val risk = call.tool.assess(call.args)
+            val skillRun = call.tool as? SkillRunTool
+            val approvalDeadline = resumedApproval?.elapsedDeadline
+            if (resumedApproval != null) {
+                val approval = resumedApproval.approval
+                if (risk == RiskAssessment.DENIED) recordToolDenial(task, call.call.id)
+                if (risk != approval.risk || call.describe() != approval.call) {
+                    return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+                }
+                if (elapsedMillis() >= resumedApproval.elapsedDeadline) {
+                    return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+                }
+                if (deniedLaterCall != null) {
+                    recordToolDenial(task, deniedLaterCall.call.id)
+                    return SliceResult.Failed(FailureReason.TOOL_DENIED)
+                }
+                resumedApproval = null
+            } else {
+                check(round.fallback == null) { "Backup execution must resume from its own approval" }
+                if (model == null && risk != RiskAssessment.EGRESS ||
+                    risk == RiskAssessment.FINANCIAL && skillRun != null && !skillRun.hasActiveRevision(call.args)
+                ) {
+                    recordToolDenial(task, call.call.id)
+                    return SliceResult.Failed(FailureReason.TOOL_DENIED)
+                }
+                when (risk) {
+                    RiskAssessment.READ_ONLY, RiskAssessment.LOCAL_WRITE -> Unit
+                    RiskAssessment.DENIED -> {
+                        recordToolDenial(task, call.call.id)
+                        return SliceResult.Failed(FailureReason.TOOL_DENIED)
+                    }
+                    RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS, RiskAssessment.PERSISTENT ->
+                        return SliceResult.Paused(call.describe(), risk, Continuation(model, round))
+                }
+            }
+            ensureRunnable(task)
+            val outcome = try {
+                when {
+                    model == null -> {
+                        val deadline = checkNotNull(approvalDeadline)
+                        (call.tool as SearchAttemptTool).executeApproved(call.args) {
+                            if (elapsedMillis() >= deadline) throw SearchApprovalExpiredException()
+                        }
+                    }
+                    skillRun != null -> skillRun.executeWithApproval(call.args, task.context, approvalDeadline)
+                    else -> call.tool.execute(call.args, task.context)
+                }
+            } catch (_: SkillApprovalExpiredException) {
+                return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+            } catch (e: Exception) {
+                if (e is SearchApprovalExpiredException) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+                if (e !is FallbackDestinationChangedException && e !is SkillApprovalChangedException) throw e
+                recordToolDenial(task, call.call.id)
+                return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+            }
+            val failedSearch = if (outcome.succeeded == false) original.tool as? FallbackTool else null
+            val result = TaskEvent.ToolResult(
+                ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
+                modelCallId = if (failedSearch == null && model != null) original.call.id else null,
+            )
+            val recorded = withContext(NonCancellable) {
+                if (model != null && (skillRun == null || risk != RiskAssessment.FINANCIAL)) {
+                    append(task, result)
+                } else if (!tryAppendAudit(task, result)) {
+                    // Retry the audit, not an action already dispatched.
+                    parkActiveTask(task)
+                    retryTerminalAudit(task, failedEvent(task, FailureReason.SERVER), result)
+                    return@withContext false
+                }
+                true
+            }
+            if (!recorded) return SliceResult.Recorded
+            if (failedSearch != null) {
+                ensureRunnable(task)
+                val backup = round.nextBackup(failedSearch, original, ids)
+                    ?: return SliceResult.Failed(FailureReason.WEB_SEARCH_EXHAUSTED)
+                return pauseForBackup(task, model, round, backup)
+            }
+            model?.prompt?.append(result)
+            round.completeCall()
+        }
+        return null
     }
 
     private fun registryFor(task: Task, skills: List<SkillArtifact>): Map<String, ToolRegistry.Entry> {
@@ -799,9 +840,26 @@ class TaskRunner(
         return base + (tool.name to ToolRegistry.Entry(ToolDefinition(tool.name, tool.description, tool.inputSchema), tool))
     }
 
+    private suspend fun runSkillSearch(task: Task, action: SkillAction.Search, waiting: WaitingApproval?): SliceResult {
+        if (waiting != null && resolveWorkspace(task.request.conversationId) != task.workspace) {
+            return SliceResult.Failed(FailureReason.TOOL_DENIED)
+        }
+        val round = waiting?.let { checkNotNull(it.continuation).round } ?: run {
+            val tool = skillSearch?.invoke() ?: return SliceResult.Failed(FailureReason.WEB_SEARCH_EXHAUSTED)
+            val args = JsonObject(mapOf("query" to JsonPrimitive(action.query)))
+            val call = PreparedCall(tool, args, ToolCall(ids.next(), tool.name, args.toString()))
+            ensureRunnable(task)
+            appendOrConfirm(task, TaskEvent.ToolCallRequested(
+                ids.next(), task.taskId, clock.nowMillis(), "", listOf(call.describe()), auditOnly = true,
+            ))
+            ToolRound(listOf(call))
+        }
+        return runToolRound(task, round, null, waiting) ?: SliceResult.Finished()
+    }
+
     private suspend fun runSkillAction(
         task: Task,
-        action: SkillAction,
+        action: SkillAction.Proposal,
         waiting: WaitingApproval?,
     ): SliceResult {
         val description = when (action) {
@@ -900,8 +958,7 @@ class TaskRunner(
 
     private suspend fun pauseForBackup(
         task: Task,
-        prompt: ContextRequest,
-        registry: Map<String, ToolRegistry.Entry>,
+        model: ModelTurn?,
         round: ToolRound,
         call: PreparedCall,
     ): SliceResult {
@@ -911,11 +968,11 @@ class TaskRunner(
             auditOnly = true,
         ))
         round.fallback = call
-        return SliceResult.Paused(described, RiskAssessment.EGRESS, Continuation(prompt, registry, round))
+        return SliceResult.Paused(described, RiskAssessment.EGRESS, Continuation(model, round))
     }
 
     private suspend fun replyAfterDecline(task: Task, continuation: Continuation): SliceResult {
-        val prompt = continuation.prompt
+        val prompt = checkNotNull(continuation.model).prompt
         val round = continuation.round
         val declinedResults = buildList(round.calls.size - round.nextCall) {
             for (index in round.nextCall until round.calls.size) {

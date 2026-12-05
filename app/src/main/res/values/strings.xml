@@ -20,9 +20,13 @@
     <string name="chat_skill_package">Install local npm skill</string>
     <string name="chat_skill_package_invalid">Choose a supported local npm package containing SKILL.md.</string>
     <string name="chat_skill_package_install_failed">Could not request npm skill installation.</string>
-    <string name="chat_skill_package_url">Install npm skill from HTTPS</string>
-    <string name="chat_skill_url_label">Public HTTPS archive URL</string>
-    <string name="chat_skill_url_invalid">Could not download a supported skill archive from that URL.</string>
+    <string name="chat_skill_discover">Install skill by name or link</string>
+    <string name="chat_skill_name_or_url">Skill name or public HTTPS archive URL</string>
+    <string name="chat_skill_choose_source">Choose a skill source</string>
+    <string name="chat_skill_no_sources">No compatible source found. Use a direct public HTTPS npm archive link.</string>
+    <string name="chat_skill_search_failed">Could not search for that skill.</string>
+    <string name="chat_skill_url_invalid">Could not download the skill. Use a direct public HTTPS archive URL without credentials, query, fragment, or redirects.</string>
+    <string name="chat_skill_archive_unsupported">Unsupported skill archive. Use an npm archive with SKILL.md, a matching package version, and no dependencies.</string>
     <string name="chat_skill_pair_menu">Connect account for %1$s</string>
     <string name="chat_skill_revoke_menu">Revoke account access for %1$s</string>
     <string name="chat_skill_pair_title">Connect skill account</string>

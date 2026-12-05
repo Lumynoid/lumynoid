@@ -8,14 +8,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -67,7 +70,8 @@ internal fun ChatScreen(
     onOpenActionLog: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
     onInstallSkillPackage: (() -> Unit)? = null,
-    onInstallSkillUrl: ((String) -> Unit)? = null,
+    onRequestSkillInstall: ((String) -> Unit)? = null,
+    onSkillSourceDecision: ((SkillSourceChoices, String?) -> Unit)? = null,
     skillAccountIds: Set<String> = emptySet(),
     onConnectSkillAccount: (String, String) -> Unit = { _, _ -> },
     onRevokeSkillAccount: (String) -> Unit = {},
@@ -77,11 +81,17 @@ internal fun ChatScreen(
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
     var draft by draftState
     var sending by remember(draftState) { mutableStateOf(false) }
-    var enteringSkillUrl by remember(state.composerKey) { mutableStateOf(false) }
+    var enteringSkill by remember(state.composerKey) { mutableStateOf(false) }
     var connectingAccount by remember(state.composerKey) { mutableStateOf<String?>(null) }
-    if (enteringSkillUrl && onInstallSkillUrl != null) {
-        SkillSettingInput(R.string.chat_skill_package_url, R.string.chat_skill_url_label, KeyboardType.Uri,
-            onDismiss = { enteringSkillUrl = false }, onSubmit = onInstallSkillUrl)
+    if (enteringSkill && onRequestSkillInstall != null) {
+        SkillSettingInput(R.string.chat_skill_discover, R.string.chat_skill_name_or_url, KeyboardType.Text,
+            onDismiss = { enteringSkill = false }, onSubmit = onRequestSkillInstall)
+    }
+    val sources = state.skillSourceChoices
+    if (!enteringSkill && sources != null && onSkillSourceDecision != null) {
+        key(sources.taskId) {
+            SkillSourceDialog(sources.urls) { onSkillSourceDecision(sources, it) }
+        }
     }
     connectingAccount?.let { skill ->
         SkillSettingInput(R.string.chat_skill_pair_title, R.string.chat_skill_credential, KeyboardType.Password,
@@ -135,7 +145,7 @@ internal fun ChatScreen(
             TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new)) }
             ChatSettingsMenu(
                 onOpenProvider, onOpenWebSearchSettings, onInstallSampleSkill, onInstallSkillPackage, onPickSkillInput,
-                onInstallSkillUrl?.let { { enteringSkillUrl = true } },
+                onRequestSkillInstall?.let { { enteringSkill = true } },
                 skillAccountIds, { connectingAccount = it }, onRevokeSkillAccount,
             )
         }
@@ -230,7 +240,7 @@ private fun ChatSettingsMenu(
     onInstallSampleSkill: (() -> Unit)?,
     onInstallSkillPackage: (() -> Unit)?,
     onPickSkillInput: (() -> Unit)?,
-    onInstallSkillUrl: (() -> Unit)?,
+    onRequestSkillInstall: (() -> Unit)?,
     skillAccountIds: Set<String>,
     onConnectSkillAccount: (String) -> Unit,
     onRevokeSkillAccount: (String) -> Unit,
@@ -268,10 +278,10 @@ private fun ChatSettingsMenu(
                     onClick = { expanded = false; onInstallSkillPackage() },
                 )
             }
-            if (onInstallSkillUrl != null) {
+            if (onRequestSkillInstall != null) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_skill_package_url)) },
-                    onClick = { expanded = false; onInstallSkillUrl() },
+                    text = { Text(stringResource(R.string.chat_skill_discover)) },
+                    onClick = { expanded = false; onRequestSkillInstall() },
                 )
             }
             for (skill in skillAccountIds) {
@@ -292,6 +302,26 @@ private fun ChatSettingsMenu(
             }
         }
     }
+}
+
+@Composable
+private fun SkillSourceDialog(urls: List<String>, onDecision: (String?) -> Unit) {
+    AlertDialog(
+        onDismissRequest = { onDecision(null) },
+        title = { Text(stringResource(R.string.chat_skill_choose_source)) },
+        text = {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                for (url in urls) {
+                    TextButton(onClick = { onDecision(url) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(url)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onDecision(null) }) { Text(stringResource(R.string.conversation_cancel)) }
+        },
+    )
 }
 
 @Composable
