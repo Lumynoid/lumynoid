@@ -5,7 +5,6 @@ import android.content.ContextWrapper
 import android.os.SystemClock
 import dev.lusalhi.lumynoid.app.skill.AndroidCliSkillRuntime
 import dev.lusalhi.lumynoid.app.skill.SkillDownloads
-import dev.lusalhi.lumynoid.app.skill.SkillInstallProposal
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.CliSkillInvocation
@@ -29,7 +28,7 @@ import dev.lusalhi.lumynoid.data.LumynoidData
 import dev.lusalhi.lumynoid.userland.UserlandRuntime
 import java.io.File
 import java.nio.file.Files
-import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -62,11 +61,9 @@ private const val WORKER_TIMEOUT_MS = 90_000L
 private const val OTHER_SKILL = "second-runtime-fixture"
 private const val SESSION_TIMEOUT_MS = 15 * 60 * 1_000L
 
-internal suspend fun checkSkillApproval(context: Context, fixture: ByteArray, archiveUrl: String?): String = withContext(Dispatchers.IO) {
-    val bundled = SkillRuntimeFixture.archive()
-    require(fixture.contentEquals(bundled)) { "Paket bukan arsip uji bawaan." }
-    val artifact = SkillArtifact.fromNpmArchive(bundled)
-    val archiveSha256 = MessageDigest.getInstance("SHA-256").digest(bundled).toHexString()
+internal suspend fun checkSkillApproval(context: Context, fixture: ByteArray): String = withContext(Dispatchers.IO) {
+    val artifact = SkillArtifact.fromNpmArchive(fixture)
+    val archiveSha256 = checkNotNull(artifact.cli).sha256
     val root = Files.createTempDirectory(context.cacheDir.toPath(), "skill-approval-").toFile()
     try {
         val isolated = SkillApprovalContext(context.applicationContext, root)
@@ -74,8 +71,6 @@ internal suspend fun checkSkillApproval(context: Context, fixture: ByteArray, ar
         val sessionTimeOffset = AtomicLong()
         val account = SkillAccountFixture(artifact) { SystemClock.elapsedRealtime() + sessionTimeOffset.get() }
         val runtime = ObservedSkillRuntime(AndroidCliSkillRuntime(isolated, accounts = account.sessions))
-        val remote = archiveUrl?.let { SkillDownloads().proposal(it) }
-        check(remote == null || remote.artifact.cli?.sha256 == archiveSha256) { "Arsip HTTPS berbeda dari fixture lokal." }
         lateinit var runner: TaskRunner
         LumynoidData(
             isolated,
@@ -98,7 +93,7 @@ internal suspend fun checkSkillApproval(context: Context, fixture: ByteArray, ar
                     data.conversations.create("Uji persetujuan skill").id
                 }
                 SkillApprovalTrace(data, runner, conversationId)
-                    .verify(artifact, archiveSha256, isolated.filesDir, runtime, model, account, remote) {
+                    .verify(artifact, archiveSha256, isolated.filesDir, runtime, model, account, fixture) {
                         sessionTimeOffset.addAndGet(SESSION_TIMEOUT_MS)
                     }
             } finally {
@@ -109,8 +104,7 @@ internal suspend fun checkSkillApproval(context: Context, fixture: ByteArray, ar
             "Arsip SHA-256 $archiveSha256 terpasang tanpa postinstall; akses HTTPS/WSS per panggilan tetap terpisah. " +
             "Perintah luring dan dua pembacaan akun uji dipakai ulang; respons gagal juga tidak membocorkan token. " +
             "Skill lain, operasi atau tujuan berbeda, sesi kedaluwarsa atau dicabut, dan revisi pengganti ditolak. " +
-            if (remote == null) "Arsip HTTPS tidak diuji; jalankan lagi dengan skillArchiveUrl."
-            else "Arsip lokal dan HTTPS yang sama diuji."
+            "Arsip lokal dan HTTPS yang sama diuji."
     } finally {
         check(root.deleteRecursively()) { "Penyimpanan sementara uji tidak terhapus." }
     }
@@ -128,7 +122,7 @@ private class SkillApprovalTrace(
         runtime: ObservedSkillRuntime,
         model: SkillApprovalModel,
         account: SkillAccountFixture,
-        remote: SkillInstallProposal?,
+        fixture: ByteArray,
         expireAccount: () -> Unit,
     ) {
         val declinedInstall = requestInstall(artifact, archiveSha256)
@@ -163,15 +157,18 @@ private class SkillApprovalTrace(
         ) { "Eksekusi yang ditolak dijalankan atau tanggapan penolakannya gagal." }
 
         repeat(2) { runWithoutCard("$OFFLINE_PROMPT lokal $it", SkillRuntimeFixture.OFFLINE_MARKER) }
-        if (remote != null) {
-            val fromUrl = requestInstall(remote.artifact, archiveSha256, remote.source)
-            check(decide(fromUrl, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS).resultFor(fromUrl).outcome.succeeded == true)
-            val active = data.skills.active().single { it.id == artifact.id }
-            check(active.installSource == remote.source && active.approvedOfflineCommands == listOf(listOf("offline-check"))) {
-                "Sumber atau izin instalasi HTTPS tidak tersimpan."
-            }
-            repeat(2) { runWithoutCard("$OFFLINE_PROMPT HTTPS $it", SkillRuntimeFixture.OFFLINE_MARKER) }
+
+        // Send only the example archive, after verifying the local approval and execution path.
+        val archiveUrl = "https://httpbingo.org/base64/" + Base64.getUrlEncoder().encodeToString(fixture)
+        val remote = SkillDownloads().proposal(archiveUrl)
+        check(remote.artifact.cli?.sha256 == archiveSha256) { "Arsip HTTPS berbeda dari fixture lokal." }
+        val fromUrl = requestInstall(remote.artifact, archiveSha256, remote.source)
+        check(decide(fromUrl, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS).resultFor(fromUrl).outcome.succeeded == true)
+        val active = data.skills.active().single { it.id == artifact.id }
+        check(active.installSource == remote.source && active.approvedOfflineCommands == listOf(listOf("offline-check"))) {
+            "Sumber atau izin instalasi HTTPS tidak tersimpan."
         }
+        repeat(2) { runWithoutCard("$OFFLINE_PROMPT HTTPS $it", SkillRuntimeFixture.OFFLINE_MARKER) }
 
         check(account.requests.isEmpty())
         pairAccount(artifact, account)

@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
-import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -78,18 +77,13 @@ class SkillCheckActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     SkillCheckScreen(
                         report,
-                        run = { model.runTests(intent.getStringExtra("skillArchiveUrl")) },
+                        run = model::runTests,
                         copy = { copyReport(report) },
                         export = { exportFixture.launch("lumynoid-skill-fixture.tar.gz") },
                     )
                 }
             }
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
     }
 
     private fun copyReport(report: SkillCheckReport) {
@@ -111,26 +105,21 @@ class SkillCheckActivity : ComponentActivity() {
 
 private data class CheckCase(
     @param:StringRes val title: Int,
-    val requiresArchiveUrl: Boolean = false,
-    val run: suspend (Context, ByteArray, String?) -> String,
+    val run: suspend (Context, ByteArray) -> String,
 )
 
 private val SKILL_CHECKS = listOf(
-    CheckCase(R.string.skill_check_approval, requiresArchiveUrl = true, run = ::checkSkillApproval),
-    CheckCase(R.string.skill_check_isolation) { context, fixture, _ -> checkSkillIsolation(context, fixture) },
-    CheckCase(R.string.skill_check_network) { context, fixture, _ -> checkSkillEgress(context, fixture) },
+    CheckCase(R.string.skill_check_approval, ::checkSkillApproval),
+    CheckCase(R.string.skill_check_isolation, ::checkSkillIsolation),
+    CheckCase(R.string.skill_check_network, ::checkSkillEgress),
 )
 
-internal data class SkillCheckResult(val passed: Boolean?, val detail: String) {
-    val status: Int get() = when (passed) {
-        true -> R.string.skill_check_pass
-        false -> R.string.skill_check_fail
-        null -> R.string.skill_check_incomplete
-    }
+internal data class SkillCheckResult(val passed: Boolean, val detail: String) {
+    val status: Int get() = if (passed) R.string.skill_check_pass else R.string.skill_check_fail
 }
 
 internal data class SkillCheckReport(val running: Boolean = false, val results: List<SkillCheckResult> = emptyList()) {
-    val passed: Int get() = results.count { it.passed == true }
+    val passed: Int get() = results.count { it.passed }
     val complete: Boolean get() = !running && results.size == SKILL_CHECKS.size
 }
 
@@ -138,7 +127,7 @@ class SkillCheckViewModel(application: Application) : AndroidViewModel(applicati
     private val state = MutableStateFlow(SkillCheckReport())
     internal val report = state.asStateFlow()
 
-    internal fun runTests(archiveUrl: String?) {
+    internal fun runTests() {
         if (state.value.running) return
         state.value = SkillCheckReport(running = true)
         viewModelScope.launch {
@@ -146,7 +135,7 @@ class SkillCheckViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 val fixture = withContext(Dispatchers.IO) { SkillRuntimeFixture.archive() }
                 for (check in SKILL_CHECKS) {
-                    val result = withContext(Dispatchers.IO) { verifyCheck(app, fixture, check, archiveUrl) }
+                    val result = withContext(Dispatchers.IO) { verifyCheck(app, fixture, check) }
                     state.value = state.value.copy(results = state.value.results + result)
                 }
             } finally {
@@ -155,13 +144,10 @@ class SkillCheckViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private suspend fun verifyCheck(app: Application, fixture: ByteArray, check: CheckCase, archiveUrl: String?): SkillCheckResult = try {
-        val detail = withTimeoutOrNull(150_000) { check.run(app, fixture, archiveUrl) }
-        when {
-            detail == null -> SkillCheckResult(false, app.getString(R.string.skill_check_timeout))
-            check.requiresArchiveUrl && archiveUrl == null -> SkillCheckResult(null, detail)
-            else -> SkillCheckResult(true, detail)
-        }
+    private suspend fun verifyCheck(app: Application, fixture: ByteArray, check: CheckCase): SkillCheckResult = try {
+        val detail = withTimeoutOrNull(150_000) { check.run(app, fixture) }
+        if (detail == null) SkillCheckResult(false, app.getString(R.string.skill_check_timeout))
+        else SkillCheckResult(true, detail)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
