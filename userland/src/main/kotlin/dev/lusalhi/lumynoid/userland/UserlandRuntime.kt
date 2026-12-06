@@ -23,6 +23,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.Paths
 
@@ -52,8 +53,8 @@ class UserlandRuntime internal constructor(
 
     /** Package request tools for project chats; null when the glibc environment is not configured. */
     private val packagePlans = glibc?.let {
-        PackagePlans(packageRoot(workspaceRoot), it, { context, argv, binds, timeoutMillis ->
-            startGlibcGuest(context, argv, binds).await(timeoutMillis)
+        PackagePlans(packageRoot(workspaceRoot), it, { context, argv, binds, root, timeoutMillis ->
+            startGlibcGuest(context, argv, binds, root).await(timeoutMillis)
         }, ::redactHostPaths)
     }
 
@@ -112,14 +113,18 @@ class UserlandRuntime internal constructor(
         environment, prootOptions,
     )
 
-    /** Guest on the glibc (Debian) rootfs with only the listed binds; the project workspace is not mounted. */
+    /**
+     * Guest on the glibc (Debian) rootfs with only the listed binds; the project workspace is not mounted. [root] is a
+     * project's own copy of that rootfs (or its staging copy); null uses the shared base rootfs.
+     */
     internal fun startGlibcGuest(
         context: ToolContext,
         argv: List<String>,
         binds: Map<String, String>,
+        root: Path? = null,
     ): UserlandProcesses.Session = launchGuest(
         context, argv, "/", binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT, GlibcGuest.PROOT_OPTIONS,
-        checkNotNull(glibc) { "The glibc environment is not configured" }.installer,
+        checkNotNull(glibc) { "The glibc environment is not configured" }.installer, root,
     )
 
     private fun launchGuest(
@@ -130,9 +135,16 @@ class UserlandRuntime internal constructor(
         environment: Map<String, String>,
         prootOptions: List<String> = emptyList(),
         installer: RootfsInstaller = rootfs,
+        root: Path? = null,
     ): UserlandProcesses.Session {
         require(binds.keys.none { ':' in it }) { "Invalid guest bind path" }
-        val installed = installer.locate() ?: throw UserlandSetupRequired()
+        // An explicit root never falls back to the shared base rootfs.
+        val installed = if (root != null) {
+            if (!Files.isDirectory(root, NOFOLLOW_LINKS)) throw IOException("The package environment is missing")
+            root
+        } else {
+            installer.locate() ?: throw UserlandSetupRequired()
+        }
         val scratch = Files.createTempDirectory(Files.createDirectories(scratchRoot), "proot-")
         try {
             return processes.start(

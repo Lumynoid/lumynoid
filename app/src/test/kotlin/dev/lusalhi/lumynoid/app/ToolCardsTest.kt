@@ -300,7 +300,7 @@ class ToolCardsTest {
     fun packageCardsHaveTitlesAndLabelsForEveryField() {
         assertEquals(R.string.tool_glibc_setup, toolTitle(UiText("glibc_setup")))
         assertEquals(R.string.tool_package_plan, toolTitle(UiText("package_plan")))
-        assertEquals(R.string.tool_package_approve, toolTitle(UiText("package_approve")))
+        assertEquals(R.string.tool_package_install, toolTitle(UiText("package_install")))
         for (key in listOf("packages", "dependencies", "environment", "project", "plan", "source", "sizeBytes", "version")) {
             assertNotEquals(key, 0, fieldLabel(key))
         }

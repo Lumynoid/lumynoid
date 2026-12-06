@@ -171,6 +171,12 @@ internal fun deleteWorkspaceTree(root: Path, id: String) {
     if (Files.notExists(directory, NOFOLLOW_LINKS)) return
     if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw IOException("Workspace entry is not a directory")
     Files.walkFileTree(directory, object : SimpleFileVisitor<Path>() {
+        // A package root holds a rootfs copy whose directories may have modes the owner cannot list or empty.
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+            makeOwnerAccessible(dir)
+            return FileVisitResult.CONTINUE
+        }
+
         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
             Files.delete(file)
             return FileVisitResult.CONTINUE

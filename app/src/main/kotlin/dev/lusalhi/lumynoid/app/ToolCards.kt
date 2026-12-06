@@ -59,7 +59,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "runtime_probe" -> R.string.tool_runtime_probe
     "glibc_setup" -> R.string.tool_glibc_setup
     "package_plan" -> R.string.tool_package_plan
-    "package_approve" -> R.string.tool_package_approve
+    "package_install" -> R.string.tool_package_install
     ScheduleToolProvider.CARD_CREATE -> R.string.tool_schedule_create
     ScheduleToolProvider.CARD_LIST -> R.string.tool_schedule_list
     ScheduleToolProvider.CARD_UPDATE -> R.string.tool_schedule_update
@@ -283,7 +283,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
     val summaryFields = when {
         scheduleSummary != null -> scheduleSummary.excludedCallFieldKeys()
         description.key == "skill_install" || description.key == "skill_account_pair" -> SKILL_GRANT_SUMMARY_FIELDS
-        description.key == "package_plan" || description.key == "package_approve" -> PACKAGE_SUMMARY_FIELDS
+        description.key == "package_plan" || description.key == "package_install" -> PACKAGE_SUMMARY_FIELDS
         else -> APPROVAL_SUMMARY_FIELDS
     }
     val label = row.resolution?.approvalLabelRes() ?: when {

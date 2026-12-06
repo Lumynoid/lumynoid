@@ -4,12 +4,18 @@ import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -21,9 +27,16 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+
+private typealias Handler = suspend (Path, List<String>) -> ProcessResult
+
+private fun handler(block: Handler): Handler = block
 
 class PackagePlansTest {
     @get:Rule val files = TemporaryFolder()
+
+    private class Call(val argv: List<String>, val binds: Map<String, String>, val root: Path?)
 
     private val spec = RootfsSpec(
         "debian-trixie-minbase-20261121-r1",
@@ -33,28 +46,79 @@ class PackagePlansTest {
     )
     private val sha = "a".repeat(64)
     private val EXTENDED_STATES = "Dir::State::extended_states=/var/cache/apt/extended_states"
-    private val calls = mutableListOf<List<String>>()
-    private val bindsSeen = mutableListOf<Map<String, String>>()
+    private val calls = mutableListOf<Call>()
     private var updateResult: ProcessResult = ProcessResult.Exited(0, "Reading package lists...\n")
     private var installResult: ProcessResult = ProcessResult.Exited(0, printUris("python3" to "3.13.5-1", "libpython3.13-stdlib" to "3.13.5-2", "tzdata" to "2025b-4+deb13u1"))
+    private var downloadHandler: Handler = { archives, pins -> downloadAll(archives, pins) }
+    private var installHandler: Handler = { root, pins -> installAll(root, pins) }
 
     private val storage: Path get() = files.root.toPath().resolve("package-plans")
+    private val workspaceA: Path get() = storage.resolve("workspace-a")
     private val rootfsDirectory: Path get() = files.root.toPath().resolve("userland-glibc")
+    private val base: Path get() = rootfsDirectory.resolve(spec.version)
 
     private fun installer() = RootfsInstaller(rootfsDirectory, spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent")))
 
+    private fun content(name: String, version: String) = "deb $name $version".encodeToByteArray()
+    private fun shaOf(bytes: ByteArray) = sha256Hex(bytes)
+
+    private fun writeStatus(root: Path, packages: Map<String, String>) {
+        val status = root.resolve("var/lib/dpkg/status")
+        Files.createDirectories(status.parent)
+        Files.write(status, packages.entries.joinToString("") { (name, version) ->
+            "Package: $name\nStatus: install ok installed\nPriority: optional\nArchitecture: arm64\nVersion: $version\nDescription: x\n continued\n\n"
+        }.encodeToByteArray())
+    }
+
+    private fun statusOf(root: Path): Map<String, String> =
+        parseDpkgStatus(Files.readAllBytes(root.resolve("var/lib/dpkg/status")))!!.mapValues { it.value.version }
+
     private fun installRootfs() {
-        val installed = Files.createDirectories(rootfsDirectory.resolve(spec.version))
-        Files.writeString(installed.resolve(".lumynoid-rootfs-sha256"), spec.sha256)
+        val installed = Files.createDirectories(base)
+        Files.write(installed.resolve(".lumynoid-rootfs-sha256"), spec.sha256.encodeToByteArray())
+        writeStatus(installed, mapOf("bash" to "5.2.37-2", "libc6" to "2.41-12"))
+    }
+
+    /** Default fake download: apt stores each pinned package under its `name_version_arch.deb` name (epoch colon as %3a). */
+    private fun downloadAll(archives: Path, pins: List<String>): ProcessResult {
+        for (pin in pins) {
+            val (name, version) = pin.split('=', limit = 2)
+            Files.write(archives.resolve("${name}_${version.replace(":", "%3a")}_arm64.deb"), content(name, version))
+        }
+        return ProcessResult.Exited(0, "")
+    }
+
+    /** Default fake dpkg: adds the pinned packages to the status file of the root it runs in. */
+    private fun installAll(root: Path, pins: List<String>): ProcessResult {
+        val packages = statusOf(root).toMutableMap()
+        for (pin in pins) {
+            val (name, version) = pin.split('=', limit = 2)
+            packages[name] = version
+            Files.createDirectories(root.resolve("usr/share/doc"))
+            Files.write(root.resolve("usr/share/doc/$name"), content(name, version))
+        }
+        writeStatus(root, packages)
+        return ProcessResult.Exited(0, "")
     }
 
     private fun plans(): PackagePlans = PackagePlans(
         storage,
         GlibcEnvironment(installer(), "https://example.invalid/${spec.asset}"),
-        { _, argv, binds, _ ->
-            calls += argv
-            bindsSeen += binds
-            if ("update" in argv) updateResult else installResult
+        { _, argv, binds, root, _ ->
+            calls += Call(argv, binds, root)
+            fun bound(guest: String) = Path.of(binds.entries.first { it.value == guest }.key)
+            val pins = argv.dropWhile { it != "--no-remove" }.drop(1)
+            when {
+                "update" in argv -> updateResult.also {
+                    if (it is ProcessResult.Exited && it.code == 0) {
+                        Files.write(bound("/var/lib/apt/lists").resolve("deb.debian.org_debian_dists_trixie_main_binary-arm64_Packages"), byteArrayOf(1))
+                    }
+                }
+                "--print-uris" in argv -> installResult
+                "--download-only" in argv -> downloadHandler(bound("/var/cache/apt").resolve("archives"), pins)
+                "--no-download" in argv -> installHandler(checkNotNull(root), pins)
+                else -> error("Unexpected apt command $argv")
+            }
         },
     )
 
@@ -67,17 +131,25 @@ class PackagePlansTest {
     private fun packagesArgs(vararg names: String) = buildJsonObject { put("packages", JsonArray(names.map(::JsonPrimitive))) }
     private fun planArgs(digest: String) = buildJsonObject { put("plan", digest) }
 
-    private fun printUris(vararg packages: Pair<String, String>, arch: String = "arm64") = packages.joinToString("\n") { (name, version) ->
+    private fun printUris(vararg packages: Pair<String, String>, arch: String = "arm64") = packages.joinToString("") { (name, version) ->
         // As in real apt output: the local file name has the epoch, the pool URL does not.
         val file = "${name}_${version.replace(":", "%3a")}_$arch.deb"
         val pool = "${name}_${version.substringAfter(':').replace("+", "%2b").replace("~", "%7e")}_$arch.deb"
-        "'http://deb.debian.org/debian/pool/main/${name.first()}/$name/$pool' $file 1000 SHA256:$sha"
-    } + "\n"
+        val bytes = content(name, version)
+        "'http://deb.debian.org/debian/pool/main/${name.first()}/$name/$pool' $file ${bytes.size} SHA256:${shaOf(bytes)}\n"
+    }
 
     private fun <T> run(block: suspend () -> T): T = runBlocking { block() }
 
-    private fun plan(plans: PackagePlans, vararg names: String): ToolOutcome =
-        run { tool(plans, "shell_package_plan").execute(packagesArgs(*names.ifEmpty { arrayOf("python3") }), context()) }
+    private fun plan(plans: PackagePlans, vararg names: String, context: ToolContext = context()): ToolOutcome =
+        run { tool(plans, "shell_package_plan", context).execute(packagesArgs(*names.ifEmpty { arrayOf("python3") }), context) }
+
+    private fun installPlan(plans: PackagePlans, digest: String, context: ToolContext = context()): ToolOutcome =
+        run { tool(plans, "shell_package_install", context).execute(planArgs(digest), context) }
+
+    private fun names(directory: Path): Set<String> = Files.list(directory).use { it.map { p -> p.fileName.toString() }.toList().toSet() }
+
+    private fun aptCalls(vararg marker: String) = calls.filter { call -> marker.all { it in call.argv } }
 
     // --- parser
 
@@ -89,7 +161,7 @@ class PackagePlansTest {
         assertEquals(listOf("python3", "tzdata", "media-types"), result.packages.map { it.name })
         assertEquals("1:2025b-4", result.packages[1].version)
         assertEquals("all", result.packages[2].architecture)
-        assertEquals(sha, result.packages[0].sha256)
+        assertEquals(shaOf(content("python3", "3.13.5-1")), result.packages[0].sha256)
     }
 
     @Test
@@ -160,7 +232,7 @@ class PackagePlansTest {
         assertEquals(emptyList<Tool>(), plans.tools(context(workspace = null)))
         assertEquals(emptyList<Tool>(), plans.tools(context(project = "bad project")))
         assertEquals(
-            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_approve"),
+            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_install"),
             plans.tools(context()).map { it.name },
         )
         assertFalse(Files.exists(storage))
@@ -221,35 +293,42 @@ class PackagePlansTest {
     // --- planning
 
     @Test
-    fun validPlanRunsUpdateThenPrintUrisWithPerProjectAptStateAndStoresNothingElse() {
+    fun validPlanRunsUpdateThenPrintUrisAgainstTheBaseRootfsWithPerProjectAptState() {
         installRootfs()
-        val plans = plans()
-        val outcome = plan(plans, "python3", "tzdata")
+        val baseStatus = Files.readAllBytes(base.resolve("var/lib/dpkg/status"))
+        val outcome = plan(plans(), "python3", "tzdata")
         assertEquals(outcome.output, true, outcome.succeeded)
-        assertEquals(
-            listOf("/usr/bin/apt-get", "-q", "-o", EXTENDED_STATES, "update", "--error-on=any"), calls[0],
-        )
+        assertEquals(listOf("/usr/bin/apt-get", "-q", "-o", EXTENDED_STATES, "update", "--error-on=any"), calls[0].argv)
         assertEquals(
             listOf(
                 "/usr/bin/apt-get", "-q", "-o", EXTENDED_STATES, "-o", "Acquire::ForceHash=SHA256",
                 "install", "-y", "--no-install-recommends", "--no-remove", "--print-uris", "python3", "tzdata",
-            ), calls[1],
+            ), calls[1].argv,
         )
-        val directory = storage.resolve("workspace-a")
+        assertEquals(listOf(base, base), calls.map { it.root })
         assertEquals(
             mapOf(
-                directory.resolve("apt/lists").toString() to "/var/lib/apt/lists",
-                directory.resolve("apt/cache").toString() to "/var/cache/apt",
+                workspaceA.resolve("apt/lists").toString() to "/var/lib/apt/lists",
+                workspaceA.resolve("apt/cache").toString() to "/var/cache/apt",
             ),
-            bindsSeen[0],
+            calls[0].binds,
         )
-        assertTrue(Files.isDirectory(directory.resolve("apt/lists/partial")))
-        assertTrue(Files.isRegularFile(directory.resolve("plan.json")))
-        assertFalse(Files.exists(directory.resolve("approval.json")))
+        assertTrue(Files.isDirectory(workspaceA.resolve("apt/lists/partial")))
+        assertTrue(Files.isRegularFile(workspaceA.resolve("plan.json")))
         assertTrue(outcome.output, "libpython3.13-stdlib 3.13.5-2" in outcome.output && "python3 3.13.5-1" in outcome.output)
-        assertTrue(outcome.output, "Nothing was downloaded or installed" in outcome.output)
+        assertTrue(outcome.output, "Nothing was downloaded or installed" in outcome.output && "shell_package_install" in outcome.output)
         // The rootfs itself is never written by planning.
         assertEquals(listOf(spec.version), Files.list(rootfsDirectory).use { it.map { p -> p.fileName.toString() }.toList() })
+        assertArrayEquals(baseStatus, Files.readAllBytes(base.resolve("var/lib/dpkg/status")))
+    }
+
+    @Test
+    fun planBindsTheDpkgStateOfItsTarget() {
+        installRootfs()
+        val plans = plans()
+        plan(plans)
+        val stored = PackagePlan.fromJson(Files.readAllBytes(workspaceA.resolve("plan.json")).decodeToString())
+        assertEquals(shaOf(Files.readAllBytes(base.resolve("var/lib/dpkg/status"))), stored.stateSha256)
     }
 
     @Test
@@ -257,7 +336,7 @@ class PackagePlansTest {
         installRootfs()
         val plans = plans()
         assertEquals(true, plan(plans).succeeded)
-        val plan = storage.resolve("workspace-a/plan.json")
+        val plan = workspaceA.resolve("plan.json")
         assertTrue(Files.exists(plan))
 
         installResult = ProcessResult.Exited(100, "E: Unable to locate package nope\n")
@@ -280,118 +359,567 @@ class PackagePlansTest {
         installResult = ProcessResult.Exited(0, printUris("foo" to "1.0", arch = "amd64"))
         val outcome = plan(plans(), "foo")
         assertEquals(false, outcome.succeeded)
-        assertFalse(Files.exists(storage.resolve("workspace-a/plan.json")))
+        assertFalse(Files.exists(workspaceA.resolve("plan.json")))
     }
 
-    // --- approval binding
+    @Test
+    fun planClearsArchivesLeftByEarlierAttempts() {
+        installRootfs()
+        val archives = workspaceA.resolve("apt/cache/archives")
+        Files.createDirectories(archives.resolve("partial"))
+        Files.write(archives.resolve("stale_1_arm64.deb"), byteArrayOf(1))
+        plan(plans())
+        assertEquals(setOf("partial"), names(archives))
+    }
 
     @Test
-    fun approvalCardShowsVersionsSourceEnvironmentProjectAndDependenciesAndRecordsOnly() {
+    fun aDamagedProjectRootRefusesWithoutContactingAnything() {
+        installRootfs()
+        Files.createDirectories(workspaceA.resolve("root/var/lib/dpkg"))
+        val outcome = plan(plans())
+        assertEquals(false, outcome.succeeded)
+        assertTrue(outcome.output, "damaged" in outcome.output)
+        assertTrue(calls.isEmpty())
+    }
+
+    // --- installation
+
+    private fun planned(plans: PackagePlans, vararg names: String): String {
+        val outcome = plan(plans, *names)
+        assertEquals(outcome.output, true, outcome.succeeded)
+        return outcome.target!!
+    }
+
+    @Test
+    fun installCardShowsVersionsSourceEnvironmentProjectAndDependencies() {
         installRootfs()
         val plans = plans()
-        val digest = plan(plans, "python3").target!!
-        val approve = tool(plans, "shell_package_approve")
+        val digest = planned(plans, "python3")
+        val install = tool(plans, "shell_package_install")
         val args = planArgs(digest)
-        assertEquals(RiskAssessment.PERSISTENT, approve.assess(args))
-        val card = approve.describe(args)
-        assertEquals("package_approve", card.key)
+        assertEquals(RiskAssessment.PERSISTENT, install.assess(args))
+        val card = install.describe(args)
+        assertEquals("package_install", card.key)
         assertEquals(digest, card.args.getValue("plan").content)
         assertEquals("python3 3.13.5-1", card.args.getValue("packages").content)
         assertEquals("libpython3.13-stdlib 3.13.5-2\ntzdata 2025b-4+deb13u1", card.args.getValue("dependencies").content)
         assertEquals("http://deb.debian.org/debian", card.args.getValue("source").content)
         assertEquals("${spec.version} (sha256 ${spec.sha256})", card.args.getValue("environment").content)
         assertEquals("project-a", card.args.getValue("project").content)
-        assertEquals("3000", card.args.getValue("sizeBytes").content)
+        val total = listOf("python3" to "3.13.5-1", "libpython3.13-stdlib" to "3.13.5-2", "tzdata" to "2025b-4+deb13u1").sumOf { content(it.first, it.second).size }
+        assertEquals(total.toString(), card.args.getValue("sizeBytes").content)
+    }
 
+    @Test
+    fun declinedCardDownloadsAndChangesNothing() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
         val before = calls.size
-        val outcome = run { approve.execute(args, context()) }
+        // A declined card means the runner only calls assess and describe.
+        val install = tool(plans, "shell_package_install")
+        assertEquals(RiskAssessment.PERSISTENT, install.assess(planArgs(digest)))
+        install.describe(planArgs(digest))
+        assertEquals(before, calls.size)
+        assertEquals(setOf("plan.json", "apt"), names(workspaceA))
+    }
+
+    @Test
+    fun installSwapsTheVerifiedStagingCopyIntoRootAndLeavesOtherProjectsAlone() {
+        installRootfs()
+        val baseStatus = Files.readAllBytes(base.resolve("var/lib/dpkg/status"))
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        val outcome = installPlan(plans, digest)
         assertEquals(outcome.output, true, outcome.succeeded)
-        assertTrue(outcome.output, "not available yet" in outcome.output && "nothing was downloaded or installed" in outcome.output)
-        assertEquals("no guest command runs on approval", before, calls.size)
-        val approval = Files.readString(storage.resolve("workspace-a/approval.json"))
-        assertTrue(approval, digest in approval && "project-a" in approval && spec.sha256 in approval)
+        assertEquals(digest, outcome.target)
+        assertTrue(outcome.output, "python3 3.13.5-1" in outcome.output && "libpython3.13-stdlib 3.13.5-2" in outcome.output)
+
+        val root = workspaceA.resolve("root")
+        assertEquals(
+            mapOf(
+                "bash" to "5.2.37-2", "libc6" to "2.41-12", "python3" to "3.13.5-1",
+                "libpython3.13-stdlib" to "3.13.5-2", "tzdata" to "2025b-4+deb13u1",
+            ),
+            statusOf(root),
+        )
+        assertTrue(Files.exists(root.resolve("usr/share/doc/python3")))
+        assertEquals("${spec.version} ${spec.sha256}\n", Files.readAllBytes(root.resolve(".lumynoid-package-root")).decodeToString())
+        // No staging, backup, apt lists or archives remain; the plan file is all that is left beside `root`.
+        assertEquals(setOf("plan.json", "root"), names(workspaceA))
+
+        val pins = listOf("libpython3.13-stdlib=3.13.5-2", "python3=3.13.5-1", "tzdata=2025b-4+deb13u1")
+        val download = aptCalls("--download-only").single()
+        assertEquals(
+            listOf("/usr/bin/apt-get", "-q", "install", "--download-only", "-y", "--no-install-recommends", "--no-remove") + pins, download.argv,
+        )
+        val installCall = aptCalls("--no-download").single()
+        assertEquals(
+            listOf("/usr/bin/apt-get", "-q", "install", "--no-download", "-y", "--no-install-recommends", "--no-remove") + pins, installCall.argv,
+        )
+        // Both ran in one staging directory beside `root`, never in the base rootfs, and metadata was reused from planning.
+        assertEquals(download.root, installCall.root)
+        assertEquals(workspaceA, download.root!!.parent)
+        assertTrue(download.root!!.fileName.toString().startsWith(".stage-"))
+        assertTrue(aptCalls("update").size == 1)
+
+        // The shared base rootfs is untouched and another project still plans against it.
+        assertArrayEquals(baseStatus, Files.readAllBytes(base.resolve("var/lib/dpkg/status")))
+        assertFalse(Files.exists(base.resolve("usr/share/doc/python3")))
+        val otherContext = context(project = "project-b", workspace = "workspace-b")
+        plan(plans, "python3", context = otherContext)
+        assertEquals(base, calls.last().root)
+        assertFalse(Files.exists(storage.resolve("workspace-b/root")))
     }
 
     @Test
-    fun changedPlanVoidsTheOldDigestAndChangesTheCard() {
+    fun aConsumedPlanCannotBeInstalledAgain() {
         installRootfs()
         val plans = plans()
-        val first = plan(plans, "python3").target!!
-        val approve = tool(plans, "shell_package_approve")
-        val cardBefore = approve.describe(planArgs(first))
+        val digest = planned(plans, "python3")
+        assertEquals(true, installPlan(plans, digest).succeeded)
+        val before = calls.size
+        assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_install").assess(planArgs(digest)))
+        assertEquals(false, installPlan(plans, digest).succeeded)
+        assertEquals(before, calls.size)
+    }
 
-        installResult = ProcessResult.Exited(0, printUris("python3" to "3.13.5-9", "tzdata" to "2025b-4+deb13u1"))
-        val second = plan(plans, "python3").target!!
+    @Test
+    fun secondInstallPlansAgainstRootAndKeepsEarlierPackages() {
+        installRootfs()
+        val plans = plans()
+        val first = planned(plans, "python3")
+        assertEquals(true, installPlan(plans, first).succeeded)
+        val root = workspaceA.resolve("root")
+
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6", "libjq1" to "1.7.1-6"))
+        val second = planned(plans, "jq")
         assertNotEquals(first, second)
-        assertEquals(RiskAssessment.DENIED, approve.assess(planArgs(first)))
-        assertNotEquals(cardBefore, approve.describe(planArgs(first)))
-        assertEquals(RiskAssessment.PERSISTENT, approve.assess(planArgs(second)))
-        val denied = run { approve.execute(planArgs(first), context()) }
-        assertEquals(false, denied.succeeded)
-        assertFalse(Files.exists(storage.resolve("workspace-a/approval.json")))
+        val planCalls = aptCalls("--print-uris")
+        assertEquals(root, planCalls.last().root)
+        assertEquals(root, aptCalls("update").last().root)
+        val stored = PackagePlan.fromJson(Files.readAllBytes(workspaceA.resolve("plan.json")).decodeToString())
+        assertEquals(shaOf(Files.readAllBytes(root.resolve("var/lib/dpkg/status"))), stored.stateSha256)
+        assertEquals(spec.sha256, stored.environmentSha256)
+
+        val outcome = installPlan(plans, second)
+        assertEquals(outcome.output, true, outcome.succeeded)
+        assertEquals(
+            setOf("bash", "libc6", "python3", "libpython3.13-stdlib", "tzdata", "jq", "libjq1"), statusOf(root).keys,
+        )
+        // A second install leaves the previous root for the next recovery, so no cancellable work follows the swap.
+        assertEquals(setOf("plan.json", "root", "root.old"), names(workspaceA))
+        run { plans.installedRoot("workspace-a") }
+        assertEquals(setOf("plan.json", "root"), names(workspaceA))
+        // The staging copy was made from `root`, so the earlier install's files came along.
+        assertTrue(Files.exists(root.resolve("usr/share/doc/python3")) && Files.exists(root.resolve("usr/share/doc/jq")))
     }
 
     @Test
-    fun changedEnvironmentVoidsApproval() {
+    fun anUpgradeOfAnInstalledPackageIsPartOfTheExpectedResult() {
         installRootfs()
         val plans = plans()
-        val digest = plan(plans).target!!
-        val approve = tool(plans, "shell_package_approve")
-        val cardBefore = approve.describe(planArgs(digest))
-        assertEquals(RiskAssessment.PERSISTENT, approve.assess(planArgs(digest)))
-
-        Files.writeString(rootfsDirectory.resolve(spec.version).resolve(".lumynoid-rootfs-sha256"), "b".repeat(64))
-        assertEquals(RiskAssessment.DENIED, approve.assess(planArgs(digest)))
-        assertNotEquals(cardBefore, approve.describe(planArgs(digest)))
-        assertEquals(false, run { approve.execute(planArgs(digest), context()) }.succeeded)
-        assertFalse(Files.exists(storage.resolve("workspace-a/approval.json")))
+        installResult = ProcessResult.Exited(0, printUris("libc6" to "2.41-13", "python3" to "3.13.5-1"))
+        val outcome = installPlan(plans, planned(plans, "python3"))
+        assertEquals(outcome.output, true, outcome.succeeded)
+        assertEquals("2.41-13", statusOf(workspaceA.resolve("root")).getValue("libc6"))
     }
 
     @Test
-    fun planCannotBeApprovedFromAnotherProjectOrWorkspace() {
+    fun downloadFailureKeepsRootAndTheSamePlanCanBeRetried() {
         installRootfs()
         val plans = plans()
-        val digest = plan(plans).target!!
+        val digest = planned(plans, "python3")
+        downloadHandler = { _, _ -> ProcessResult.Exited(100, "E: Failed to fetch http://deb.debian.org/debian/pool/x.deb  Connection failed\n") }
+        val failed = installPlan(plans, digest)
+        assertEquals(false, failed.succeeded)
+        assertTrue(failed.output, "Downloading" in failed.output && "Connection failed" in failed.output)
+        assertTrue(aptCalls("--no-download").isEmpty())
+        assertEquals(setOf("plan.json"), names(workspaceA))
+        assertEquals(RiskAssessment.PERSISTENT, tool(plans, "shell_package_install").assess(planArgs(digest)))
+
+        downloadHandler = { archives, pins -> downloadAll(archives, pins) }
+        val retried = installPlan(plans, digest)
+        assertEquals(retried.output, true, retried.succeeded)
+        // The failed attempt removed the apt lists, so the retry fetched signed metadata again.
+        assertEquals(2, aptCalls("update").size)
+        assertEquals(setOf("plan.json", "root"), names(workspaceA))
+    }
+
+    @Test
+    fun aDownloadThatDiffersFromThePlanIsNeverInstalled() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        val tamperers: List<Pair<String, Handler>> = listOf(
+            "SHA-256" to handler { archives, pins ->
+                downloadAll(archives, pins)
+                val file = archives.resolve("python3_3.13.5-1_arm64.deb")
+                Files.write(file, content("python3", "3.13.5-X"))
+                ProcessResult.Exited(0, "")
+            },
+            "size" to handler { archives, pins ->
+                downloadAll(archives, pins)
+                Files.write(archives.resolve("tzdata_2025b-4+deb13u1_arm64.deb"), byteArrayOf(1, 2, 3))
+                ProcessResult.Exited(0, "")
+            },
+            "not in the plan" to handler { archives, pins ->
+                downloadAll(archives, pins)
+                Files.write(archives.resolve("extra_1_arm64.deb"), byteArrayOf(1))
+                ProcessResult.Exited(0, "")
+            },
+            "was not downloaded" to handler { archives, pins ->
+                downloadAll(archives, pins)
+                Files.delete(archives.resolve("tzdata_2025b-4+deb13u1_arm64.deb"))
+                ProcessResult.Exited(0, "")
+            },
+            "incomplete download" to handler { archives, pins ->
+                downloadAll(archives, pins)
+                Files.write(archives.resolve("partial/python3.part"), byteArrayOf(1))
+                ProcessResult.Exited(0, "")
+            },
+        )
+        for ((reason, tamper) in tamperers) {
+            downloadHandler = tamper
+            val outcome = installPlan(plans, digest)
+            assertEquals(reason, false, outcome.succeeded)
+            assertTrue("$reason: ${outcome.output}", reason in outcome.output)
+            assertTrue(aptCalls("--no-download").isEmpty())
+            assertEquals(reason, setOf("plan.json"), names(workspaceA))
+        }
+    }
+
+    @Test
+    fun aDpkgResultThatDiffersFromThePlanLeavesRootUntouched() {
+        installRootfs()
+        val plans = plans()
+        assertEquals(true, installPlan(plans, planned(plans, "python3")).succeeded)
+        val root = workspaceA.resolve("root")
+        val rootStatus = Files.readAllBytes(root.resolve("var/lib/dpkg/status"))
+
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        val digest = planned(plans, "jq")
+        val variants: List<Pair<String, Handler>> = listOf(
+            "not in the plan" to handler { r, pins -> installAll(r, pins); writeStatus(r, statusOf(r) + ("evil" to "1")); ProcessResult.Exited(0, "") },
+            "instead of" to handler { r, pins -> installAll(r, pins); writeStatus(r, statusOf(r) + ("jq" to "9.9")); ProcessResult.Exited(0, "") },
+            "missing" to handler { r, pins -> installAll(r, pins); writeStatus(r, statusOf(r) - "bash"); ProcessResult.Exited(0, "") },
+            "state" to handler { r, pins ->
+                installAll(r, pins)
+                val text = Files.readAllBytes(r.resolve("var/lib/dpkg/status")).decodeToString().replace("Status: install ok installed", "Status: install ok unpacked")
+                Files.write(r.resolve("var/lib/dpkg/status"), text.encodeToByteArray())
+                ProcessResult.Exited(0, "")
+            },
+            "exit 100" to handler { _, _ -> ProcessResult.Exited(100, "E: Sub-process /usr/bin/dpkg returned an error code (1)\n") },
+            "deadline" to handler { _, _ -> ProcessResult.Deadline },
+        )
+        for ((reason, variant) in variants) {
+            installHandler = variant
+            val outcome = installPlan(plans, digest)
+            assertEquals(reason, false, outcome.succeeded)
+            assertTrue("$reason: ${outcome.output}", reason in outcome.output || "differs" in outcome.output)
+            assertEquals(reason, setOf("plan.json", "root"), names(workspaceA))
+            assertArrayEquals(reason, rootStatus, Files.readAllBytes(root.resolve("var/lib/dpkg/status")))
+            assertFalse(reason, Files.exists(root.resolve("usr/share/doc/jq")))
+        }
+    }
+
+    @Test
+    fun fakedHardLinksKeepPointingIntoTheRootThroughStagingRenameAndCopy() {
+        installRootfs()
+        val plans = plans()
+        val root = workspaceA.resolve("root")
+        // What PRoot's link2symlink leaves after dpkg: a symlink to the absolute host path of the rootfs it ran in.
+        installHandler = handler { r, pins ->
+            installAll(r, pins)
+            Files.createSymbolicLink(r.resolve("usr/share/doc/link"), r.resolve("usr/share/doc/python3"))
+            ProcessResult.Exited(0, "")
+        }
+        assertEquals(true, installPlan(plans, planned(plans, "python3")).succeeded)
+        val link = root.resolve("usr/share/doc/link")
+        assertEquals(root.resolve("usr/share/doc/python3"), Files.readSymbolicLink(link))
+        assertTrue(Files.exists(link))
+
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        installHandler = handler { r, pins ->
+            // The staging copy of `root` is self-contained while the guest runs on it.
+            assertEquals(r.resolve("usr/share/doc/python3"), Files.readSymbolicLink(r.resolve("usr/share/doc/link")))
+            installAll(r, pins)
+        }
+        assertEquals(true, installPlan(plans, planned(plans, "jq")).succeeded)
+        assertEquals(root.resolve("usr/share/doc/python3"), Files.readSymbolicLink(link))
+        assertTrue(Files.exists(link))
+        // A second install leaves the previous root for the next recovery, so no cancellable work follows the swap.
+        assertEquals(setOf("plan.json", "root", "root.old"), names(workspaceA))
+        run { plans.installedRoot("workspace-a") }
+        assertEquals(setOf("plan.json", "root"), names(workspaceA))
+    }
+
+    @Test
+    fun stopDuringDpkgDiscardsStagingKeepsRootAndReleasesTheLock() {
+        installRootfs()
+        val plans = plans()
+        assertEquals(true, installPlan(plans, planned(plans, "python3")).succeeded)
+        val root = workspaceA.resolve("root")
+        val rootStatus = Files.readAllBytes(root.resolve("var/lib/dpkg/status"))
+
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        val digest = planned(plans, "jq")
+        val started = CompletableDeferred<Path>()
+        installHandler = { r, _ ->
+            started.complete(r)
+            awaitCancellation()
+        }
+        runBlocking {
+            val job = launch(Dispatchers.Default) { tool(plans, "shell_package_install").execute(planArgs(digest), context()) }
+            val stage = started.await()
+            assertTrue(Files.isDirectory(stage))
+            job.cancelAndJoin()
+            assertFalse(Files.exists(stage))
+        }
+        assertEquals(setOf("plan.json", "root"), names(workspaceA))
+        assertArrayEquals(rootStatus, Files.readAllBytes(root.resolve("var/lib/dpkg/status")))
+
+        installHandler = { r, pins -> installAll(r, pins) }
+        assertEquals(true, installPlan(plans, digest).succeeded)
+        assertTrue(statusOf(root).containsKey("jq"))
+    }
+
+    @Test
+    fun stopDuringDownloadLeavesNoStagingAndNoRoot() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        val started = CompletableDeferred<Unit>()
+        downloadHandler = { _, _ ->
+            started.complete(Unit)
+            awaitCancellation()
+        }
+        runBlocking {
+            val job = launch(Dispatchers.Default) { tool(plans, "shell_package_install").execute(planArgs(digest), context()) }
+            started.await()
+            job.cancelAndJoin()
+        }
+        assertEquals(setOf("plan.json"), names(workspaceA))
+    }
+
+    @Test
+    fun aStalePlanTakesNoAction() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        val install = tool(plans, "shell_package_install")
+        val cardBefore = install.describe(planArgs(digest))
+        val before = calls.size
+
+        writeStatus(base, mapOf("bash" to "5.2.37-2", "libc6" to "2.41-12", "curl" to "8.14.1-2"))
+        assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
+        assertNotEquals(cardBefore, install.describe(planArgs(digest)))
+        val outcome = installPlan(plans, digest)
+        assertEquals(false, outcome.succeeded)
+        assertTrue(outcome.output, "new plan" in outcome.output)
+        assertEquals(before, calls.size)
+        assertEquals(setOf("plan.json", "apt"), names(workspaceA))
+    }
+
+    @Test
+    fun changedEnvironmentVoidsTheInstallApproval() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans)
+        val install = tool(plans, "shell_package_install")
+        val cardBefore = install.describe(planArgs(digest))
+        assertEquals(RiskAssessment.PERSISTENT, install.assess(planArgs(digest)))
+
+        Files.write(base.resolve(".lumynoid-rootfs-sha256"), "b".repeat(64).encodeToByteArray())
+        assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
+        assertNotEquals(cardBefore, install.describe(planArgs(digest)))
+        assertEquals(false, installPlan(plans, digest).succeeded)
+        assertTrue(aptCalls("--download-only").isEmpty())
+    }
+
+    @Test
+    fun planCannotBeInstalledFromAnotherProjectOrWorkspace() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans)
         for (other in listOf(context(project = "project-b"), context(workspace = "workspace-b"))) {
-            val approve = tool(plans, "shell_package_approve", other)
-            assertEquals(RiskAssessment.DENIED, approve.assess(planArgs(digest)))
-            assertEquals(false, run { approve.execute(planArgs(digest), other) }.succeeded)
+            val install = tool(plans, "shell_package_install", other)
+            assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
+            assertEquals(false, installPlan(plans, digest, other).succeeded)
         }
         assertFalse(Files.exists(storage.resolve("workspace-b")))
+        assertTrue(aptCalls("--download-only").isEmpty())
     }
 
     @Test
     fun tamperedOrMalformedStoredPlansAreDenied() {
         installRootfs()
         val plans = plans()
-        val digest = plan(plans).target!!
-        val approve = tool(plans, "shell_package_approve")
-        val file = storage.resolve("workspace-a/plan.json")
-        val original = Files.readString(file)
+        val digest = planned(plans)
+        val install = tool(plans, "shell_package_install")
+        val file = workspaceA.resolve("plan.json")
+        val original = Files.readAllBytes(file).decodeToString()
 
-        Files.writeString(file, original.replace("3.13.5-1", "3.13.5-6"))
-        assertEquals(RiskAssessment.DENIED, approve.assess(planArgs(digest)))
-        Files.writeString(file, "{")
-        assertEquals(RiskAssessment.DENIED, approve.assess(planArgs(digest)))
-        assertEquals("package_approve", approve.describe(planArgs(digest)).key)
+        Files.write(file, original.replace("3.13.5-1", "3.13.5-6").encodeToByteArray())
+        assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
+        Files.write(file, "{".encodeToByteArray())
+        assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
+        assertEquals("package_install", install.describe(planArgs(digest)).key)
+        Files.write(file, original.replace("\"format\":2", "\"format\":1").encodeToByteArray())
+        assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
         Files.delete(file)
-        assertEquals(RiskAssessment.DENIED, approve.assess(planArgs(digest)))
-        Files.writeString(file, original)
-        assertEquals(RiskAssessment.PERSISTENT, approve.assess(planArgs(digest)))
+        assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
+        Files.write(file, original.encodeToByteArray())
+        assertEquals(RiskAssessment.PERSISTENT, install.assess(planArgs(digest)))
         for (bad in listOf(planArgs("zz"), planArgs(digest.uppercase()), JsonObject(emptyMap()), packagesArgs("jq"))) {
-            assertEquals(bad.toString(), RiskAssessment.DENIED, approve.assess(bad))
+            assertEquals(bad.toString(), RiskAssessment.DENIED, install.assess(bad))
         }
     }
 
+    // --- root and root.old recovery
+
+    private fun installedProject(plans: PackagePlans): Path {
+        assertEquals(true, installPlan(plans, planned(plans, "python3")).succeeded)
+        return workspaceA.resolve("root")
+    }
+
     @Test
-    fun planDigestCoversRequestEnvironmentProjectAndPackages() {
+    fun anInterruptedSwapIsSeenReadOnlyAndRepairedUnderTheLock() {
+        installRootfs()
+        val plans = plans()
+        val root = installedProject(plans)
+        val old = Files.move(root, workspaceA.resolve("root.old"))
+        val leftover = Files.createDirectories(workspaceA.resolve(".stage-leftover/usr"))
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+
+        // Cards read the interrupted state without changing it.
+        plans.tools(context()).single { it.name == "shell_package_plan" }.describe(packagesArgs("jq"))
+        assertTrue(Files.exists(old) && !Files.exists(root) && Files.exists(leftover))
+
+        planned(plans, "jq")
+        assertTrue(Files.isDirectory(root))
+        assertEquals(setOf("plan.json", "root", "apt"), names(workspaceA))
+        assertEquals(root, aptCalls("--print-uris").last().root)
+        assertTrue(statusOf(root).containsKey("python3"))
+    }
+
+    @Test
+    fun aFinishedSwapsLeftoverBackupIsRemoved() {
+        installRootfs()
+        val plans = plans()
+        val root = installedProject(plans)
+        Files.createDirectories(workspaceA.resolve("root.old/usr"))
+        assertEquals(root, run { plans.installedRoot("workspace-a") })
+        assertFalse(Files.exists(workspaceA.resolve("root.old")))
+        assertTrue(statusOf(root).containsKey("python3"))
+    }
+
+    @Test
+    fun installedRootIsNullWithoutAnInstall() {
+        installRootfs()
+        val plans = plans()
+        assertNull(run { plans.installedRoot("workspace-a") })
+        planned(plans)
+        assertNull(run { plans.installedRoot("workspace-a") })
+        assertNull(run { plans.installedRoot("bad id") })
+    }
+
+    @Test
+    fun theProjectRootKeepsItsOwnEnvironmentAcrossABaseUpdate() {
+        installRootfs()
+        val plans = plans()
+        val root = installedProject(plans)
+        // A newer base environment is not installed (or differs): the project root still plans and installs on its own.
+        Files.write(base.resolve(".lumynoid-rootfs-sha256"), "c".repeat(64).encodeToByteArray())
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        val digest = planned(plans, "jq")
+        val card = tool(plans, "shell_package_install").describe(planArgs(digest))
+        assertEquals("${spec.version} (sha256 ${spec.sha256})", card.args.getValue("environment").content)
+        assertEquals(true, installPlan(plans, digest).succeeded)
+        assertTrue(statusOf(root).containsKey("jq"))
+    }
+
+    // --- units
+
+    @Test
+    fun parsesDpkgStatusAndRejectsMalformedOrDuplicateStanzas() {
+        val text = "Package: a\nStatus: install ok installed\nArchitecture: all\nVersion: 1:2.0-1\nDescription: x\n y\n\n" +
+            "Package: b\nStatus: deinstall ok config-files\nArchitecture: arm64\nVersion: 3\n"
+        val parsed = parseDpkgStatus(text.encodeToByteArray())!!
+        assertEquals(DpkgEntry("1:2.0-1", "all", "install ok installed"), parsed["a"])
+        assertEquals("deinstall ok config-files", parsed.getValue("b").status)
+        assertNull(parseDpkgStatus("Package: a\nVersion: 1\n\n".encodeToByteArray()))
+        assertNull(parseDpkgStatus((text + "\nPackage: a\nStatus: install ok installed\nArchitecture: all\nVersion: 1\n").encodeToByteArray()))
+    }
+
+    @Test
+    fun dpkgResultMustBeExactlyBeforePlusPlan() {
+        fun entry(version: String, status: String = "install ok installed", arch: String = "arm64") = DpkgEntry(version, arch, status)
+        val pkg = PlannedPackage("jq", "1.7", "arm64", "http://deb.debian.org/debian/pool/main/j/jq/jq_1.7_arm64.deb", 10, sha)
+        val plan = PackagePlan("w", "p", spec.version, spec.sha256, sha, listOf("jq"), listOf(pkg))
+        val before = mapOf("bash" to entry("5"))
+        assertNull(dpkgMismatch(before, plan, mapOf("bash" to entry("5"), "jq" to entry("1.7"))))
+        assertNotEquals(null, dpkgMismatch(before, plan, mapOf("bash" to entry("5"))))
+        assertNotEquals(null, dpkgMismatch(before, plan, mapOf("bash" to entry("6"), "jq" to entry("1.7"))))
+        assertNotEquals(null, dpkgMismatch(before, plan, mapOf("bash" to entry("5"), "jq" to entry("1.7", arch = "all"))))
+        assertNotEquals(null, dpkgMismatch(before, plan, mapOf("bash" to entry("5"), "jq" to entry("1.7"), "x" to entry("1"))))
+        assertNotEquals(null, dpkgMismatch(before, plan, mapOf("bash" to entry("5"), "jq" to entry("1.7", "install ok half-configured"))))
+        // An installed package outside the plan must not change architecture either.
+        assertNotEquals(null, dpkgMismatch(before, plan, mapOf("bash" to entry("5", arch = "all"), "jq" to entry("1.7"))))
+    }
+
+    @Test
+    fun copyKeepsLinksModesAndContentAndForceDeleteHandlesLockedDirectories() {
+        val source = files.newFolder("source").toPath()
+        Files.createDirectories(source.resolve("usr/bin"))
+        Files.createDirectories(source.resolve("locked"))
+        Files.write(source.resolve("usr/bin/tool"), byteArrayOf(1, 2, 3))
+        Files.write(source.resolve("usr/bin/data"), byteArrayOf(9))
+        Files.write(source.resolve("locked/file"), byteArrayOf(4))
+        Files.createSymbolicLink(source.resolve("bin"), Path.of("usr/bin"))
+        Files.createSymbolicLink(source.resolve("usr/bin/.l2s.tool.0001"), Path.of("/guest/absolute/path"))
+        Files.createSymbolicLink(source.resolve("usr/bin/.l2s.tool0001"), source.resolve("usr/bin/.l2s.tool0001.0002"))
+        Files.createSymbolicLink(source.resolve("other"), Path.of("$source-other/x"))
+        Files.setPosixFilePermissions(source.resolve("usr/bin/tool"), PosixFilePermissions.fromString("rwxr-xr-x"))
+        Files.setPosixFilePermissions(source.resolve("usr/bin/data"), PosixFilePermissions.fromString("r--r-----"))
+        Files.setPosixFilePermissions(source.resolve("locked"), PosixFilePermissions.fromString("r-xr-xr-x"))
+        val target = Files.createDirectory(files.root.toPath().resolve("copy"))
+        try {
+            run { copyRootfsTree(source, target) }
+            assertEquals(Path.of("usr/bin"), Files.readSymbolicLink(target.resolve("bin")))
+            assertEquals(Path.of("/guest/absolute/path"), Files.readSymbolicLink(target.resolve("usr/bin/.l2s.tool.0001")))
+            assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(target.resolve("usr/bin/tool")))
+            assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(target.resolve("usr/bin/tool"))))
+            assertEquals("r--r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(target.resolve("usr/bin/data"))))
+            assertEquals("r-xr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(target.resolve("locked"))))
+            // link2symlink links name the host path of the rootfs they were made in: the copy points into itself.
+            assertEquals(target.resolve("usr/bin/.l2s.tool0001.0002"), Files.readSymbolicLink(target.resolve("usr/bin/.l2s.tool0001")))
+            assertEquals(Path.of("/guest/absolute/path"), Files.readSymbolicLink(target.resolve("usr/bin/.l2s.tool.0001")))
+            assertEquals(Path.of("$source-other/x"), Files.readSymbolicLink(target.resolve("other")))
+            retargetLinks(target, target.toString(), "/final/root")
+            assertEquals(Path.of("/final/root/usr/bin/.l2s.tool0001.0002"), Files.readSymbolicLink(target.resolve("usr/bin/.l2s.tool0001")))
+            assertEquals(Path.of("usr/bin"), Files.readSymbolicLink(target.resolve("bin")))
+        } finally {
+            forceDeleteTree(source)
+            forceDeleteTree(target)
+        }
+        assertFalse(Files.exists(source) || Files.exists(target))
+    }
+
+    @Test
+    fun planDigestCoversRequestEnvironmentStateProjectAndPackages() {
         fun pkg(version: String = "1.0") = PlannedPackage("jq", version, "arm64", "http://deb.debian.org/debian/pool/main/j/jq/jq_${version}_arm64.deb", 10, sha)
-        fun plan(project: String = "p", env: String = spec.sha256, requested: List<String> = listOf("jq"), pkg: PlannedPackage = pkg()) =
-            PackagePlan("w", project, spec.version, env, requested, listOf(pkg))
+        fun plan(
+            project: String = "p", env: String = spec.sha256, state: String = "d".repeat(64),
+            requested: List<String> = listOf("jq"), pkg: PlannedPackage = pkg(),
+        ) = PackagePlan("w", project, spec.version, env, state, requested, listOf(pkg))
         val base = plan().digest
         assertEquals(base, plan().digest)
         assertEquals(base, PackagePlan.fromJson(plan().toJson()).digest)
-        for (changed in listOf(plan(project = "q"), plan(env = "c".repeat(64)), plan(requested = listOf("jq", "xx")), plan(pkg = pkg("2.0")))) {
+        for (changed in listOf(
+            plan(project = "q"), plan(env = "c".repeat(64)), plan(state = "e".repeat(64)),
+            plan(requested = listOf("jq", "xx")), plan(pkg = pkg("2.0")),
+        )) {
             assertNotEquals(base, changed.digest)
         }
         try {

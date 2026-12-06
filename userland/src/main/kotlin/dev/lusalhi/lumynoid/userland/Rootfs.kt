@@ -19,7 +19,11 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.FileVisitResult
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermission
 import java.security.MessageDigest
 import java.util.Properties
 
@@ -144,4 +148,111 @@ internal fun deleteTree(root: Path) {
     Files.walk(root).use { paths ->
         paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
     }
+}
+
+/** Gives the owner access to a directory so it can be listed and emptied; modes the guest set may forbid both. */
+internal fun makeOwnerAccessible(directory: Path) {
+    try {
+        val permissions = Files.getPosixFilePermissions(directory, NOFOLLOW_LINKS).toMutableSet()
+        if (permissions.addAll(listOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE))) {
+            Files.setPosixFilePermissions(directory, permissions)
+        }
+    } catch (_: UnsupportedOperationException) {
+    } catch (_: IOException) {
+    }
+}
+
+/** Like [deleteTree], for a rootfs copy whose directories may lack owner access. Never follows links. */
+internal fun forceDeleteTree(root: Path) {
+    if (!Files.exists(root, NOFOLLOW_LINKS)) return
+    Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+            makeOwnerAccessible(dir)
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            Files.delete(file)
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+            if (exc != null) throw exc
+            Files.delete(dir)
+            return FileVisitResult.CONTINUE
+        }
+    })
+}
+
+/**
+ * Copies a rootfs into the existing, empty [target] directory. Symlinks are recreated as links (never followed), file and
+ * directory modes are preserved, anything else (devices, sockets) fails the copy, and cancellation is checked per entry.
+ *
+ * PRoot's link2symlink records its faked hard links as symlinks whose content is the absolute host path of the rootfs they
+ * were made in. A link that points inside [source] is therefore repointed inside [target], so the copy stays self-contained
+ * while a guest runs on it; [retargetLinks] moves them again when the copy takes its final place.
+ */
+internal suspend fun copyRootfsTree(source: Path, target: Path) {
+    val job = currentCoroutineContext()
+    val from = source.toString()
+    val to = target.toString()
+    fun destination(path: Path): Path = target.resolve(source.relativize(path).toString())
+    Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+            job.ensureActive()
+            if (dir != source) Files.createDirectory(destination(dir))
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            job.ensureActive()
+            val copy = destination(file)
+            when {
+                attrs.isSymbolicLink -> Files.createSymbolicLink(copy, movedLink(Files.readSymbolicLink(file), from, to))
+                attrs.isRegularFile -> {
+                    Files.copy(file, copy)
+                    copyPermissions(file, copy)
+                }
+                else -> throw IOException("The environment contains a file that cannot be copied")
+            }
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+            if (exc != null) throw exc
+            // Last, so a directory without owner write access does not block its own children.
+            copyPermissions(dir, destination(dir))
+            return FileVisitResult.CONTINUE
+        }
+    })
+}
+
+private fun copyPermissions(from: Path, to: Path) {
+    try {
+        Files.setPosixFilePermissions(to, Files.getPosixFilePermissions(from, NOFOLLOW_LINKS))
+    } catch (_: UnsupportedOperationException) {
+    }
+}
+
+/** [link] with the host prefix [from] replaced by [to] when it is an absolute address inside [from]; otherwise unchanged. */
+private fun movedLink(link: Path, from: String, to: String): Path {
+    val text = link.toString()
+    return if (link.isAbsolute && text.startsWith("$from/")) link.fileSystem.getPath(to + text.substring(from.length)) else link
+}
+
+/** Repoints every symlink under [root] that is an absolute address inside [from] to the same place inside [to]. */
+internal fun retargetLinks(root: Path, from: String, to: String) {
+    Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            if (attrs.isSymbolicLink) {
+                val link = Files.readSymbolicLink(file)
+                val moved = movedLink(link, from, to)
+                if (moved != link) {
+                    Files.delete(file)
+                    Files.createSymbolicLink(file, moved)
+                }
+            }
+            return FileVisitResult.CONTINUE
+        }
+    })
 }
