@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.llm
 
+import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmRequest
@@ -15,26 +16,46 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentType
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import java.io.IOException
 import java.security.MessageDigest
+import java.text.ParsePosition
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
 import java.util.Base64
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 /** One wire format (AD-11): how to stream an answer and how to list models. Failures are typed, never thrown. */
 interface WireAdapter {
-    fun stream(baseUrl: String, model: String, apiKey: String, request: LlmRequest): Flow<LlmChunk>
+    fun stream(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        request: LlmRequest,
+        onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)? = null,
+    ): Flow<LlmChunk>
 
     suspend fun models(baseUrl: String, apiKey: String): ModelListResult
 }
@@ -43,6 +64,8 @@ interface WireAdapter {
 class ProviderAdapters(client: HttpClient) {
     private val openAi = OpenAiCompatibleAdapter(client)
     private val anthropic = AnthropicAdapter(client)
+
+    internal val openRouterQuota = OpenRouterQuotaClient(client)
 
     fun forKind(kind: ProviderKind): WireAdapter = when (kind) {
         ProviderKind.OPENAI_COMPATIBLE -> openAi
@@ -64,8 +87,52 @@ internal fun HttpResponse.toLlmError(): LlmError = when (status) {
     HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden -> LlmError.AuthFailed
     HttpStatusCode.PaymentRequired -> LlmError.QuotaExhausted
     HttpStatusCode.TooManyRequests ->
-        LlmError.RateLimited(headers[HttpHeaders.RetryAfter]?.toLongOrNull()?.times(1000))
+        LlmError.RateLimited(retryAfterMillis(headers[HttpHeaders.RetryAfter], System.currentTimeMillis()))
     else -> LlmError.Server
+}
+
+private val imfFixdate = DateTimeFormatter.ofPattern("EEE, dd MMM uuuu HH:mm:ss 'GMT'", Locale.US)
+    .withResolverStyle(ResolverStyle.STRICT)
+    .withZone(ZoneOffset.UTC)
+private val rfc850Date = Regex("[A-Za-z]+, [0-9]{2}-[A-Za-z]{3}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT")
+private val asctimeDate = Regex("[A-Za-z]{3} [A-Za-z]{3} (?:[0-9]{2}| [0-9]) [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}")
+
+internal fun retryAfterMillis(value: String?, nowMillis: Long): Long? {
+    val field = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (field.all { it in '0'..'9' }) {
+        val seconds = field.toLongOrNull() ?: return Long.MAX_VALUE
+        return if (seconds > Long.MAX_VALUE / 1000) Long.MAX_VALUE else seconds * 1000
+    }
+    val until = try {
+        Instant.from(imfFixdate.parse(field)).toEpochMilli()
+    } catch (_: DateTimeParseException) {
+        obsoleteHttpDateMillis(field, nowMillis)
+    } ?: return null
+    return (until - nowMillis).coerceAtLeast(0)
+}
+
+/** HTTP recipients also accept the older RFC 850 and asctime date spellings. */
+private fun obsoleteHttpDateMillis(field: String, nowMillis: Long): Long? {
+    val rfc850 = rfc850Date.matches(field)
+    val pattern = when {
+        rfc850 -> "EEEE, dd-MMM-yy HH:mm:ss 'GMT'"
+        asctimeDate.matches(field) -> "EEE MMM d HH:mm:ss yyyy"
+        else -> return null
+    }
+    val utc = TimeZone.getTimeZone("GMT")
+    val parser = SimpleDateFormat(pattern, Locale.US).apply {
+        timeZone = utc
+        isLenient = false
+        if (rfc850) {
+            // Interpret a two-digit year appearing more than 50 years in the future as a past year.
+            set2DigitYearStart(Calendar.getInstance(utc, Locale.US).apply {
+                timeInMillis = nowMillis
+                add(Calendar.YEAR, -50)
+            }.time)
+        }
+    }
+    val at = ParsePosition(0)
+    return parser.parse(field, at)?.takeIf { at.index == field.length }?.time
 }
 
 /** `[baseUrl]` without a trailing slash, followed by [path]. */
@@ -88,7 +155,10 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
     client: HttpClient,
     url: String,
     body: String,
+    offersTools: Boolean,
     auth: HttpRequestBuilder.() -> Unit,
+    kind: ProviderKind,
+    onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
     readStream: suspend FlowCollector<LlmChunk>.(HttpResponse) -> Unit,
 ) {
     // An exception thrown by the downstream collector must pass through untouched: emitting again after it would break
@@ -106,11 +176,18 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         client.preparePost(url) {
             auth()
             accept(ContentType.Text.EventStream)
-            contentType(ContentType.Application.Json)
-            setBody(body)
+            val json = body.encodeToByteArray()
+            // OkHttp treats Ktor's channel body as one-shot: no automatic replay of this paid POST.
+            setBody(object : OutgoingContent.ReadChannelContent() {
+                override val contentType = ContentType.Application.Json
+                override val contentLength = json.size.toLong()
+                override fun readFrom() = ByteReadChannel(json)
+            })
         }.execute { response ->
+            if (onRateLimits != null) response.headers.rateLimits(kind)?.let { onRateLimits(it) }
             if (!response.status.isSuccess()) {
-                guarded.emit(LlmChunk.Failed(response.toLlmError()))
+                val error = if (offersTools && response.isToolRejection()) LlmError.ToolsUnsupported else response.toLlmError()
+                guarded.emit(LlmChunk.Failed(error))
             } else {
                 guarded.readStream(response)
             }
@@ -122,6 +199,40 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         emit(LlmChunk.Failed(if (e is IOException) LlmError.Network else LlmError.Server))
     }
 }
+
+private class RateLimitHeaders(val unit: RateLimitUnit, val remaining: String, val limit: String)
+
+private val openAiRateLimitHeaders = arrayOf(
+    RateLimitHeaders(RateLimitUnit.REQUESTS, "x-ratelimit-remaining-requests", "x-ratelimit-limit-requests"),
+    RateLimitHeaders(RateLimitUnit.TOKENS, "x-ratelimit-remaining-tokens", "x-ratelimit-limit-tokens"),
+)
+
+private val anthropicRateLimitHeaders = arrayOf(
+    RateLimitHeaders(RateLimitUnit.REQUESTS, "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-requests-limit"),
+    RateLimitHeaders(RateLimitUnit.TOKENS, "anthropic-ratelimit-tokens-remaining", "anthropic-ratelimit-tokens-limit"),
+    RateLimitHeaders(RateLimitUnit.INPUT_TOKENS, "anthropic-ratelimit-input-tokens-remaining", "anthropic-ratelimit-input-tokens-limit"),
+    RateLimitHeaders(RateLimitUnit.OUTPUT_TOKENS, "anthropic-ratelimit-output-tokens-remaining", "anthropic-ratelimit-output-tokens-limit"),
+)
+
+private fun Headers.rateLimits(kind: ProviderKind): List<RateLimitQuota>? {
+    val fields = when (kind) {
+        ProviderKind.OPENAI_COMPATIBLE -> openAiRateLimitHeaders
+        ProviderKind.ANTHROPIC -> anthropicRateLimitHeaders
+    }
+    var observations: ArrayList<RateLimitQuota>? = null
+    for (field in fields) {
+        val remaining = nonNegativeCount(field.remaining)
+        val limit = nonNegativeCount(field.limit)
+        if (remaining != null || limit != null) {
+            val found = observations ?: ArrayList<RateLimitQuota>(fields.size).also { observations = it }
+            found.add(RateLimitQuota(field.unit, remaining, limit))
+        }
+    }
+    return observations
+}
+
+private fun Headers.nonNegativeCount(name: String): Long? =
+    get(name)?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
 
 /**
  * Reads the server-sent `data:` payloads of [response] one by one, skipping `event:` names, blank
@@ -140,13 +251,30 @@ internal suspend inline fun HttpResponse.readDataLines(onData: (String) -> Boole
 private class ModelList(val data: List<ModelEntry> = emptyList())
 
 @Serializable
-private class ModelEntry(val id: String)
+private class ModelEntry(
+    val id: String,
+    @SerialName("supported_parameters") val supportedParameters: JsonElement? = null,
+    @SerialName("context_length") val contextLength: JsonElement? = null,
+) {
+    fun toCatalogModel(readOpenRouterMetadata: Boolean): CatalogModel {
+        if (!readOpenRouterMetadata) return CatalogModel(id)
+        val supportsTools = (supportedParameters as? JsonArray)?.any { it.wireStringOrNull() == "tools" }
+        val contextLimit = (contextLength as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
+        return CatalogModel(id, supportsTools, contextLimit)
+    }
+}
+
+private class CatalogEntries(override val entries: List<CatalogModel>) : ModelListResult.Models
 
 /**
- * `GET [url]` with the caller's auth headers, reading `data[].id`. Any failure, an unreadable body or an
- * empty list is [ModelListResult.Unavailable] so the caller can fall back to typing the model.
+ * `GET [url]` with the caller's auth headers. Any failure, an unreadable body or an empty list is
+ * [ModelListResult.Unavailable] so the caller can fall back to typing the model.
  */
-internal suspend fun HttpClient.listModelIds(url: String, auth: HttpRequestBuilder.() -> Unit): ModelListResult = try {
+internal suspend fun HttpClient.listModelCatalog(
+    url: String,
+    readOpenRouterMetadata: Boolean = false,
+    auth: HttpRequestBuilder.() -> Unit,
+): ModelListResult = try {
     val response = get(url) {
         auth()
         accept(ContentType.Application.Json)
@@ -154,8 +282,9 @@ internal suspend fun HttpClient.listModelIds(url: String, auth: HttpRequestBuild
     if (!response.status.isSuccess()) {
         ModelListResult.Unavailable(response.toLlmError())
     } else {
-        val ids = wireJson.decodeFromString(ModelList.serializer(), response.bodyAsText()).data.map { it.id }.distinct()
-        if (ids.isEmpty()) ModelListResult.Unavailable(null) else ModelListResult.Models(ids)
+        val data = wireJson.decodeFromString(ModelList.serializer(), response.bodyAsText()).data
+        val entries = data.distinctBy { it.id }.map { it.toCatalogModel(readOpenRouterMetadata) }
+        if (entries.isEmpty()) ModelListResult.Unavailable(null) else CatalogEntries(entries)
     }
 } catch (e: CancellationException) {
     throw e

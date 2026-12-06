@@ -256,7 +256,6 @@ private fun OutcomeFields(outcome: ToolOutcome) {
     outcome.target?.let { ToolField(R.string.tool_field_target, it) }
     outcome.exitCode?.let { ToolField(R.string.tool_field_exit_code, it.toString()) }
     for (source in outcome.sourceUrls) ToolField(R.string.tool_field_source, source)
-    outcome.truncationHint?.let { ToolField(R.string.action_field_capture_note, it) }
 }
 
 @StringRes

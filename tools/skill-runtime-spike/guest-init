@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+finish() {
+    code=$?
+    printf 'GUEST_EXIT=%s\n' "$code"
+    exec poweroff -f
+}
+trap finish EXIT
+
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs -o ro sysfs /sys
+mkdir -p /work
+mount -t tmpfs -o size=64m,nosuid,nodev,mode=0700 tmpfs /work
+chown 65534:65534 /work
+cp /probe/lumynoid-fixture.tgz /work/
+chmod 0444 /work/lumynoid-fixture.tgz
+set -- /sys/class/net/*
+[ "$#" -eq 1 ] && [ "$1" = /sys/class/net/lo ]
+printf 'GUEST_NETWORK=LOOPBACK_ONLY\n'
+cd /work
+su nobody -s /bin/sh -c 'export HOME=/work npm_config_cache=/work/.npm-cache; test "$(id -u)" = 65534; exec /bin/sh /probe/npm-fixture.sh'
+printf 'GUEST_NPM=PASS\n'

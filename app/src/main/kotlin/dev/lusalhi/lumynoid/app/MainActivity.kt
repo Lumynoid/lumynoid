@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 class MainActivity : ComponentActivity() {
     private val viewModel: ChatViewModel by viewModels()
     private val providers: ProvidersViewModel by viewModels()
+    private val webSearchSettings get() = (application as LumynoidApp).graph.webSearchSettings
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,7 +53,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             LumynoidTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Root(viewModel, providers)
+                    Root(viewModel, providers, webSearchSettings)
                 }
             }
         }
@@ -83,7 +85,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel) {
+private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel, webSearchSettings: WebSearchSettings) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -154,7 +156,7 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel) {
             Modifier.weight(1f).fillMaxWidth()
                 .then(if (report != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
         ) {
-            Screens(state, viewModel, providers)
+            Screens(state, viewModel, providers, webSearchSettings)
         }
     }
 
@@ -170,7 +172,12 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel) {
 }
 
 @Composable
-private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: ProvidersViewModel) {
+internal fun Screens(
+    state: ChatState,
+    viewModel: ChatViewModel,
+    providers: ProvidersViewModel,
+    webSearchSettings: WebSearchSettings,
+) {
     val context = LocalContext.current
     when (state.screen) {
         Screen.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -185,9 +192,21 @@ private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: Provi
                 onFirstRunDone = viewModel::providerReady,
             )
         }
-        Screen.CHAT, Screen.ACTION_LOG -> {
-            // The chat's saveable state (its unsent draft) survives a trip to the action log and back.
+        Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS -> {
+            // Keep the unsent draft when opening the action log or Web Search settings.
             val chatSaveable = rememberSaveableStateHolder()
+            var packagePickerChat by rememberSaveable { mutableStateOf<String?>(null) }
+            var inputPickerChat by rememberSaveable { mutableStateOf<String?>(null) }
+            val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                val chat = packagePickerChat
+                packagePickerChat = null
+                if (uri != null && chat != null) viewModel.pickSkillPackage(chat, uri)
+            }
+            val inputPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                val chat = inputPickerChat
+                inputPickerChat = null
+                if (uri != null && chat != null) viewModel.pickSkillInput(chat, uri)
+            }
             var selected by remember(state.conversationId, state.screen, state.approvalFocus) {
                 mutableStateOf<IndexedValue<ArtifactIdentity>?>(null)
             }
@@ -207,13 +226,37 @@ private fun Screens(state: ChatState, viewModel: ChatViewModel, providers: Provi
                         onSend = viewModel::send,
                         onStop = viewModel::stop,
                         onOpenProvider = viewModel::openProvider,
+                        onOpenWebSearchSettings = viewModel::openWebSearchSettings,
+                        onInstallSampleSkill = viewModel::installSampleSkill,
                         onOpenConversations = viewModel::openConversations,
                         onNewConversation = viewModel::newConversation,
                         onApprovalDecision = viewModel::resolveApproval,
                         onOpenActionLog = viewModel::openActionLog,
                         onOpenArtifact = openArtifact,
+                        onInstallSkillPackage = if (viewModel.cliSkillsAvailable) {
+                            {
+                                packagePickerChat = state.composerKey
+                                packagePicker.launch(arrayOf("*/*"))
+                            }
+                        } else null,
+                        onRequestSkillInstall = if (viewModel.cliSkillsAvailable) {
+                            { value -> state.composerKey?.let { viewModel.requestSkillInstall(it, value) } }
+                        } else null,
+                        onSkillSourceDecision = viewModel::decideSkillSource,
+                        skillAccountIds = viewModel.skillAccountIds,
+                        onConnectSkillAccount = viewModel::connectSkillAccount,
+                        onRevokeSkillAccount = viewModel::revokeSkillAccount,
+                        onPickSkillInput = if (viewModel.cliSkillsAvailable && state.providerConfigured) {
+                            {
+                                inputPickerChat = state.composerKey
+                                inputPicker.launch(arrayOf("*/*"))
+                            }
+                        } else null,
+                        onClearSkillInput = viewModel::clearSkillInput,
                     )
                 }
+            } else if (state.screen == Screen.WEB_SEARCH_SETTINGS) {
+                WebSearchSettingsScreen(webSearchSettings, onBack = viewModel::closeWebSearchSettings)
             } else {
                 state.conversationId?.let { id ->
                     ActionLogScreen(

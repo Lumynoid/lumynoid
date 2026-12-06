@@ -33,6 +33,11 @@ enum class FailureReason {
     @SerialName("approval_changed") APPROVAL_CHANGED,
     @SerialName("malformed_tool_call") MALFORMED_TOOL_CALL,
     @SerialName("budget_exhausted") BUDGET_EXHAUSTED,
+    @SerialName("route_exhausted") ROUTE_EXHAUSTED,
+    @SerialName("context_limit_exceeded") CONTEXT_LIMIT_EXCEEDED,
+    @SerialName("web_search_exhausted") WEB_SEARCH_EXHAUSTED,
+    @SerialName("skill_install_failed") SKILL_INSTALL_FAILED,
+    @SerialName("skill_catalog_unreadable") SKILL_CATALOG_UNREADABLE,
 }
 
 @Serializable
@@ -64,7 +69,8 @@ sealed class TaskEvent {
     val needsRecovery: Boolean
         get() = when (this) {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
-            is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry -> true
+            is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
+            is ProviderSwitched -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -93,6 +99,19 @@ sealed class TaskEvent {
         override val taskId: String,
         override val at: Long,
         val text: String,
+        /** Stored with the reply so reopening chat cannot show a notice without its message. */
+        val textOnlyFallback: Boolean = false,
+    ) : TaskEvent()
+
+    @Serializable
+    @SerialName("provider_switched")
+    data class ProviderSwitched(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        val primaryName: String,
+        val backupName: String,
+        val reason: ProviderSwitchReason,
     ) : TaskEvent()
 
     @Serializable
@@ -109,6 +128,8 @@ sealed class TaskEvent {
         val calls: List<RequestedToolCall>,
         /** The first denied assessment stopped this whole batch before any tool ran. */
         val deniedCallIds: List<String> = emptyList(),
+        /** An app-selected action, not an assistant tool-call message. */
+        val auditOnly: Boolean = false,
     ) : TaskEvent()
 
     @Serializable
@@ -119,6 +140,8 @@ sealed class TaskEvent {
         override val at: Long,
         val callId: String,
         val outcome: ToolOutcome,
+        /** The original assistant call ID, or null for an audit-only outcome. */
+        val modelCallId: String? = callId,
     ) : TaskEvent()
 
     /** A previously requested call was denied when its risk was checked again. */

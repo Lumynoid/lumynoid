@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.lusalhi.lumynoid.core.ActiveModel
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ConnectOutcome
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
 import dev.lusalhi.lumynoid.core.LlmError
@@ -16,10 +17,14 @@ import dev.lusalhi.lumynoid.core.ProviderPresets
 import dev.lusalhi.lumynoid.core.ProviderSaveResult
 import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.core.connectAndSave
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed interface TestState {
     data object Idle : TestState
@@ -30,8 +35,8 @@ sealed interface TestState {
 
 sealed interface ModelsState {
     data object Idle : ModelsState
-    data object Loading : ModelsState
-    data class Loaded(val ids: List<String>) : ModelsState
+    class Loading : ModelsState
+    data class Loaded(val catalog: ModelListResult.Models) : ModelsState
 
     /** The provider gave no usable list; the user types the model name instead. */
     data class Unavailable(val error: LlmError?) : ModelsState
@@ -60,7 +65,9 @@ data class ProviderFormState(
     val complete get() = !baseUrlMissing && !apiKeyMissing && !modelMissing
     val canListModels get() = !baseUrlMissing && !apiKeyMissing
 
-    fun toDraft() = ProviderDraft(id, presetId, name, baseUrl, apiKey, model, makeActive, kind)
+    fun toDraft() = ProviderDraft(
+        id, presetId, name, baseUrl, apiKey, model, makeActive, kind, catalog = (models as? ModelsState.Loaded)?.catalog,
+    )
 }
 
 data class CallLimitState(
@@ -85,6 +92,9 @@ data class ProvidersState(
     val active: ActiveModel? = null,
     val form: ProviderFormState? = null,
     val callLimit: CallLimitState? = null,
+    val backups: List<BackupModel> = emptyList(),
+    val savingBackups: Boolean = false,
+    val backupSaveFailed: Boolean = false,
 ) {
     /** The form of the very first provider: nothing is saved yet, so setup is guided. */
     val isFirstRun get() = form != null && form.id == null && providers.isEmpty()
@@ -107,11 +117,12 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
     private val graph = (application as LumynoidApp).graph
     private val admin = graph.providerAdmin
     private val taskSettings = graph.data.taskSettings
+    private val overviewLock = Mutex()
 
     private val _state = MutableStateFlow(ProvidersState())
     val state: StateFlow<ProvidersState> = _state
 
-    init { refresh() }
+    internal val routerState = graph.llm.state
 
     fun editCallLimit(input: String) = _state.update { current ->
         val limit = current.callLimit ?: return@update current
@@ -133,16 +144,18 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Re-reads settings when opened. With no saved providers, opens the form for the first one. */
-    fun refresh() {
-        viewModelScope.launch {
-            val limit = taskSettings.maxLlmCalls()
-            _state.update { it.copy(callLimit = it.callLimit?.withSavedLimit(limit) ?: CallLimitState(limit)) }
-            reloadOverview(closeForm = false)
-        }
+    suspend fun refresh() {
+        val limit = taskSettings.maxLlmCalls()
+        _state.update { it.copy(callLimit = it.callLimit?.withSavedLimit(limit) ?: CallLimitState(limit)) }
+        reloadOverview(closeForm = false)
+    }
+
+    internal suspend fun refreshQuotas(providers: List<ProviderSummary>) = coroutineScope {
+        for (provider in providers) launch { admin.fetchQuota(provider.id) }
     }
 
     /** Re-reads the saved providers into the state; [closeForm] also drops the form that was just saved. */
-    private suspend fun reloadOverview(closeForm: Boolean): ProviderOverview {
+    private suspend fun reloadOverview(closeForm: Boolean): ProviderOverview = overviewLock.withLock {
         val overview = admin.overview()
         _state.update { current ->
             val form = when {
@@ -150,9 +163,15 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
                 else -> current.form ?: if (overview.providers.isEmpty()) firstRunForm() else null
             }
             // Only a refresh marks the list as loaded; a save or connect keeps the flag as it was.
-            current.copy(loaded = current.loaded || !closeForm, providers = overview.providers, active = overview.active, form = form)
+            current.copy(
+                loaded = current.loaded || !closeForm,
+                providers = overview.providers,
+                active = overview.active,
+                form = form,
+                backups = overview.backups,
+            )
         }
-        return overview
+        overview
     }
 
     fun startAdd() = _state.update {
@@ -180,7 +199,16 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
     fun closeForm() = _state.update { it.copy(form = null) }
 
     /** A user edit: it makes an earlier test result stale. */
-    fun edit(transform: (ProviderFormState) -> ProviderFormState) = patch { transform(it).copy(test = TestState.Idle) }
+    fun edit(transform: (ProviderFormState) -> ProviderFormState) = patch { previous ->
+        val updated = transform(previous)
+        updated.copy(
+            test = TestState.Idle,
+            models = if (updated.hasSameCatalogSettings(previous)) updated.models else ModelsState.Idle,
+        )
+    }
+
+    private fun ProviderFormState.hasSameCatalogSettings(other: ProviderFormState) =
+        id == other.id && kind == other.kind && baseUrl == other.baseUrl && apiKey == other.apiKey
 
     private fun patch(transform: (ProviderFormState) -> ProviderFormState) =
         _state.update { s -> s.copy(form = s.form?.let(transform)) }
@@ -205,26 +233,19 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val sent = form.toDraft()
-        patch { it.copy(models = ModelsState.Loading) }
+        val loading = ModelsState.Loading()
+        patch { it.copy(models = loading) }
         viewModelScope.launch {
             val result = admin.listModels(sent)
             _state.update { s ->
                 val current = s.form ?: return@update s
-                // Only the form that asked still wants the answer; an edit of URL or key, a switch of kind, or another provider makes it stale.
-                val fresh = current.id == sent.id && current.kind == sent.kind &&
-                    current.baseUrl == sent.baseUrl && current.apiKey == sent.apiKey
-                s.copy(
-                    form = when {
-                        fresh -> current.copy(
-                            models = when (result) {
-                                is ModelListResult.Models -> ModelsState.Loaded(result.ids)
-                                is ModelListResult.Unavailable -> ModelsState.Unavailable(result.error)
-                            },
-                        )
-                        current.models == ModelsState.Loading -> current.copy(models = ModelsState.Idle)
-                        else -> current
-                    },
-                )
+                // A new request or form, or an edit to the connection, supersedes this result.
+                if (current.models !== loading) return@update s
+                val models = when (result) {
+                    is ModelListResult.Models -> ModelsState.Loaded(result)
+                    is ModelListResult.Unavailable -> ModelsState.Unavailable(result.error)
+                }
+                s.copy(form = current.copy(models = models))
             }
         }
     }
@@ -261,7 +282,7 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** A result belongs to the settings that were sent; a name or "use for chat" edit does not change what was tested. */
     private fun isFresh(current: ProviderFormState, sent: ProviderDraft) =
-        current.toDraft().copy(makeActive = sent.makeActive, name = sent.name) == sent
+        current.toDraft().copy(makeActive = sent.makeActive, name = sent.name, catalog = sent.catalog) == sent
 
     /**
      * First run: tests the connection and saves only when it works, then [onStarted] runs. With a key but no model yet,
@@ -282,10 +303,18 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
                 ConnectOutcome.Started -> {
                     // The tested settings are saved. If the user edited the form while the test ran, keep it open
                     // with those edits, tied to the saved provider so a later Save updates it instead of adding another.
-                    val edited = _state.value.form?.let { it.toDraft() != sent } == true
+                    val edited = _state.value.form?.let { it.toDraft().copy(catalog = sent.catalog) != sent } == true
                     val overview = reloadOverview(closeForm = !edited)
                     if (edited) {
-                        patch { it.copy(test = TestState.Idle, busy = false, id = it.id ?: overview.providers.singleOrNull()?.id) }
+                        patch {
+                            val id = it.id ?: overview.providers.singleOrNull()?.id
+                            it.copy(
+                                test = TestState.Idle,
+                                busy = false,
+                                id = id,
+                                models = if (id == it.id) it.models else ModelsState.Idle,
+                            )
+                        }
                     } else if (overview.active != null) {
                         onStarted()
                     }
@@ -334,6 +363,50 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
             admin.select(provider.id, model)
             val overview = admin.overview()
             _state.update { it.copy(active = overview.active) }
+        }
+    }
+
+    /** Choosing a saved model for a disabled provider adds it to the end of the chain. */
+    fun chooseBackupModel(providerId: String, modelId: String) = updateBackups { backups ->
+        val choice = BackupModel(providerId, modelId)
+        val index = backups.indexOfFirst { it.providerId == providerId }
+        if (index == -1) backups + choice else backups.toMutableList().apply { this[index] = choice }
+    }
+
+    fun disableBackup(providerId: String) = updateBackups { backups ->
+        backups.filterNot { it.providerId == providerId }
+    }
+
+    fun moveBackup(providerId: String, earlier: Boolean) = updateBackups { backups ->
+        val index = backups.indexOfFirst { it.providerId == providerId }
+        val destination = if (earlier) index - 1 else index + 1
+        if (index in backups.indices && destination in backups.indices) {
+            backups.toMutableList().apply { add(destination, removeAt(index)) }
+        } else {
+            backups
+        }
+    }
+
+    private fun updateBackups(edit: (List<BackupModel>) -> List<BackupModel>) {
+        if (_state.value.savingBackups) return
+        _state.update { it.copy(savingBackups = true, backupSaveFailed = false) }
+        viewModelScope.launch {
+            overviewLock.withLock {
+                val current = _state.value.backups
+                val backups = edit(current)
+                if (backups == current) {
+                    _state.update { it.copy(savingBackups = false) }
+                    return@withLock
+                }
+                try {
+                    admin.setBackups(backups)
+                    _state.update { it.copy(backups = backups, savingBackups = false) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _state.update { it.copy(savingBackups = false, backupSaveFailed = true) }
+                }
+            }
         }
     }
 }

@@ -11,6 +11,7 @@ import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
+import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.isPaused
 import kotlinx.coroutines.NonCancellable
@@ -42,7 +43,7 @@ class ScheduleToolProvider(
         ScheduleDeleteTool(),
     )
 
-    override fun tools(): List<Tool> = registered
+    override fun tools(task: ToolTask): List<Tool> = registered
 
     private inner class ScheduleCreateTool : Tool {
         override val name: String = TOOL_CREATE

@@ -1,0 +1,11 @@
+package	upstream SHA-256	upstream source
+c-ares	453bab9eb8c2bd4343b527dd97dbd77e1fab6608781dda2dbbfde7e480882c97	https://github.com/c-ares/c-ares/archive/refs/tags/v1.34.9.tar.gz
+libc++	753611f410d002cfcd3f3dc2ef49aad532089d3180b436c060a90bf0fcb64df2	https://dl.google.com/android/repository/android-ndk-r30-linux.zip
+libicu	06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99	https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
+libsqlite	387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b	https://www.sqlite.org/2026/sqlite-src-3540100.zip
+nodejs-lts	48ca3aa8a9b02133356922ef4fc80200e00598c80a4ef446f7c39a459222593d	https://nodejs.org/dist/v24.22.3/node-v24.22.3.tar.xz
+openssl	a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98	https://github.com/openssl/openssl/releases/download/openssl-3.6.5/openssl-3.6.5.tar.gz
+zlib	4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c	https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz
+
+Termux recipes and patches: https://github.com/termux/termux-packages/tree/c5182db426c07f3c24cee70dd8084c8baa6e8d97/packages
+The app redistributes only the Termux Android executables and shared libraries after APK-local dependency/SONAME/RUNPATH rewriting. SQLite is distributed under its public-domain dedication: https://sqlite.org/copyright.html

@@ -15,6 +15,10 @@ internal sealed interface ChatRow {
         override val key get() = event.id
     }
 
+    data class TextOnlyFallback(val assistantMessageId: String) : ChatRow {
+        override val key get() = "$assistantMessageId:text_only_fallback"
+    }
+
     data class Activity(
         override val key: String,
         val call: TaskEvent.RequestedToolCall,
@@ -43,7 +47,11 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
     val approvalRows = mutableMapOf<String, Int>()
     for (event in events) {
         when (event) {
-            is TaskEvent.UserMessage, is TaskEvent.AssistantMessage -> add(ChatRow.Event(event))
+            is TaskEvent.UserMessage, is TaskEvent.ProviderSwitched -> add(ChatRow.Event(event))
+            is TaskEvent.AssistantMessage -> {
+                if (event.textOnlyFallback) add(ChatRow.TextOnlyFallback(event.id))
+                add(ChatRow.Event(event))
+            }
             is TaskEvent.TaskFinished, is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> {
                 approvalRows.remove(event.taskId)?.let { index ->
                     set(index, (get(index) as ChatRow.Approval).copy(closed = true))
@@ -53,7 +61,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
             is TaskEvent.ToolCallRequested -> {
                 // Preflight-denied batches are audit-only: chat keeps its blocked error, not result-less cards.
                 if (event.deniedCallIds.isNotEmpty() && event.assistantText.isEmpty()) continue
-                if (event.assistantText.isNotBlank()) add(ChatRow.Event(event))
+                if (!event.auditOnly && event.assistantText.isNotBlank()) add(ChatRow.Event(event))
                 for (call in event.calls) {
                     callRows[event.taskId to call.call.id] = size
                     add(ChatRow.Activity("${event.id}:${call.call.id}", call))
@@ -165,6 +173,7 @@ internal fun actionTarget(call: TaskEvent.RequestedToolCall, outcome: ToolOutcom
         ?: call.description.args["source"]?.content
         ?: call.description.args[ScheduleToolProvider.UI_PROMPT]?.content
         ?: call.description.args[ScheduleToolProvider.UI_SCHEDULE_ID]?.content
+        ?: call.description.args["destination"]?.content
 
 /**
  * The read-only action log: every requested call keeps its request position, joined to its result,

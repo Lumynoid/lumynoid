@@ -32,12 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
+import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
@@ -59,6 +61,14 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     ScheduleToolProvider.CARD_LIST -> R.string.tool_schedule_list
     ScheduleToolProvider.CARD_UPDATE -> R.string.tool_schedule_update
     ScheduleToolProvider.CARD_DELETE -> R.string.tool_schedule_delete
+    "web_search" -> R.string.tool_web_search
+    "web_read" -> R.string.tool_web_read
+    "skill_install" -> R.string.tool_skill_install
+    "skill_run" -> R.string.tool_skill_run
+    "skill_account_pair" -> R.string.tool_skill_account_pair
+    "skill_account_read" -> R.string.tool_skill_account_read
+    "skill_financial_preview" -> R.string.tool_skill_financial_preview
+    "skill_financial_execute" -> R.string.tool_skill_financial_execute
     else -> R.string.tool_unknown
 }
 
@@ -236,7 +246,6 @@ internal fun ActivityCard(row: ChatRow.Activity, conversationId: String?, onOpen
                 CallFields(description, exclude = scheduleSummary?.excludedCallFieldKeys().orEmpty())
                 if (outcome != null) {
                     for (source in outcome.sourceUrls) ToolField(R.string.tool_field_source, source)
-                    outcome.truncationHint?.let { ToolField(R.string.tool_field_note, it) }
                     if (outcome.output.isNotEmpty()) {
                         val preview = remember(outcome.output) { outcome.output.take(OUTPUT_PREVIEW_LENGTH) }
                         ToolText(R.string.tool_field_output, preview)
@@ -268,6 +277,11 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
     val description = approval.call.description
     val context = LocalContext.current
     val scheduleSummary = scheduleCardSummary(context, description)
+    val summaryFields = when {
+        scheduleSummary != null -> scheduleSummary.excludedCallFieldKeys()
+        description.key == "skill_install" || description.key == "skill_account_pair" -> SKILL_GRANT_SUMMARY_FIELDS
+        else -> APPROVAL_SUMMARY_FIELDS
+    }
     val label = row.resolution?.approvalLabelRes() ?: when {
         pending -> R.string.approval_required
         !row.closed && elapsedDeadline != null -> R.string.approval_expired
@@ -283,20 +297,18 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
             if (scheduleSummary != null) {
                 ScheduleSummaryBlock(scheduleSummary)
             } else {
-                for (key in APPROVAL_SUMMARY_FIELDS) {
-                    description.args[key]?.let { ToolField(fieldLabel(key), it.content) }
-                }
+                for (key in summaryFields) description.args[key]?.let { CallField(key, it) }
             }
             ToolDetails {
                 val riskLabel = when (approval.risk) {
                     RiskAssessment.DESTRUCTIVE -> R.string.tool_risk_destructive
-                    RiskAssessment.EGRESS -> R.string.tool_risk_egress
+                    RiskAssessment.EGRESS -> if (description.key == "skill_run") R.string.tool_risk_skill_run else R.string.tool_risk_egress
                     RiskAssessment.FINANCIAL -> R.string.tool_risk_financial
                     RiskAssessment.PERSISTENT -> R.string.tool_risk_persistent
                     else -> R.string.tool_unknown
                 }
                 ToolField(R.string.tool_field_risk, stringResource(riskLabel))
-                CallFields(description, exclude = scheduleSummary?.excludedCallFieldKeys() ?: APPROVAL_SUMMARY_FIELDS)
+                CallFields(description, exclude = summaryFields)
                 if (approval.call.call.name == "shell_replace_file") {
                     val proposed = remember(approval.call.call.argsJson) {
                         (parseToolArguments(approval.call.call.argsJson)?.get("content") as? JsonPrimitive)?.content
@@ -327,8 +339,28 @@ private fun ToolDetails(content: @Composable () -> Unit) {
 internal fun CallFields(description: UiText, exclude: Set<String> = emptySet()) {
     for ((key, value) in description.args) {
         if (key in exclude) continue
-        val label = fieldLabel(key)
-        if (label == 0) LabeledValue(key, value.content) else ToolField(label, value.content)
+        CallField(key, value)
+    }
+}
+
+@Composable
+private fun CallField(key: String, value: JsonPrimitive) {
+    val label = fieldLabel(key)
+    val text = when (key) {
+        "skillInternet" -> stringResource(if (value.content == "true") R.string.tool_skill_public_internet else R.string.tool_skill_offline)
+        "skillOfflineCommands" -> if (value.content == "[]") stringResource(R.string.tool_skill_no_offline_commands) else value.content
+        "source" -> when (value.content) {
+            SkillArtifact.BUNDLED_SOURCE -> stringResource(R.string.tool_skill_source_bundled)
+            SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.tool_skill_source_local)
+            else -> value.content
+        }
+        else -> value.content
+    }
+    when {
+        key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> ToolText(label, text)
+        key == "source" && value.content.startsWith("https://") -> ToolText(label, text, maxHeight = 112.dp)
+        label == 0 -> LabeledValue(key, text)
+        else -> ToolField(label, text)
     }
 }
 
@@ -341,9 +373,9 @@ private fun LabeledValue(label: String, value: String) {
 }
 
 @Composable
-private fun ToolText(@StringRes label: Int, value: String) {
+private fun ToolText(@StringRes label: Int, value: String, maxHeight: Dp = 240.dp) {
     Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
-    SelectionContainer(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+    SelectionContainer(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
         Text(value, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
     }
 }
@@ -366,8 +398,27 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "operation" -> R.string.tool_field_operation
     "expectedSha256" -> R.string.tool_field_expected_hash
     "version" -> R.string.tool_field_version
+    "skill" -> R.string.tool_field_skill
+    "skillVersion" -> R.string.tool_field_skill_version
+    "skillSha256" -> R.string.tool_field_skill_hash
+    "skillArchiveSha256" -> R.string.tool_field_skill_archive_hash
+    "skillInput" -> R.string.tool_field_skill_input
+    "skillInputSha256" -> R.string.tool_field_skill_input_hash
+    "skillCommand" -> R.string.tool_field_skill_command
+    "skillEntrypoint" -> R.string.tool_field_skill_entrypoint
+    "skillInternet" -> R.string.tool_field_skill_internet
+    "skillOfflineCommands" -> R.string.tool_field_skill_offline_commands
+    "skillSourceDocument" -> R.string.tool_field_skill_source_document
+    "skillAccountReads" -> R.string.tool_field_skill_account_reads
+    "financialAsset" -> R.string.tool_field_financial_asset
+    "financialAmount" -> R.string.tool_field_financial_amount
+    "financialDestination" -> R.string.tool_field_financial_destination
+    "financialNetwork" -> R.string.tool_field_financial_network
     "sizeBytes" -> R.string.tool_field_size_bytes
     "source" -> R.string.tool_field_source
+    "query" -> R.string.tool_field_query
+    "destination" -> R.string.tool_field_search_destination
+    "url" -> R.string.tool_field_url
     ScheduleToolProvider.UI_PROMPT -> R.string.tool_field_schedule_prompt
     ScheduleToolProvider.UI_KIND -> R.string.tool_field_schedule_kind
     ScheduleToolProvider.UI_TRIGGER_AT_MILLIS -> R.string.tool_field_schedule_run_at
@@ -380,10 +431,15 @@ internal fun fieldLabel(key: String): Int = when (key) {
     else -> 0
 }
 
-private val APPROVAL_SUMMARY_FIELDS = setOf("path", "version", "source", "sizeBytes")
 private val SCHEDULE_SUMMARY_KEYS = setOf(
     ScheduleToolProvider.CARD_CREATE,
     ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE,
 )
+private val APPROVAL_SUMMARY_FIELDS =
+    setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "skill", "skillVersion",
+        "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet",
+        "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
+private val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
+    setOf("skillSourceDocument", "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

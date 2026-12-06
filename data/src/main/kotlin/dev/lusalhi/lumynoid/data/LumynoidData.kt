@@ -13,6 +13,7 @@ import dev.lusalhi.lumynoid.core.ProjectPort
 import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretPort
+import dev.lusalhi.lumynoid.core.SkillCatalog
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSettings
@@ -41,10 +42,7 @@ class LumynoidData(
     private val database: LumynoidDatabase =
         Room.databaseBuilder(appContext, LumynoidDatabase::class.java, "lumynoid.db")
             .setDriver(AndroidSQLiteDriver())
-            .addMigrations(
-                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
-            )
+            .withLumynoidMigrations()
             .build()
     private val blobs = EventBlobStore(File(appContext.filesDir, "event-blobs"))
 
@@ -58,6 +56,7 @@ class LumynoidData(
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())
     val secrets: SecretPort = KeystoreSecretStore(appContext)
+    val skills: SkillCatalog = InstalledSkillStore(File(appContext.filesDir, "installed-skills"))
     val taskSettings: TaskSettings = PreferenceTaskSettings(appContext.getSharedPreferences("task_settings", Context.MODE_PRIVATE))
 
     /** Only the main process supplies the read-only probe. Null leaves that chat pending. */

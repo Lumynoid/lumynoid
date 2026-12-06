@@ -1,11 +1,21 @@
 package dev.lusalhi.lumynoid.app
 
 import android.app.Application
+import android.net.Uri
+import android.os.Bundle
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import dev.lusalhi.lumynoid.app.skill.SkillDownloads
+import dev.lusalhi.lumynoid.app.skill.SkillInstallProposal
+import dev.lusalhi.lumynoid.app.skill.UnsupportedSkillArchive
+import dev.lusalhi.lumynoid.app.skill.discoveredArchiveUrl
+import dev.lusalhi.lumynoid.app.skill.isSkillSearchName
+import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
+import dev.lusalhi.lumynoid.core.CliSkillPackage
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
@@ -13,11 +23,18 @@ import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
+import dev.lusalhi.lumynoid.core.SkillArtifact
+import dev.lusalhi.lumynoid.core.SkillInput
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
+import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.TaskSchedule
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,10 +50,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, SCHEDULES, ACTION_LOG }
+enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, SCHEDULES, ACTION_LOG, WEB_SEARCH_SETTINGS }
 
 /** Each notification tap requests a fresh scroll, even when its target has not changed. */
 class ApprovalFocus(val eventId: String)
+
+class SkillSourceChoices(val taskId: String, val urls: List<String>)
 
 data class ChatState(
     val screen: Screen = Screen.LOADING,
@@ -55,7 +74,7 @@ data class ChatState(
     /** Projects whose cleanup call is running in this session; their Resume deletion action is disabled. */
     val deletingProjectIds: Set<String> = emptySet(),
     val conversationId: String? = null,
-    val draftProjectId: String? = null,
+    val composerKey: String? = conversationId,
     val chatProjectName: String? = null,
     /** Title of the open conversation; empty for a new or untitled one. */
     val title: String = "",
@@ -65,25 +84,59 @@ data class ChatState(
     val runningTaskId: String? = null,
     val approvalDeadlines: Map<String, Long> = emptyMap(),
     val approvalFocus: ApprovalFocus? = null,
+    val skillInputName: String? = null,
+    val skillSourceChoices: SkillSourceChoices? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class ChatViewModel(application: Application) : AndroidViewModel(application) {
+class ChatViewModel internal constructor(
+    application: Application,
+    private val savedState: SavedStateHandle,
+    private val agent: ChatAgentConnection,
+    private val skillDownloads: () -> SkillDownloads,
+) : AndroidViewModel(application) {
+    constructor(application: Application, savedState: SavedStateHandle) : this(
+        application, savedState, AgentConnection(application), { (application as LumynoidApp).graph.skillDownloads },
+    )
 
     private val graph = (application as LumynoidApp).graph
-    private val agent = AgentConnection(application)
 
     private val screen = MutableStateFlow(Screen.LOADING)
     private val providerConfigured = MutableStateFlow(false)
-    private class ChatSelection(val id: String? = null, val draftProjectId: String? = null) {
-        // Under conversationLock. Sends already queued for a draft share its eventual saved ID.
+    private class ChatSelection(
+        val id: String? = null,
+        val draftProjectId: String? = null,
+        val composerKey: String,
+        val pickerScope: Any = Any(),
+    ) {
+        // Under conversationLock. Actions queued for a draft share its eventual saved ID.
         var savedId: String? = id
     }
 
-    private val conversation = MutableStateFlow(ChatSelection())
+    private val conversation = MutableStateFlow(newDraft())
     private val projectPageId = MutableStateFlow<String?>(null)
     private val deletingProjects = MutableStateFlow<Set<String>>(emptySet())
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
+    private val selectedSkillInput = MutableStateFlow<SkillSelection?>(null)
+    private var pendingSkillInput: Job? = null
+    private var discovery: SkillDiscovery? = null
+    private val discoveredSources = MutableStateFlow<DiscoverySources?>(null)
+    internal val cliSkillsAvailable: Boolean get() = graph.cliSkills.available
+    internal val skillAccountIds: Set<String> get() = graph.skillAccounts.registrations.keys
+
+    private data class SkillSelection(val composerKey: String, val input: SkillInput)
+    private class SkillDiscovery(val chat: ChatSelection) {
+        var job: Job? = null
+    }
+    private class DiscoverySources(val request: SkillDiscovery, val choices: SkillSourceChoices)
+
+    private data class HeaderSelection(
+        val chat: ChatSelection,
+        val focus: ApprovalFocus?,
+        val projectPageId: String?,
+        val skillInputName: String?,
+        val skillSources: SkillSourceChoices?,
+    )
 
     private val events = conversation.map { it.id }.distinctUntilChanged().flatMapLatest { id ->
         // Tagged with its conversation so a stale list is never shown under another conversation.
@@ -91,6 +144,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val live = agent.runner.flatMapLatest { it?.live ?: flowOf(null) }
     private val active = agent.runner.flatMapLatest { it?.active ?: flowOf(null) }
+    // A notification can open the live approval before the activity binds to the service.
+    private val approvals = agent.runner.flatMapLatest { it?.pendingApprovals ?: graph.runner.pendingApprovals }
     private val pending = agent.runner.flatMapLatest { it?.pendingConversations ?: flowOf(null) }
 
     private val conversations = graph.data.conversations.observeAll()
@@ -121,7 +176,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val reliability: ScheduleReliabilityState,
     )
 
-    private val selection = combine(conversation, approvalFocus, projectPageId, ::Triple)
+    private val selection = combine(conversation, approvalFocus, projectPageId, selectedSkillInput, discoveredSources) {
+        chat, focus, page, input, sources ->
+        HeaderSelection(
+            chat, focus, page, input?.takeIf { it.composerKey == chat.composerKey }?.input?.name,
+            sources?.takeIf { it.request.chat.pickerScope === chat.pickerScope }?.choices,
+        )
+    }
     private val reliability = combine(
         canScheduleExactAlarms,
         ignoringBatteryOptimizations,
@@ -134,8 +195,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         conversations, projects, deletingProjects, schedules, reliability, ::ListsSnapshot,
     )
     private val header = combine(
-        screen, providerConfigured, selection, lists, graph.runner.pendingApprovals,
-    ) { screen, configured, (chat, focus, projectPageId), snapshot, approvals ->
+        screen, providerConfigured, selection, lists, approvals,
+    ) { screen, configured, (chat, focus, projectPageId, skillInputName, skillSources), snapshot, approvals ->
         val all = snapshot.conversations
         val projects = snapshot.projects
         val deleting = snapshot.deletingProjects
@@ -156,7 +217,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             projectPage = projects.firstOrNull { it.id == projectPageId },
             deletingProjectIds = deleting,
             conversationId = id,
-            draftProjectId = chat.draftProjectId,
+            composerKey = chat.composerKey,
             chatProjectName = projects.firstOrNull { it.id == chatProjectId }?.name,
             title = current?.title.orEmpty(),
             approvalDeadlines = buildMap {
@@ -165,6 +226,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             },
             approvalFocus = focus,
+            skillInputName = skillInputName,
+            skillSourceChoices = skillSources,
         )
     }
 
@@ -187,7 +250,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
-        conversation.value = ChatSelection(graph.data.conversations.latest()?.id)
+        graph.data.conversations.latest()?.let { conversation.value = savedChat(it.id) }
         screen.value = if (refreshConfigured()) Screen.CHAT else Screen.PROVIDER
     }
 
@@ -315,6 +378,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openProvider() { screen.value = Screen.PROVIDER }
+
+    internal fun openWebSearchSettings() { screen.value = Screen.WEB_SEARCH_SETTINGS }
+
+    internal fun closeWebSearchSettings() { screen.value = Screen.CHAT }
 
     /** Leaves the provider screen for the chat, once the app has a provider and model to chat with. */
     fun closeProvider() {
@@ -508,7 +575,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val capturedIsOpen = current.id == captured.selection.id &&
                         current.draftProjectId == captured.selection.draftProjectId
                     if ((captured.projectId == id && capturedIsOpen) || current.draftProjectId == id) {
-                        conversation.value = ChatSelection()
+                        selectChat(newDraft())
                     }
                     if (projectPageId.value == id) {
                         projectPageId.value = null
@@ -542,19 +609,33 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openConversation(id: String) {
         approvalFocus.value = null
-        conversation.value = ChatSelection(id)
+        if (conversation.value.id != id) selectChat(savedChat(id))
         screen.value = Screen.CHAT
     }
 
-    /** The conversation itself is created on the first message, so nothing is written here. */
+    /** The draft is persisted only when its first action is submitted. */
     fun newConversation() = startConversation(null)
 
     fun newProjectConversation(projectId: String) = startConversation(projectId)
 
+    private fun newDraft(projectId: String? = null) =
+        ChatSelection(draftProjectId = projectId, composerKey = "draft:${UUID.randomUUID()}")
+
+    private fun savedChat(id: String): ChatSelection {
+        val promotion = savedState.get<Bundle>(PROMOTED_COMPOSER)
+        val composerKey = promotion?.takeIf { it.getString(PROMOTED_CHAT_ID) == id }?.getString(COMPOSER_KEY)
+        return ChatSelection(id, composerKey = composerKey ?: id)
+    }
+
     private fun startConversation(projectId: String?) {
         approvalFocus.value = null
-        conversation.value = ChatSelection(draftProjectId = projectId)
+        selectChat(newDraft(projectId))
         screen.value = Screen.CHAT
+    }
+
+    private fun selectChat(selection: ChatSelection) {
+        clearSkillDiscovery()
+        conversation.value = selection
     }
 
     fun renameConversation(id: String, title: String) {
@@ -574,7 +655,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         Toast.makeText(getApplication(), messageRes, Toast.LENGTH_SHORT).show()
                     } else if (conversation.value.id == id) {
-                        conversation.value = ChatSelection()
+                        selectChat(newDraft())
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -591,28 +672,235 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         agent.runner.value?.cancel(taskId)
     }
 
+    internal fun installSampleSkill() {
+        if (screen.value != Screen.CHAT) return
+        submitConversationAction(
+            "",
+            R.string.chat_sample_skill_request_failed,
+        ) { runner, id ->
+            runner.submitSkillInstall(id, graph.sampleSkill)
+        }
+    }
+
+    internal fun pickSkillPackage(composerKey: String, uri: Uri) {
+        val chat = pickerChat(composerKey) ?: return
+        proposeSkillInstall(R.string.chat_skill_package_invalid, { isPickerCurrent(chat) }) {
+            getApplication<Application>().contentResolver.withSkillDocument(
+                uri, CliSkillPackage.MAX_ARCHIVE_BYTES,
+            ) { bytes, name ->
+                SkillInstallProposal(SkillArtifact.fromNpmArchive(bytes), SkillArtifact.LOCAL_SOURCE, name)
+            }
+        }
+    }
+
+    internal fun requestSkillInstall(composerKey: String, input: String) {
+        val chat = pickerChat(composerKey) ?: return
+        val value = input.trim()
+        if (value.isEmpty()) return
+        clearSkillDiscovery()
+        val request = SkillDiscovery(chat)
+        discovery = request
+        if (!isSkillSearchName(value)) {
+            downloadSkillSource(request, value)
+            return
+        }
+        submitConversationAction("", R.string.chat_skill_search_failed, maySubmit = { isCurrent(request) }) { runner, id ->
+            val taskId = runner.submitSkillSearch(id, value)
+            if (isCurrent(request)) {
+                request.job = viewModelScope.launch { collectSkillSources(request, runner, id, taskId) }
+            } else {
+                runner.cancel(taskId)
+            }
+        }
+    }
+
+    private suspend fun collectSkillSources(request: SkillDiscovery, runner: TaskRunner, id: String, taskId: String) {
+        val history = try {
+            graph.data.events.observe(id).first { events ->
+                events.any { it.taskId == taskId &&
+                    (it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed || it is TaskEvent.TaskCancelled) }
+            }
+        } catch (e: CancellationException) {
+            runner.cancel(taskId)
+            throw e
+        } catch (_: Exception) {
+            if (isCurrent(request)) showSkillMessage(R.string.chat_skill_search_failed)
+            return
+        }
+        if (!isCurrent(request) || history.last { it.taskId == taskId } !is TaskEvent.TaskFinished) return
+        val result = history.lastOrNull { it.taskId == taskId && it is TaskEvent.ToolResult } as? TaskEvent.ToolResult
+        val urls = buildList {
+            for (raw in result?.outcome?.sourceUrls.orEmpty()) {
+                val url = discoveredArchiveUrl(raw) ?: continue
+                if (url !in this) add(url)
+            }
+        }
+        if (urls.isEmpty()) {
+            showSkillMessage(R.string.chat_skill_no_sources)
+        } else {
+            discoveredSources.value = DiscoverySources(request, SkillSourceChoices(taskId, urls))
+        }
+    }
+
+    internal fun decideSkillSource(choices: SkillSourceChoices, url: String?) {
+        val offered = discoveredSources.value ?: return
+        if (screen.value != Screen.CHAT || offered.choices !== choices || !isCurrent(offered.request)) return
+        if (url == null) {
+            clearSkillDiscovery()
+        } else if (url in offered.choices.urls) {
+            discoveredSources.value = null
+            downloadSkillSource(offered.request, url)
+        }
+    }
+
+    private fun downloadSkillSource(request: SkillDiscovery, url: String) {
+        request.job = proposeSkillInstall(R.string.chat_skill_url_invalid, { isCurrent(request) }) {
+            skillDownloads().proposal(url)
+        }
+    }
+
+    private fun clearSkillDiscovery() {
+        val job = discovery?.job
+        discovery = null
+        discoveredSources.value = null
+        job?.cancel()
+    }
+
+    private fun isCurrent(request: SkillDiscovery) =
+        discovery === request && isSameChat(request.chat)
+
+    private fun showSkillMessage(message: Int) =
+        Toast.makeText(getApplication(), message, Toast.LENGTH_SHORT).show()
+
+    private fun proposeSkillInstall(
+        failure: Int,
+        stillAllowed: () -> Boolean,
+        read: suspend () -> SkillInstallProposal,
+    ): Job = readSkillSelection(failure, stillAllowed, read) { proposal ->
+        submitConversationAction(
+            "", R.string.chat_skill_package_install_failed, maySubmit = stillAllowed,
+        ) { runner, id ->
+            val taskId = runner.submitSkillInstall(id, proposal.artifact, proposal.source, proposal.localDocumentName)
+            if (!stillAllowed()) runner.cancel(taskId)
+        }
+    }
+
+    internal fun connectSkillAccount(skillId: String, credential: String) {
+        if (screen.value != Screen.CHAT || skillId !in skillAccountIds) return
+        submitConversationAction("", R.string.chat_skill_pair_failed) { runner, id ->
+            runner.submitSkillPair(id, graph.skillAccounts.proposal(skillId, credential))
+        }
+    }
+
+    internal fun revokeSkillAccount(skillId: String) {
+        if (skillId !in skillAccountIds) return
+        graph.skillAccounts.revoke(skillId)
+        Toast.makeText(getApplication(), R.string.chat_skill_account_revoked, Toast.LENGTH_SHORT).show()
+    }
+
+    internal fun pickSkillInput(composerKey: String, uri: Uri) {
+        val chat = pickerChat(composerKey) ?: return
+        cancelSkillInputRead()
+        val app = getApplication<Application>()
+        pendingSkillInput = readSkillSelection(R.string.chat_skill_input_invalid, { isPickerCurrent(chat) }, read = {
+            app.contentResolver.withSkillDocument(uri, SkillInput.MAX_BYTES) { bytes, name ->
+                SkillInput.snapshot(name ?: app.getString(R.string.chat_skill_input_default), bytes)
+            }
+        }) { selectedSkillInput.value = SkillSelection(composerKey, it) }
+    }
+
+    internal fun clearSkillInput() {
+        cancelSkillInputRead()
+        selectedSkillInput.value = null
+    }
+
+    private fun cancelSkillInputRead() {
+        pendingSkillInput?.cancel()
+        pendingSkillInput = null
+    }
+
+    private fun pickerChat(composerKey: String): ChatSelection? =
+        conversation.value.takeIf { cliSkillsAvailable && screen.value == Screen.CHAT && it.composerKey == composerKey }
+
+    private fun isSameChat(chat: ChatSelection) = conversation.value.pickerScope === chat.pickerScope
+
+    private fun isPickerCurrent(chat: ChatSelection) = screen.value == Screen.CHAT && isSameChat(chat)
+
+    private fun <T> readSkillSelection(
+        failure: Int,
+        isCurrent: () -> Boolean,
+        read: suspend () -> T,
+        accept: (T) -> Unit,
+    ): Job = viewModelScope.launch {
+        try {
+            val snapshot = read()
+            currentCoroutineContext().ensureActive()
+            if (isCurrent()) accept(snapshot)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            val message = if (e is UnsupportedSkillArchive) R.string.chat_skill_archive_unsupported else failure
+            if (isCurrent()) showSkillMessage(message)
+        }
+    }
+
     fun send(text: String, onComplete: (Boolean) -> Unit = {}) {
         val input = text.trim()
         if (input.isEmpty() || !providerConfigured.value) {
             onComplete(false)
             return
         }
+        cancelSkillInputRead()
+        val selected = selectedSkillInput.value?.takeIf { it.composerKey == conversation.value.composerKey }
+        submitConversationAction(input, R.string.chat_send_failed, onComplete = { accepted ->
+            if (accepted && selected != null) selectedSkillInput.compareAndSet(selected, null)
+            onComplete(accepted)
+        }) { runner, id ->
+            runner.submit(TaskRequest(Origin.User, id, input), selected?.input)
+        }
+    }
+
+    private fun submitConversationAction(
+        title: String,
+        failureMessage: Int,
+        onComplete: (Boolean) -> Unit = {},
+        maySubmit: () -> Boolean = { true },
+        submit: suspend (TaskRunner, String) -> Unit,
+    ) {
         val selection = conversation.value
         viewModelScope.launch {
             conversationLock.withLock {
+                if (!maySubmit()) return@withLock onComplete(false)
                 val accepted = try {
-                    val id = selection.savedId ?: graph.data.conversations.create(input, selection.draftProjectId).id.also {
+                    val runner = agent.runner.filterNotNull().first()
+                    if (!maySubmit()) return@withLock onComplete(false)
+                    val existingId = selection.savedId
+                    val id = existingId ?: graph.data.conversations.create(title, selection.draftProjectId).id.also {
                         selection.savedId = it
                     }
-                    val runner = agent.runner.filterNotNull().first()
+                    if (!maySubmit()) {
+                        if (existingId == null && conversation.value.id != id && graph.data.conversations.delete(id)) {
+                            selection.savedId = null
+                        }
+                        return@withLock onComplete(false)
+                    }
                     if (conversation.value.id == id) approvalFocus.value = null
-                    runner.submit(TaskRequest(Origin.User, id, input))
-                    if (conversation.value === selection && selection.id == null) conversation.value = ChatSelection(id)
+                    submit(runner, id)
+                    if (conversation.value === selection && selection.id == null) {
+                        // Only the current composer's text is saveable; retain its draft key
+                        // in case startup selects this same saved chat after state restoration.
+                        savedState[PROMOTED_COMPOSER] = Bundle().apply {
+                            putString(PROMOTED_CHAT_ID, id)
+                            putString(COMPOSER_KEY, selection.composerKey)
+                        }
+                        conversation.value = ChatSelection(id, composerKey = selection.composerKey, pickerScope = selection.pickerScope)
+                    }
                     true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    Toast.makeText(getApplication(), R.string.chat_send_failed, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(getApplication(), failureMessage, Toast.LENGTH_SHORT).show()
                     false
                 }
                 onComplete(accepted)
@@ -623,5 +911,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         agent.disconnect()
         super.onCleared()
+    }
+
+    private companion object {
+        const val PROMOTED_COMPOSER = "promoted_composer"
+        const val PROMOTED_CHAT_ID = "chat_id"
+        const val COMPOSER_KEY = "composer_key"
     }
 }

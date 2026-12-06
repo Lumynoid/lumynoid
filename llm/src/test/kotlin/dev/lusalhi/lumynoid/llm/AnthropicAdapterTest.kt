@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
@@ -11,6 +12,7 @@ import dev.lusalhi.lumynoid.core.ModelListResult
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
+import dev.lusalhi.lumynoid.core.ToolDefinition
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -87,11 +89,15 @@ class AnthropicAdapterTest {
     }
 
     @Test
-    fun sendsTheKeyOnlyInTheHeaderAndSystemTextBesideTheTurns() = runTest {
+    fun sendsTheKeyOnlyInTheHeaderAndOrderedSystemTextBesideTheTurns() = runTest {
         val engine = MockEngine { respond(events(start, stop)) }
+        val firstSkill = "Preserve the line ending.\r\n"
+        val secondSkill = "  Preserve the spacing.\n"
         val request = LlmRequest(
             listOf(
                 LlmMessage(Role.SYSTEM, "Be brief."),
+                LlmMessage(Role.SYSTEM, firstSkill),
+                LlmMessage(Role.SYSTEM, secondSkill),
                 LlmMessage(Role.USER, "hi"),
                 LlmMessage(Role.ASSISTANT, "hello"),
                 LlmMessage(Role.TOOL, "ignored"),
@@ -113,7 +119,7 @@ class AnthropicAdapterTest {
         assertEquals(MODEL, body.getValue("model").jsonPrimitive.content)
         assertEquals("8192", body.getValue("max_tokens").jsonPrimitive.content)
         assertEquals("true", body.getValue("stream").jsonPrimitive.content)
-        assertEquals("Be brief.", body.getValue("system").jsonPrimitive.content)
+        assertEquals("Be brief.\n\n$firstSkill\n\n$secondSkill", body.getValue("system").jsonPrimitive.content)
         val turns = body.getValue("messages").jsonArray.map { it.jsonObject }
         assertEquals(listOf("user", "assistant", "user"), turns.map { it.getValue("role").jsonPrimitive.content })
         assertEquals(listOf(JsonPrimitive("hi"), JsonPrimitive("hello"), JsonPrimitive("again")), turns.map { it["content"] })
@@ -397,6 +403,21 @@ class AnthropicAdapterTest {
     }
 
     @Test
+    fun explicitToolRejectionIsTypedOnlyWhenToolsWereOffered() = runTest {
+        val withTools = request.copy(tools = listOf(ToolDefinition("lookup", "Find a value", JsonObject(emptyMap()))))
+        val rejection = """{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support tool use."}}"""
+        suspend fun failed(input: LlmRequest) = run(MockEngine { respond(events(rejection)) }, input).single()
+
+        assertEquals(LlmChunk.Failed(LlmError.ToolsUnsupported), failed(withTools))
+        assertEquals(LlmChunk.Failed(LlmError.Server), failed(request))
+        val invalidSchema = rejection.replace("This model does not support tool use.", "Invalid tools input schema.")
+        assertEquals(
+            LlmChunk.Failed(LlmError.Server),
+            run(MockEngine { respond(invalidSchema, HttpStatusCode.BadRequest) }, withTools).single(),
+        )
+    }
+
+    @Test
     fun connectionFailureMapsToNetwork() = runTest {
         val chunks = run(MockEngine { throw IOException("unreachable") })
         assertEquals(listOf<LlmChunk>(LlmChunk.Failed(LlmError.Network)), chunks)
@@ -410,7 +431,7 @@ class AnthropicAdapterTest {
 
         val result = adapter(engine).models(BASE, KEY)
 
-        assertEquals(ModelListResult.Models(listOf("claude-a", "claude-b")), result)
+        assertEquals(listOf(CatalogModel("claude-a"), CatalogModel("claude-b")), assertIs<ModelListResult.Models>(result).entries)
         val sent = engine.requestHistory.single()
         assertEquals("https://api.anthropic.com/v1/models?limit=1000", sent.url.toString())
         assertEquals(KEY, sent.headers["x-api-key"])
