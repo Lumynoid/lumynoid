@@ -196,7 +196,7 @@ class TaskRunner(
     /** Discovery is a chat action, not a model turn or an install authorization. */
     suspend fun submitSkillSearch(conversationId: String, query: String): String {
         require(query.isNotBlank() && query.length <= 128 && query.none { it.isISOControl() })
-        return enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = SkillAction.Search(query))
+        return enqueueSkillAction(conversationId, SkillAction.Search(query))
     }
 
     /** Queues an app-selected immutable artifact outside the model conversation and tool registry. */
@@ -211,13 +211,13 @@ class TaskRunner(
         val commands = if (cliSkillRuntime?.financialSkills?.containsKey(artifact.id) == true) emptyList()
             else artifact.cli?.proposedOfflineCommands.orEmpty()
         val snapshot = artifact.withInstallApproval(source, commands, localDocumentName)
-        return enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = SkillAction.Install(snapshot))
+        return enqueueSkillAction(conversationId, SkillAction.Install(snapshot))
     }
 
     /** Only app-issued pairing proposals for installed, registered archive revisions can reach the card. */
     suspend fun submitSkillPair(conversationId: String, pairing: SkillAccountPairing): String {
         require(activePairingRevision(pairing.policy) != null) { "Skill revision is not registered for account access" }
-        return enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = SkillAction.Pair(pairing))
+        return enqueueSkillAction(conversationId, SkillAction.Pair(pairing))
     }
 
     private suspend fun activePairingRevision(policy: SkillAccountPolicy): SkillArtifact? {
@@ -227,6 +227,9 @@ class TaskRunner(
         ) return null
         return skillCatalog?.active()?.firstOrNull { it.id == policy.skillId && it.cli?.sha256 == policy.archiveSha256 }
     }
+
+    private suspend fun enqueueSkillAction(conversationId: String, action: SkillAction): String =
+        enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = action)
 
     private suspend fun enqueue(
         request: TaskRequest,
@@ -867,9 +870,10 @@ class TaskRunner(
             is SkillAction.Pair -> {
                 val policy = action.pairing.policy
                 val artifact = activePairingRevision(policy) ?: return SliceResult.Failed(FailureReason.TOOL_DENIED)
-                UiText(SKILL_PAIR, skillRevisionFields(artifact) + ("skillAccountReads" to JsonPrimitive(
+                skillApprovalDescription(
+                    SKILL_PAIR, artifact, "skillAccountReads",
                     policy.destinations.entries.joinToString("\n") { (read, url) -> "${read.command}: GET $url" },
-                )))
+                )
             }
         }
         if (waiting == null) {
@@ -936,7 +940,12 @@ class TaskRunner(
         return SliceResult.Recorded
     }
 
-    private fun skillRevisionFields(artifact: SkillArtifact) = buildMap {
+    private fun skillApprovalDescription(
+        key: String,
+        artifact: SkillArtifact,
+        scopeField: String,
+        scopeText: String,
+    ): UiText = UiText(key, buildMap {
         put("skill", JsonPrimitive(artifact.id))
         put("skillVersion", JsonPrimitive(artifact.version))
         put("skillSha256", JsonPrimitive(artifact.sha256))
@@ -947,14 +956,15 @@ class TaskRunner(
             put("skillArchiveSha256", JsonPrimitive(it.sha256))
             put("skillEntrypoint", JsonPrimitive(it.entrypoint))
         }
-    }
-
-    private fun installDescription(artifact: SkillArtifact): UiText = UiText(SKILL_INSTALL, buildMap {
-        putAll(skillRevisionFields(artifact))
-        put("skillOfflineCommands", JsonPrimitive(JsonArray(artifact.approvedOfflineCommands.map { command ->
-            JsonArray(command.map(::JsonPrimitive))
-        }).toString()))
+        put(scopeField, JsonPrimitive(scopeText))
     })
+
+    private fun installDescription(artifact: SkillArtifact): UiText {
+        val commands = JsonArray(artifact.approvedOfflineCommands.map { command ->
+            JsonArray(command.map(::JsonPrimitive))
+        })
+        return skillApprovalDescription(SKILL_INSTALL, artifact, "skillOfflineCommands", commands.toString())
+    }
 
     private suspend fun pauseForBackup(
         task: Task,

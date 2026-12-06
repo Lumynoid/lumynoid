@@ -459,7 +459,7 @@ class ChatViewModel internal constructor(
         val chat = pickerChat(composerKey) ?: return
         proposeSkillInstall(R.string.chat_skill_package_invalid, { isPickerCurrent(chat) }) {
             getApplication<Application>().contentResolver.withSkillDocument(
-                uri, CliSkillPackage.MAX_ARCHIVE_BYTES, resolveName = true,
+                uri, CliSkillPackage.MAX_ARCHIVE_BYTES,
             ) { bytes, name ->
                 SkillInstallProposal(SkillArtifact.fromNpmArchive(bytes), SkillArtifact.LOCAL_SOURCE, name)
             }
@@ -576,7 +576,7 @@ class ChatViewModel internal constructor(
         cancelSkillInputRead()
         val app = getApplication<Application>()
         pendingSkillInput = readSkillSelection(R.string.chat_skill_input_invalid, { isPickerCurrent(chat) }, read = {
-            app.contentResolver.withSkillDocument(uri, SkillInput.MAX_BYTES, resolveName = true) { bytes, name ->
+            app.contentResolver.withSkillDocument(uri, SkillInput.MAX_BYTES) { bytes, name ->
                 SkillInput.snapshot(name ?: app.getString(R.string.chat_skill_input_default), bytes)
             }
         }) { selectedSkillInput.value = SkillSelection(composerKey, it) }

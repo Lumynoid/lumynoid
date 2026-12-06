@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
 internal suspend fun <T> ContentResolver.withSkillDocument(
     uri: Uri,
     maxBytes: Int,
-    resolveName: Boolean = false,
     decode: (ByteArray, String?) -> T,
 ): T = withContext(Dispatchers.IO) {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
@@ -27,8 +26,8 @@ internal suspend fun <T> ContentResolver.withSkillDocument(
         }
         output.toByteArray()
     } ?: throw IOException("The skill document is unavailable")
-    val name = if (resolveName) query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+    val name = query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0) else null
-    } else null
+    }
     decode(data, name)
 }
