@@ -5,8 +5,11 @@
     <string name="device_system">Android %1$s · patch %2$s · kernel %3$s · halaman %4$d KiB\nBuild %5$s</string>
     <string name="device_apk">%1$s\nAPK sha256 %2$s</string>
     <string name="description">Uji PRoot dan tool coding langsung di HP. Tes glibc mengunduh paket Debian dari internet (puluhan MB per tes, lewat Wi-Fi); tes lain berjalan offline. Tidak ada tes yang memakai data aplikasi Lumynoid.</string>
-    <string name="run_checks">Jalankan tes</string>
-    <string name="ready">Siap menjalankan %1$d tes</string>
+    <string name="run_checks">Jalankan tes 9.1 (glibc)</string>
+    <string name="run_all">Jalankan semua tes (termasuk Alpine lama)</string>
+    <string name="copy_report">Salin laporan</string>
+    <string name="report_copied">Laporan disalin. Tempel ke chat.</string>
+    <string name="ready">Siap menjalankan %1$d tes. Pakai Wi-Fi dan biarkan layar menyala.</string>
     <string name="running">Sedang tes… %1$d/%2$d selesai</string>
     <string name="finished">%1$d/%2$d tes lulus</string>
     <string name="passed">LULUS · %1$s</string>

@@ -3,6 +3,8 @@ package dev.lusalhi.lumynoid.userland.checks
 import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -60,7 +62,15 @@ class ChecksActivity : Activity() {
             device.text = getString(R.string.device_apk, environment, digest)
             Log.i(TAG, "APK sha256 $digest")
         }
-        run.setOnClickListener { engine.runChecks() }
+        val runAll = findViewById<Button>(R.id.run_all)
+        val copy = findViewById<Button>(R.id.copy_report)
+        run.setOnClickListener { engine.runChecks(GLIBC_CASES) }
+        runAll.setOnClickListener { engine.runChecks(CASES) }
+        copy.setOnClickListener {
+            val text = "${device.text}\n\n${summary.text}\n\n${details.text}"
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Lumynoid Test", text))
+            Toast.makeText(this, R.string.report_copied, Toast.LENGTH_SHORT).show()
+        }
         removeFixture = findViewById(R.id.remove_fixture)
         removeFixture.setOnClickListener {
             try {
@@ -72,12 +82,14 @@ class ChecksActivity : Activity() {
         ui.launch {
             engine.report.collect { report ->
                 run.isEnabled = !report.running
+                runAll.isEnabled = !report.running
+                copy.visibility = if (report.results.isEmpty()) View.GONE else View.VISIBLE
                 run.keepScreenOn = report.running
                 val passed = report.results.count { it.failure == null }
                 summary.text = when {
-                    report.running -> getString(R.string.running, report.results.size, CASES.size)
-                    report.results.isEmpty() -> getString(R.string.ready, CASES.size)
-                    else -> getString(R.string.finished, passed, CASES.size)
+                    report.running -> getString(R.string.running, report.results.size, report.total)
+                    report.results.isEmpty() -> getString(R.string.ready, GLIBC_CASES.size)
+                    else -> getString(R.string.finished, passed, report.total)
                 }
                 details.text = report.results.joinToString("\n\n") { result ->
                     val label = getString(result.label)
@@ -141,13 +153,13 @@ class ChecksApplication : Application() {
     // Logcat cuts entries at about 4 KB.
     private fun logChunks(text: String) = text.chunked(3500).forEach { Log.i(TAG, it) }
 
-    internal fun runChecks() {
+    internal fun runChecks(cases: List<Pair<Int, suspend (UserlandChecks) -> Any?>>) {
         if (state.value.running) return
-        state.value = CheckReport(running = true)
+        state.value = CheckReport(running = true, total = cases.size)
         scope.launch {
             try {
                 val checks = UserlandChecks(this@ChecksApplication, assets)
-                for ((label, check) in CASES) {
+                for ((label, check) in cases) {
                     var notes: String? = null
                     val failure = try {
                         notes = check(checks) as? String
@@ -171,7 +183,7 @@ class ChecksApplication : Application() {
     }
 }
 
-internal data class CheckReport(val running: Boolean = false, val results: List<CheckResult> = emptyList())
+internal data class CheckReport(val running: Boolean = false, val results: List<CheckResult> = emptyList(), val total: Int = 0)
 internal data class CheckResult(val label: Int, val failure: String?, val notes: String? = null)
 
 private fun Throwable.diagnostic(): String = listOfNotNull(
@@ -196,3 +208,10 @@ private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Any?>> = listOf(
     R.string.check_glibc_tampered to UserlandChecks::glibcTamperedPackageFailsCleanAndRetrySucceeds,
     R.string.check_glibc_stop to UserlandChecks::glibcStopAndTimeoutReapDescendantsAndLeaveNoPartialInstall,
 )
+
+// The spike 9.1 checks only: one tap on a phone, no Alpine regression checks.
+private val GLIBC_LABELS = setOf(
+    R.string.check_glibc_exec, R.string.check_glibc_denied, R.string.check_glibc_install,
+    R.string.check_glibc_tampered, R.string.check_glibc_stop,
+)
+private val GLIBC_CASES = CASES.filter { (label, _) -> label in GLIBC_LABELS }
