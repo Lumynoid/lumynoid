@@ -87,12 +87,30 @@ class UserlandRuntime internal constructor(
         environment: Map<String, String>,
     ): UserlandProcesses.Session = launchGuest(context, argv, cwd, binds, environment)
 
+    /**
+     * Guest with the active workspace at /workspace plus extra PRoot options, binds and environment.
+     * Spike 9.1 uses it for a distro rootfs whose package manager needs fake root and its own PATH.
+     */
+    internal fun startWorkspaceGuest(
+        context: ToolContext,
+        argv: List<String>,
+        cwd: String,
+        prootOptions: List<String>,
+        binds: Map<String, String>,
+        environment: Map<String, String>,
+    ): UserlandProcesses.Session = launchGuest(
+        context, argv, cwd,
+        mapOf(codingWorkspace.directory(checkNotNull(context.workspaceId)).toString() to "/workspace") + binds,
+        environment, prootOptions,
+    )
+
     private fun launchGuest(
         context: ToolContext,
         argv: List<String>,
         cwd: String,
         binds: Map<String, String>,
         environment: Map<String, String>,
+        prootOptions: List<String> = emptyList(),
     ): UserlandProcesses.Session {
         require(binds.keys.none { ':' in it }) { "Invalid guest bind path" }
         val installed = rootfs.locate() ?: throw UserlandSetupRequired()
@@ -103,7 +121,7 @@ class UserlandRuntime internal constructor(
                 listOf(
                     nativeLibraries.resolve("libproot.so").toString(),
                     "--kill-on-exit", "-r", installed.toString(),
-                ) + binds.flatMap { (host, guest) -> listOf("-b", "$host:$guest") } +
+                ) + prootOptions + binds.flatMap { (host, guest) -> listOf("-b", "$host:$guest") } +
                     listOf("-b", "/dev/null:/dev/null", "-w", cwd) + argv,
                 scratch,
                 mapOf(

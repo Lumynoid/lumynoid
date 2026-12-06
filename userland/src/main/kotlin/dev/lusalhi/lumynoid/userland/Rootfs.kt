@@ -31,9 +31,12 @@ internal data class RootfsSpec(val version: String, val asset: String, val size:
     }
 
     companion object {
-        fun load(assets: AssetManager): RootfsSpec {
+        const val ALPINE_PROPERTIES = "lumynoid-userland.properties"
+        const val GLIBC_PROPERTIES = "lumynoid-userland-glibc.properties"
+
+        fun load(assets: AssetManager, properties: String = ALPINE_PROPERTIES): RootfsSpec {
             val values = Properties()
-            assets.open("lumynoid-userland.properties").use(values::load)
+            assets.open(properties).use(values::load)
             return RootfsSpec(
                 values.getProperty("version"), values.getProperty("asset"),
                 values.getProperty("size").toLong(), values.getProperty("sha256"),

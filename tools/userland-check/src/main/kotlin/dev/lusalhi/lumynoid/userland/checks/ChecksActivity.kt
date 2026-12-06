@@ -8,12 +8,17 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.system.Os
+import android.system.OsConstants
+import android.util.Log
 import android.view.View
 import android.view.WindowInsets
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import dev.lusalhi.lumynoid.userland.UserlandChecks
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ChecksActivity : Activity() {
     private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -44,9 +50,16 @@ class ChecksActivity : Activity() {
         val run = findViewById<Button>(R.id.run_checks)
         val summary = findViewById<TextView>(R.id.summary)
         val details = findViewById<TextView>(R.id.details)
-        findViewById<TextView>(R.id.device).text = getString(
-            R.string.device, Build.MODEL, Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
-        )
+        val device = findViewById<TextView>(R.id.device)
+        val environment = environmentDescription()
+        device.text = environment
+        Log.i(TAG, environment)
+        // Hashing the installed APK takes a moment; the digest identifies exactly which build produced the results.
+        ui.launch {
+            val digest = withContext(Dispatchers.IO) { apkDigest() }
+            device.text = getString(R.string.device_apk, environment, digest)
+            Log.i(TAG, "APK sha256 $digest")
+        }
         run.setOnClickListener { engine.runChecks() }
         removeFixture = findViewById(R.id.remove_fixture)
         removeFixture.setOnClickListener {
@@ -67,15 +80,39 @@ class ChecksActivity : Activity() {
                     else -> getString(R.string.finished, passed, CASES.size)
                 }
                 details.text = report.results.joinToString("\n\n") { result ->
-                    if (result.failure == null) {
-                        getString(R.string.passed, getString(result.label))
-                    } else {
-                        getString(R.string.failed, getString(result.label), result.failure)
+                    val label = getString(result.label)
+                    when {
+                        result.failure != null -> getString(R.string.failed, label, result.failure)
+                        result.notes != null -> getString(R.string.passed_notes, label, result.notes)
+                        else -> getString(R.string.passed, label)
                     }
                 }
                 details.visibility = if (report.results.isEmpty()) View.GONE else View.VISIBLE
             }
         }
+    }
+
+    private fun environmentDescription(): String {
+        val pageKiB = Os.sysconf(OsConstants._SC_PAGESIZE) / 1024
+        return getString(
+            R.string.device, Build.MODEL, Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
+        ) + "\n" + getString(
+            R.string.device_system, Build.VERSION.RELEASE, Build.VERSION.SECURITY_PATCH, System.getProperty("os.version").orEmpty(),
+            pageKiB, Build.DISPLAY,
+        )
+    }
+
+    private fun apkDigest(): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        File(applicationInfo.sourceDir).inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     override fun onResume() {
@@ -101,6 +138,9 @@ class ChecksApplication : Application() {
     private val state = MutableStateFlow(CheckReport())
     internal val report = state.asStateFlow()
 
+    // Logcat cuts entries at about 4 KB.
+    private fun logChunks(text: String) = text.chunked(3500).forEach { Log.i(TAG, it) }
+
     internal fun runChecks() {
         if (state.value.running) return
         state.value = CheckReport(running = true)
@@ -108,8 +148,9 @@ class ChecksApplication : Application() {
             try {
                 val checks = UserlandChecks(this@ChecksApplication, assets)
                 for ((label, check) in CASES) {
+                    var notes: String? = null
                     val failure = try {
-                        check(checks)
+                        notes = check(checks) as? String
                         null
                     } catch (e: CancellationException) {
                         throw e
@@ -118,7 +159,10 @@ class ChecksApplication : Application() {
                     } catch (e: AssertionError) {
                         e
                     }
-                    state.update { it.copy(results = it.results + CheckResult(label, failure?.diagnostic())) }
+                    val result = CheckResult(label, failure?.diagnostic(), notes)
+                    // Logcat keeps the full text readable over adb, including multi-line failures.
+                    logChunks("${getString(label)}: ${result.failure?.let { "FAILED $it" } ?: "passed ${result.notes.orEmpty()}"}")
+                    state.update { it.copy(results = it.results + result) }
                 }
             } finally {
                 state.update { it.copy(running = false) }
@@ -128,14 +172,16 @@ class ChecksApplication : Application() {
 }
 
 internal data class CheckReport(val running: Boolean = false, val results: List<CheckResult> = emptyList())
-internal data class CheckResult(val label: Int, val failure: String?)
+internal data class CheckResult(val label: Int, val failure: String?, val notes: String? = null)
 
 private fun Throwable.diagnostic(): String = listOfNotNull(
     toString(), stackTrace.firstOrNull { it.className.startsWith("dev.lusalhi.lumynoid.") }?.toString(),
 ).joinToString("\n")
 
+private const val TAG = "LumynoidChecks"
 private const val OLD_FIXTURE = "dev.lusalhi.lumynoid.userland.test"
-private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Unit>> = listOf(
+// A check may return findings (String) that the report shows beside its result.
+private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Any?>> = listOf(
     R.string.check_install to UserlandChecks::approvalDenialThenInstallAndBuiltInOperations,
     R.string.check_corruption to UserlandChecks::alteredArchiveAndCancelledTransferLeaveNoInstallAndCanRetry,
     R.string.check_exit to UserlandChecks::normalExitFailureAndDeadlineReapDescendantsBeforeNextTask,
@@ -144,4 +190,9 @@ private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Unit>> = listOf(
     R.string.check_workspace to UserlandChecks::codingFilesStayInTheActiveWorkspace,
     R.string.check_replace to UserlandChecks::codingReplaceRequiresCurrentApproval,
     R.string.check_coding to UserlandChecks::codingNpmAndFormatterUseOnlyBundledAssets,
+    R.string.check_glibc_exec to UserlandChecks::glibcRootfsAfterApprovalRunsADynamicExecutable,
+    R.string.check_glibc_denied to UserlandChecks::glibcDeniedPackageInstallOpensNoConnectionAndChangesNothing,
+    R.string.check_glibc_install to UserlandChecks::glibcApprovedPackageInstallsAndDynamicExecutableRuns,
+    R.string.check_glibc_tampered to UserlandChecks::glibcTamperedPackageFailsCleanAndRetrySucceeds,
+    R.string.check_glibc_stop to UserlandChecks::glibcStopAndTimeoutReapDescendantsAndLeaveNoPartialInstall,
 )

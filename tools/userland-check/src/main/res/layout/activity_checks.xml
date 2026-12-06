@@ -22,7 +22,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:textAppearance="@android:style/TextAppearance.Material.Caption" />
+            android:textAppearance="@android:style/TextAppearance.Material.Caption"
+            android:textIsSelectable="true" />
 
         <TextView
             android:layout_width="match_parent"

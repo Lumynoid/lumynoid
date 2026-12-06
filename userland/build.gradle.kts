@@ -56,6 +56,30 @@ val buildUserlandRootfs = tasks.register<Exec>("buildUserlandRootfs") {
     commandLine("bash", tools.file("build-rootfs.sh").asFile, rootfsOutput.get().asFile)
 }
 
+// The glibc (Debian) rootfs for spike 9.1 is built on demand for the Lumynoid Test launcher only.
+// Library tests and CI do not depend on it: it needs mmdebstrap, sudo and snapshot.debian.org.
+val glibcRootfsOutput = layout.buildDirectory.dir("userland/rootfs-glibc")
+val glibcTestAssets = layout.buildDirectory.dir("userland/glibc-test-assets")
+
+val buildGlibcRootfs = tasks.register<Exec>("buildGlibcRootfs") {
+    inputs.files(
+        tools.file("build-debian-rootfs.sh"), tools.file("debian-inputs.lock"), tools.file("debian-packages.tsv"),
+        layout.projectDirectory.file("src/main/assets/lumynoid-userland-glibc.properties"),
+    )
+    outputs.dir(glibcRootfsOutput)
+    commandLine("bash", tools.file("build-debian-rootfs.sh").asFile, glibcRootfsOutput.get().asFile)
+}
+
+tasks.register<Sync>("stageGlibcFixture") {
+    dependsOn(buildGlibcRootfs)
+    from(glibcRootfsOutput) {
+        include("*.tar.gz")
+        // AAPT unpacks assets ending in .gz. Keep the original bytes for digest verification.
+        rename { "$it.fixture" }
+    }
+    into(glibcTestAssets)
+}
+
 val stageUserlandTestAssets = tasks.register<Sync>("stageUserlandTestAssets") {
     val fixtureSuffix = ".fixture"
     inputs.property("fixtureSuffix", fixtureSuffix)
