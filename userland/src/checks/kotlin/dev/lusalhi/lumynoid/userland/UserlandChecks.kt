@@ -564,8 +564,9 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val files = target.filesDir.toPath()
         val workspaces = files.resolve("workspaces")
         val installs = files.resolve("coding-installs")
+        val packages = files.resolve("package-plans")
         val id = "offline-delete-check"
-        val absentRoots = listOf(workspaces, installs).filter { Files.notExists(it, NOFOLLOW_LINKS) }
+        val absentRoots = listOf(workspaces, installs, packages).filter { Files.notExists(it, NOFOLLOW_LINKS) }
         try {
             // Absent roots are never created, including for invalid IDs.
             UserlandRuntime.deleteWorkspace(target, id)
@@ -581,19 +582,30 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             Files.createSymbolicLink(workspace.resolve("escape"), files)
             val install = Files.createDirectories(installs.resolve(id).resolve("pinned"))
             Files.write(install.resolve("index.js"), "offline-install".toByteArray())
+            // A package root holds a rootfs copy; a directory without owner access must not stop the delete.
+            val locked = Files.createDirectories(packages.resolve(id).resolve("root/usr/lib/locked"))
+            Files.write(locked.resolve("libx.so"), "so".toByteArray())
+            Files.write(packages.resolve(id).resolve("plan.json"), "plan".toByteArray())
+            Files.setPosixFilePermissions(locked, emptySet())
             val peer = Files.createDirectories(workspaces.resolve("peer-offline"))
             Files.write(peer.resolve("keep.txt"), "peer".toByteArray())
+            val peerPackages = Files.createDirectories(packages.resolve("peer-offline").resolve("root"))
+            Files.write(peerPackages.resolve("keep.txt"), "peer-root".toByteArray())
 
             UserlandRuntime.deleteWorkspace(target, id)
             assertTrue(Files.notExists(workspace, NOFOLLOW_LINKS))
             assertTrue(Files.notExists(installs.resolve(id), NOFOLLOW_LINKS))
+            assertTrue(Files.notExists(packages.resolve(id), NOFOLLOW_LINKS))
             assertEquals("peer", peer.resolve("keep.txt").toFile().readText())
+            assertEquals("peer-root", peerPackages.resolve("keep.txt").toFile().readText())
             assertTrue(Files.isDirectory(files, NOFOLLOW_LINKS))
             UserlandRuntime.deleteWorkspace(target, id) // Idempotent.
         } finally {
             deleteWorkspaceTree(workspaces, id)
             deleteWorkspaceTree(installs, id)
+            deleteWorkspaceTree(packages, id)
             deleteWorkspaceTree(workspaces, "peer-offline")
+            deleteWorkspaceTree(packages, "peer-offline")
             absentRoots.forEach { runCatching { Files.delete(it) } }
         }
     }

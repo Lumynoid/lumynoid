@@ -16,8 +16,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.FileVisitResult
 import java.nio.file.SimpleFileVisitor
@@ -162,26 +164,29 @@ internal fun makeOwnerAccessible(directory: Path) {
     }
 }
 
-/** Like [deleteTree], for a rootfs copy whose directories may lack owner access. Never follows links. */
+/**
+ * Like [deleteTree], for a rootfs copy whose directories may lack owner access. Each directory is given owner access
+ * before its entries are listed (a walker opens it first, too late), files go before their directory, links are
+ * deleted and never followed, and the first failure stops the delete so a later call can finish it. A missing [root]
+ * is a no-op.
+ */
 internal fun forceDeleteTree(root: Path) {
-    if (!Files.exists(root, NOFOLLOW_LINKS)) return
-    Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
-        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-            makeOwnerAccessible(dir)
-            return FileVisitResult.CONTINUE
+    val attrs = try {
+        Files.readAttributes(root, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+    } catch (_: NoSuchFileException) {
+        return
+    }
+    if (attrs.isDirectory) {
+        makeOwnerAccessible(root)
+        // Iterating a DirectoryStream reports I/O errors unchecked; callers handle IOException.
+        val entries = try {
+            Files.newDirectoryStream(root).use { it.toList() }
+        } catch (e: DirectoryIteratorException) {
+            throw e.cause ?: IOException(e)
         }
-
-        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-            Files.delete(file)
-            return FileVisitResult.CONTINUE
-        }
-
-        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-            if (exc != null) throw exc
-            Files.delete(dir)
-            return FileVisitResult.CONTINUE
-        }
-    })
+        entries.forEach(::forceDeleteTree)
+    }
+    Files.delete(root)
 }
 
 /**

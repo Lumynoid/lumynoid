@@ -417,6 +417,10 @@ class PersistenceTest {
             Files.createDirectories(toPath().parent)
             writeText("packaged module")
         }
+        val linuxPackageFile = File(folder.root, "package-plans/${project.workspaceId}/root/usr/bin/tool").apply {
+            Files.createDirectories(toPath().parent)
+            writeText("linux package")
+        }
         val tail = "END OF FULL TOOL OUTPUT"
         fun result(taskId: String) = TaskEvent.ToolResult(
             "result-$taskId", taskId, 3L, "call-$taskId", ToolOutcome("界".repeat(90_000) + tail),
@@ -473,6 +477,7 @@ class PersistenceTest {
             )
             assertEquals("project notes", sharedFile.readText())
             assertEquals("packaged module", packageFile.readText())
+            assertEquals("linux package", linuxPackageFile.readText())
         } finally {
             second.close()
         }

@@ -300,7 +300,7 @@ class UserlandRuntime internal constructor(
         /** Removes one idle workspace and its bundled-package install without starting the runtime. */
         suspend fun deleteWorkspace(context: Context, id: String) = deleteWorkspace(workspaceRoot(context), id)
 
-        private suspend fun deleteWorkspace(workspaces: Path, id: String) = withContext(Dispatchers.IO) {
+        internal suspend fun deleteWorkspace(workspaces: Path, id: String) = withContext(Dispatchers.IO) {
             deleteWorkspaceTree(workspaces, id)
             deleteWorkspaceTree(installRoot(workspaces), id)
             deleteWorkspaceTree(packageRoot(workspaces), id)
