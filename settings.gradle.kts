@@ -1,4 +1,15 @@
 pluginManagement {
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "org.jetbrains.kotlin.jvm") {
+                // The JVM marker is POM-only; resolve its implementation without probing a marker JAR.
+                requested.version?.let { version ->
+                    useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:$version")
+                }
+            }
+        }
+    }
+
     repositories {
         google()
         mavenCentral()
