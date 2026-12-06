@@ -70,7 +70,10 @@ val releaseClasspathReport = tasks.register("releaseClasspathReport") {
                 when (dependency) {
                     is ResolvedDependencyResult -> stack.add(dependency.selected)
                     // A dependency that cannot be resolved must never vanish from the report.
-                    is UnresolvedDependencyResult -> throw GradleException("Unresolved release dependency: ${dependency.requested.displayName}")
+                    is UnresolvedDependencyResult -> throw GradleException(
+                        "Unresolved release dependency: ${dependency.requested.displayName}",
+                        dependency.failure,
+                    )
                 }
             }
         }

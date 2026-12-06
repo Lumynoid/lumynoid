@@ -9,7 +9,14 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
+        google {
+            content {
+                includeGroupByRegex("""androidx(\..*)?""")
+                includeGroupByRegex("""com\.android(\..*)?""")
+                includeGroupByRegex("""com\.google\.android(\..*)?""")
+                includeGroupByRegex("""com\.google\.testing\.platform(\..*)?""")
+            }
+        }
         mavenCentral()
     }
 }
