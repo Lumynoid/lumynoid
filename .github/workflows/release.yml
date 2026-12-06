@@ -66,7 +66,7 @@ jobs:
       - name: Install native runtime build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static patchelf
+          sudo apt-get install -y qemu-user-static patchelf mmdebstrap
 
       - name: Keep :core free of Android, Ktor and Room (AD-1)
         run: |
@@ -94,6 +94,17 @@ jobs:
           path: userland/build/userland/rootfs/*
           if-no-files-found: error
 
+      # Epic 9: the Debian glibc package environment is a release asset, never bundled in the APK.
+      # build-debian-rootfs.sh fails if the archive differs from the digest in lumynoid-userland-glibc.properties.
+      - name: Build and stage the pinned glibc rootfs
+        run: ./gradlew :userland:buildGlibcRootfs
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: userland-rootfs-glibc
+          path: userland/build/userland/rootfs-glibc/*
+          if-no-files-found: error
+
   build:
     needs: verify
     runs-on: ubuntu-24.04
@@ -115,6 +126,11 @@ jobs:
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'platforms;android-37.0 build-tools;37.0.0 ndk;28.2.13676358'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: userland-rootfs-glibc
+          path: glibc-dist
 
       - name: Install skill runtime build tools
         run: |
@@ -161,6 +177,10 @@ jobs:
           fi
           python3 .github/scripts/check_release.py apk --certs "$RUNNER_TEMP/certs.txt" --badging "$RUNNER_TEMP/badging.txt"
           cp runtime-dist/* userland/build/userland/native/sources/* dist/
+          glibc_asset="$(sed -n 's/^asset=//p' userland/src/main/assets/lumynoid-userland-glibc.properties)"
+          glibc_sha="$(sed -n 's/^sha256=//p' userland/src/main/assets/lumynoid-userland-glibc.properties)"
+          echo "$glibc_sha  glibc-dist/$glibc_asset" | sha256sum -c -
+          cp glibc-dist/* dist/
           if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
             cp app/build/outputs/mapping/release/mapping.txt dist/mapping.txt
           fi

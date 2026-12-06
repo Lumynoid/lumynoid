@@ -42,6 +42,7 @@ class UserlandRuntime internal constructor(
     private val processes: UserlandProcesses,
     private val releaseUrl: String,
     private val assets: AssetManager,
+    private val glibc: GlibcEnvironment? = null,
 ) : ToolProvider, ToolSessionRelease {
     private val codingWorkspace = CodingWorkspace(workspaceRoot)
     private val codingRuntime = CodingRuntime(
@@ -49,8 +50,15 @@ class UserlandRuntime internal constructor(
     )
     private val codingTools = CodingTools(codingWorkspace, codingRuntime)
 
+    /** Package request tools for project chats; null when the glibc environment is not configured. */
+    private val packagePlans = glibc?.let {
+        PackagePlans(packageRoot(workspaceRoot), it, { context, argv, binds, timeoutMillis ->
+            startGlibcGuest(context, argv, binds).await(timeoutMillis)
+        }, ::redactHostPaths)
+    }
+
     override fun tools(task: ToolTask): List<Tool> =
-        listOf(setupTool, probeTool) + codingTools.tools()
+        listOf(setupTool, probeTool) + codingTools.tools() + packagePlans?.tools(task.context).orEmpty()
 
     override suspend fun release(context: ToolContext) = processes.release(context.taskId)
 
@@ -104,6 +112,16 @@ class UserlandRuntime internal constructor(
         environment, prootOptions,
     )
 
+    /** Guest on the glibc (Debian) rootfs with only the listed binds; the project workspace is not mounted. */
+    internal fun startGlibcGuest(
+        context: ToolContext,
+        argv: List<String>,
+        binds: Map<String, String>,
+    ): UserlandProcesses.Session = launchGuest(
+        context, argv, "/", binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT, GlibcGuest.PROOT_OPTIONS,
+        checkNotNull(glibc) { "The glibc environment is not configured" }.installer,
+    )
+
     private fun launchGuest(
         context: ToolContext,
         argv: List<String>,
@@ -111,9 +129,10 @@ class UserlandRuntime internal constructor(
         binds: Map<String, String>,
         environment: Map<String, String>,
         prootOptions: List<String> = emptyList(),
+        installer: RootfsInstaller = rootfs,
     ): UserlandProcesses.Session {
         require(binds.keys.none { ':' in it }) { "Invalid guest bind path" }
-        val installed = rootfs.locate() ?: throw UserlandSetupRequired()
+        val installed = installer.locate() ?: throw UserlandSetupRequired()
         val scratch = Files.createTempDirectory(Files.createDirectories(scratchRoot), "proot-")
         try {
             return processes.start(
@@ -144,7 +163,7 @@ class UserlandRuntime internal constructor(
     /** Keep recorded guest output data-only: proot diagnostics may echo host mount paths. */
     internal fun redactHostPaths(text: String): String {
         var result = text
-        for (root in listOfNotNull(nativeLibraries, workspaceRoot, scratchRoot, rootfs.locate())) {
+        for (root in listOfNotNull(nativeLibraries, workspaceRoot, scratchRoot, rootfs.locate(), glibc?.installer?.locate(), packageRoot(workspaceRoot))) {
             result = result.replace(root.toString(), "<host-path>")
         }
         return result
@@ -212,10 +231,15 @@ class UserlandRuntime internal constructor(
             val releaseTag = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
             check(RELEASE_TAG.matches(releaseTag)) { "Invalid runtime release tag" }
             val spec = RootfsSpec.load(context.assets)
-            val url = "https://github.com/lusalhi/lumynoid/releases/download/$releaseTag/${spec.asset}"
+            val releases = "https://github.com/lusalhi/lumynoid/releases/download/$releaseTag"
+            val url = "$releases/${spec.asset}"
+            val glibcSpec = RootfsSpec.load(context.assets, RootfsSpec.GLIBC_PROPERTIES)
             val processes = UserlandProcesses(supervisor)
             val files = context.filesDir.toPath()
             val workspaces = workspaceRoot(context)
+            val glibcUrl = "$releases/${glibcSpec.asset}"
+            // Its own directory: each installer clears abandoned `.install-*` stages in the directory it owns.
+            val glibcInstaller = RootfsInstaller(files.resolve("userland-glibc"), glibcSpec, ReleaseRootfsSource(http, glibcUrl), processes)
             return UserlandRuntime(
                 nativeLibraries,
                 workspaces,
@@ -224,12 +248,16 @@ class UserlandRuntime internal constructor(
                 processes,
                 url,
                 context.assets,
+                GlibcEnvironment(glibcInstaller, glibcUrl),
             )
         }
 
         internal fun workspaceRoot(context: Context): Path = context.filesDir.toPath().resolve("workspaces")
 
         private fun installRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling("coding-installs")
+
+        /** Per-workspace package plans, approvals and apt state, keyed by workspace ID like the other roots. */
+        private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling("package-plans")
 
         /** Read-only upgrade probe. Null means the chat cannot safely be classified yet. */
         suspend fun legacyWorkspaceHasData(context: Context, id: String): Boolean? =
@@ -252,6 +280,7 @@ class UserlandRuntime internal constructor(
         private suspend fun deleteWorkspace(workspaces: Path, id: String) = withContext(Dispatchers.IO) {
             deleteWorkspaceTree(workspaces, id)
             deleteWorkspaceTree(installRoot(workspaces), id)
+            deleteWorkspaceTree(packageRoot(workspaces), id)
         }
 
         private fun schema(properties: JsonObject): JsonObject = buildJsonObject {

@@ -295,4 +295,14 @@ class ToolCardsTest {
         assertEquals("sched-created", actionTarget(createCall, ToolOutcome("{}", target = "sched-created", succeeded = true)))
         assertEquals("sched-99", actionTarget(deleteCall, null))
     }
+
+    @Test
+    fun packageCardsHaveTitlesAndLabelsForEveryField() {
+        assertEquals(R.string.tool_glibc_setup, toolTitle(UiText("glibc_setup")))
+        assertEquals(R.string.tool_package_plan, toolTitle(UiText("package_plan")))
+        assertEquals(R.string.tool_package_approve, toolTitle(UiText("package_approve")))
+        for (key in listOf("packages", "dependencies", "environment", "project", "plan", "source", "sizeBytes", "version")) {
+            assertNotEquals(key, 0, fieldLabel(key))
+        }
+    }
 }

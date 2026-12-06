@@ -1326,14 +1326,9 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
 
     private companion object {
         // Fake root (apt and dpkg refuse to run otherwise) and hard links as symlinks (the app data directory may refuse link()).
-        val GLIBC_PROOT_OPTIONS = listOf("-0", "--link2symlink")
-        val GLIBC_BINDS = mapOf("/proc" to "/proc", "/dev/urandom" to "/dev/urandom", "/dev/zero" to "/dev/zero")
-        val GLIBC_ENVIRONMENT = mapOf(
-            "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "HOME" to "/root",
-            "LANG" to "C",
-            "DEBIAN_FRONTEND" to "noninteractive",
-        )
+        val GLIBC_PROOT_OPTIONS = GlibcGuest.PROOT_OPTIONS
+        val GLIBC_BINDS = GlibcGuest.BINDS
+        val GLIBC_ENVIRONMENT = GlibcGuest.ENVIRONMENT
         /** Set by the first glibc check when only the PROOT_NO_SECCOMP=1 retry works; later glibc fixtures then use it. */
         @Volatile var seccompDisabled = false
         val glibcProbe = Call("shell_glibc_probe")

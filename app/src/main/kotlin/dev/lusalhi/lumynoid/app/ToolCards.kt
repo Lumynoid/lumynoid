@@ -57,6 +57,9 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_run_script" -> R.string.tool_run_script
     "runtime_setup" -> R.string.tool_runtime_setup
     "runtime_probe" -> R.string.tool_runtime_probe
+    "glibc_setup" -> R.string.tool_glibc_setup
+    "package_plan" -> R.string.tool_package_plan
+    "package_approve" -> R.string.tool_package_approve
     ScheduleToolProvider.CARD_CREATE -> R.string.tool_schedule_create
     ScheduleToolProvider.CARD_LIST -> R.string.tool_schedule_list
     ScheduleToolProvider.CARD_UPDATE -> R.string.tool_schedule_update
@@ -280,6 +283,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
     val summaryFields = when {
         scheduleSummary != null -> scheduleSummary.excludedCallFieldKeys()
         description.key == "skill_install" || description.key == "skill_account_pair" -> SKILL_GRANT_SUMMARY_FIELDS
+        description.key == "package_plan" || description.key == "package_approve" -> PACKAGE_SUMMARY_FIELDS
         else -> APPROVAL_SUMMARY_FIELDS
     }
     val label = row.resolution?.approvalLabelRes() ?: when {
@@ -359,6 +363,7 @@ private fun CallField(key: String, value: JsonPrimitive) {
     when {
         key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> ToolText(label, text)
         key == "source" && value.content.startsWith("https://") -> ToolText(label, text, maxHeight = 112.dp)
+        key == "packages" || key == "dependencies" -> ToolText(label, text, maxHeight = 112.dp)
         label == 0 -> LabeledValue(key, text)
         else -> ToolField(label, text)
     }
@@ -398,6 +403,11 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "operation" -> R.string.tool_field_operation
     "expectedSha256" -> R.string.tool_field_expected_hash
     "version" -> R.string.tool_field_version
+    "packages" -> R.string.tool_field_packages
+    "dependencies" -> R.string.tool_field_dependencies
+    "environment" -> R.string.tool_field_environment
+    "project" -> R.string.tool_field_project
+    "plan" -> R.string.tool_field_plan_digest
     "skill" -> R.string.tool_field_skill
     "skillVersion" -> R.string.tool_field_skill_version
     "skillSha256" -> R.string.tool_field_skill_hash
@@ -442,4 +452,6 @@ private val APPROVAL_SUMMARY_FIELDS =
         "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
 private val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
     setOf("skillSourceDocument", "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
+/** Package cards show what is installed, from where, into which environment and project on the card face; the digest is a detail. */
+private val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment", "project")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

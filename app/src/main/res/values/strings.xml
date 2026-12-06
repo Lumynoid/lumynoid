@@ -234,6 +234,9 @@
     <string name="tool_run_script">Run the built-in JSON formatter</string>
     <string name="tool_runtime_setup">Download and set up the Linux runtime</string>
     <string name="tool_runtime_probe">Inspect the Linux runtime</string>
+    <string name="tool_glibc_setup">Download and set up the Linux package environment</string>
+    <string name="tool_package_plan">Contact the Debian repository to plan packages</string>
+    <string name="tool_package_approve">Approve a package plan for this project</string>
     <string name="tool_schedule_create">Create a scheduled task</string>
     <string name="tool_schedule_list">List scheduled tasks</string>
     <string name="tool_schedule_update">Update a scheduled task</string>
@@ -255,6 +258,11 @@
     <string name="tool_field_version">Runtime version</string>
     <string name="tool_field_size_bytes">Download size (bytes)</string>
     <string name="tool_field_source">Source</string>
+    <string name="tool_field_packages">Packages and versions</string>
+    <string name="tool_field_dependencies">Dependencies</string>
+    <string name="tool_field_environment">Environment</string>
+    <string name="tool_field_project">Project</string>
+    <string name="tool_field_plan_digest">Plan digest</string>
     <string name="tool_web_search">Search the web</string>
     <string name="tool_web_read">Read a web page</string>
     <string name="tool_skill_install">Install skill</string>

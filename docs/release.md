@@ -76,6 +76,15 @@ gh secret set RELEASE_KEY_PASSWORD --env release     # same as the store passwor
 5. The workflow signs, checks the certificate against the committed fingerprint, and publishes a pre-release for `v0.*`
    with `lumynoid-<versionName>.apk`, the pinned Alpine rootfs, native source archives, provenance, and `SHA256SUMS`.
    The workflow checks that the rootfs matches the digest and size embedded in the APK.
+6. The same release also carries the Debian glibc package environment (Epic 9), which the APK never bundles:
+   `lumynoid-rootfs-debian-trixie-minbase-<snapshot>-r<n>-arm64.tar.gz`, built by `./gradlew :userland:buildGlibcRootfs`
+   (needs `mmdebstrap` and `snapshot.debian.org`; `verify` installs the former). The build fails unless the archive
+   matches the size and SHA-256 in `userland/src/main/assets/lumynoid-userland-glibc.properties`, and the `build` job checks
+   that digest again before copying the archive, `debian-inputs.lock` and `debian-packages.tsv` into the release.
+   The app downloads it from `releases/download/<versionName>/` after the owner approves `shell_glibc_setup`, so a release
+   without this asset breaks package planning. Current asset: `lumynoid-rootfs-debian-trixie-minbase-20261121-r1-arm64.tar.gz`,
+   31,598,273 bytes, SHA-256 `9abe69af1d07826ba8c6b9c9dcd6e380eaf7926891b37117f10026778faf1407` (spike 9.1).
+   This release path has not been run yet; the first tag after Story 9.2 exercises it.
 
 Run the tag checks locally before tagging: `python3 .github/scripts/check_release.py tag --tag v0.1.0 --main origin/main`
 (after creating the tag), and `python3 .github/scripts/check_release.py --self-test`.
