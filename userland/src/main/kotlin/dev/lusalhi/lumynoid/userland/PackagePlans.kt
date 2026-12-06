@@ -327,16 +327,27 @@ internal class PackagePlans(
     private val environment: GlibcEnvironment,
     private val guest: AptGuest,
     private val redact: (String) -> String = { it },
+    /** Starts programs from a project's `root` for [PackageRunTool]; null leaves the run tool out. */
+    private val runGuest: PackageRunGuest? = null,
+    /** The project's workspace files, for validating the run tool's working folder. */
+    private val files: CodingWorkspace? = null,
 ) {
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val workspaces = CodingWorkspace(storage)
 
-    /** Empty outside project chats: plain chats never see package tools. */
-    fun tools(context: ToolContext): List<Tool> {
+    /**
+     * Empty outside project chats: plain chats never see package tools. [allowRun] is false for scheduled tasks, which
+     * can never run an installed program because every run needs a fresh approval.
+     */
+    fun tools(context: ToolContext, allowRun: Boolean = true): List<Tool> {
         val workspaceId = context.workspaceId ?: return emptyList()
         val projectId = context.projectId ?: return emptyList()
         if (!CodingWorkspace.isValidId(workspaceId) || !CodingWorkspace.isValidId(projectId)) return emptyList()
-        return listOf(SetupTool(), PlanTool(workspaceId, projectId), InstallTool(workspaceId, projectId))
+        val tools = listOf(SetupTool(), PlanTool(workspaceId, projectId), InstallTool(workspaceId, projectId))
+        val guest = runGuest
+        val workspaceFiles = files
+        if (!allowRun || guest == null || workspaceFiles == null) return tools
+        return tools + PackageRunTool(workspaceId, projectId, this, workspaceFiles, guest, redact)
     }
 
     /**
@@ -349,6 +360,20 @@ internal class PackagePlans(
             recover(directory)
             directory.resolve(ROOT_DIR).takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) && readMarker(it) != null }
         }
+    }
+
+    /**
+     * Runs [block] with the project's installed root (null when it has none) while holding the workspace lock that installs
+     * and plans also take, so a program never runs in a root that is being swapped and an install waits for the program.
+     * An interrupted swap is repaired first.
+     */
+    suspend fun <T> withInstalledRoot(workspaceId: String, block: suspend (Path?) -> T): T = lock(workspaceId).withLock {
+        val root = withContext(Dispatchers.IO) {
+            val directory = workspaces.existingDirectory(workspaceId) ?: return@withContext null
+            recover(directory)
+            directory.resolve(ROOT_DIR).takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) && readMarker(it) != null }
+        }
+        block(root)
     }
 
     private fun lock(workspaceId: String) = locks.computeIfAbsent(workspaceId) { Mutex() }

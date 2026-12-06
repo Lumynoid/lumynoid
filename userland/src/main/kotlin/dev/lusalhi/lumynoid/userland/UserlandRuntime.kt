@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.userland
 import android.content.Context
 import android.content.res.AssetManager
 import android.os.Build
+import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.Tool
@@ -53,13 +54,23 @@ class UserlandRuntime internal constructor(
 
     /** Package request tools for project chats; null when the glibc environment is not configured. */
     private val packagePlans = glibc?.let {
-        PackagePlans(packageRoot(workspaceRoot), it, { context, argv, binds, root, timeoutMillis ->
-            startGlibcGuest(context, argv, binds, root).await(timeoutMillis)
-        }, ::redactHostPaths)
+        PackagePlans(
+            packageRoot(workspaceRoot), it,
+            { context, argv, binds, root, timeoutMillis -> startGlibcGuest(context, argv, binds, root).await(timeoutMillis) },
+            ::redactHostPaths,
+            // The project's installed root with the active workspace at /workspace; only a bounded part of the output is kept.
+            { context, argv, cwd, root, timeoutMillis ->
+                val workspace = codingWorkspace.directory(checkNotNull(context.workspaceId)).toString()
+                startGlibcGuest(context, argv, mapOf(workspace to "/workspace"), root, cwd)
+                    .await(timeoutMillis, PackageRunTool.OUTPUT_LIMIT)
+            },
+            codingWorkspace,
+        )
     }
 
     override fun tools(task: ToolTask): List<Tool> =
-        listOf(setupTool, probeTool) + codingTools.tools() + packagePlans?.tools(task.context).orEmpty()
+        listOf(setupTool, probeTool) + codingTools.tools() +
+            packagePlans?.tools(task.context, allowRun = task.request.origin !is Origin.Scheduled).orEmpty()
 
     override suspend fun release(context: ToolContext) = processes.release(context.taskId)
 
@@ -115,15 +126,16 @@ class UserlandRuntime internal constructor(
 
     /**
      * Guest on the glibc (Debian) rootfs with only the listed binds; the project workspace is not mounted. [root] is a
-     * project's own copy of that rootfs (or its staging copy); null uses the shared base rootfs.
+     * project's own copy of that rootfs (or its staging copy); null uses the shared base rootfs. [cwd] is a guest path.
      */
     internal fun startGlibcGuest(
         context: ToolContext,
         argv: List<String>,
         binds: Map<String, String>,
         root: Path? = null,
+        cwd: String = "/",
     ): UserlandProcesses.Session = launchGuest(
-        context, argv, "/", binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT, GlibcGuest.PROOT_OPTIONS,
+        context, argv, cwd, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT, GlibcGuest.PROOT_OPTIONS,
         checkNotNull(glibc) { "The glibc environment is not configured" }.installer, root,
     )
 
@@ -174,11 +186,10 @@ class UserlandRuntime internal constructor(
 
     /** Keep recorded guest output data-only: proot diagnostics may echo host mount paths. */
     internal fun redactHostPaths(text: String): String {
-        var result = text
-        for (root in listOfNotNull(nativeLibraries, workspaceRoot, scratchRoot, rootfs.locate(), glibc?.installer?.locate(), packageRoot(workspaceRoot))) {
-            result = result.replace(root.toString(), "<host-path>")
-        }
-        return result
+        return redactRoots(
+            text,
+            listOfNotNull(nativeLibraries, workspaceRoot, scratchRoot, rootfs.locate(), glibc?.installer?.locate(), packageRoot(workspaceRoot)),
+        )
     }
 
     private val setupTool = object : Tool {
@@ -302,4 +313,14 @@ class UserlandRuntime internal constructor(
             put("required", JsonArray(properties.keys.map { JsonPrimitive(it) }))
         }
     }
+}
+
+/** Replaces each root and its `toRealPath()` form (PRoot prints resolved paths such as /data/data/... for /data/user/0/...). */
+internal fun redactRoots(text: String, roots: List<Path>): String {
+    val forms = roots.flatMap { root ->
+        listOfNotNull(root.toString(), runCatching { root.toRealPath().toString() }.getOrNull())
+    }.distinct().sortedByDescending { it.length }
+    var result = text
+    for (form in forms) result = result.replace(form, "<host-path>")
+    return result
 }

@@ -7,7 +7,53 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.InputStream
 import java.nio.file.Path
+
+/** Keeps the first [headBytes] and last [tailBytes] of a program's output; the middle is dropped but still read. */
+internal data class OutputLimit(val headBytes: Int, val tailBytes: Int) {
+    init {
+        require(headBytes >= 0 && tailBytes >= 0)
+    }
+}
+
+/**
+ * Reads [input] to EOF so the writer never blocks on a full pipe, keeping only the head and tail of what it wrote. When bytes
+ * were dropped, a marker line with their count sits between the two parts.
+ */
+internal fun readLimited(input: InputStream, limit: OutputLimit): String {
+    val head = ByteArray(limit.headBytes)
+    var headLength = 0
+    val ring = ByteArray(limit.tailBytes)
+    var ringLength = 0
+    var ringNext = 0
+    var total = 0L
+    val buffer = ByteArray(8 * 1024)
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        total += count
+        var offset = 0
+        if (headLength < head.size) {
+            offset = minOf(count, head.size - headLength)
+            System.arraycopy(buffer, 0, head, headLength, offset)
+            headLength += offset
+        }
+        if (ring.isEmpty()) continue
+        for (index in offset until count) {
+            ring[ringNext] = buffer[index]
+            ringNext = (ringNext + 1) % ring.size
+            if (ringLength < ring.size) ringLength++
+        }
+    }
+    val omitted = total - headLength - ringLength
+    val tailStart = (ringNext - ringLength + ring.size) % maxOf(ring.size, 1)
+    val tail = ByteArray(ringLength) { ring[(tailStart + it) % ring.size] }
+    val marker = if (omitted > 0) "\n[... $omitted bytes of output omitted ...]\n" else ""
+    // Decode once when nothing was dropped, so a character split across the head/tail boundary stays whole.
+    if (omitted == 0L) return (head.copyOf(headLength) + tail).decodeToString()
+    return head.decodeToString(0, headLength) + marker + tail.decodeToString()
+}
 
 internal sealed interface ProcessResult {
     data class Exited(val code: Int, val output: String) : ProcessResult
@@ -24,8 +70,13 @@ internal class UserlandProcesses(private val supervisor: Path) {
     ) {
         private var closed = false
 
-        suspend fun await(timeoutMillis: Long): ProcessResult = coroutineScope {
-            val output = async(Dispatchers.IO) { process.inputStream.bufferedReader().use { it.readText() } }
+        /** [outputLimit] null keeps all output; otherwise only its head and tail, with the rest still read until EOF. */
+        suspend fun await(timeoutMillis: Long, outputLimit: OutputLimit? = null): ProcessResult = coroutineScope {
+            val output = async(Dispatchers.IO) {
+                process.inputStream.use { stream ->
+                    if (outputLimit == null) stream.bufferedReader().readText() else readLimited(stream, outputLimit)
+                }
+            }
             try {
                 val code = withTimeoutOrNull(timeoutMillis) {
                     while (process.isAlive) delay(25)

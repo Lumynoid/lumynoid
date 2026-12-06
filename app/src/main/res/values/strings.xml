@@ -237,6 +237,7 @@
     <string name="tool_glibc_setup">Download and set up the Linux package environment</string>
     <string name="tool_package_plan">Contact the Debian repository to plan packages</string>
     <string name="tool_package_install">Install packages in this project</string>
+    <string name="tool_package_run">Run a program from this project’s packages</string>
     <string name="tool_schedule_create">Create a scheduled task</string>
     <string name="tool_schedule_list">List scheduled tasks</string>
     <string name="tool_schedule_update">Update a scheduled task</string>
@@ -263,6 +264,11 @@
     <string name="tool_field_environment">Environment</string>
     <string name="tool_field_project">Project</string>
     <string name="tool_field_plan_digest">Plan digest</string>
+    <string name="tool_field_program">Program</string>
+    <string name="tool_field_arguments">Arguments (JSON list)</string>
+    <string name="tool_field_stdin">Standard input</string>
+    <string name="tool_field_directory">Working folder</string>
+    <string name="tool_field_timeout">Time limit (seconds)</string>
     <string name="tool_web_search">Search the web</string>
     <string name="tool_web_read">Read a web page</string>
     <string name="tool_skill_install">Install skill</string>
@@ -318,6 +324,7 @@
     <string name="tool_risk_egress">Makes an external request</string>
     <string name="tool_risk_skill_run">Runs code supplied by the installed skill</string>
     <string name="tool_risk_financial">Financial action</string>
+    <string name="tool_risk_package_run">Runs a program that can read and change this project’s workspace files and use the network</string>
     <string name="tool_risk_persistent">Continues beyond this task</string>
 
     <string name="action_log_title">Action log</string>

@@ -305,4 +305,12 @@ class ToolCardsTest {
             assertNotEquals(key, 0, fieldLabel(key))
         }
     }
+
+    @Test
+    fun packageRunCardHasATitleAndLabelsForEveryField() {
+        assertEquals(R.string.tool_package_run, toolTitle(UiText("package_run")))
+        for (key in listOf("program", "arguments", "stdin", "directory", "timeout", "project")) {
+            assertNotEquals(key, 0, fieldLabel(key))
+        }
+    }
 }
