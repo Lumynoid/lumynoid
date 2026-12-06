@@ -16,10 +16,14 @@ import dev.lusalhi.lumynoid.core.ProjectPort
 import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ProviderKind
+import dev.lusalhi.lumynoid.core.ScheduledTask
+import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
+import dev.lusalhi.lumynoid.core.TaskSchedule
+import dev.lusalhi.lumynoid.core.TaskScheduleJson
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -36,15 +40,23 @@ internal class RoomEventRepository(
     private val blobs: EventBlobStore,
 ) : EventRepository {
 
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) {
-        val rowId = dao.insertTaskIfConversationExists(
-            id = taskId,
-            conversationId = request.conversationId,
-            workspaceId = workspaceId,
-            origin = TaskEventJson.json.encodeToString(Origin.serializer(), request.origin),
-            createdAt = at,
-        )
-        check(rowId != -1L) { "Cannot create task for missing conversation: ${request.conversationId}" }
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
+        return when (
+            dao.createTaskAtomically(
+                id = taskId,
+                conversationId = request.conversationId,
+                workspaceId = workspaceId,
+                origin = TaskEventJson.json.encodeToString(Origin.serializer(), request.origin),
+                createdAt = at,
+                runKey = request.runKey,
+            )
+        ) {
+            LumynoidDao.TASK_INSERTED -> true
+            LumynoidDao.TASK_DUPLICATE_RUN_KEY -> false
+            LumynoidDao.TASK_MISSING_CONVERSATION ->
+                error("Cannot create task for missing conversation: ${request.conversationId}")
+            else -> error("Unexpected task insert outcome")
+        }
     }
 
     override suspend fun append(conversationId: String, event: TaskEvent) {
@@ -116,7 +128,12 @@ internal class RoomEventRepository(
                     TaskEventJson.decode(payload).needsRecovery
                 }
             }.getOrDefault(false)
-        }.map { UnfinishedTask(it.taskId, it.conversationId) }
+        }.map { row ->
+            val origin = runCatching {
+                TaskEventJson.json.decodeFromString(Origin.serializer(), row.origin)
+            }.getOrDefault(Origin.User)
+            UnfinishedTask(row.taskId, row.conversationId, origin)
+        }
 
     private suspend fun TaskEventEntity.toEvent(): TaskEvent = try {
         if (StoredEventBlob.isEnvelope(payload)) {
@@ -144,6 +161,7 @@ internal class RoomProjectPort(
     private val conversations: RoomConversationPort,
     private val withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     private val deleteWorkspace: suspend (String) -> Unit,
+    private val deleteProjectSchedules: (suspend (String) -> Unit)? = null,
 ) : ProjectPort {
     private val cleaning = ConcurrentHashMap.newKeySet<String>()
 
@@ -172,6 +190,10 @@ internal class RoomProjectPort(
             var busy = false
             withLifecycle { pending ->
                 val project = dao.project(id) ?: return@withLifecycle
+                if (deleteProjectSchedules == null && dao.hasScheduledTaskForProject(id)) {
+                    busy = true
+                    return@withLifecycle
+                }
                 if (!project.deleting) {
                     if (pending.isNotEmpty() && dao.projectConversationIds(id).any { it in pending }) {
                         busy = true
@@ -183,6 +205,7 @@ internal class RoomProjectPort(
             }
             if (busy) return false
             val project = target ?: return true
+            deleteProjectSchedules?.invoke(id)
             for (chatId in dao.projectConversationIds(id)) conversations.deleteOwnedData(chatId)
             deleteWorkspace(project.workspaceId)
             dao.deleteProject(id)
@@ -234,7 +257,7 @@ internal class RoomConversationPort(
         val row = dao.conversationWorkspace(id) ?: return null
         if (!row.hasResolvedScope()) return null
         if (row.projectId == null) return ConversationWorkspace.Plain
-        return row.workspaceId?.let { ConversationWorkspace.Project(it) }
+        return row.workspaceId?.let { ConversationWorkspace.Project(it, row.projectId) }
     }
 
     override suspend fun latest(): Conversation? = dao.latestConversation()?.toConversation()
@@ -253,16 +276,16 @@ internal class RoomConversationPort(
      * owned by this deletion. The idle gate keeps new submissions out through cleanup.
      */
     override suspend fun delete(id: String): Boolean {
-        var classified = true
+        var deletable = true
         val idle = deleteWhenIdle(id) {
             val row = dao.conversationWorkspace(id) ?: return@deleteWhenIdle
-            if (!row.hasResolvedScope()) {
-                classified = false
+            if (!row.hasResolvedScope() || dao.hasScheduledTaskForConversation(id)) {
+                deletable = false
                 return@deleteWhenIdle
             }
             deleteOwnedData(id)
         }
-        return idle && classified
+        return idle && deletable
     }
 
     // Keep the row discoverable for retry until its on-disk blobs are gone.
@@ -322,5 +345,67 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
 
     private fun ProviderConfigEntity.toConfig() = ProviderConfig(
         id, name, presetId, baseUrl, SecretRef(secretRef), ProviderKind.fromWireName(kind), backupRank, backupModelId,
+    )
+}
+
+internal class RoomScheduledTaskStore(private val dao: LumynoidDao) : ScheduledTaskStore {
+
+    override suspend fun insert(task: ScheduledTask) {
+        dao.insertScheduledTask(
+            ScheduledTaskEntity(
+                id = task.id,
+                prompt = task.prompt,
+                scheduleJson = TaskScheduleJson.encode(task.schedule),
+                conversationId = task.conversationId,
+                projectId = task.projectId,
+                enabled = task.enabled,
+                nextFireAtMillis = task.nextFireAtMillis,
+                createdAt = task.createdAt,
+            ),
+        )
+    }
+
+    override suspend fun get(id: String): ScheduledTask? = dao.scheduledTask(id)?.toDomain()
+
+    override suspend fun listEnabled(): List<ScheduledTask> =
+        dao.enabledScheduledTasks().map { it.toDomain() }
+
+    override suspend fun listForProject(projectId: String): List<ScheduledTask> =
+        dao.scheduledTasksForProject(projectId).map { it.toDomain() }
+
+    override fun observeAll(): Flow<List<ScheduledTask>> =
+        dao.observeScheduledTasks().map { rows -> rows.map { it.toDomain() } }
+
+    override suspend fun updateEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Boolean =
+        dao.updateScheduledTaskEnabled(id, enabled, nextFireAtMillis) > 0
+
+    override suspend fun updateSchedule(id: String, schedule: TaskSchedule, nextFireAtMillis: Long?): Boolean =
+        dao.updateScheduledTaskSchedule(id, TaskScheduleJson.encode(schedule), nextFireAtMillis) > 0
+
+    override suspend fun updateDetails(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+        enabled: Boolean,
+        nextFireAtMillis: Long?,
+    ): Boolean = dao.updateScheduledTaskDetails(
+        id = id,
+        prompt = prompt,
+        scheduleJson = TaskScheduleJson.encode(schedule),
+        enabled = enabled,
+        nextFireAtMillis = nextFireAtMillis,
+    ) > 0
+
+    override suspend fun delete(id: String): Boolean = dao.deleteScheduledTask(id) > 0
+
+    private fun ScheduledTaskEntity.toDomain() = ScheduledTask(
+        id = id,
+        prompt = prompt,
+        schedule = TaskScheduleJson.decode(scheduleJson),
+        conversationId = conversationId,
+        projectId = projectId,
+        enabled = enabled,
+        nextFireAtMillis = nextFireAtMillis,
+        createdAt = createdAt,
     )
 }

@@ -20,11 +20,15 @@ import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
+import dev.lusalhi.lumynoid.core.ScheduleCreateResult
+import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
+import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillInput
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
+import dev.lusalhi.lumynoid.core.TaskSchedule
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -46,7 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, ACTION_LOG, WEB_SEARCH_SETTINGS }
+enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, SCHEDULES, ACTION_LOG, WEB_SEARCH_SETTINGS }
 
 /** Each notification tap requests a fresh scroll, even when its target has not changed. */
 class ApprovalFocus(val eventId: String)
@@ -60,6 +64,12 @@ data class ChatState(
     val live: LiveAnswer? = null,
     val conversations: List<Conversation> = emptyList(),
     val projects: List<Project> = emptyList(),
+    val schedules: List<ScheduledTask> = emptyList(),
+    val canScheduleExactAlarms: Boolean = true,
+    val ignoringBatteryOptimizations: Boolean = false,
+    val notificationsGranted: Boolean = true,
+    val showScheduleOnboarding: Boolean = false,
+    val pendingScheduleNotificationRequest: Boolean = false,
     val projectPage: Project? = null,
     /** Projects whose cleanup call is running in this session; their Resume deletion action is disabled. */
     val deletingProjectIds: Set<String> = emptySet(),
@@ -134,14 +144,37 @@ class ChatViewModel internal constructor(
     }
     private val live = agent.runner.flatMapLatest { it?.live ?: flowOf(null) }
     private val active = agent.runner.flatMapLatest { it?.active ?: flowOf(null) }
-    private val approvals = agent.runner.flatMapLatest { it?.pendingApprovals ?: flowOf(emptyMap()) }
+    // A notification can open the live approval before the activity binds to the service.
+    private val approvals = agent.runner.flatMapLatest { it?.pendingApprovals ?: graph.runner.pendingApprovals }
     private val pending = agent.runner.flatMapLatest { it?.pendingConversations ?: flowOf(null) }
 
     private val conversations = graph.data.conversations.observeAll()
     private val projects = graph.data.projects.observeAll()
+    private val schedules = graph.scheduler.observeAll()
+    private val canScheduleExactAlarms = MutableStateFlow(graph.scheduler.canScheduleExactAlarms())
+    private val ignoringBatteryOptimizations = MutableStateFlow(isIgnoringBatteryOptimizations(application))
+    private val notificationsGranted = MutableStateFlow(areNotificationsGranted(application))
+    private val showScheduleOnboarding = MutableStateFlow(false)
+    private val pendingScheduleNotificationRequest = MutableStateFlow(false)
     // Serialize conversation changes and durable task handoffs with unbinding from the service.
     private val conversationLock = Mutex()
     private var activityStarted = false
+
+    private data class ScheduleReliabilityState(
+        val canScheduleExactAlarms: Boolean,
+        val ignoringBatteryOptimizations: Boolean,
+        val notificationsGranted: Boolean,
+        val showScheduleOnboarding: Boolean,
+        val pendingScheduleNotificationRequest: Boolean,
+    )
+
+    private data class ListsSnapshot(
+        val conversations: List<Conversation>,
+        val projects: List<Project>,
+        val deletingProjects: Set<String>,
+        val schedules: List<ScheduledTask>,
+        val reliability: ScheduleReliabilityState,
+    )
 
     private val selection = combine(conversation, approvalFocus, projectPageId, selectedSkillInput, discoveredSources) {
         chat, focus, page, input, sources ->
@@ -150,10 +183,23 @@ class ChatViewModel internal constructor(
             sources?.takeIf { it.request.chat.pickerScope === chat.pickerScope }?.choices,
         )
     }
-    private val lists = combine(conversations, projects, deletingProjects) { all, projects, deleting -> Triple(all, projects, deleting) }
+    private val reliability = combine(
+        canScheduleExactAlarms,
+        ignoringBatteryOptimizations,
+        notificationsGranted,
+        showScheduleOnboarding,
+        pendingScheduleNotificationRequest,
+        ::ScheduleReliabilityState,
+    )
+    private val lists = combine(
+        conversations, projects, deletingProjects, schedules, reliability, ::ListsSnapshot,
+    )
     private val header = combine(
         screen, providerConfigured, selection, lists, approvals,
-    ) { screen, configured, (chat, focus, projectPageId, skillInputName, skillSources), (all, projects, deleting), approvals ->
+    ) { screen, configured, (chat, focus, projectPageId, skillInputName, skillSources), snapshot, approvals ->
+        val all = snapshot.conversations
+        val projects = snapshot.projects
+        val deleting = snapshot.deletingProjects
         val id = chat.id
         val current = all.firstOrNull { it.id == id }
         val chatProjectId = current?.projectId ?: chat.draftProjectId
@@ -162,6 +208,12 @@ class ChatViewModel internal constructor(
             providerConfigured = configured,
             conversations = all,
             projects = projects,
+            schedules = snapshot.schedules,
+            canScheduleExactAlarms = snapshot.reliability.canScheduleExactAlarms,
+            ignoringBatteryOptimizations = snapshot.reliability.ignoringBatteryOptimizations,
+            notificationsGranted = snapshot.reliability.notificationsGranted,
+            showScheduleOnboarding = snapshot.reliability.showScheduleOnboarding,
+            pendingScheduleNotificationRequest = snapshot.reliability.pendingScheduleNotificationRequest,
             projectPage = projects.firstOrNull { it.id == projectPageId },
             deletingProjectIds = deleting,
             conversationId = id,
@@ -202,7 +254,57 @@ class ChatViewModel internal constructor(
         screen.value = if (refreshConfigured()) Screen.CHAT else Screen.PROVIDER
     }
 
-    internal fun refreshNotificationPermission() = graph.approvalNotifications.refreshPermission()
+    init {
+        viewModelScope.launch {
+            graph.pendingFirstScheduleOnboarding.collect { pending ->
+                if (pending && graph.consumeFirstScheduleOnboarding()) {
+                    refreshScheduleReliabilityState()
+                    if (!notificationsGranted.value) {
+                        pendingScheduleNotificationRequest.value = true
+                    }
+                    showScheduleOnboarding.value = true
+                }
+            }
+        }
+    }
+
+    internal fun refreshNotificationPermission() {
+        graph.approvalNotifications.refreshPermission()
+        notificationsGranted.value = areNotificationsGranted(getApplication())
+    }
+
+    internal fun refreshExactAlarmPermission(forceReconcile: Boolean = false) {
+        val allowed = graph.scheduler.canScheduleExactAlarms()
+        val changed = canScheduleExactAlarms.value != allowed
+        canScheduleExactAlarms.value = allowed
+        val hasUnarmedEnabled = allowed && state.value.schedules.any { it.enabled && it.nextFireAtMillis == null }
+        if (changed || hasUnarmedEnabled || (allowed && forceReconcile)) {
+            graph.reconcileSchedulesInBackground()
+        }
+    }
+
+    internal fun refreshBatteryOptimizationStatus() {
+        ignoringBatteryOptimizations.value = isIgnoringBatteryOptimizations(getApplication())
+    }
+
+    internal fun refreshScheduleReliabilityState() {
+        refreshNotificationPermission()
+        refreshExactAlarmPermission()
+        refreshBatteryOptimizationStatus()
+    }
+
+    fun openScheduleOnboarding() {
+        refreshScheduleReliabilityState()
+        showScheduleOnboarding.value = true
+    }
+
+    fun dismissScheduleOnboarding() {
+        showScheduleOnboarding.value = false
+    }
+
+    internal fun consumeScheduleNotificationRequest() {
+        pendingScheduleNotificationRequest.value = false
+    }
 
     internal fun connectAgent() {
         activityStarted = true
@@ -225,10 +327,32 @@ class ChatViewModel internal constructor(
         viewModelScope.launch {
             initialized.join()
             conversationLock.withLock {
-                val approval = graph.runner.pendingApprovals.value[target.eventId] ?: return@withLock
-                if (!target.matches(approval)) return@withLock
-                openConversation(approval.conversationId)
-                approvalFocus.value = ApprovalFocus(target.eventId)
+                when (val navigation = resolveApprovalNavigation(target, graph.runner.pendingApprovals.value)) {
+                    is ApprovalNavigation.FocusCard -> {
+                        openConversation(navigation.conversationId)
+                        approvalFocus.value = ApprovalFocus(navigation.eventId)
+                    }
+                    is ApprovalNavigation.OpenConversation -> {
+                        if (graph.data.conversations.workspace(navigation.conversationId) != null) {
+                            openConversation(navigation.conversationId)
+                        }
+                    }
+                    null -> Unit
+                }
+            }
+        }
+    }
+
+    internal fun openResultNotification() {
+        val notifications = graph.scheduleResultNotifications
+        val conversationId = notifications.openedConversationId ?: return
+        notifications.openedConversationId = null
+        viewModelScope.launch {
+            initialized.join()
+            conversationLock.withLock {
+                if (graph.data.conversations.workspace(conversationId) != null) {
+                    openConversation(conversationId)
+                }
             }
         }
     }
@@ -284,6 +408,103 @@ class ChatViewModel internal constructor(
     fun closeConversations() { screen.value = Screen.CHAT }
 
     fun openProjects() { screen.value = Screen.PROJECTS }
+
+    fun openSchedules() {
+        refreshScheduleReliabilityState()
+        screen.value = Screen.SCHEDULES
+    }
+
+    fun createSchedule(
+        prompt: String,
+        schedule: TaskSchedule,
+        projectId: String?,
+        onResult: (ScheduleCreateResult?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                graph.scheduler.create(
+                    prompt = prompt,
+                    schedule = schedule,
+                    projectId = projectId,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.schedule_create_failed, Toast.LENGTH_SHORT).show()
+                null
+            }
+            refreshExactAlarmPermission(
+                forceReconcile = result is ScheduleCreateResult.Created && result.pausedForPermission,
+            )
+            onResult(result)
+        }
+    }
+
+    fun updateSchedule(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+        onResult: (ScheduleUpdateResult?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                graph.scheduler.update(
+                    id = id,
+                    prompt = prompt,
+                    schedule = schedule,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.schedule_update_failed, Toast.LENGTH_SHORT).show()
+                null
+            }
+            refreshExactAlarmPermission(
+                forceReconcile = result is ScheduleUpdateResult.Updated && result.pausedForPermission,
+            )
+            onResult(result)
+        }
+    }
+
+    fun setScheduleEnabled(
+        id: String,
+        enabled: Boolean,
+        onResult: (ScheduleUpdateResult?) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                graph.scheduler.setEnabled(
+                    id = id,
+                    enabled = enabled,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.schedule_toggle_failed, Toast.LENGTH_SHORT).show()
+                null
+            }
+            refreshExactAlarmPermission(
+                forceReconcile = result is ScheduleUpdateResult.Updated && result.pausedForPermission,
+            )
+            onResult(result)
+        }
+    }
+
+    fun deleteSchedule(
+        id: String,
+        onResult: (Boolean?) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val deleted = try {
+                graph.scheduler.delete(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            onResult(deleted)
+        }
+    }
 
     fun openProject(id: String) {
         if (id in deletingProjects.value) return
@@ -426,7 +647,13 @@ class ChatViewModel internal constructor(
             conversationLock.withLock {
                 try {
                     if (!graph.data.conversations.delete(id)) {
-                        Toast.makeText(getApplication(), R.string.conversation_delete_busy, Toast.LENGTH_SHORT).show()
+                        val blockedBySchedule = graph.scheduler.observeAll().first().any { it.conversationId == id }
+                        val messageRes = if (blockedBySchedule) {
+                            R.string.conversation_delete_scheduled
+                        } else {
+                            R.string.conversation_delete_busy
+                        }
+                        Toast.makeText(getApplication(), messageRes, Toast.LENGTH_SHORT).show()
                     } else if (conversation.value.id == id) {
                         selectChat(newDraft())
                     }

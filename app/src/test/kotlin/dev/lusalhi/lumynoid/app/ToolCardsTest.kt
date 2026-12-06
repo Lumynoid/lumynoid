@@ -4,6 +4,7 @@ import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.ToolApproval
@@ -11,11 +12,18 @@ import dev.lusalhi.lumynoid.core.ToolArtifact
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.util.Locale
 
 class ToolCardsTest {
     private val call = TaskEvent.RequestedToolCall(ToolCall("call", "shell_read_file", "{}"), UiText("shell_read_file"))
@@ -116,5 +124,175 @@ class ToolCardsTest {
         assertEquals(ApprovalResolution.DENIED, card(decision).resolution)
         assertFalse(card(decision).canDecide(deadline, 1L))
         assertFalse(card(interrupted).canDecide(deadline, 1L))
+    }
+
+    @Test
+    fun scheduleCardTitlesAndFieldLabelsMapAllScheduleKeys() {
+        assertEquals(R.string.tool_schedule_create, toolTitle(UiText(ScheduleToolProvider.CARD_CREATE)))
+        assertEquals(R.string.tool_schedule_list, toolTitle(UiText(ScheduleToolProvider.CARD_LIST)))
+        assertEquals(R.string.tool_schedule_update, toolTitle(UiText(ScheduleToolProvider.CARD_UPDATE)))
+        assertEquals(R.string.tool_schedule_delete, toolTitle(UiText(ScheduleToolProvider.CARD_DELETE)))
+        assertEquals(R.string.tool_unknown, toolTitle(UiText("card.schedule.future_unknown")))
+
+        val scheduleFieldKeys = listOf(
+            "prompt", "kind", "triggerAtMillis", "hour", "minute", "days", "zoneId", "scheduleId", "enabled",
+        )
+        for (key in scheduleFieldKeys) {
+            assertNotEquals("Missing label for $key", 0, fieldLabel(key))
+        }
+    }
+
+    @Test
+    fun scheduleCardSummaryPreservesFullPromptFormats24And12HourTimesAndCoversActionTarget() {
+        val longPrompt = "Line 1: Audit all project workspace files.\n" +
+            "Line 2: " + "detailed verification requirement ".repeat(12) + "END"
+        val epochMillis = ZonedDateTime.of(2026, 12, 15, 16, 45, 0, 0, ZoneId.of("UTC"))
+            .toInstant()
+            .toEpochMilli()
+        val onceDescription = UiText(
+            ScheduleToolProvider.CARD_CREATE,
+            mapOf(
+                "prompt" to JsonPrimitive(longPrompt),
+                "kind" to JsonPrimitive("once"),
+                "triggerAtMillis" to JsonPrimitive(epochMillis),
+                "zoneId" to JsonPrimitive("UTC"),
+            ),
+        )
+
+        fun summarize(description: UiText, is24Hour: Boolean) = scheduleCardSummary(
+            description = description,
+            is24Hour = is24Hour,
+            locale = Locale.US,
+            defaultZone = ZoneId.of("UTC"),
+            dayLabel = { day ->
+                when (day) {
+                    ScheduleDayOfWeek.MONDAY -> "Mon"
+                    ScheduleDayOfWeek.TUESDAY -> "Tue"
+                    ScheduleDayOfWeek.WEDNESDAY -> "Wed"
+                    ScheduleDayOfWeek.THURSDAY -> "Thu"
+                    ScheduleDayOfWeek.FRIDAY -> "Fri"
+                    ScheduleDayOfWeek.SATURDAY -> "Sat"
+                    ScheduleDayOfWeek.SUNDAY -> "Sun"
+                }
+            },
+            formatOnce = { formatted -> "Once · $formatted" },
+            formatDaily = { time -> "Daily · $time" },
+            formatWeekly = { days, time -> "Weekly ($days) · $time" },
+        )
+
+        val once24 = summarize(onceDescription, is24Hour = true)
+        val once12 = summarize(onceDescription, is24Hour = false)
+        assertNotNull(once24)
+        assertNotNull(once12)
+        // Full prompt is preserved verbatim with no truncation.
+        assertEquals(longPrompt, once24!!.prompt)
+        val timing24 = requireNotNull(once24.timing)
+        val timing12 = requireNotNull(once12!!.timing)
+        assertTrue(timing24.startsWith("Once · ") && timing24.endsWith("16:45 (UTC)"))
+        assertTrue(timing12.startsWith("Once · ") && timing12.endsWith("4:45 PM (UTC)"))
+
+        val onceDefaultZone = summarize(
+            UiText(
+                ScheduleToolProvider.CARD_CREATE,
+                mapOf(
+                    "prompt" to JsonPrimitive("Local once"),
+                    "kind" to JsonPrimitive("once"),
+                    "triggerAtMillis" to JsonPrimitive(epochMillis),
+                ),
+            ),
+            is24Hour = true,
+        )!!
+        val localTiming = requireNotNull(onceDefaultZone.timing)
+        assertTrue(localTiming.endsWith("16:45"))
+        assertFalse(localTiming.contains("("))
+
+        val dailyUpdate = UiText(
+            ScheduleToolProvider.CARD_UPDATE,
+            mapOf(
+                "scheduleId" to JsonPrimitive("sched-42"),
+                "prompt" to JsonPrimitive("Daily standup notes"),
+                "kind" to JsonPrimitive("daily"),
+                "hour" to JsonPrimitive(9),
+                "minute" to JsonPrimitive(5),
+                "enabled" to JsonPrimitive(false),
+            ),
+        )
+        val dailySummary = summarize(dailyUpdate, is24Hour = true)!!
+        assertEquals("sched-42", dailySummary.scheduleId)
+        assertEquals("Daily standup notes", dailySummary.prompt)
+        assertEquals("Daily · 09:05", dailySummary.timing)
+        assertEquals(false, dailySummary.enabled)
+        assertEquals("Daily · 09:05 · Daily standup notes", scheduleEntrySummary(dailySummary))
+        assertEquals(
+            setOf("scheduleId", "prompt", "enabled", "kind", "triggerAtMillis", "hour", "minute", "days", "zoneId"),
+            dailySummary.excludedCallFieldKeys(),
+        )
+
+        val dailyWithZone = summarize(
+            UiText(
+                ScheduleToolProvider.CARD_CREATE,
+                mapOf(
+                    "prompt" to JsonPrimitive("Tokyo standup"),
+                    "kind" to JsonPrimitive("daily"),
+                    "hour" to JsonPrimitive(9),
+                    "minute" to JsonPrimitive(5),
+                    "zoneId" to JsonPrimitive("Asia/Tokyo"),
+                ),
+            ),
+            is24Hour = true,
+        )!!
+        assertEquals("Daily · 09:05 (Asia/Tokyo)", dailyWithZone.timing)
+
+        val weeklyCreate = UiText(
+            ScheduleToolProvider.CARD_CREATE,
+            mapOf(
+                "prompt" to JsonPrimitive("Weekly report"),
+                "kind" to JsonPrimitive("weekly"),
+                "hour" to JsonPrimitive(18),
+                "minute" to JsonPrimitive(30),
+                "days" to JsonPrimitive("friday,monday"),
+            ),
+        )
+        val weekly12 = summarize(weeklyCreate, is24Hour = false)!!
+        assertEquals("Weekly (Mon, Fri) · 6:30 PM", weekly12.timing)
+
+        val weeklyWithZone = summarize(
+            UiText(
+                ScheduleToolProvider.CARD_CREATE,
+                mapOf(
+                    "prompt" to JsonPrimitive("Weekly NY report"),
+                    "kind" to JsonPrimitive("weekly"),
+                    "hour" to JsonPrimitive(18),
+                    "minute" to JsonPrimitive(30),
+                    "days" to JsonPrimitive("friday,monday"),
+                    "zoneId" to JsonPrimitive("America/New_York"),
+                ),
+            ),
+            is24Hour = false,
+        )!!
+        assertEquals("Weekly (Mon, Fri) · 6:30 PM (America/New_York)", weeklyWithZone.timing)
+
+        val deleteSummary = summarize(
+            UiText(ScheduleToolProvider.CARD_DELETE, mapOf("scheduleId" to JsonPrimitive("sched-99"))),
+            is24Hour = true,
+        )!!
+        assertEquals("sched-99", deleteSummary.scheduleId)
+        assertNull(deleteSummary.prompt)
+        assertNull(deleteSummary.timing)
+        assertEquals("sched-99", scheduleEntrySummary(deleteSummary))
+        assertEquals(setOf("scheduleId"), deleteSummary.excludedCallFieldKeys())
+
+        // schedule_list does not produce a schedule summary block.
+        assertNull(summarize(UiText(ScheduleToolProvider.CARD_LIST), is24Hour = true))
+
+        // actionTarget falls back to prompt or scheduleId when outcome.target is absent.
+        val createCall = TaskEvent.RequestedToolCall(ToolCall("c1", "schedule_create", "{}"), onceDescription)
+        val deleteCall = TaskEvent.RequestedToolCall(
+            ToolCall("c2", "schedule_delete", "{}"),
+            UiText(ScheduleToolProvider.CARD_DELETE, mapOf("scheduleId" to JsonPrimitive("sched-99"))),
+        )
+        assertEquals(longPrompt, actionTarget(createCall, null))
+        assertEquals("sched-created", actionTarget(createCall, ToolOutcome("{}", target = "sched-created", succeeded = true)))
+        assertEquals("sched-99", actionTarget(deleteCall, null))
     }
 }

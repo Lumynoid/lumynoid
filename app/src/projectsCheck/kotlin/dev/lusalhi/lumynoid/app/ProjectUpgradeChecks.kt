@@ -176,7 +176,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
 
     val caseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     try {
-        // First open runs the real migrations 4 -> 7. The large result is stored through the production
+        // First open runs the real migrations 4 -> 8. The large result is stored through the production
         // blob store; the terminal event keeps the task finished so runner recovery never rewrites the log.
         val first = FixtureGraph(context)
         val largeResult: TaskEvent.ToolResult
@@ -186,7 +186,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
             terminal = TaskEvent.TaskFinished("e2", "t1", 4L)
             first.data.events.append("a-file", largeResult)
             first.data.events.append("a-file", terminal)
-            expectEqual(7, pragmaUserVersion(context), "migrated schema version")
+            expectEqual(8, pragmaUserVersion(context), "migrated schema version")
 
             expectEqual(TaskEventJson.encode(originalPreview), eventPayload(context, originalPreview.id), "v4 preview payload survived migration")
             val originalPayloads = expectedOrder.associateWith { eventPayload(context, it) }
@@ -216,7 +216,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 expectEqual(null, reader.data.conversations.workspace("a-file"), "pending file chat scope")
                 expectEqual(null, resolvePublishedArtifact(reader.data, context, "a-file", originalPreview.id, 0), "pending preview scope")
                 expectEqual(null, reader.data.conversations.workspace("d-untitled"), "interrupted chat scope")
-                expectEqual(ConversationWorkspace.Project("b-package"), reader.data.conversations.workspace("b-package"), "package chat scope")
+                expectEqual(ConversationWorkspace.Project("b-package", "b-package"), reader.data.conversations.workspace("b-package"), "package chat scope")
                 expectEqual(ConversationWorkspace.Plain, reader.data.conversations.workspace("c-empty"), "empty chat scope")
                 expect(!reader.data.conversations.delete("a-file")) { "A pending chat must not be deletable" }
                 val blocked = runCatching {
@@ -255,7 +255,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 val membership = reopened.data.conversations.observeAll().first().associate { it.id to it.projectId }
                 for (project in adopted) {
                     expectEqual(project.id, membership[project.workspaceId], "membership of ${project.workspaceId}")
-                    expectEqual(ConversationWorkspace.Project(project.workspaceId), reopened.data.conversations.workspace(project.workspaceId), "adopted scope")
+                    expectEqual(ConversationWorkspace.Project(project.workspaceId, project.id), reopened.data.conversations.workspace(project.workspaceId), "adopted scope")
                 }
                 expectEqual(null, membership.getValue("c-empty"), "empty chat stays plain")
                 expectEqual(ConversationWorkspace.Plain, reopened.data.conversations.workspace("c-empty"), "empty chat scope after resume")
@@ -283,7 +283,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 expectEqual("saved draft", draft.readText(), "untitled draft")
                 expect(!workspaces.resolve("b-package").exists()) { "Package-only adoption must not copy a workspace" }
                 expectEqual(listOf(listOf("t1", "a-file", "a-file")), taskRows(context), "historical task row preserved")
-                expectEqual(7, pragmaUserVersion(context), "final schema version")
+                expectEqual(8, pragmaUserVersion(context), "final schema version")
             } finally {
                 reopened.close()
             }

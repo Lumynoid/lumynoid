@@ -6,12 +6,16 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 
-/** Where a task came from (AD-23). Only user messages exist in this story. */
+/** Where a task came from (AD-23). */
 @Serializable
 sealed interface Origin {
     @Serializable
     @SerialName("user")
     data object User : Origin
+
+    @Serializable
+    @SerialName("scheduled")
+    data class Scheduled(val scheduleId: String) : Origin
 }
 
 /** Why a task ended in failure. Stored by name; the UI maps each to a plain-language string. */

@@ -187,6 +187,75 @@ class MigrationTest {
     }
 
     @Test
+    fun v7TasksKeepNullRunKeyAndGainScheduledTaskTable() = runTest {
+        helper.createDatabase(7).use { v7 ->
+            v7.execSQL("INSERT INTO project (id, name, workspace_id, instructions, deleting) VALUES ('p1', 'Proj', 'ws1', '', 0)")
+            v7.execSQL(
+                "INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) " +
+                    "VALUES ('c1', 10, 'Chat 1', NULL, 0), ('c2', 20, 'Chat 2', 'p1', 0)",
+            )
+            v7.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at) VALUES ('t1', 'c1', NULL, '{\"type\":\"user\"}', 11)")
+            v7.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at) VALUES ('t2', 'c2', 'ws1', '{\"type\":\"user\"}', 21)")
+        }
+
+        val v8 = helper.runMigrationsAndValidate(8, listOf(MIGRATION_7_8))
+
+        assertEquals(
+            listOf(
+                listOf<String?>("t1", "c1", null, null),
+                listOf<String?>("t2", "c2", "ws1", null),
+            ),
+            v8.rows("SELECT id, conversation_id, workspace_id, run_key FROM task ORDER BY id"),
+        )
+        // Multiple NULL run_keys are allowed; duplicate non-null run_keys are rejected by index_task_run_key.
+        v8.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) VALUES ('t3', 'c1', NULL, '{\"type\":\"user\"}', 30, NULL)")
+        v8.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) VALUES ('t4', 'c1', NULL, '{\"type\":\"scheduled\",\"scheduleId\":\"s1\"}', 40, 's1:1000')")
+        assertFailsWith<Exception> {
+            v8.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) VALUES ('t5', 'c1', NULL, '{\"type\":\"scheduled\",\"scheduleId\":\"s1\"}', 41, 's1:1000')")
+        }
+        v8.execSQL(
+            "INSERT INTO scheduled_task (id, prompt, schedule_json, conversation_id, project_id, enabled, next_fire_at_millis, created_at) " +
+                "VALUES ('s1', 'Check status', '{\"type\":\"once\",\"triggerAtMillis\":1000,\"zoneId\":\"UTC\"}', 'c1', NULL, 1, 1000, 10)",
+        )
+        assertEquals(
+            listOf(listOf<String?>("s1", "Check status", "c1", null, "1", "1000")),
+            v8.rows("SELECT id, prompt, conversation_id, project_id, enabled, next_fire_at_millis FROM scheduled_task"),
+        )
+    }
+
+    @Test
+    fun v8SchedulesKeepTheirStateAndTaskRunKeys() = runTest {
+        val scheduleJson = """{"type":"once","triggerAtMillis":1000,"zoneId":"UTC"}"""
+        helper.createDatabase(8).use { v8 ->
+            v8.execSQL("INSERT INTO project (id, name, workspace_id, instructions) VALUES ('p', 'Project', 'scope', 'Keep these')")
+            v8.execSQL("INSERT INTO conversation (id, created_at, title, project_id) VALUES ('chat', 1, 'Scheduled chat', 'p')")
+            v8.execSQL(
+                "INSERT INTO scheduled_task (id, prompt, schedule_json, conversation_id, project_id, enabled, created_at) " +
+                    "VALUES ('s', 'Check status', '$scheduleJson', 'chat', 'p', 0, 2)",
+            )
+            v8.execSQL(
+                "INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) " +
+                    "VALUES ('t', 'chat', 'scope', '{\"type\":\"scheduled\",\"scheduleId\":\"s\"}', 1000, 's:1000')",
+            )
+        }
+
+        helper.runMigrationsAndValidate(9, listOf(MIGRATION_8_9)).use { v9 ->
+            assertEquals(
+                listOf(listOf("s", "Check status", scheduleJson, "chat", "p", "0", null, "2")),
+                v9.rows("SELECT id, prompt, schedule_json, conversation_id, project_id, enabled, next_fire_at_millis, created_at FROM scheduled_task"),
+            )
+            assertEquals(
+                listOf(listOf("t", "chat", "scope", "s:1000")),
+                v9.rows("SELECT id, conversation_id, workspace_id, run_key FROM task"),
+            )
+            assertEquals(
+                listOf(listOf("chat", "Scheduled chat", "p", "Keep these")),
+                v9.rows("SELECT c.id, c.title, p.id, p.instructions FROM conversation c JOIN project p ON p.id = c.project_id"),
+            )
+        }
+    }
+
+    @Test
     fun v7KeepsThePrimaryModelsAndChatWithBackupsOffAndContextLimitsUnknown() = runTest {
         helper.createDatabase(7).use { v7 ->
             v7.execSQL(
@@ -200,25 +269,27 @@ class MigrationTest {
             )
             v7.execSQL("INSERT INTO active_model (id, provider_id, model_id) VALUES (1, 'primary', 'm1')")
             v7.execSQL("INSERT INTO conversation (id, created_at, title) VALUES ('chat', 1, 'Saved chat')")
+            v7.execSQL("INSERT INTO task (id, conversation_id, origin, created_at) VALUES ('t', 'chat', 'user', 2)")
         }
 
-        helper.runMigrationsAndValidate(8, listOf(MIGRATION_7_8)).use { v8 ->
+        helper.runMigrationsAndValidate(9, listOf(MIGRATION_7_8, MIGRATION_8_9)).use { v9 ->
             assertEquals(
                 listOf(
                     listOf("backup", "Backup", "anthropic", "https://two.test/v1", "k2", "anthropic", null, null),
                     listOf("primary", "Primary", null, "https://one.test/v1", "k1", "openai_compatible", null, null),
                 ),
-                v8.rows(
+                v9.rows(
                     "SELECT id, name, preset_id, base_url, secret_ref, kind, backup_rank, backup_model_id " +
                         "FROM provider_config ORDER BY id",
                 ),
             )
             assertEquals(
                 listOf(listOf("m1", "1", null), listOf("m2", "0", null), listOf("m3", null, null)),
-                v8.rows("SELECT model_id, supports_tools, context_limit FROM model_profile ORDER BY model_id"),
+                v9.rows("SELECT model_id, supports_tools, context_limit FROM model_profile ORDER BY model_id"),
             )
-            assertEquals(listOf(listOf("primary", "m1")), v8.rows("SELECT provider_id, model_id FROM active_model WHERE id = 1"))
-            assertEquals(listOf(listOf("chat", "1", "Saved chat")), v8.rows("SELECT id, created_at, title FROM conversation"))
+            assertEquals(listOf(listOf("primary", "m1")), v9.rows("SELECT provider_id, model_id FROM active_model WHERE id = 1"))
+            assertEquals(listOf(listOf("chat", "1", "Saved chat")), v9.rows("SELECT id, created_at, title FROM conversation"))
+            assertEquals(listOf(listOf("t", "chat", null)), v9.rows("SELECT id, conversation_id, run_key FROM task"))
         }
     }
 

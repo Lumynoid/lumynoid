@@ -53,14 +53,17 @@ fun ConversationListScreen(
     onBack: () -> Unit,
     projectName: String? = null,
     onProjects: (() -> Unit)? = null,
+    onSchedules: (() -> Unit)? = null,
     projectInstructions: String? = null,
     onSaveInstructions: ((String, (Boolean) -> Unit) -> Unit)? = null,
+    scheduledConversationIds: Set<String> = emptySet(),
 ) {
     var renaming by remember { mutableStateOf<Conversation?>(null) }
     var deletingId by remember { mutableStateOf<String?>(null) }
     var editingInstructions by remember { mutableStateOf(false) }
 
-    fun canDeleteConversation(id: String): Boolean = pendingIds != null && id !in pendingIds
+    fun canDelete(id: String): Boolean =
+        canDeleteConversation(id, pendingIds, scheduledConversationIds)
 
     BackHandler(onBack = onBack)
 
@@ -84,9 +87,21 @@ fun ConversationListScreen(
                 TextButton(onClick = onBack) { Text(stringResource(R.string.conversations_back)) }
             }
         }
-        if (onProjects != null) {
-            TextButton(onClick = onProjects, modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(stringResource(R.string.projects_title))
+        if (onProjects != null || onSchedules != null) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onProjects != null) {
+                    TextButton(onClick = onProjects) {
+                        Text(stringResource(R.string.projects_title))
+                    }
+                }
+                if (onSchedules != null) {
+                    TextButton(onClick = onSchedules) {
+                        Text(stringResource(R.string.schedules_title))
+                    }
+                }
             }
         }
         if (projectInstructions != null && onSaveInstructions != null) {
@@ -109,7 +124,8 @@ fun ConversationListScreen(
                     ConversationRow(
                         conversation = c,
                         isOpen = c.id == openId,
-                        canDelete = canDeleteConversation(c.id),
+                        canDelete = canDelete(c.id),
+                        isScheduledResult = c.id in scheduledConversationIds,
                         onOpen = { onOpen(c.id) },
                         onRename = { renaming = c },
                         onDelete = { deletingId = c.id },
@@ -131,19 +147,23 @@ fun ConversationListScreen(
         )
     }
     deletingId?.let { id -> conversations.firstOrNull { it.id == id } }?.let { c ->
+        val blockedBySchedule = c.id in scheduledConversationIds
         AlertDialog(
             onDismissRequest = { deletingId = null },
             title = { Text(stringResource(R.string.conversation_delete_title)) },
             text = {
                 Text(stringResource(
-                    if (c.projectId == null) R.string.conversation_delete_body
-                    else R.string.project_conversation_delete_body,
+                    when {
+                        blockedBySchedule -> R.string.conversation_delete_scheduled
+                        c.projectId == null -> R.string.conversation_delete_body
+                        else -> R.string.project_conversation_delete_body
+                    },
                 ))
             },
             confirmButton = {
                 Button(
                     onClick = { onDelete(c.id); deletingId = null },
-                    enabled = canDeleteConversation(c.id),
+                    enabled = canDelete(c.id),
                 ) { Text(stringResource(R.string.conversation_delete)) }
             },
             dismissButton = {
@@ -317,11 +337,18 @@ private fun DeletingProjectRow(
     }
 }
 
+internal fun canDeleteConversation(
+    conversationId: String,
+    pendingIds: Set<String>?,
+    scheduledConversationIds: Set<String>,
+): Boolean = pendingIds != null && conversationId !in pendingIds && conversationId !in scheduledConversationIds
+
 @Composable
 private fun ConversationRow(
     conversation: Conversation,
     isOpen: Boolean,
     canDelete: Boolean,
+    isScheduledResult: Boolean,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -331,14 +358,22 @@ private fun ConversationRow(
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            conversation.title.ifBlank { stringResource(R.string.conversation_untitled) },
-            modifier = Modifier.weight(1f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = if (isOpen) FontWeight.Bold else FontWeight.Normal,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                conversation.title.ifBlank { stringResource(R.string.conversation_untitled) },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (isOpen) FontWeight.Bold else FontWeight.Normal,
+            )
+            if (isScheduledResult) {
+                Text(
+                    stringResource(R.string.conversation_scheduled_label),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Box {
             TextButton(onClick = { menu = true }) { Text(stringResource(R.string.conversations_more)) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -347,7 +382,18 @@ private fun ConversationRow(
                     onClick = { menu = false; onRename() },
                 )
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.conversation_delete)) },
+                    text = {
+                        Column {
+                            Text(stringResource(R.string.conversation_delete))
+                            if (isScheduledResult) {
+                                Text(
+                                    stringResource(R.string.conversation_delete_scheduled_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    },
                     enabled = canDelete,
                     onClick = { menu = false; onDelete() },
                 )

@@ -127,6 +127,7 @@ dependencies {
     implementation(project(":llm"))
     implementation(project(":data"))
     implementation(project(":userland"))
+    implementation(project(":scheduler"))
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.ktor.client.core)

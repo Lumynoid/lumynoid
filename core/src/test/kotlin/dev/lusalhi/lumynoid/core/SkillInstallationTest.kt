@@ -452,8 +452,9 @@ class SkillInstallationTest {
         var nextId = 0
         var beforeAppend: (TaskEvent) -> Unit = {}
 
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) {
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
             conversations[taskId] = request.conversationId
+            return true
         }
 
         override suspend fun append(conversationId: String, event: TaskEvent) {

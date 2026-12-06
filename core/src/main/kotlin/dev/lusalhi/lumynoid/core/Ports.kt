@@ -1,6 +1,9 @@
 package dev.lusalhi.lumynoid.core
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /** Opaque handle to a secret. Only the integration performing the request should retrieve its value. */
 @JvmInline
@@ -194,7 +197,7 @@ interface ProjectPort {
 
 sealed interface ConversationWorkspace {
     data object Plain : ConversationWorkspace
-    data class Project(val workspaceId: String) : ConversationWorkspace
+    data class Project(val workspaceId: String, val projectId: String? = null) : ConversationWorkspace
 }
 
 /** The UI's only way to read and write conversations (AD-23). Messages are written by `TaskRunner` alone. */
@@ -222,7 +225,166 @@ data class TaskRequest(
     val origin: Origin,
     val conversationId: String,
     val input: String,
+    val runKey: String? = null,
 )
+
+/** Day of week for [TaskSchedule.Weekly], persisted as snake_case `@SerialName` (AD-16, AD-19). */
+@Serializable
+enum class ScheduleDayOfWeek(val wireName: String) {
+    @SerialName("monday") MONDAY("monday"),
+    @SerialName("tuesday") TUESDAY("tuesday"),
+    @SerialName("wednesday") WEDNESDAY("wednesday"),
+    @SerialName("thursday") THURSDAY("thursday"),
+    @SerialName("friday") FRIDAY("friday"),
+    @SerialName("saturday") SATURDAY("saturday"),
+    @SerialName("sunday") SUNDAY("sunday"),
+    ;
+
+    companion object {
+        fun fromWireName(name: String): ScheduleDayOfWeek? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/** When a [ScheduledTask] runs (AD-16). Persisted as versioned JSON with snake_case `@SerialName`. */
+@Serializable
+sealed interface TaskSchedule {
+    @Serializable
+    @SerialName("once")
+    data class Once(
+        val triggerAtMillis: Long,
+        val zoneId: String,
+    ) : TaskSchedule
+
+    @Serializable
+    @SerialName("daily")
+    data class Daily(
+        val hour: Int,
+        val minute: Int,
+        val zoneId: String,
+    ) : TaskSchedule
+
+    @Serializable
+    @SerialName("weekly")
+    data class Weekly(
+        val days: Set<ScheduleDayOfWeek>,
+        val hour: Int,
+        val minute: Int,
+        val zoneId: String,
+    ) : TaskSchedule
+}
+
+object TaskScheduleJson {
+    val json: Json = Json {
+        classDiscriminator = "type"
+        ignoreUnknownKeys = true
+    }
+
+    fun encode(schedule: TaskSchedule): String = json.encodeToString(TaskSchedule.serializer(), schedule)
+
+    fun decode(text: String): TaskSchedule = json.decodeFromString(TaskSchedule.serializer(), text)
+}
+
+/** One persisted scheduled task with its dedicated result conversation (AD-16). */
+data class ScheduledTask(
+    val id: String,
+    val prompt: String,
+    val schedule: TaskSchedule,
+    val conversationId: String,
+    val projectId: String? = null,
+    val enabled: Boolean = true,
+    val nextFireAtMillis: Long? = null,
+    val createdAt: Long,
+)
+
+/**
+ * True when an enabled schedule is not currently armed because exact-alarm permission is denied
+ * or no next fire timestamp is armed yet (`nextFireAtMillis == null`).
+ */
+fun ScheduledTask.isPaused(canScheduleExactAlarms: Boolean): Boolean =
+    enabled && (!canScheduleExactAlarms || nextFireAtMillis == null)
+
+/** One missed schedule occurrence to execute as a catch-up run (AD-16). */
+data class CatchUpRun(
+    val scheduleId: String,
+    val fireAtMillis: Long,
+)
+
+/** Outcome of reconciling and re-arming all enabled schedules (AD-16). */
+data class RearmResult(
+    val exactAlarmAllowed: Boolean,
+    val armedCount: Int,
+    val cancelledCount: Int,
+    val catchUps: List<CatchUpRun>,
+)
+
+/** Persistence of scheduled tasks; owned by `:scheduler`, stored by `:data` (AD-5, AD-19). */
+interface ScheduledTaskStore {
+    suspend fun insert(task: ScheduledTask)
+    suspend fun get(id: String): ScheduledTask?
+    suspend fun listEnabled(): List<ScheduledTask>
+    suspend fun listForProject(projectId: String): List<ScheduledTask>
+    fun observeAll(): Flow<List<ScheduledTask>>
+    suspend fun updateEnabled(id: String, enabled: Boolean, nextFireAtMillis: Long?): Boolean
+    suspend fun updateSchedule(id: String, schedule: TaskSchedule, nextFireAtMillis: Long?): Boolean
+    suspend fun updateDetails(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+        enabled: Boolean,
+        nextFireAtMillis: Long?,
+    ): Boolean
+
+    suspend fun delete(id: String): Boolean
+}
+
+sealed interface ScheduleCreateResult {
+    data class Created(
+        val task: ScheduledTask,
+        val pausedForPermission: Boolean = false,
+    ) : ScheduleCreateResult
+    data object InvalidInput : ScheduleCreateResult
+    data object ProjectUnavailable : ScheduleCreateResult
+}
+
+sealed interface ScheduleUpdateResult {
+    data class Updated(
+        val task: ScheduledTask,
+        val pausedForPermission: Boolean = false,
+    ) : ScheduleUpdateResult
+    data object NotFound : ScheduleUpdateResult
+    data object InvalidInput : ScheduleUpdateResult
+}
+
+/** The UI's and chat tools' only way to read and manage scheduled tasks (AD-16, AD-23). */
+interface SchedulerPort {
+    fun canScheduleExactAlarms(): Boolean
+    fun observeAll(): Flow<List<ScheduledTask>>
+    suspend fun create(
+        prompt: String,
+        schedule: TaskSchedule,
+        projectId: String? = null,
+    ): ScheduleCreateResult
+
+    suspend fun update(
+        id: String,
+        prompt: String,
+        schedule: TaskSchedule,
+    ): ScheduleUpdateResult
+
+    suspend fun setEnabled(
+        id: String,
+        enabled: Boolean,
+    ): ScheduleUpdateResult
+
+    suspend fun delete(id: String): Boolean
+
+    suspend fun cancelAndDeleteForProject(projectId: String)
+
+    suspend fun rearmAll(
+        updateSystemZone: Boolean = false,
+        targetGate: suspend (ScheduledTask) -> Boolean = { true },
+    ): RearmResult
+}
 
 const val DEFAULT_MAX_LLM_CALLS = 20
 
@@ -242,11 +404,19 @@ interface ApprovalPort {
 }
 
 /** A task that has no terminal event yet: a crash or kill cut it off, or it never started. */
-data class UnfinishedTask(val taskId: String, val conversationId: String)
+data class UnfinishedTask(
+    val taskId: String,
+    val conversationId: String,
+    val origin: Origin = Origin.User,
+)
 
 /** Event log storage. Only [TaskRunner] may call the write functions (AD-4, AD-5). */
 interface EventRepository {
-    suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?)
+    /**
+     * Persists a task row. Returns false when [request.runKey] was already recorded (AD-16);
+     * throws when the conversation is missing.
+     */
+    suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean
     /** Tool, approval and retry audit events must be stored before returning; throw if the conversation is gone. */
     suspend fun append(conversationId: String, event: TaskEvent)
     fun observe(conversationId: String): Flow<List<TaskEvent>>

@@ -659,7 +659,7 @@ class SkillRunTest {
     ) : EventRepository {
         private val events = MutableStateFlow(initial)
         var beforeAppend: (TaskEvent) -> Unit = {}
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = Unit
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = true
         override suspend fun append(conversationId: String, event: TaskEvent) {
             beforeAppend(event)
             events.value += event

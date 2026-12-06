@@ -95,12 +95,41 @@ internal val MIGRATION_6_7 = Migration(6, 7) { connection ->
     connection.execSQL("ALTER TABLE `project` ADD COLUMN `deleting` INTEGER NOT NULL DEFAULT 0")
 }
 
-/** Backups require explicit selection; existing models have no known context limit. */
+/** v8 adds durable `task.run_key` deduplication and the `scheduled_task` table (AD-16, AD-19). */
 internal val MIGRATION_7_8 = Migration(7, 8) { connection ->
+    connection.execSQL("ALTER TABLE `task` ADD COLUMN `run_key` TEXT")
+    connection.execSQL("CREATE UNIQUE INDEX `index_task_run_key` ON `task` (`run_key`)")
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `scheduled_task` (" +
+            "`id` TEXT NOT NULL, " +
+            "`prompt` TEXT NOT NULL, " +
+            "`schedule_json` TEXT NOT NULL, " +
+            "`conversation_id` TEXT NOT NULL, " +
+            "`project_id` TEXT, " +
+            "`enabled` INTEGER NOT NULL DEFAULT 1, " +
+            "`next_fire_at_millis` INTEGER, " +
+            "`created_at` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`id`), " +
+            "FOREIGN KEY(`conversation_id`) REFERENCES `conversation`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , " +
+            "FOREIGN KEY(`project_id`) REFERENCES `project`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+    )
+    connection.execSQL(
+        "CREATE UNIQUE INDEX IF NOT EXISTS `index_scheduled_task_conversation_id` ON `scheduled_task` (`conversation_id`)",
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_scheduled_task_project_id` ON `scheduled_task` (`project_id`)",
+    )
+}
+
+/** Backups require explicit selection; existing models have no known context limit. */
+internal val MIGRATION_8_9 = Migration(8, 9) { connection ->
     connection.execSQL("ALTER TABLE `provider_config` ADD COLUMN `backup_rank` INTEGER")
     connection.execSQL("ALTER TABLE `provider_config` ADD COLUMN `backup_model_id` TEXT")
     connection.execSQL("ALTER TABLE `model_profile` ADD COLUMN `context_limit` INTEGER")
 }
 
 internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): RoomDatabase.Builder<LumynoidDatabase> =
-    addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+    addMigrations(
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+        MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+    )

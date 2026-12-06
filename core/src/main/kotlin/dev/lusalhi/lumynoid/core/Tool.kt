@@ -50,7 +50,12 @@ enum class RiskAssessment {
     @SerialName("denied") DENIED,
 }
 
-data class ToolContext(val taskId: String, val conversationId: String, val workspaceId: String?)
+data class ToolContext(
+    val taskId: String,
+    val conversationId: String,
+    val workspaceId: String?,
+    val projectId: String? = null,
+)
 
 /** Releases task-owned tool resources before the runner hands the execution slot to another turn. */
 fun interface ToolSessionRelease {
@@ -130,6 +135,7 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
         if (providers.isEmpty()) return emptyMap()
         return buildMap {
             val task = ToolTask(context, request)
+            val allowScheduleTools = request.origin !is Origin.Scheduled
             var hiddenNames: MutableSet<String>? = null
             for (provider in providers) {
                 for (tool in provider.tools(task)) {
@@ -137,7 +143,9 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
                     require(namePattern.matches(name)) { "Invalid tool name: $name" }
                     require(ownerPrefixes.any { name.startsWith(it) }) { "Missing tool owner prefix: $name" }
                     check(name !in this && hiddenNames?.contains(name) != true) { "Duplicate tool name: $name" }
-                    if (context.workspaceId == null && tool.requiresWorkspace) {
+                    if ((context.workspaceId == null && tool.requiresWorkspace) ||
+                        (!allowScheduleTools && name.startsWith("schedule_"))
+                    ) {
                         val hidden = hiddenNames ?: HashSet<String>().also { hiddenNames = it }
                         hidden.add(name)
                         continue

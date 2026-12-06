@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 8,
-    "identityHash": "b96ec8692985924be26ff59332b9581d",
+    "identityHash": "b73a0d27e8fdabc0d75411d3355d533f",
     "entities": [
       {
         "tableName": "conversation",
@@ -127,7 +127,7 @@
       },
       {
         "tableName": "task",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `conversation_id` TEXT NOT NULL, `workspace_id` TEXT, `origin` TEXT NOT NULL, `created_at` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `conversation_id` TEXT NOT NULL, `workspace_id` TEXT, `origin` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `run_key` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -157,6 +157,11 @@
             "columnName": "created_at",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "runKey",
+            "columnName": "run_key",
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -164,7 +169,18 @@
           "columnNames": [
             "id"
           ]
-        }
+        },
+        "indices": [
+          {
+            "name": "index_task_run_key",
+            "unique": true,
+            "columnNames": [
+              "run_key"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_task_run_key` ON `${TABLE_NAME}` (`run_key`)"
+          }
+        ]
       },
       {
         "tableName": "task_event",
@@ -237,7 +253,7 @@
       },
       {
         "tableName": "provider_config",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `preset_id` TEXT, `base_url` TEXT NOT NULL, `secret_ref` TEXT NOT NULL, `kind` TEXT NOT NULL DEFAULT 'openai_compatible', `backup_rank` INTEGER, `backup_model_id` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `preset_id` TEXT, `base_url` TEXT NOT NULL, `secret_ref` TEXT NOT NULL, `kind` TEXT NOT NULL DEFAULT 'openai_compatible', PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -274,16 +290,6 @@
             "affinity": "TEXT",
             "notNull": true,
             "defaultValue": "'openai_compatible'"
-          },
-          {
-            "fieldPath": "backupRank",
-            "columnName": "backup_rank",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "backupModelId",
-            "columnName": "backup_model_id",
-            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -295,7 +301,7 @@
       },
       {
         "tableName": "model_profile",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`provider_id` TEXT NOT NULL, `model_id` TEXT NOT NULL, `supports_tools` INTEGER, `context_limit` INTEGER, PRIMARY KEY(`provider_id`, `model_id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`provider_id` TEXT NOT NULL, `model_id` TEXT NOT NULL, `supports_tools` INTEGER, PRIMARY KEY(`provider_id`, `model_id`))",
         "fields": [
           {
             "fieldPath": "providerId",
@@ -312,11 +318,6 @@
           {
             "fieldPath": "supportsTools",
             "columnName": "supports_tools",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "contextLimit",
-            "columnName": "context_limit",
             "affinity": "INTEGER"
           }
         ],
@@ -357,11 +358,114 @@
             "id"
           ]
         }
+      },
+      {
+        "tableName": "scheduled_task",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `prompt` TEXT NOT NULL, `schedule_json` TEXT NOT NULL, `conversation_id` TEXT NOT NULL, `project_id` TEXT, `enabled` INTEGER NOT NULL DEFAULT 1, `next_fire_at_millis` INTEGER, `created_at` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`conversation_id`) REFERENCES `conversation`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`project_id`) REFERENCES `project`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "prompt",
+            "columnName": "prompt",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scheduleJson",
+            "columnName": "schedule_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversation_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "projectId",
+            "columnName": "project_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "enabled",
+            "columnName": "enabled",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "nextFireAtMillis",
+            "columnName": "next_fire_at_millis",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_scheduled_task_conversation_id",
+            "unique": true,
+            "columnNames": [
+              "conversation_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_scheduled_task_conversation_id` ON `${TABLE_NAME}` (`conversation_id`)"
+          },
+          {
+            "name": "index_scheduled_task_project_id",
+            "unique": false,
+            "columnNames": [
+              "project_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_scheduled_task_project_id` ON `${TABLE_NAME}` (`project_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "conversation",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "conversation_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "project",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "project_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b96ec8692985924be26ff59332b9581d')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b73a0d27e8fdabc0d75411d3355d533f')"
     ]
   }
 }

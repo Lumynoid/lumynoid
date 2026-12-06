@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
 
 internal sealed interface ChatRow {
     val key: String
@@ -170,6 +171,8 @@ internal fun actionTarget(call: TaskEvent.RequestedToolCall, outcome: ToolOutcom
         ?: call.description.args["operation"]?.content
         ?: call.description.args["version"]?.content
         ?: call.description.args["source"]?.content
+        ?: call.description.args[ScheduleToolProvider.UI_PROMPT]?.content
+        ?: call.description.args[ScheduleToolProvider.UI_SCHEDULE_ID]?.content
         ?: call.description.args["destination"]?.content
 
 /**

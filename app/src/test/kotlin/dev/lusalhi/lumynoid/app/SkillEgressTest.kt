@@ -149,7 +149,7 @@ class SkillEgressTest {
         private val runner = TaskRunner(
             llm = LlmPort { error("Pairing is not a model action") },
             events = object : EventRepository {
-                override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = Unit
+                override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = true
                 override suspend fun append(conversationId: String, event: TaskEvent) { events.value += event }
                 override fun observe(conversationId: String) = events
                 override suspend fun history(conversationId: String) = events.value

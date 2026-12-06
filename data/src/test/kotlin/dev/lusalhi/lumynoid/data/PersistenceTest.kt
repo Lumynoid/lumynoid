@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.Clock
+import dev.lusalhi.lumynoid.core.CompletedTask
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
@@ -19,19 +20,28 @@ import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
+import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
+import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
+import dev.lusalhi.lumynoid.core.TaskSchedule
+import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolCall
+import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolRegistry
 import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.UnfinishedTask
 import dev.lusalhi.lumynoid.core.UuidV7
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
@@ -77,7 +87,8 @@ class PersistenceTest {
         conversations: RoomConversationPort = conversationPort(dao),
         withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit = { action -> action(emptySet()) },
         deleteWorkspace: suspend (String) -> Unit = {},
-    ): RoomProjectPort = RoomProjectPort(dao, UuidV7, conversations, withLifecycle, deleteWorkspace)
+        deleteProjectSchedules: (suspend (String) -> Unit)? = null,
+    ): RoomProjectPort = RoomProjectPort(dao, UuidV7, conversations, withLifecycle, deleteWorkspace, deleteProjectSchedules)
 
     private fun open(file: File): LumynoidDatabase =
         Room.databaseBuilder<LumynoidDatabase>(file.path) { LumynoidDatabase_Impl() }
@@ -454,7 +465,7 @@ class PersistenceTest {
             assertEquals(1, blobsB.walkTopDown().filter { it.isFile }.count())
             val conversations = conversationPort(second.dao())
             assertEquals(b.copy(lastActivityAt = 4L), conversations.latest())
-            assertEquals(ConversationWorkspace.Project(project.workspaceId), conversations.workspace(b.id))
+            assertEquals(ConversationWorkspace.Project(project.workspaceId, project.id), conversations.workspace(b.id))
             assertEquals(null, conversations.workspace(a.id))
             assertEquals(
                 project.copy(name = "Shared work", instructions = "Keep the output compact."),
@@ -706,5 +717,946 @@ class PersistenceTest {
             requests[2].messages,
         )
         db.close()
+    }
+
+    @Test
+    fun duplicateRunKeyIsRejectedInSameAndReopenedProcessWhileNullKeysRemainUnlimited() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val events = repository(first.dao())
+        val chat = conversations.create("Scheduled report")
+
+        // Unlimited NULL run_keys still insert cleanly.
+        assertTrue(events.createTask("chat-1", TaskRequest(Origin.User, chat.id, "one"), 1L, null))
+        assertTrue(events.createTask("chat-2", TaskRequest(Origin.User, chat.id, "two"), 2L, null))
+        // Missing conversation is never conflated with a duplicate run_key.
+        assertFailsWith<IllegalStateException> {
+            events.createTask("ghost", TaskRequest(Origin.Scheduled("s1"), "no-such-chat", "x", runKey = "s1:100"), 3L, null)
+        }
+
+        var firstProcessCalls = 0
+        val runner1 = TaskRunner(
+            LlmPort {
+                firstProcessCalls++
+                flow { emit(LlmChunk.TextDelta("first answer")); emit(LlmChunk.Done) }
+            },
+            events, backgroundScope,
+            resolveWorkspace = conversations::workspace,
+        )
+        runner1.pendingConversations.first { it != null }
+        val req = TaskRequest(Origin.Scheduled("s1"), chat.id, "Daily summary")
+
+        val submitted = runner1.submit(req, "s1:1000")
+        assertNotNull(submitted)
+        runner1.pendingConversations.first { it!!.isEmpty() }
+        assertEquals(1, firstProcessCalls)
+        val eventsAfterFirst = events.history(chat.id)
+
+        // Same process replay returns null and performs zero duplicate work.
+        assertNull(runner1.submit(req, "s1:1000"))
+        assertEquals(1, firstProcessCalls)
+        assertEquals(eventsAfterFirst, events.history(chat.id))
+        assertFalse(runner1.busy.value)
+        first.close()
+
+        // Cross-process replay after DB reopen also returns null and performs zero duplicate work.
+        val second = open(file)
+        try {
+            val reopenedEvents = repository(second.dao())
+            val reopenedConversations = conversationPort(second.dao())
+            var secondProcessCalls = 0
+            val runner2 = TaskRunner(
+                LlmPort {
+                    secondProcessCalls++
+                    flow { emit(LlmChunk.TextDelta("duplicate")); emit(LlmChunk.Done) }
+                },
+                reopenedEvents, backgroundScope,
+                resolveWorkspace = reopenedConversations::workspace,
+            )
+            runner2.pendingConversations.first { it != null }
+
+            assertNull(runner2.submit(req, "s1:1000"))
+            assertEquals(0, secondProcessCalls)
+            assertEquals(eventsAfterFirst, reopenedEvents.history(chat.id))
+            assertFalse(runner2.busy.value)
+
+            // A distinct runKey on the same schedule succeeds.
+            val nextRun = runner2.submit(req, "s1:2000")
+            assertNotNull(nextRun)
+            runner2.pendingConversations.first { it!!.isEmpty() }
+            assertEquals(1, secondProcessCalls)
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksRoundTripAndUpdateEnabledAcrossReopen() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val store = RoomScheduledTaskStore(first.dao())
+        val chat = conversations.create("Morning briefing")
+        val task = ScheduledTask(
+            id = "sched-1",
+            prompt = "Morning briefing",
+            schedule = TaskSchedule.Once(1_800_000_000_000L, "Asia/Jakarta"),
+            conversationId = chat.id,
+            projectId = null,
+            enabled = true,
+            nextFireAtMillis = 1_800_000_000_000L,
+            createdAt = 1_700_000_000_000L,
+        )
+        store.insert(task)
+        assertEquals(task, store.get(task.id))
+        assertEquals(listOf(task), store.observeAll().first())
+        first.close()
+
+        val second = open(file)
+        try {
+            val reopened = RoomScheduledTaskStore(second.dao())
+            assertEquals(task, reopened.get(task.id))
+            assertTrue(reopened.updateEnabled(task.id, enabled = false, nextFireAtMillis = null))
+            assertEquals(
+                task.copy(enabled = false, nextFireAtMillis = null),
+                reopened.get(task.id),
+            )
+            assertTrue(reopened.delete(task.id))
+            assertNull(reopened.get(task.id))
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksDailyAndWeeklyRoundTripListEnabledAndUpdateScheduleAcrossReopen() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val store = RoomScheduledTaskStore(first.dao())
+        val dailyChat = conversations.create("Daily digest")
+        val weeklyChat = conversations.create("Weekly review")
+        val disabledChat = conversations.create("Disabled once")
+
+        val daily = ScheduledTask(
+            id = "sched-daily",
+            prompt = "Daily digest",
+            schedule = TaskSchedule.Daily(hour = 8, minute = 30, zoneId = "Asia/Jakarta"),
+            conversationId = dailyChat.id,
+            projectId = null,
+            enabled = true,
+            nextFireAtMillis = 1_800_000_000_000L,
+            createdAt = 1_700_000_000_000L,
+        )
+        val weekly = ScheduledTask(
+            id = "sched-weekly",
+            prompt = "Weekly review",
+            schedule = TaskSchedule.Weekly(
+                days = setOf(ScheduleDayOfWeek.MONDAY, ScheduleDayOfWeek.THURSDAY),
+                hour = 19,
+                minute = 0,
+                zoneId = "America/New_York",
+            ),
+            conversationId = weeklyChat.id,
+            projectId = null,
+            enabled = true,
+            nextFireAtMillis = 1_800_100_000_000L,
+            createdAt = 1_700_000_001_000L,
+        )
+        val disabled = ScheduledTask(
+            id = "sched-disabled",
+            prompt = "Disabled once",
+            schedule = TaskSchedule.Once(1_799_000_000_000L, "UTC"),
+            conversationId = disabledChat.id,
+            projectId = null,
+            enabled = false,
+            nextFireAtMillis = null,
+            createdAt = 1_700_000_002_000L,
+        )
+        store.insert(weekly)
+        store.insert(daily)
+        store.insert(disabled)
+
+        assertEquals(listOf(daily, weekly), store.listEnabled())
+
+        val shiftedDaily = TaskSchedule.Daily(hour = 8, minute = 30, zoneId = "Asia/Tokyo")
+        assertTrue(store.updateSchedule(daily.id, shiftedDaily, nextFireAtMillis = 1_799_992_800_000L))
+        assertFalse(store.updateSchedule("missing-id", shiftedDaily, nextFireAtMillis = 1_799_992_800_000L))
+        first.close()
+
+        val second = open(file)
+        try {
+            val reopened = RoomScheduledTaskStore(second.dao())
+            assertEquals(
+                daily.copy(schedule = shiftedDaily, nextFireAtMillis = 1_799_992_800_000L),
+                reopened.get(daily.id),
+            )
+            assertEquals(weekly, reopened.get(weekly.id))
+            assertEquals(
+                listOf(daily.copy(schedule = shiftedDaily, nextFireAtMillis = 1_799_992_800_000L), weekly),
+                reopened.listEnabled(),
+            )
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun deletingAConversationReferencedByAScheduledTaskIsBlockedWithoutTouchingBlobsOrRowsUntilScheduleIsRemoved() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val conversations = conversationPort(db.dao())
+            val events = repository(db.dao())
+            val store = RoomScheduledTaskStore(db.dao())
+            val chat = conversations.create("Scheduled briefing")
+            val message = TaskEvent.UserMessage("e1", "t1", 10L, Origin.Scheduled("sched-guard"), "Scheduled briefing")
+            assertTrue(events.createTask("t1", TaskRequest(Origin.Scheduled("sched-guard"), chat.id, "Scheduled briefing"), 10L, null))
+            events.append(chat.id, message)
+            // Seed a sentinel file under the conversation's blob directory to verify blobs are untouched when blocked.
+            val blobDir = File(
+                blobRoot,
+                Base64.getUrlEncoder().withoutPadding().encodeToString(chat.id.encodeToByteArray()),
+            ).apply { mkdirs() }
+            val sentinelBlob = File(blobDir, "sentinel-blob").apply { writeText("preserved") }
+            store.insert(
+                ScheduledTask(
+                    id = "sched-guard",
+                    prompt = "Scheduled briefing",
+                    schedule = TaskSchedule.Once(1_800_000_000_000L, "UTC"),
+                    conversationId = chat.id,
+                    projectId = null,
+                    enabled = true,
+                    nextFireAtMillis = 1_800_000_000_000L,
+                    createdAt = 10L,
+                ),
+            )
+
+            assertFalse(conversations.delete(chat.id))
+            assertEquals(listOf(chat.id), conversations.observeAll().first().map { it.id })
+            assertEquals(listOf(message), events.history(chat.id))
+            assertTrue(sentinelBlob.exists())
+            assertEquals("preserved", sentinelBlob.readText())
+
+            // Remove the schedule and sentinel file (on Windows, EventBlobStore directory fsync cannot run on NTFS),
+            // then verify deletion succeeds once the schedule reference is gone.
+            assertTrue(store.delete("sched-guard"))
+            assertTrue(sentinelBlob.delete())
+            assertTrue(blobDir.delete())
+            assertTrue(conversations.delete(chat.id))
+            assertEquals(emptyList(), conversations.observeAll().first())
+            assertEquals(emptyList(), events.history(chat.id))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksProjectTargetResolvesWorkspaceAndUpdateDetailsKeepsProjectImmutable() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val projects = projectPort(first.dao(), conversations)
+        val events = repository(first.dao())
+        val store = RoomScheduledTaskStore(first.dao())
+
+        val projectA = assertNotNull(projects.create("Project A"))
+        assertTrue(projects.saveInstructions(projectA.id, "Check project notes first."))
+        val projectChat = conversations.create("Read notes", projectA.id)
+        val plainChat = conversations.create("General reminder", null)
+        assertEquals(ConversationWorkspace.Project(projectA.workspaceId, projectA.id), conversations.workspace(projectChat.id))
+        assertEquals(ConversationWorkspace.Plain, conversations.workspace(plainChat.id))
+
+        val projectSchedule = ScheduledTask(
+            id = "sched-project",
+            prompt = "Read notes",
+            schedule = TaskSchedule.Once(1_800_000_000_000L, "UTC"),
+            conversationId = projectChat.id,
+            projectId = projectA.id,
+            enabled = true,
+            nextFireAtMillis = 1_800_000_000_000L,
+            createdAt = 100L,
+        )
+        store.insert(projectSchedule)
+
+        // Running the project schedule resolves Project A's workspace and instructions via AD-27.
+        val capturedRequests = mutableListOf<LlmRequest>()
+        val runner = TaskRunner(
+            LlmPort { req ->
+                capturedRequests += req
+                flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done) }
+            },
+            events,
+            backgroundScope,
+            resolveWorkspace = conversations::workspace,
+            instructionsForWorkspace = projects::instructionsForWorkspace,
+        )
+        runner.pendingConversations.first { it != null }
+        val submittedTaskId = runner.submit(
+            TaskRequest(Origin.Scheduled(projectSchedule.id), projectChat.id, projectSchedule.prompt),
+            runKey = "${projectSchedule.id}:1800000000000",
+        )
+        assertNotNull(submittedTaskId)
+        runner.pendingConversations.first { it!!.isEmpty() }
+        assertEquals(
+            listOf(
+                LlmMessage(Role.SYSTEM, "Check project notes first."),
+                LlmMessage(Role.USER, "Read notes"),
+            ),
+            capturedRequests.single().messages,
+        )
+
+        // updateDetails updates prompt, schedule, enabled, and nextFireAtMillis without altering projectId/conversationId.
+        val updatedSchedule = TaskSchedule.Daily(hour = 10, minute = 15, zoneId = "UTC")
+        assertTrue(
+            store.updateDetails(
+                id = projectSchedule.id,
+                prompt = "Read updated notes",
+                schedule = updatedSchedule,
+                enabled = false,
+                nextFireAtMillis = null,
+            ),
+        )
+        assertFalse(
+            store.updateDetails(
+                id = "missing-schedule",
+                prompt = "Nope",
+                schedule = updatedSchedule,
+                enabled = false,
+                nextFireAtMillis = null,
+            ),
+        )
+        // Missing or deleting projects reject member chat creation (ProjectUnavailable boundary).
+        assertFailsWith<IllegalStateException> { conversations.create("Ghost", "no-such-project") }
+        val deletingProject = assertNotNull(projects.create("Deleting Project"))
+        first.dao().markProjectDeleting(deletingProject.id)
+        assertFailsWith<IllegalStateException> { conversations.create("Deleting", deletingProject.id) }
+        first.close()
+
+        val second = open(file)
+        try {
+            val reopenedStore = RoomScheduledTaskStore(second.dao())
+            val reopenedConversations = conversationPort(second.dao())
+            val cleanedSchedules = mutableListOf<String>()
+            val reopenedProjects = projectPort(
+                second.dao(),
+                reopenedConversations,
+                deleteProjectSchedules = { projectId ->
+                    val tasks = reopenedStore.listForProject(projectId)
+                    for (t in tasks) {
+                        reopenedStore.updateEnabled(t.id, enabled = false, nextFireAtMillis = null)
+                        cleanedSchedules += t.id
+                    }
+                    for (t in tasks) {
+                        reopenedStore.delete(t.id)
+                    }
+                },
+            )
+            val persisted = assertNotNull(reopenedStore.get(projectSchedule.id))
+            assertEquals(
+                projectSchedule.copy(
+                    prompt = "Read updated notes",
+                    schedule = updatedSchedule,
+                    enabled = false,
+                    nextFireAtMillis = null,
+                ),
+                persisted,
+            )
+            assertEquals(projectA.id, persisted.projectId)
+            assertEquals(projectChat.id, persisted.conversationId)
+
+            // Single-chat delete stays blocked while a schedule references that conversation,
+            // while ProjectPort.delete cancels/deletes project schedules and removes the project + result chat.
+            assertFalse(reopenedConversations.delete(projectChat.id))
+            assertNotNull(reopenedConversations.workspace(projectChat.id))
+            assertTrue(reopenedConversations.delete(plainChat.id))
+            assertTrue(reopenedProjects.delete(projectA.id))
+            assertEquals(listOf(projectSchedule.id), cleanedSchedules)
+            assertNull(reopenedStore.get(projectSchedule.id))
+            assertNull(reopenedConversations.workspace(projectChat.id))
+            assertTrue(reopenedProjects.observeAll().first().none { it.id == projectA.id })
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksProjectDeleteCancelsProjectASchedulesAndPreservesProjectB() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val dao = db.dao()
+            val conversations = conversationPort(dao)
+            val store = RoomScheduledTaskStore(dao)
+            val events = repository(dao)
+            val cancelledAlarms = mutableListOf<String>()
+            val deletedWorkspaces = mutableListOf<String>()
+            val projects = projectPort(
+                dao,
+                conversations,
+                deleteWorkspace = { deletedWorkspaces += it },
+                deleteProjectSchedules = { projectId ->
+                    val tasks = store.listForProject(projectId)
+                    for (t in tasks) {
+                        store.updateEnabled(t.id, enabled = false, nextFireAtMillis = null)
+                        cancelledAlarms += t.id
+                    }
+                    for (t in tasks) {
+                        store.delete(t.id)
+                    }
+                },
+            )
+
+            val projectA = assertNotNull(projects.create("Project A"))
+            val projectB = assertNotNull(projects.create("Project B"))
+            val chatA1 = conversations.create("A once", projectA.id)
+            val chatA2 = conversations.create("A daily", projectA.id)
+            val chatB1 = conversations.create("B daily", projectB.id)
+
+            val schedA1 = ScheduledTask(
+                id = "sched-a-once",
+                prompt = "A once",
+                schedule = TaskSchedule.Once(1_800_000_000_000L, "UTC"),
+                conversationId = chatA1.id,
+                projectId = projectA.id,
+                enabled = true,
+                nextFireAtMillis = 1_800_000_000_000L,
+                createdAt = 10L,
+            )
+            val schedA2 = ScheduledTask(
+                id = "sched-a-daily",
+                prompt = "A daily",
+                schedule = TaskSchedule.Daily(9, 0, "UTC"),
+                conversationId = chatA2.id,
+                projectId = projectA.id,
+                enabled = true,
+                nextFireAtMillis = 1_800_010_000_000L,
+                createdAt = 20L,
+            )
+            val schedB1 = ScheduledTask(
+                id = "sched-b-daily",
+                prompt = "B daily",
+                schedule = TaskSchedule.Daily(10, 0, "UTC"),
+                conversationId = chatB1.id,
+                projectId = projectB.id,
+                enabled = true,
+                nextFireAtMillis = 1_800_020_000_000L,
+                createdAt = 30L,
+            )
+            store.insert(schedA1)
+            store.insert(schedA2)
+            store.insert(schedB1)
+            assertTrue(events.createTask("ta1", TaskRequest(Origin.Scheduled(schedA1.id), chatA1.id, "A once"), 10L, projectA.workspaceId))
+            events.append(chatA1.id, TaskEvent.UserMessage("ea1", "ta1", 10L, Origin.Scheduled(schedA1.id), "A once"))
+            assertTrue(events.createTask("tb1", TaskRequest(Origin.Scheduled(schedB1.id), chatB1.id, "B daily"), 30L, projectB.workspaceId))
+            events.append(chatB1.id, TaskEvent.UserMessage("eb1", "tb1", 30L, Origin.Scheduled(schedB1.id), "B daily"))
+
+            assertTrue(projects.delete(projectA.id))
+
+            assertEquals(listOf(schedA1.id, schedA2.id), cancelledAlarms)
+            assertEquals(listOf(projectA.workspaceId), deletedWorkspaces)
+            assertNull(store.get(schedA1.id))
+            assertNull(store.get(schedA2.id))
+            assertEquals(listOf(schedB1), store.observeAll().first())
+            assertEquals(emptyList(), events.history(chatA1.id))
+            assertEquals(listOf(chatB1.id), conversations.observeAll().first().map { it.id })
+            assertEquals(1, events.history(chatB1.id).size)
+            assertEquals(listOf(projectB), projects.observeAll().first())
+            // Single-chat delete of Project B's result chat remains blocked while its schedule exists.
+            assertFalse(conversations.delete(chatB1.id))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksProjectDeleteBlockedWhenScheduledRunIsActiveOrAwaitingApproval() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val dao = db.dao()
+            val events = repository(dao)
+            val store = RoomScheduledTaskStore(dao)
+            val scopePort = conversationPort(dao)
+            val gate = CompletableDeferred<Unit>()
+            val tool = object : Tool {
+                override val name = "web_fixture_egress"
+                override val description = "Fixture egress"
+                override val inputSchema = JsonObject(emptyMap())
+                override fun assess(args: JsonObject) = RiskAssessment.EGRESS
+                override fun describe(args: JsonObject) = UiText("card.fixture.egress")
+                override suspend fun execute(args: JsonObject, context: ToolContext) = ToolOutcome("approved")
+            }
+            var requestCount = 0
+            val runner = TaskRunner(
+                LlmPort { sent ->
+                    requestCount++
+                    if (sent.messages.last().role == Role.TOOL) {
+                        flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done) }
+                    } else {
+                        flow {
+                            gate.await()
+                            emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
+                            emit(LlmChunk.Done)
+                        }
+                    }
+                },
+                events,
+                backgroundScope,
+                tools = ToolRegistry(listOf(ToolProvider { listOf(tool) })),
+                resolveWorkspace = scopePort::workspace,
+                isScheduledRunActive = { scheduleId ->
+                    val task = store.get(scheduleId)
+                    task != null && task.enabled && (task.projectId?.let { dao.isProjectActive(it) } ?: true)
+                },
+            )
+            runner.pendingConversations.first { it != null }
+            val chats = conversationPort(
+                dao,
+                withLifecycle = runner::withConversationLifecycle,
+                deleteWhenIdle = runner::deleteWhenIdle,
+            )
+            val cleanedProjects = mutableListOf<String>()
+            val projects = projectPort(
+                dao,
+                chats,
+                withLifecycle = runner::withConversationLifecycle,
+                deleteProjectSchedules = { projectId ->
+                    cleanedProjects += projectId
+                    val tasks = store.listForProject(projectId)
+                    for (t in tasks) store.updateEnabled(t.id, enabled = false, nextFireAtMillis = null)
+                    for (t in tasks) store.delete(t.id)
+                },
+            )
+            val projectA = assertNotNull(projects.create("Project A"))
+            val resultChat = chats.create("Scheduled work", projectA.id)
+            val schedule = ScheduledTask(
+                id = "sched-busy",
+                prompt = "Scheduled work",
+                schedule = TaskSchedule.Daily(9, 0, "UTC"),
+                conversationId = resultChat.id,
+                projectId = projectA.id,
+                enabled = true,
+                nextFireAtMillis = 1_800_000_000_000L,
+                createdAt = 10L,
+            )
+            store.insert(schedule)
+
+            // Active scheduled run blocks project deletion without setting DELETING or touching schedule.
+            assertNotNull(runner.submit(TaskRequest(Origin.Scheduled(schedule.id), resultChat.id, schedule.prompt), "${schedule.id}:1"))
+            runner.active.first { it?.conversationId == resultChat.id }
+            assertFalse(projects.delete(projectA.id))
+            assertFalse(projects.observeAll().first().single().deleting)
+            assertEquals(emptyList(), cleanedProjects)
+            assertEquals(schedule, store.get(schedule.id))
+
+            // Awaiting approval also blocks project deletion without setting DELETING or touching schedule.
+            gate.complete(Unit)
+            runner.pendingApprovals.first { it.isNotEmpty() }
+            assertFalse(projects.delete(projectA.id))
+            assertFalse(projects.observeAll().first().single().deleting)
+            assertEquals(emptyList(), cleanedProjects)
+            assertEquals(schedule, store.get(schedule.id))
+
+            // Once approval resolves and run finishes, project deletion succeeds and cleans up schedule.
+            val approval = runner.pendingApprovals.value.values.single().event.approval
+            assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+            runner.pendingConversations.first { it!!.isEmpty() }
+
+            assertTrue(projects.delete(projectA.id))
+            assertEquals(listOf(projectA.id), cleanedProjects)
+            assertNull(store.get(schedule.id))
+            assertEquals(emptyList(), projects.observeAll().first())
+            assertTrue(requestCount >= 2)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksProjectDeleteFailureInScheduleCleanupRetriesAcrossReopen() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val chats1 = conversationPort(first.dao())
+        val store1 = RoomScheduledTaskStore(first.dao())
+        val events1 = repository(first.dao())
+        val workspacesDeleted1 = mutableListOf<String>()
+        val projects1 = projectPort(
+            first.dao(),
+            chats1,
+            deleteWorkspace = { workspacesDeleted1 += it },
+            deleteProjectSchedules = { projectId ->
+                val tasks = store1.listForProject(projectId)
+                // Disable first schedule, then fail before cancelling/deleting the rest.
+                store1.updateEnabled(tasks.first().id, enabled = false, nextFireAtMillis = null)
+                error("Alarm cancel failed mid-cleanup")
+            },
+        )
+        val projectA = assertNotNull(projects1.create("Project A"))
+        val projectB = assertNotNull(projects1.create("Project B"))
+        val chatA1 = chats1.create("A1", projectA.id)
+        val chatA2 = chats1.create("A2", projectA.id)
+        val chatB1 = chats1.create("B1", projectB.id)
+        val schedA1 = ScheduledTask(
+            id = "sched-a1",
+            prompt = "A1",
+            schedule = TaskSchedule.Once(1_800_000_000_000L, "UTC"),
+            conversationId = chatA1.id,
+            projectId = projectA.id,
+            enabled = true,
+            nextFireAtMillis = 1_800_000_000_000L,
+            createdAt = 10L,
+        )
+        val schedA2 = ScheduledTask(
+            id = "sched-a2",
+            prompt = "A2",
+            schedule = TaskSchedule.Daily(9, 0, "UTC"),
+            conversationId = chatA2.id,
+            projectId = projectA.id,
+            enabled = true,
+            nextFireAtMillis = 1_800_010_000_000L,
+            createdAt = 20L,
+        )
+        val schedB1 = ScheduledTask(
+            id = "sched-b1",
+            prompt = "B1",
+            schedule = TaskSchedule.Daily(10, 0, "UTC"),
+            conversationId = chatB1.id,
+            projectId = projectB.id,
+            enabled = true,
+            nextFireAtMillis = 1_800_020_000_000L,
+            createdAt = 30L,
+        )
+        store1.insert(schedA1)
+        store1.insert(schedA2)
+        store1.insert(schedB1)
+        assertTrue(events1.createTask("ta1", TaskRequest(Origin.Scheduled(schedA1.id), chatA1.id, "A1"), 10L, projectA.workspaceId))
+        events1.append(chatA1.id, TaskEvent.UserMessage("ea1", "ta1", 10L, Origin.Scheduled(schedA1.id), "A1"))
+
+        // First attempt fails during schedule cleanup: DELETING = 1 persists, conversations/workspace/project stay intact.
+        assertFailsWith<IllegalStateException> { projects1.delete(projectA.id) }
+        assertTrue(projects1.observeAll().first().single { it.id == projectA.id }.deleting)
+        assertFalse(first.dao().isProjectActive(projectA.id))
+        // UI observeAll() hides schedules of DELETING project immediately, while listForProject sees all remaining rows.
+        assertEquals(listOf(schedB1), store1.observeAll().first())
+        assertEquals(
+            listOf(schedA1.copy(enabled = false, nextFireAtMillis = null), schedA2),
+            store1.listForProject(projectA.id),
+        )
+        assertEquals(1, events1.history(chatA1.id).size)
+        assertEquals(emptyList(), workspacesDeleted1)
+        first.close()
+
+        // Reopen DB and verify stale alarm admission is rejected while retry completes cleanup.
+        val second = open(file)
+        try {
+            val dao2 = second.dao()
+            val chats2 = conversationPort(dao2)
+            val store2 = RoomScheduledTaskStore(dao2)
+            val events2 = repository(dao2)
+            var llmCalls = 0
+            val runner2 = TaskRunner(
+                LlmPort {
+                    llmCalls++
+                    flow { emit(LlmChunk.TextDelta("should not run")); emit(LlmChunk.Done) }
+                },
+                events2,
+                backgroundScope,
+                resolveWorkspace = chats2::workspace,
+                isScheduledRunActive = { scheduleId ->
+                    val task = store2.get(scheduleId)
+                    task != null && task.enabled && (task.projectId?.let { dao2.isProjectActive(it) } ?: true)
+                },
+            )
+            runner2.pendingConversations.first { it != null }
+            // Stale alarm firing for still-enabled schedA2 on DELETING Project A creates zero task/event.
+            assertNull(runner2.submit(TaskRequest(Origin.Scheduled(schedA2.id), chatA2.id, "A2"), "${schedA2.id}:999"))
+            assertEquals(0, llmCalls)
+            assertEquals(emptyList(), events2.history(chatA2.id))
+
+            val retriedCancelled = mutableListOf<String>()
+            val retriedWorkspaces = mutableListOf<String>()
+            val projects2 = projectPort(
+                dao2,
+                chats2,
+                deleteWorkspace = { retriedWorkspaces += it },
+                deleteProjectSchedules = { projectId ->
+                    val tasks = store2.listForProject(projectId)
+                    for (t in tasks) {
+                        store2.updateEnabled(t.id, enabled = false, nextFireAtMillis = null)
+                        retriedCancelled += t.id
+                    }
+                    for (t in tasks) {
+                        store2.delete(t.id)
+                    }
+                },
+            )
+
+            assertTrue(projects2.delete(projectA.id))
+            assertEquals(listOf(schedA1.id, schedA2.id), retriedCancelled)
+            assertEquals(listOf(projectA.workspaceId), retriedWorkspaces)
+            assertEquals(emptyList(), store2.listForProject(projectA.id))
+            assertEquals(listOf(schedB1), store2.observeAll().first())
+            assertEquals(emptyList(), events2.history(chatA1.id))
+            assertEquals(listOf(chatB1.id), chats2.observeAll().first().map { it.id })
+            assertEquals(listOf(projectB), projects2.observeAll().first())
+            assertFalse(chats2.delete(chatB1.id))
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun unfinishedTasksDecodesPersistedOriginsAndNotifiesScheduledRecoveryAcrossRestart() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val conversations = conversationPort(first.dao())
+        val events = repository(first.dao())
+        val scheduledChat = conversations.create("Morning summary")
+        val userChat = conversations.create("User chat")
+        val corruptChat = conversations.create("Corrupt origin chat")
+
+        val scheduledOrigin = Origin.Scheduled("sched-recover-1")
+        assertTrue(
+            events.createTask(
+                "task-sched-flight",
+                TaskRequest(scheduledOrigin, scheduledChat.id, "summarize"),
+                1L,
+                workspaceId = null,
+            ),
+        )
+        events.append(scheduledChat.id, TaskEvent.UserMessage("u1", "task-sched-flight", 2L, scheduledOrigin, "summarize"))
+
+        val awaitingCall = TaskEvent.RequestedToolCall(
+            ToolCall("call-1", "shell_replace_file", "{}"),
+            UiText("shell_replace_file"),
+        )
+        val awaitingOrigin = Origin.Scheduled("sched-recover-2")
+        assertTrue(
+            events.createTask(
+                "task-sched-approval",
+                TaskRequest(awaitingOrigin, scheduledChat.id, "replace file"),
+                3L,
+                workspaceId = null,
+            ),
+        )
+        events.append(
+            scheduledChat.id,
+            TaskEvent.ApprovalRequested(
+                "apr-ev-1",
+                "task-sched-approval",
+                4L,
+                ToolApproval("apr-1", awaitingCall, RiskAssessment.DESTRUCTIVE, 43_200_004L),
+            ),
+        )
+
+        assertTrue(
+            events.createTask(
+                "task-user",
+                TaskRequest(Origin.User, userChat.id, "hi"),
+                5L,
+                workspaceId = null,
+            ),
+        )
+        events.append(userChat.id, TaskEvent.TaskQueued("q-user", "task-user", 5L))
+
+        // Seed a task row with unreadable origin JSON to confirm safe fallback to Origin.User.
+        assertTrue(
+            first.dao().insertTaskIfConversationExists(
+                id = "task-corrupt-origin",
+                conversationId = corruptChat.id,
+                workspaceId = null,
+                origin = "{not-valid-origin",
+                createdAt = 6L,
+                runKey = null,
+            ) != -1L,
+        )
+        first.close()
+
+        val second = open(file)
+        try {
+            val reopened = repository(second.dao())
+            val unfinished = reopened.unfinishedTasks().associateBy { it.taskId }
+            assertEquals(
+                mapOf(
+                    "task-sched-flight" to UnfinishedTask("task-sched-flight", scheduledChat.id, scheduledOrigin),
+                    "task-sched-approval" to UnfinishedTask("task-sched-approval", scheduledChat.id, awaitingOrigin),
+                    "task-user" to UnfinishedTask("task-user", userChat.id, Origin.User),
+                    "task-corrupt-origin" to UnfinishedTask("task-corrupt-origin", corruptChat.id, Origin.User),
+                ),
+                unfinished,
+            )
+
+            val recoveredCompletions = mutableListOf<CompletedTask>()
+            val runner = TaskRunner(
+                LlmPort { emptyFlow() },
+                reopened,
+                backgroundScope,
+                resolveWorkspace = conversationPort(second.dao())::workspace,
+                onTaskCompleted = { recoveredCompletions += it },
+            )
+            runner.pendingConversations.first { it != null }
+
+            assertTrue(reopened.unfinishedTasks().isEmpty())
+            val byTask = recoveredCompletions.associateBy { it.taskId }
+            assertEquals(
+                CompletedTask("task-sched-flight", scheduledChat.id, scheduledOrigin, null, FailureReason.INTERRUPTED),
+                byTask["task-sched-flight"],
+            )
+            assertEquals(
+                CompletedTask("task-sched-approval", scheduledChat.id, awaitingOrigin, null, FailureReason.INTERRUPTED),
+                byTask["task-sched-approval"],
+            )
+            assertEquals(
+                CompletedTask("task-user", userChat.id, Origin.User, null, FailureReason.INTERRUPTED),
+                byTask["task-user"],
+            )
+            assertEquals(
+                CompletedTask("task-corrupt-origin", corruptChat.id, Origin.User, null, FailureReason.INTERRUPTED),
+                byTask["task-corrupt-origin"],
+            )
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksPropagateVerifiedProjectIdIntoToolContextAndHideScheduleToolsOnScheduledRun() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val conversations = conversationPort(db.dao())
+            val projects = projectPort(db.dao(), conversations)
+            val events = repository(db.dao())
+
+            val projectA = assertNotNull(projects.create("Project A"))
+            assertTrue(projects.saveInstructions(projectA.id, "Use Project A conventions."))
+            val projectChat = conversations.create("Project chat", projectA.id)
+            val plainChat = conversations.create("Plain chat", null)
+
+            assertEquals(ConversationWorkspace.Project(projectA.workspaceId, projectA.id), conversations.workspace(projectChat.id))
+            assertEquals(ConversationWorkspace.Plain, conversations.workspace(plainChat.id))
+
+            val capturedContexts = mutableListOf<ToolContext>()
+            val scheduleProbeTool = object : Tool {
+                override val name = "schedule_list"
+                override val requiresWorkspace = false
+                override val description = "List schedules"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override fun assess(args: JsonObject) = RiskAssessment.READ_ONLY
+                override fun describe(args: JsonObject) = UiText("card.schedule.list")
+                override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
+                    capturedContexts += context
+                    return ToolOutcome("[]", succeeded = true)
+                }
+            }
+            val workspaceProbeTool = object : Tool {
+                override val name = "shell_read_file"
+                override val requiresWorkspace = true
+                override val description = "Read file"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override fun assess(args: JsonObject) = RiskAssessment.READ_ONLY
+                override fun describe(args: JsonObject) = UiText("shell_read_file")
+                override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
+                    capturedContexts += context
+                    return ToolOutcome("ok", succeeded = true)
+                }
+            }
+
+            val capturedRequests = mutableListOf<LlmRequest>()
+            var turn = 0
+            val runner = TaskRunner(
+                LlmPort { req ->
+                    capturedRequests += req
+                    val current = turn++
+                    flow {
+                        when (current) {
+                            0, 2 -> {
+                                emit(LlmChunk.ToolCallDelta(0, nameFragment = "schedule_list", argumentsFragment = "{}"))
+                                emit(LlmChunk.Done)
+                            }
+                            4 -> {
+                                emit(LlmChunk.ToolCallDelta(0, nameFragment = "shell_read_file", argumentsFragment = "{}"))
+                                emit(LlmChunk.Done)
+                            }
+                            else -> {
+                                emit(LlmChunk.TextDelta("done"))
+                                emit(LlmChunk.Done)
+                            }
+                        }
+                    }
+                },
+                events,
+                backgroundScope,
+                tools = ToolRegistry(listOf(ToolProvider { listOf(scheduleProbeTool, workspaceProbeTool) })),
+                resolveWorkspace = conversations::workspace,
+                instructionsForWorkspace = projects::instructionsForWorkspace,
+            )
+            runner.pendingConversations.first { it != null }
+
+            // User turn in Project A chat propagates verified projectId & workspaceId to ToolContext.
+            val projTask = runner.submit(TaskRequest(Origin.User, projectChat.id, "list project schedules"))
+            runner.pendingConversations.first { it!!.isEmpty() }
+            assertEquals(
+                ToolContext(projTask, projectChat.id, projectA.workspaceId, projectA.id),
+                capturedContexts[0],
+            )
+            assertEquals(setOf("schedule_list", "shell_read_file"), capturedRequests[0].tools.map { it.name }.toSet())
+
+            // User turn in plain chat propagates null projectId & null workspaceId, and exposes schedule_list only.
+            val plainTask = runner.submit(TaskRequest(Origin.User, plainChat.id, "list plain schedules"))
+            runner.pendingConversations.first { it!!.isEmpty() }
+            assertEquals(
+                ToolContext(plainTask, plainChat.id, workspaceId = null, projectId = null),
+                capturedContexts[1],
+            )
+            assertEquals(setOf("schedule_list"), capturedRequests[2].tools.map { it.name }.toSet())
+
+            // Scheduled turn in Project A chat resolves Project A's workspace/instructions and excludes schedule_*.
+            val scheduledTask = runner.submit(
+                TaskRequest(Origin.Scheduled("sched-a"), projectChat.id, "scheduled project check"),
+                runKey = "sched-a:1800000000000",
+            )
+            assertNotNull(scheduledTask)
+            runner.pendingConversations.first { it!!.isEmpty() }
+            assertEquals(setOf("shell_read_file"), capturedRequests[4].tools.map { it.name }.toSet())
+            assertEquals(
+                ToolContext(scheduledTask, projectChat.id, projectA.workspaceId, projectA.id),
+                capturedContexts[2],
+            )
+            assertEquals("Use Project A conventions.", capturedRequests[4].messages.first().content)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun scheduledTasksProjectDeleteRefusesWithoutScheduleCleanupCallbackInsteadOfWedgingDeleting() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val dao = db.dao()
+            val conversations = conversationPort(dao)
+            val store = RoomScheduledTaskStore(dao)
+            val projectsWithoutScheduler = projectPort(dao, conversations, deleteProjectSchedules = null)
+            val projectA = assertNotNull(projectsWithoutScheduler.create("Project A"))
+            val chatA = conversations.create("Scheduled chat", projectA.id)
+            store.insert(
+                ScheduledTask(
+                    id = "sched-unwired",
+                    prompt = "Run report",
+                    schedule = TaskSchedule.Daily(9, 0, "UTC"),
+                    conversationId = chatA.id,
+                    projectId = projectA.id,
+                    enabled = true,
+                    nextFireAtMillis = 1_800_000_000_000L,
+                    createdAt = 10L,
+                ),
+            )
+
+            assertFalse(projectsWithoutScheduler.delete(projectA.id))
+            assertTrue(dao.isProjectActive(projectA.id))
+            assertFalse(projectsWithoutScheduler.observeAll().first().single().deleting)
+            assertNotNull(store.get("sched-unwired"))
+            assertNotNull(conversations.workspace(chatA.id))
+        } finally {
+            db.close()
+        }
     }
 }

@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         viewModel.openApprovalNotification()
+        viewModel.openResultNotification()
         setContent {
             LumynoidTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -61,17 +62,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         viewModel.openApprovalNotification()
+        viewModel.openResultNotification()
     }
 
     override fun onStart() {
         super.onStart()
-        (application as LumynoidApp).graph.adoptLegacyWorkspaces()
+        val graph = (application as LumynoidApp).graph
+        graph.adoptLegacyWorkspaces()
+        graph.reconcileSchedulesInBackground()
         viewModel.connectAgent()
     }
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshNotificationPermission()
+        viewModel.refreshScheduleReliabilityState()
     }
 
     override fun onStop() {
@@ -92,11 +96,37 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel, webSea
             state.screen == Screen.CHAT && state.providerConfigured &&
             context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            val prefs = context.getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
-            if (!prefs.getBoolean("requested", false)) {
-                prefs.edit().putBoolean("requested", true).apply()
+            val prefs = context.getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, false)) {
+                prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true).apply()
                 notificationPermission.launch(POST_NOTIFICATIONS)
             }
+        }
+    }
+    LaunchedEffect(state.pendingScheduleNotificationRequest) {
+        if (state.pendingScheduleNotificationRequest) {
+            viewModel.consumeScheduleNotificationRequest()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                val prefs = context.getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, Context.MODE_PRIVATE)
+                prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true).apply()
+                notificationPermission.launch(POST_NOTIFICATIONS)
+            }
+        }
+    }
+    val requestOrOpenNotifications: () -> Unit = {
+        val activity = context as? ComponentActivity
+        val prefs = context.getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, Context.MODE_PRIVATE)
+        val askedBefore = prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            (!askedBefore || activity?.shouldShowRequestPermissionRationale(POST_NOTIFICATIONS) == true)
+        ) {
+            prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true).apply()
+            notificationPermission.launch(POST_NOTIFICATIONS)
+        } else {
+            openNotificationSettings(context)
         }
     }
     val crashStore = remember { CrashHandler.store(context) }
@@ -128,6 +158,16 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel, webSea
         ) {
             Screens(state, viewModel, providers, webSearchSettings)
         }
+    }
+
+    if (state.showScheduleOnboarding) {
+        ScheduleOnboardingDialog(
+            notificationsGranted = state.notificationsGranted,
+            canScheduleExactAlarms = state.canScheduleExactAlarms,
+            ignoringBatteryOptimizations = state.ignoringBatteryOptimizations,
+            onRequestNotifications = requestOrOpenNotifications,
+            onDismiss = viewModel::dismissScheduleOnboarding,
+        )
     }
 }
 
@@ -236,18 +276,39 @@ internal fun Screens(
                 ArtifactTextDialog(selection.value, selection.index, onClose = { selected = null })
             }
         }
-        Screen.CONVERSATIONS -> ConversationListScreen(
-            conversations = remember(state.conversations) { state.conversations.filter { it.projectId == null } },
-            openId = state.conversationId,
-            pendingIds = state.pendingConversationIds,
+        Screen.CONVERSATIONS -> {
+            val scheduledConversationIds = remember(state.schedules) {
+                state.schedules.mapTo(HashSet(state.schedules.size)) { it.conversationId }
+            }
+            ConversationListScreen(
+                conversations = remember(state.conversations) { state.conversations.filter { it.projectId == null } },
+                openId = state.conversationId,
+                pendingIds = state.pendingConversationIds,
+                providerConfigured = state.providerConfigured,
+                onOpenProvider = viewModel::openProvider,
+                onOpen = viewModel::openConversation,
+                onNew = viewModel::newConversation,
+                onRename = viewModel::renameConversation,
+                onDelete = viewModel::deleteConversation,
+                onBack = viewModel::closeConversations,
+                onProjects = viewModel::openProjects,
+                onSchedules = viewModel::openSchedules,
+                scheduledConversationIds = scheduledConversationIds,
+            )
+        }
+        Screen.SCHEDULES -> ScheduleScreen(
+            schedules = state.schedules,
+            projects = state.projects,
+            canScheduleExactAlarms = state.canScheduleExactAlarms,
             providerConfigured = state.providerConfigured,
             onOpenProvider = viewModel::openProvider,
-            onOpen = viewModel::openConversation,
-            onNew = viewModel::newConversation,
-            onRename = viewModel::renameConversation,
-            onDelete = viewModel::deleteConversation,
-            onBack = viewModel::closeConversations,
-            onProjects = viewModel::openProjects,
+            onOpenReliabilityGuide = viewModel::openScheduleOnboarding,
+            onCreateSchedule = viewModel::createSchedule,
+            onUpdateSchedule = viewModel::updateSchedule,
+            onToggleSchedule = viewModel::setScheduleEnabled,
+            onDeleteSchedule = viewModel::deleteSchedule,
+            onOpenConversation = viewModel::openConversation,
+            onBack = viewModel::openConversations,
         )
         Screen.PROJECTS -> ProjectsScreen(
             projects = state.projects,
@@ -264,6 +325,9 @@ internal fun Screens(
             if (project == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             } else {
+                val scheduledConversationIds = remember(state.schedules) {
+                    state.schedules.mapTo(HashSet(state.schedules.size)) { it.conversationId }
+                }
                 ConversationListScreen(
                     conversations = remember(state.conversations, project.id) {
                         state.conversations.filter { it.projectId == project.id }
@@ -282,6 +346,7 @@ internal fun Screens(
                     onSaveInstructions = { instructions, onComplete ->
                         viewModel.saveProjectInstructions(project.id, instructions, onComplete)
                     },
+                    scheduledConversationIds = scheduledConversationIds,
                 )
             }
         }
@@ -300,3 +365,6 @@ internal fun LumynoidTheme(content: @Composable () -> Unit) {
     }
     MaterialTheme(colorScheme = colors, content = content)
 }
+
+private const val PREFS_NOTIFICATION_PERMISSION = "notification_permission"
+private const val KEY_NOTIFICATION_PERMISSION_REQUESTED = "requested"

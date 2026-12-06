@@ -44,12 +44,38 @@ internal data class ConversationWorkspaceRow(
     @ColumnInfo(name = "legacy_workspace_pending") val legacyWorkspacePending: Boolean,
 )
 
-@Entity(tableName = "task")
+@Entity(
+    tableName = "task",
+    indices = [Index("run_key", unique = true)],
+)
 internal data class TaskEntity(
     @PrimaryKey val id: String,
     @ColumnInfo(name = "conversation_id") val conversationId: String,
     @ColumnInfo(name = "workspace_id") val workspaceId: String?,
     val origin: String,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "run_key") val runKey: String? = null,
+)
+
+@Entity(
+    tableName = "scheduled_task",
+    foreignKeys = [
+        ForeignKey(entity = ConversationEntity::class, parentColumns = ["id"], childColumns = ["conversation_id"]),
+        ForeignKey(entity = ProjectEntity::class, parentColumns = ["id"], childColumns = ["project_id"]),
+    ],
+    indices = [
+        Index("conversation_id", unique = true),
+        Index("project_id"),
+    ],
+)
+internal data class ScheduledTaskEntity(
+    @PrimaryKey val id: String,
+    val prompt: String,
+    @ColumnInfo(name = "schedule_json") val scheduleJson: String,
+    @ColumnInfo(name = "conversation_id") val conversationId: String,
+    @ColumnInfo(name = "project_id") val projectId: String? = null,
+    @ColumnInfo(defaultValue = "1") val enabled: Boolean = true,
+    @ColumnInfo(name = "next_fire_at_millis") val nextFireAtMillis: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
 )
 
@@ -67,10 +93,11 @@ internal data class TaskEventEntity(
     val payload: String,
 )
 
-/** A task with the payload of its last event; [lastPayload] is null when it has no event. */
+/** A task with its serialized origin and the payload of its last event; [lastPayload] is null when it has no event. */
 internal data class TaskLastEventRow(
     @ColumnInfo(name = "task_id") val taskId: String,
     @ColumnInfo(name = "conversation_id") val conversationId: String,
+    val origin: String,
     @ColumnInfo(name = "last_payload") val lastPayload: String?,
 )
 
