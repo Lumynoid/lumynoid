@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.data
 
+import androidx.room3.RoomDatabase
 import androidx.room3.migration.Migration
 import androidx.sqlite.execSQL
 import dev.lusalhi.lumynoid.core.ConversationTitle
@@ -119,3 +120,16 @@ internal val MIGRATION_7_8 = Migration(7, 8) { connection ->
         "CREATE INDEX IF NOT EXISTS `index_scheduled_task_project_id` ON `scheduled_task` (`project_id`)",
     )
 }
+
+/** Backups require explicit selection; existing models have no known context limit. */
+internal val MIGRATION_8_9 = Migration(8, 9) { connection ->
+    connection.execSQL("ALTER TABLE `provider_config` ADD COLUMN `backup_rank` INTEGER")
+    connection.execSQL("ALTER TABLE `provider_config` ADD COLUMN `backup_model_id` TEXT")
+    connection.execSQL("ALTER TABLE `model_profile` ADD COLUMN `context_limit` INTEGER")
+}
+
+internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): RoomDatabase.Builder<LumynoidDatabase> =
+    addMigrations(
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+        MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+    )

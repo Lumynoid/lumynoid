@@ -28,6 +28,7 @@ import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolRegistry
+import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import kotlinx.coroutines.flow.Flow
@@ -263,7 +264,7 @@ class ScheduleToolsTest {
             scope = backgroundScope,
             clock = Clock { now },
             ids = IdGenerator { "ev-${seq++}" },
-            tools = ToolRegistry(listOf(ToolProvider { provider.value.tools() })),
+            tools = ToolRegistry(listOf(ToolProvider { provider.value.tools(it) })),
             resolveWorkspace = conversations::workspace,
         )
         mgrRef = ScheduleManager(
@@ -347,7 +348,7 @@ class ScheduleToolsTest {
             tools = ToolRegistry(
                 listOf(
                     ToolProvider { listOf(workspaceTool) },
-                    ToolProvider { ScheduleToolProvider(checkNotNull(mgrRef)) { currentZone }.tools() },
+                    ToolProvider { ScheduleToolProvider(checkNotNull(mgrRef)) { currentZone }.tools(it) },
                 ),
             ),
             resolveWorkspace = conversations::workspace,
@@ -427,14 +428,14 @@ class ScheduleToolsTest {
             manager.create("Project B task", TaskSchedule.Daily(10, 0, "UTC"), projectId = "proj-b"),
         ).task
 
+        val plainCtx = ToolContext("t1", "c-plain", workspaceId = null, projectId = null)
+        val projACtx = ToolContext("t2", "c-a", workspaceId = "ws-a", projectId = "proj-a")
         val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
-        val toolsByName = provider.tools().associateBy { it.name }
+        val toolsByName = provider.tools(ToolTask(plainCtx, TaskRequest(Origin.User, plainCtx.conversationId, "")))
+            .associateBy { it.name }
         val listTool = toolsByName.getValue("schedule_list")
         val updateTool = toolsByName.getValue("schedule_update")
         val deleteTool = toolsByName.getValue("schedule_delete")
-
-        val plainCtx = ToolContext("t1", "c-plain", workspaceId = null, projectId = null)
-        val projACtx = ToolContext("t2", "c-a", workspaceId = "ws-a", projectId = "proj-a")
 
         // schedule_list returns strictly the caller's scope.
         val plainList = listTool.execute(JsonObject(emptyMap()), plainCtx)
@@ -544,7 +545,7 @@ class ScheduleToolsTest {
             scope = backgroundScope,
             clock = Clock { now },
             ids = IdGenerator { "ev-${seq++}" },
-            tools = ToolRegistry(listOf(ToolProvider { ScheduleToolProvider(checkNotNull(mgrRef)) { ZoneId.of("UTC") }.tools() })),
+            tools = ToolRegistry(listOf(ToolProvider { ScheduleToolProvider(checkNotNull(mgrRef)) { ZoneId.of("UTC") }.tools(it) })),
             resolveWorkspace = conversations::workspace,
         )
         val manager = ScheduleManager(
@@ -617,7 +618,9 @@ class ScheduleToolsTest {
             systemZone = { ZoneId.of("UTC") },
         )
         val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
-        val tools = provider.tools().associateBy { it.name }
+        val context = ToolContext("t1", "c-plain", workspaceId = null, projectId = null)
+        val tools = provider.tools(ToolTask(context, TaskRequest(Origin.User, context.conversationId, "")))
+            .associateBy { it.name }
         val create = tools.getValue("schedule_create")
         val list = tools.getValue("schedule_list")
         val update = tools.getValue("schedule_update")
@@ -850,8 +853,9 @@ class ScheduleToolsTest {
             systemZone = { ZoneId.of("UTC") },
         )
         val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
-        val updateTool = provider.tools().single { it.name == "schedule_update" }
         val ctx = ToolContext("t1", "c1", workspaceId = null, projectId = null)
+        val updateTool = provider.tools(ToolTask(ctx, TaskRequest(Origin.User, ctx.conversationId, "")))
+            .single { it.name == "schedule_update" }
 
         // 1. When exact alarm permission is allowed, disabling + updating arms zero new alarms.
         val first = assertIs<ScheduleCreateResult.Created>(
@@ -951,11 +955,12 @@ class ScheduleToolsTest {
             onScheduleCreated = { task, paused -> createdCallbacks += task to paused },
         )
         val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
-        val tools = provider.tools().associateBy { it.name }
+        val ctx = ToolContext("t1", "c1", workspaceId = null, projectId = null)
+        val tools = provider.tools(ToolTask(ctx, TaskRequest(Origin.User, ctx.conversationId, "")))
+            .associateBy { it.name }
         val createTool = tools.getValue("schedule_create")
         val listTool = tools.getValue("schedule_list")
         val updateTool = tools.getValue("schedule_update")
-        val ctx = ToolContext("t1", "c1", workspaceId = null, projectId = null)
 
         // 1. schedule_create saves paused instead of failing, fires onScheduleCreated, and marks JSON paused.
         val createdOutcome = createTool.execute(

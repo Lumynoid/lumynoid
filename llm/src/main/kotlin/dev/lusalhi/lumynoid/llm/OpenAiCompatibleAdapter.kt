@@ -4,6 +4,7 @@ import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
+import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import io.ktor.client.HttpClient
@@ -25,7 +26,13 @@ import kotlinx.serialization.json.JsonObject
  */
 class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
 
-    override fun stream(baseUrl: String, model: String, apiKey: String, request: LlmRequest): Flow<LlmChunk> = flow {
+    override fun stream(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        request: LlmRequest,
+        onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
+    ): Flow<LlmChunk> = flow {
         val body = ChatRequest(
             model = model,
             messages = request.messages.map { message ->
@@ -47,16 +54,19 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             client,
             joinUrl(baseUrl, "/chat/completions"),
             wireJson.encodeToString(ChatRequest.serializer(), body),
+            offersTools = request.tools.isNotEmpty(),
             auth = { header(HttpHeaders.Authorization, "Bearer $apiKey") },
-        ) { readStream(it, request.requireCompleteText) }
+            kind = ProviderKind.OPENAI_COMPATIBLE,
+            onRateLimits = onRateLimits,
+        ) { readStream(it, request) }
     }
 
     override suspend fun models(baseUrl: String, apiKey: String): ModelListResult =
-        client.listModelIds(joinUrl(baseUrl, "/models")) {
+        client.listModelCatalog(joinUrl(baseUrl, "/models"), readOpenRouterMetadata = isOpenRouterEndpoint(baseUrl)) {
             header(HttpHeaders.Authorization, "Bearer $apiKey")
         }
 
-    private suspend fun FlowCollector<LlmChunk>.readStream(response: HttpResponse, requireCompleteText: Boolean) {
+    private suspend fun FlowCollector<LlmChunk>.readStream(response: HttpResponse, request: LlmRequest) {
         var doneMarker = false
         var finishReason: String? = null
         var malformed = false
@@ -68,7 +78,8 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             }
             val chunk = wireJson.decodeFromString(StreamChunk.serializer(), payload)
             val choice = chunk.choices.firstOrNull()
-            if (chunk.error != null || choice?.finishReason == "error") {
+            val rejectsTools = chunk.error != null && request.tools.isNotEmpty() && chunk.error.hasToolRejectionMessage()
+            if (!rejectsTools && (chunk.error != null || choice?.finishReason == "error")) {
                 emit(LlmChunk.Failed(LlmError.Server))
                 return
             }
@@ -94,6 +105,11 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 arguments?.let(progress.arguments::append)
                 if (name != null || arguments != null) emit(LlmChunk.ToolCallDelta(index, name, arguments))
             }
+            // A rejection can share a frame with partial output. Let the router see the delta before the failure.
+            if (rejectsTools) {
+                emit(LlmChunk.Failed(LlmError.ToolsUnsupported))
+                return
+            }
             if (finishReason == null) finishReason = choice?.finishReason
             chunk.usage?.let { emit(LlmChunk.Usage(it.promptTokens, it.completionTokens)) }
             true
@@ -107,7 +123,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 LlmError.MalformedToolCall
             calls.values.any { !it.hasName || parseToolArguments(it.arguments.toString()) == null } ->
                 LlmError.MalformedToolCall
-            requireCompleteText && (finishReason == "length" || finishReason == "content_filter") -> LlmError.Server
+            request.requireCompleteText && (finishReason == "length" || finishReason == "content_filter") -> LlmError.Server
             else -> null
         }
         emit(if (error == null) LlmChunk.Done else LlmChunk.Failed(error))

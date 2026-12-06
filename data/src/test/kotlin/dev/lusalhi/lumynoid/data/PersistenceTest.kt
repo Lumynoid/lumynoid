@@ -35,6 +35,7 @@ import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolRegistry
+import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import dev.lusalhi.lumynoid.core.UuidV7
@@ -137,12 +138,14 @@ class PersistenceTest {
         val c = conversationPort(first.dao()).create("x")
         val events = repository(first.dao())
         events.createTask("t", TaskRequest(Origin.User, c.id, "x"), 1L, workspaceId = null)
-        val call = ToolCall("call", "web_fixture_lookup", "{}")
+        val call = ToolCall("call", "web_read", "{}")
         val requested = TaskEvent.ToolCallRequested(
             "request", "t", 2L, "", listOf(TaskEvent.RequestedToolCall(call, UiText("card.fixture.lookup"))),
         )
         val tail = "END OF FULL TOOL OUTPUT"
-        val result = TaskEvent.ToolResult("result", "t", 3L, call.id, ToolOutcome("界".repeat(90_000) + tail))
+        val source = "https://fixture.example/full-page"
+        val outcome = ToolOutcome("界".repeat(90_000) + tail, sourceUrls = listOf(source), truncationHint = TruncationHint.TEXT)
+        val result = TaskEvent.ToolResult("result", "t", 3L, call.id, outcome)
         events.append(c.id, requested)
         events.append(c.id, result)
         val rows = first.dao().events(c.id)
@@ -333,6 +336,24 @@ class PersistenceTest {
         assertEquals(2L, all.last().lastActivityAt)
         assertEquals(a.id, port.latest()?.id)
         db.close()
+    }
+
+    @Test
+    fun anAuditOnlyChatGetsItsTitleFromItsFirstRealMessage() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val port = conversationPort(db.dao())
+            val events = repository(db.dao())
+            val chat = port.create("")
+            events.append(chat.id, TaskEvent.TaskQueued("install-queued", "install", 2L))
+            assertEquals("", port.latest()?.title)
+
+            events.append(chat.id, TaskEvent.UserMessage("first", "first-task", 3L, Origin.User, " first question \nextra"))
+            events.append(chat.id, TaskEvent.UserMessage("second", "second-task", 4L, Origin.User, "other question"))
+            assertEquals("first question", port.latest()?.title)
+        } finally {
+            db.close()
+        }
     }
 
     @Test

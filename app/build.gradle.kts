@@ -54,6 +54,12 @@ android {
             matchingFallbacks += "debug"
             ndk { abiFilters += "arm64-v8a" }
         }
+        create("skillCheck") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".skill.checks"
+            matchingFallbacks += "debug"
+            ndk { abiFilters += "arm64-v8a" }
+        }
         release {
             signingConfigs.findByName("release")?.let { signingConfig = it }
             // AD-25: the release APK is arm64-v8a only; debug keeps every ABI for emulators.
@@ -67,6 +73,8 @@ android {
         // PRoot and its loader run from the installed native library directory.
         useLegacyPackaging = true
         keepDebugSymbols += setOf("**/libproot.so", "**/libproot_loader.so", "**/libuserland_supervisor.so")
+        // Stripping rewrites the pinned Termux ELF LOAD offsets and breaks 16 KiB congruence.
+        keepDebugSymbols += "**/libskill_*.so"
     }
 
     dependenciesInfo {
@@ -76,6 +84,15 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        getByName("test").kotlin.srcDir("src/sharedTest/kotlin")
+        getByName("androidTest").kotlin.srcDir("src/sharedTest/kotlin")
+        val skillFixture = "src/skillTestCommon/kotlin"
+        getByName("test").kotlin.directories += skillFixture
+        getByName("androidTest").kotlin.directories += skillFixture
+        getByName("skillCheck").kotlin.directories += skillFixture
     }
 
     buildFeatures {
@@ -115,6 +132,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)
+    implementation(libs.jsoup)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -129,6 +147,7 @@ dependencies {
     implementation(libs.markdown.renderer.m3)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.test.runner)
     "projectsCheckImplementation"(libs.ktor.client.mock)
     "projectsCheckImplementation"(libs.kotlinx.serialization.json)

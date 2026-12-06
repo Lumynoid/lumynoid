@@ -10,11 +10,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal interface ChatAgentConnection {
+    val runner: StateFlow<TaskRunner?>
+    fun connect()
+    fun disconnect()
+}
+
 /** Binds to [AgentService] and exposes its [TaskRunner] once connected. The service starts itself while busy. */
-class AgentConnection(private val context: Context) {
+internal class AgentConnection(private val context: Context) : ChatAgentConnection {
 
     private val _runner = MutableStateFlow<TaskRunner?>(null)
-    val runner: StateFlow<TaskRunner?> = _runner.asStateFlow()
+    override val runner: StateFlow<TaskRunner?> = _runner.asStateFlow()
     private var bound = false
 
     private val connection = object : ServiceConnection {
@@ -27,12 +33,12 @@ class AgentConnection(private val context: Context) {
         }
     }
 
-    fun connect() {
+    override fun connect() {
         if (bound) return
         bound = context.bindService(Intent(context, AgentService::class.java), connection, Context.BIND_AUTO_CREATE)
     }
 
-    fun disconnect() {
+    override fun disconnect() {
         if (!bound) return
         bound = false
         context.unbindService(connection)

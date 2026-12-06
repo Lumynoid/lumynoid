@@ -8,14 +8,20 @@ import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import dev.lusalhi.lumynoid.app.skill.AndroidCliSkillRuntime
+import dev.lusalhi.lumynoid.app.skill.SkillAccountSessions
+import dev.lusalhi.lumynoid.app.skill.SkillDownloads
+import dev.lusalhi.lumynoid.app.web.PublicWebTransport
+import dev.lusalhi.lumynoid.app.web.WebTools
+import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
 import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
-import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.SchedulerPort
+import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.ToolRegistry
@@ -62,9 +68,30 @@ class AppGraph(private val application: Application) {
 
     private val adapters = ProviderAdapters(httpClient)
 
-    val llm: LlmPort = LlmRouter(adapters, data.providerConfigs, data.secrets)
-    val providerAdmin: ProviderAdminPort = ProviderAdmin(adapters, data.providerConfigs, data.secrets)
+    val llm = LlmRouter(adapters, data.providerConfigs, data.secrets, elapsedMillis = SystemClock::elapsedRealtime)
+    val providerAdmin: ProviderAdminPort = ProviderAdmin(adapters, data.providerConfigs, data.secrets, llm)
+    internal val webSearchSettings = WebSearchSettings(
+        application.getSharedPreferences("web_search", Context.MODE_PRIVATE),
+        data.secrets,
+    )
+    private val webTools by lazy {
+        val transport = PublicWebTransport()
+        WebTools(
+            transport, configuredWebSearchRoutes(webSearchSettings::snapshot, transport, webSearchSettings::braveKey),
+        )
+    }
 
+    internal val sampleSkill by lazy {
+        val document = application.assets.open("skills/sample/SKILL.md").use {
+            it.readBytes().decodeToString(throwOnInvalidSequence = true)
+        }
+        SkillArtifact.fromDocument(document)
+    }
+
+    // Registrations are app-owned. Product builds ship no account provider for the diagnostic.
+    internal val skillAccounts by lazy { SkillAccountSessions(emptyList(), SystemClock::elapsedRealtime) }
+    internal val skillDownloads by lazy { SkillDownloads() }
+    internal val cliSkills by lazy { AndroidCliSkillRuntime(application, accounts = skillAccounts) }
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
@@ -124,7 +151,7 @@ class AppGraph(private val application: Application) {
     val runner: TaskRunner by lazy {
         TaskRunner(
             llm, data.events, agentScope,
-            tools = ToolRegistry(listOfNotNull(userland) + ScheduleToolProvider(scheduleManager)),
+            tools = ToolRegistry(listOfNotNull(userland, ScheduleToolProvider(scheduleManager), webTools)),
             toolSessions = userland ?: ToolSessionRelease {},
             elapsedMillis = SystemClock::elapsedRealtime,
             maxLlmCalls = data.taskSettings::maxLlmCalls,
@@ -145,6 +172,9 @@ class AppGraph(private val application: Application) {
                     (task.projectId?.let { data.isProjectActive(it) } ?: true) &&
                     data.conversations.workspace(task.conversationId) != null
             },
+            skillCatalog = data.skills,
+            cliSkillRuntime = cliSkills,
+            skillSearch = webTools::skillSearch,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
 
@@ -276,6 +306,8 @@ internal suspend fun resolvePublishedArtifact(
 class LumynoidApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // A bindIsolatedService instance has its own UID and cannot access app storage.
+        if (getProcessName().startsWith("$packageName:skill")) return
         if (Build.VERSION.SDK_INT >= 30 && getProcessName() == "$packageName:preview") {
             WebView.setDataDirectorySuffix("preview")
         }

@@ -5,6 +5,7 @@ import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
+import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import io.ktor.client.HttpClient
@@ -29,7 +30,13 @@ import kotlinx.serialization.json.put
  */
 class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
 
-    override fun stream(baseUrl: String, model: String, apiKey: String, request: LlmRequest): Flow<LlmChunk> = flow {
+    override fun stream(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        request: LlmRequest,
+        onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
+    ): Flow<LlmChunk> = flow {
         val turns = try {
             request.messages.toTurns(textOnly = request.tools.isEmpty())
         } catch (_: IllegalArgumentException) {
@@ -51,12 +58,15 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
             client,
             joinUrl(baseUrl, "/messages"),
             wireJson.encodeToString(MessagesRequest.serializer(), body),
+            offersTools = request.tools.isNotEmpty(),
             auth = { authenticate(apiKey) },
-        ) { readStream(it, request.requireCompleteText) }
+            kind = ProviderKind.ANTHROPIC,
+            onRateLimits = onRateLimits,
+        ) { readStream(it, request) }
     }
 
     override suspend fun models(baseUrl: String, apiKey: String): ModelListResult =
-        client.listModelIds(joinUrl(baseUrl, "/models?limit=$MODEL_LIST_LIMIT")) { authenticate(apiKey) }
+        client.listModelCatalog(joinUrl(baseUrl, "/models?limit=$MODEL_LIST_LIMIT")) { authenticate(apiKey) }
 
     private fun List<LlmMessage>.toTurns(textOnly: Boolean): List<Turn> = buildList {
         val results = mutableListOf<JsonObject>()
@@ -119,7 +129,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         header("anthropic-version", API_VERSION)
     }
 
-    private suspend fun FlowCollector<LlmChunk>.readStream(response: HttpResponse, requireCompleteText: Boolean) {
+    private suspend fun FlowCollector<LlmChunk>.readStream(response: HttpResponse, request: LlmRequest) {
         var inputTokens = 0
         var outputTokens = 0
         var finished = false
@@ -184,7 +194,12 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                     return@readDataLines false
                 }
                 "error" -> {
-                    emit(LlmChunk.Failed(anthropicError(event.error?.type)))
+                    val error = event.error
+                    emit(LlmChunk.Failed(
+                        if (request.tools.isNotEmpty() && error?.type == "invalid_request_error" &&
+                            error.message.isToolRejection()
+                        ) LlmError.ToolsUnsupported else anthropicError(error?.type),
+                    ))
                     return
                 }
             }
@@ -204,7 +219,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
             emit(LlmChunk.Failed(LlmError.MalformedToolCall))
             return
         }
-        if (requireCompleteText && truncated) {
+        if (request.requireCompleteText && truncated) {
             emit(LlmChunk.Failed(LlmError.Server))
             return
         }
@@ -291,7 +306,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
     )
 
     @Serializable
-    private class ErrorBody(val type: String? = null)
+    private class ErrorBody(val type: String? = null, val message: String? = null)
 
     private companion object {
         const val API_VERSION = "2023-06-01"

@@ -66,6 +66,16 @@ fun interface ToolSessionRelease {
 @Serializable
 data class ToolArtifact(val path: String, val mediaType: String)
 
+/** How model context may shorten a tool result. Stored output is always unchanged. */
+@Serializable
+enum class TruncationHint {
+    /** Clip the `content` string in a JSON object, retaining the other fields. */
+    @SerialName("file_content") FILE_CONTENT,
+
+    /** Clip a plain-text result. */
+    @SerialName("text") TEXT,
+}
+
 @Serializable
 data class ToolOutcome(
     val output: String,
@@ -73,7 +83,9 @@ data class ToolOutcome(
     val exitCode: Int? = null,
     val artifacts: List<ToolArtifact> = emptyList(),
     val sourceUrls: List<String> = emptyList(),
-    val truncationHint: String? = null,
+    /** Null leaves the output intact until whole-turn budgeting. */
+    @SerialName("contextTruncationHint")
+    val truncationHint: TruncationHint? = null,
     /** Null when the tool did not record whether its operation succeeded (including legacy results). */
     val succeeded: Boolean? = null,
 )
@@ -91,24 +103,49 @@ interface Tool {
     suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome
 }
 
+interface SearchAttemptTool : Tool {
+    /** Recheck approval before dispatch, including after a suspending credential read. */
+    suspend fun executeApproved(args: JsonObject, requireApproval: () -> Unit): ToolOutcome
+}
+
+/**
+ * An app-owned search route. Only an explicit technical failure (`succeeded == false`) advances it.
+ * The runner checks a bounded sequence of ordered slots. Return null for an unconfigured slot;
+ * a selected backup must assess as [RiskAssessment.EGRESS] and keep its exact destination fixed.
+ */
+interface FallbackTool : SearchAttemptTool {
+    fun fallbackAttempt(slot: Int): SearchAttemptTool?
+}
+
+/** The approved destination became unavailable after assessment but before sending the request. */
+class FallbackDestinationChangedException : Exception()
+
+class SearchApprovalExpiredException : Exception()
+
+data class ToolTask(val context: ToolContext, val request: TaskRequest)
+
 fun interface ToolProvider {
-    fun tools(): List<Tool>
+    fun tools(task: ToolTask): List<Tool>
 }
 
 class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
     internal data class Entry(val definition: ToolDefinition, val tool: Tool)
 
-    internal fun snapshot(hasWorkspace: Boolean, allowScheduleTools: Boolean = true): Map<String, Entry> {
+    internal fun snapshot(context: ToolContext, request: TaskRequest): Map<String, Entry> {
         if (providers.isEmpty()) return emptyMap()
         return buildMap {
+            val task = ToolTask(context, request)
+            val allowScheduleTools = request.origin !is Origin.Scheduled
             var hiddenNames: MutableSet<String>? = null
             for (provider in providers) {
-                for (tool in provider.tools()) {
+                for (tool in provider.tools(task)) {
                     val name = tool.name
                     require(namePattern.matches(name)) { "Invalid tool name: $name" }
                     require(ownerPrefixes.any { name.startsWith(it) }) { "Missing tool owner prefix: $name" }
                     check(name !in this && hiddenNames?.contains(name) != true) { "Duplicate tool name: $name" }
-                    if ((!hasWorkspace && tool.requiresWorkspace) || (!allowScheduleTools && name.startsWith("schedule_"))) {
+                    if ((context.workspaceId == null && tool.requiresWorkspace) ||
+                        (!allowScheduleTools && name.startsWith("schedule_"))
+                    ) {
                         val hidden = hiddenNames ?: HashSet<String>().also { hiddenNames = it }
                         hidden.add(name)
                         continue

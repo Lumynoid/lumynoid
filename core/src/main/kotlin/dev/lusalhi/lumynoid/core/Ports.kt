@@ -5,7 +5,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** Opaque handle to a secret; modules other than `:llm` never see the value (AD-15). */
+/** Opaque handle to a secret. Only the integration performing the request should retrieve its value. */
 @JvmInline
 value class SecretRef(val value: String)
 
@@ -34,13 +34,23 @@ data class ProviderConfig(
     val baseUrl: String,
     val apiKey: SecretRef,
     val kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE,
+    val backupRank: Int? = null,
+    val backupModelId: String? = null,
 )
 
-/** A model a provider offers. [supportsTools] stays unknown (null) until epic-hemat-kuota fills it. */
-data class ModelProfile(val providerId: String, val modelId: String, val supportsTools: Boolean? = null)
+/** A model a provider offers. Null metadata means the capability or limit is not yet known. */
+data class ModelProfile(
+    val providerId: String,
+    val modelId: String,
+    val supportsTools: Boolean? = null,
+    val contextLimit: Int? = null,
+)
 
-/** The one provider and model every message uses, app-wide. */
+/** The app-wide primary provider and model. */
 data class ActiveModel(val providerId: String, val modelId: String)
+
+/** The saved model to use if this provider is reached as a backup. */
+data class BackupModel(val providerId: String, val modelId: String)
 
 /** Persistence of providers, their models and the active choice; owned by `:llm`, stored by `:data`. */
 interface ProviderConfigStore {
@@ -50,12 +60,31 @@ interface ProviderConfigStore {
 
     /** Models of [providerId] in the order they were last saved, oldest first. */
     suspend fun models(providerId: String): List<ModelProfile>
+    suspend fun model(providerId: String, modelId: String): ModelProfile?
+
+    /** Saves or re-saves a selection without forgetting existing metadata or a learned rejection. */
     suspend fun saveModel(model: ModelProfile)
+
+    /** Refreshes non-null catalog metadata without replacing learned rejections or changing saved selections. */
+    suspend fun updateModelMetadata(model: ModelProfile)
+
+    /** Records a provider rejection for one saved model without changing its context limit. */
+    suspend fun rejectTools(providerId: String, modelId: String)
+
+    /** Clears metadata tied to a previous connection, without changing the saved selections. */
+    suspend fun clearModelMetadata(providerId: String)
+
     suspend fun active(): ActiveModel?
     suspend fun setActive(active: ActiveModel)
+
+    /** Atomically replaces the ordered backup selection without changing the active model. */
+    suspend fun setBackups(backups: List<BackupModel>)
 }
 
-/** What the user typed on the provider form. A blank [apiKey] on a saved provider means "keep the stored key". */
+/**
+ * What the user typed on the provider form. A blank [apiKey] on a saved provider means "keep the stored key".
+ * The optional [catalog] is the result that offered the current choices for this connection.
+ */
 data class ProviderDraft(
     val id: String?,
     val presetId: String?,
@@ -65,6 +94,7 @@ data class ProviderDraft(
     val model: String,
     val makeActive: Boolean = false,
     val kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE,
+    val catalog: ModelListResult.Models? = null,
 )
 
 /** A saved provider as the UI may see it: never the key. */
@@ -77,12 +107,21 @@ data class ProviderSummary(
     val kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE,
 )
 
-data class ProviderOverview(val providers: List<ProviderSummary>, val active: ActiveModel?)
+data class ProviderOverview(
+    val providers: List<ProviderSummary>,
+    val active: ActiveModel?,
+    val backups: List<BackupModel> = emptyList(),
+)
 
 enum class ProviderSaveResult { SAVED, INCOMPLETE }
 
+/** One advertised model, not necessarily saved as a provider's active or backup choice. */
+data class CatalogModel(val id: String, val supportsTools: Boolean? = null, val contextLimit: Int? = null)
+
 sealed interface ModelListResult {
-    data class Models(val ids: List<String>) : ModelListResult
+    interface Models : ModelListResult {
+        val entries: List<CatalogModel>
+    }
 
     /** No usable list (error, empty, unsupported, or incomplete input): the UI falls back to typing the model. */
     data class Unavailable(val error: LlmError?) : ModelListResult
@@ -105,11 +144,17 @@ interface ProviderAdminPort {
 
     suspend fun listModels(draft: ProviderDraft): ModelListResult
 
+    /** Refreshes quota for a saved provider when supported; observations are published by the router. */
+    suspend fun fetchQuota(providerId: String)
+
     /** Sends one tiny request with the draft's settings; nothing is saved. */
     suspend fun testConnection(draft: ProviderDraft): ConnectionTestResult
 
     /** Makes [modelId] of [providerId] the app-wide choice from the next message on. */
     suspend fun select(providerId: String, modelId: String)
+
+    /** Saves the ordered backups. Providers must be unique and each model must already be saved. */
+    suspend fun setBackups(backups: List<BackupModel>)
 }
 
 /** [title] is empty until a message names it; the UI then shows a placeholder. */

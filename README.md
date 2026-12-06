@@ -20,6 +20,71 @@ Verify an APK with `apksigner verify --print-certs` and the release's `SHA256SUM
 
 On Android 13+, Lumynoid asks for notification permission the first time you open chat with a provider configured. Allow it to see the in-progress reply notification. Replies still run if you decline; you can enable notifications later in Android's app settings.
 
+## Backup providers
+
+In **AI providers**, save each provider with its own API key and save the model you want it to use.
+Under **Backup providers**, enable the providers you want to fall back to, choose a saved model for
+each, and use **Move earlier** or **Move later** to set their order. Backups are off by default and
+do not change your active provider or model.
+
+If the active provider hits a limit or rejects its key before the reply starts, Lumynoid can send
+the same request to the enabled backups, in order. Enable only providers you trust with your chat
+content. A successful backup reply shows the switch and its reason in chat. Each request counts
+toward the task's provider-request limit; a reply that has already started is never replayed.
+
+Each card in **AI providers** shows whether the provider is ready, rate limited until a local time,
+out of quota, or rejecting its key. Opening the screen refreshes the OpenRouter key's remaining
+credits and limit in USD. If a chat response reports rate-limit counts, the card also shows the
+last reported numbers. Providers without quota data show only their status. Quota and status reset
+when Lumynoid's process restarts; neither is written to the chat log.
+
+## Browse the public web from chat
+
+Web browsing is available in ordinary and project chats. It searches without a separate API key
+and reads public HTML directly on the device. You still need to configure your chat model.
+
+In **Web Search** settings, **Automatic (no API key)** rotates the starting service across Exa,
+Parallel, Firecrawl, and Keenable. If an attempt fails, the remaining services are offered one at
+a time. Choose a fixed service to skip rotation. Tavily and DuckDuckGo HTML are available as fixed
+choices. Anonymous services have usage limits.
+
+The search card shows the exact query and destination before sending it. Only exact URLs supplied
+in the current message or returned by a search in the same task can be read without another card.
+Lumynoid checks every redirect before sending a request. If the next URL is outside that scope,
+the read stops and a separate call needs approval for that exact destination. Approval does not
+carry over to other calls or tasks. Source links show the full URL before opening externally.
+
+For backup search, open **Web Search** from chat settings. Enable SearXNG and enter its public HTTPS
+`/search` endpoint (for example, `https://search.example.org/search`); the instance must allow JSON
+search. Enable Brave and enter a Brave Search API key to use its fixed API endpoint. Save your
+settings. The app stores the key encrypted and never shows it again. Leave the key field blank when
+saving to keep the existing key, or enter a new one to replace it.
+
+After the selected route, Lumynoid offers enabled backups in order: SearXNG, then Brave. Each
+attempt has its own approval card with the same query and its exact endpoint. The query goes
+nowhere else unless you approve that card. A valid empty search does not trigger a backup.
+Denying or letting a card expire stops the route; so does changing its approved destination
+before it runs. **Log** shows each attempt and its outcome. If all available attempts fail,
+chat shows **Open Web Search settings** instead of a model-generated answer.
+
+Search shows up to four results, with titles capped at 120 characters and snippets at 240. URLs
+longer than 1,024 characters are omitted, never shortened. Only shown result URLs grant read access.
+
+Each page read allows up to six requests (including redirects) and 30 seconds total. Lumynoid
+extracts the title and readable text locally without running scripts or loading images or other
+page assets. Unsupported responses and HTML larger than 2 MiB after decompression produce an
+error rather than a partial result. For long pages, the model receives a marked excerpt with the
+source URL. **Log** keeps the full captured page text and URL, including after relaunch.
+
+**Owner check on Android:** Install the debug APK, leave Android on its default DNS, and select a
+chat model that supports tools. In **Web Search**, leave **Automatic (no API key)** selected and
+disable SearXNG and Brave. Ask Lumynoid to find a current public fact, read one result, and cite it
+as a clickable link. Verify each card's query and destination before approving. Check that the read
+uses a returned URL, then tap the cited link, compare the full URL, and choose **Open**.
+Record the installed version name and code, Android version, query, provider, source URL, and
+outcome. If an attempt fails, record **Log → Output**; it shows a network error category or HTTP
+status when known. An offline fixture does not replace this live check.
+
 ## Coding in chat
 
 On arm64, coding chat can create and read workspace files, install the bundled npm package offline, and run the built-in JSON formatter. Activity cards show each operation and its result.
@@ -28,7 +93,19 @@ Open **Conversations → Projects → New Project**. Chats in the same project s
 
 Open **Instructions** on a project to set or clear shared instructions (up to 2,000 Unicode characters). Running tasks keep the instructions they started with, including after approval or retry. Changes apply when the next task starts. Ordinary chats do not use project instructions.
 
-The configured model must support structured tool calls on arm64; the provider connection test only verifies text chat.
+For every AI request, Lumynoid estimates prompt size against the smallest context window in the
+active model and backup chain. Models without a known window use 32,000 tokens. It shortens long
+tool results that opt in, such as file reads, then drops the oldest whole turns if needed. It keeps
+project instructions and the current turn and leaves 20% of the window free. If the required inputs
+still do not fit, the request is not sent. The full output remains in **Log**.
+See [Extending model context](docs/context-extensions.md) for the tool-output and instruction hooks.
+
+Coding actions require a model that supports structured tool calls. Lumynoid skips models known not
+to support tools and tries the remaining configured models in order. If none supports tools and
+there is still a provider request available, Lumynoid asks for a text-only reply without sending
+tool definitions or structured tool history. Chat shows a notice before that completed reply,
+including after reopening. Ordinary text requests are unaffected. The provider connection test only
+verifies text chat.
 
 The first Linux runtime download and each file replacement require approval in chat. If you enabled notifications, tapping the approval notification takes you to its card; it cannot approve or decline the action. Leaving chat without killing the process keeps the request available. After process death, unfinished work is marked interrupted and is not replayed.
 

@@ -15,8 +15,10 @@ private class FakeAdmin(
     override suspend fun overview(): ProviderOverview = error("not used")
     override suspend fun save(draft: ProviderDraft): ProviderSaveResult { saved += draft; return save }
     override suspend fun listModels(draft: ProviderDraft): ModelListResult = error("not used")
+    override suspend fun fetchQuota(providerId: String) = error("not used")
     override suspend fun testConnection(draft: ProviderDraft): ConnectionTestResult { tested += draft; return test }
     override suspend fun select(providerId: String, modelId: String) = error("not used")
+    override suspend fun setBackups(backups: List<BackupModel>) = error("not used")
 }
 
 class ProviderSetupTest {

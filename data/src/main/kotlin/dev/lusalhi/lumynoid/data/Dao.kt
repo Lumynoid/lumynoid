@@ -5,6 +5,8 @@ import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
+import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.ConversationTitle
 import kotlinx.coroutines.flow.Flow
 
 /** Most recent activity first; shared by `latest()` and the observed list. */
@@ -61,6 +63,9 @@ internal interface LumynoidDao {
 
     @Query("UPDATE conversation SET title = :title WHERE id = :id")
     suspend fun setTitle(id: String, title: String): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM conversation WHERE id = :id AND title = '')")
+    suspend fun isUntitled(id: String): Boolean
 
     @Query("SELECT id FROM conversation WHERE legacy_workspace_pending = 1 ORDER BY id")
     suspend fun pendingLegacyConversations(): List<String>
@@ -211,6 +216,16 @@ internal interface LumynoidDao {
     )
     suspend fun insertEventIfConversationExists(id: String, taskId: String, conversationId: String, at: Long, payload: String): Long
 
+    @Transaction
+    suspend fun insertUserMessage(id: String, taskId: String, conversationId: String, at: Long, payload: String, text: String): Long {
+        val rowId = insertEventIfConversationExists(id, taskId, conversationId, at, payload)
+        if (rowId != -1L && isUntitled(conversationId)) {
+            val title = ConversationTitle.from(text)
+            if (title.isNotEmpty()) setTitle(conversationId, title)
+        }
+        return rowId
+    }
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertEvent(event: TaskEventEntity)
 
@@ -234,6 +249,28 @@ internal interface LumynoidDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProvider(config: ProviderConfigEntity)
 
+    @Transaction
+    suspend fun saveProvider(config: ProviderConfigEntity) {
+        val previous = provider(config.id)
+        upsertProvider(
+            if (previous == null) config else config.copy(backupRank = previous.backupRank, backupModelId = previous.backupModelId),
+        )
+    }
+
+    @Query("UPDATE provider_config SET backup_rank = NULL, backup_model_id = NULL WHERE backup_rank IS NOT NULL OR backup_model_id IS NOT NULL")
+    suspend fun clearBackups()
+
+    @Query("UPDATE provider_config SET backup_rank = :rank, backup_model_id = :modelId WHERE id = :providerId")
+    suspend fun setBackup(providerId: String, modelId: String, rank: Int): Int
+
+    @Transaction
+    suspend fun setBackups(backups: List<BackupModel>) {
+        clearBackups()
+        backups.forEachIndexed { rank, backup ->
+            check(setBackup(backup.providerId, backup.modelId, rank) == 1)
+        }
+    }
+
     @Query("SELECT * FROM provider_config ORDER BY rowid")
     suspend fun providers(): List<ProviderConfigEntity>
 
@@ -243,6 +280,36 @@ internal interface LumynoidDao {
     /** REPLACE re-inserts the row, so `rowid` order is the order models were last saved. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertModel(model: ModelProfileEntity)
+
+    @Query("SELECT * FROM model_profile WHERE provider_id = :providerId AND model_id = :modelId")
+    suspend fun savedModel(providerId: String, modelId: String): ModelProfileEntity?
+
+    @Transaction
+    suspend fun saveModel(model: ModelProfileEntity) {
+        val previous = savedModel(model.providerId, model.modelId)
+        upsertModel(
+            model.copy(
+                supportsTools = if (previous?.supportsTools == TOOLS_REJECTED) TOOLS_REJECTED
+                    else model.supportsTools ?: previous?.supportsTools,
+                contextLimit = model.contextLimit ?: previous?.contextLimit,
+            ),
+        )
+    }
+
+    @Query(
+        """UPDATE model_profile
+           SET supports_tools = CASE WHEN supports_tools = $TOOLS_REJECTED THEN supports_tools
+                                     ELSE COALESCE(:toolSupport, supports_tools) END,
+               context_limit = COALESCE(:contextLimit, context_limit)
+           WHERE provider_id = :providerId AND model_id = :modelId""",
+    )
+    suspend fun updateModelMetadata(providerId: String, modelId: String, toolSupport: Int?, contextLimit: Int?)
+
+    @Query("UPDATE model_profile SET supports_tools = $TOOLS_REJECTED WHERE provider_id = :providerId AND model_id = :modelId")
+    suspend fun rejectTools(providerId: String, modelId: String)
+
+    @Query("UPDATE model_profile SET supports_tools = NULL, context_limit = NULL WHERE provider_id = :providerId")
+    suspend fun clearModelMetadata(providerId: String)
 
     @Query("SELECT * FROM model_profile WHERE provider_id = :providerId ORDER BY rowid")
     suspend fun models(providerId: String): List<ModelProfileEntity>

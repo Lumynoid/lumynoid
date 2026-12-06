@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.IdGenerator
@@ -48,18 +49,51 @@ internal val request = LlmRequest(listOf(LlmMessage(Role.USER, "hi")))
 internal class MemoryStore : ProviderConfigStore, SecretPort {
     val configs = linkedMapOf<String, ProviderConfig>()
     val modelRows = mutableListOf<ModelProfile>()
+    private val rejectedTools = mutableSetOf<Pair<String, String>>()
     var activeModel: ActiveModel? = null
     val secrets = mutableMapOf<String, String>()
     override suspend fun providers() = configs.values.toList()
     override suspend fun provider(id: String) = configs[id]
     override suspend fun save(config: ProviderConfig) { configs[config.id] = config }
     override suspend fun models(providerId: String) = modelRows.filter { it.providerId == providerId }
+    override suspend fun model(providerId: String, modelId: String) =
+        modelRows.firstOrNull { it.providerId == providerId && it.modelId == modelId }
+
     override suspend fun saveModel(model: ModelProfile) {
-        modelRows.removeAll { it.providerId == model.providerId && it.modelId == model.modelId }
-        modelRows += model
+        val previous = model(model.providerId, model.modelId)
+        if (previous != null) modelRows.remove(previous)
+        modelRows += model.mergeMetadata(previous)
     }
+
+    override suspend fun updateModelMetadata(model: ModelProfile) {
+        val index = modelRows.indexOfFirst { it.providerId == model.providerId && it.modelId == model.modelId }
+        if (index >= 0) modelRows[index] = model.mergeMetadata(modelRows[index])
+    }
+
+    override suspend fun rejectTools(providerId: String, modelId: String) {
+        if (model(providerId, modelId) == null) return
+        rejectedTools += providerId to modelId
+        updateModelMetadata(ModelProfile(providerId, modelId, supportsTools = false))
+    }
+
+    override suspend fun clearModelMetadata(providerId: String) {
+        rejectedTools.removeAll { it.first == providerId }
+        modelRows.replaceAll { if (it.providerId == providerId) ModelProfile(it.providerId, it.modelId) else it }
+    }
+
+    private fun ModelProfile.mergeMetadata(previous: ModelProfile?) = copy(
+        supportsTools = if ((providerId to modelId) in rejectedTools) false else supportsTools ?: previous?.supportsTools,
+        contextLimit = contextLimit ?: previous?.contextLimit,
+    )
     override suspend fun active() = activeModel
     override suspend fun setActive(active: ActiveModel) { activeModel = active }
+    override suspend fun setBackups(backups: List<BackupModel>) {
+        val selected = backups.withIndex().associateBy { it.value.providerId }
+        configs.replaceAll { id, provider ->
+            val backup = selected[id]
+            provider.copy(backupRank = backup?.index, backupModelId = backup?.value?.modelId)
+        }
+    }
     override suspend fun put(ref: SecretRef, secret: String) { secrets[ref.value] = secret }
     override suspend fun get(ref: SecretRef) = secrets[ref.value]
 }
@@ -140,8 +174,10 @@ internal class ToolRunnerFixture(scope: CoroutineScope, llm: LlmPort, private va
     }
 }
 
-internal fun admin(store: MemoryStore, engine: MockEngine = MockEngine { respond("never") }) =
-    ProviderAdmin(adaptersFor(engine), store, store, CountingIds())
+internal fun admin(store: MemoryStore, engine: MockEngine = MockEngine { respond("never") }): ProviderAdmin {
+    val adapters = adaptersFor(engine)
+    return ProviderAdmin(adapters, store, store, LlmRouter(adapters, store, store), CountingIds())
+}
 
 internal val okStream = sse("""data: {"choices":[{"delta":{"content":"ok"}}]}""", "data: [DONE]")
 

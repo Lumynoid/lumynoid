@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+    <application android:networkSecurityConfig="@xml/debug_network_security_config">
         <!-- Debug-only crash test. Start it explicitly with adb so it cannot be mistaken for the app launcher. -->
         <activity
             android:name=".CrashTestActivity"
             android:exported="true"
             android:label="@string/crash_test_label" />
+        <!-- Empty host for instrumentation to mount production Compose screens. -->
+        <activity
+            android:name="androidx.activity.ComponentActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>
