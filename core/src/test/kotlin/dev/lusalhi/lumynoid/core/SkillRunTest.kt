@@ -31,7 +31,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class SkillRunTest {
     @Test
-    fun installationGrantAdmitsOnlyTheExactOfflineCommandWithoutInput() = runTest {
+    fun installationGrantAdmitsOnlyTheExactOfflineCommand() = runTest {
         val proposed = skill("new", commands = """[["first"]]""")
         val fixture = Fixture(this)
         val url = "https://downloads.example/skill.tgz"
@@ -51,11 +51,10 @@ class SkillRunTest {
             assertIs<TaskEvent.TaskFinished>(fixture.events.of(id).last())
             assertTrue(fixture.events.of(id).none { it is TaskEvent.ApprovalRequested })
         }
-        val selected = SkillInput.snapshot("input.txt", byteArrayOf(1))
-        val gated = listOf(command("first", publicInternet = true), command("first", "--extra"), command("first"))
+        val gated = listOf(command("first", publicInternet = true), command("first", "--extra"))
         for ((index, call) in gated.withIndex()) {
             fixture.firstArguments = call
-            val id = fixture.submit(input = selected.takeIf { index == 2 }, conversation = "gated-$index")
+            val id = fixture.submit(conversation = "gated-$index")
             runCurrent()
             assertEquals(RiskAssessment.EGRESS, fixture.approval.risk)
             assertTrue(fixture.runner.resolve(fixture.approval.id, ApprovalDecision.DENY))
@@ -68,84 +67,26 @@ class SkillRunTest {
         assertEquals(RiskAssessment.EGRESS, fixture.approval.risk)
         assertTrue(fixture.events.of(replacement).none { it is TaskEvent.ToolResult })
         assertEquals(listOf(listOf("first"), listOf("first")), fixture.runs.map { it.args })
-        assertTrue(fixture.runs.all { !it.publicInternet && it.input == null })
+        assertTrue(fixture.runs.all { !it.publicInternet })
     }
 
     @Test
-    fun pairingIsBoundToTheInstalledRevisionAndOnlyAdmitsRegisteredReads() = runTest {
-        val original = skill("original")
-        val policy = SkillAccountPolicy("fixture", checkNotNull(original.cli).sha256,
-            mapOf(SkillAccountRead.STATUS to "https://account.example/status"))
-        val reads = mutableListOf<SkillAccountRead>()
-        var connected = false
-        val accounts = object : SkillAccounts {
-            override val registrations = mapOf(policy.skillId to policy)
-            override fun hasSession(policy: SkillAccountPolicy, read: SkillAccountRead) = connected
-            override suspend fun read(policy: SkillAccountPolicy, read: SkillAccountRead): Boolean {
-                reads += read
-                return true
-            }
-            override fun revoke(skillId: String) { connected = false }
-        }
-        val fixture = Fixture(this, accountAccess = accounts, otherSkills = listOf(skill("other code", id = "other")))
-        assertFailsWith<IllegalArgumentException> {
-            fixture.runner.submitSkillPair("setup", SkillAccountPairing(SkillAccountPolicy(
-                policy.skillId, policy.archiveSha256, policy.destinations,
-            )) { error("Unexpected pairing") })
-        }
-        val pairing = SkillAccountPairing(policy) { connected = true; true }
-        val expiring = fixture.runner.submitSkillPair("setup", pairing)
-        runCurrent()
-        val pending = fixture.runner.pendingApprovals.value.values.single()
-        val deadline = 15 * 60 * 1_000L
-        assertEquals(deadline, pending.elapsedDeadline)
-        assertEquals(deadline, pending.event.approval.expiresAt)
-        advanceTimeBy(deadline - 1)
-        runCurrent()
-        assertTrue(fixture.runner.pendingApprovals.value.isNotEmpty())
-        advanceTimeBy(1)
-        runCurrent()
-        assertTrue(fixture.runner.pendingApprovals.value.isEmpty())
-        assertFalse(fixture.runner.resolve(pending.event.approval.id, ApprovalDecision.APPROVE))
-        assertEquals(ApprovalResolution.EXPIRED, fixture.resolution(expiring))
-        assertEquals(FailureReason.APPROVAL_EXPIRED, assertIs<TaskEvent.TaskFailed>(fixture.events.of(expiring).last()).reason)
-        assertFalse(connected)
-
-        fixture.runner.submitSkillPair("setup", pairing)
-        runCurrent()
-        assertEquals("status: GET https://account.example/status",
-            fixture.approval.call.description.args["skillAccountReads"]?.content)
-        assertTrue(!connected)
-        assertTrue(fixture.runner.resolve(fixture.approval.id, ApprovalDecision.APPROVE))
-        runCurrent()
+    fun accountCommandFamilyStaysReservedAndNeverRuns() = runTest {
+        val fixture = Fixture(this)
         for ((index, args) in listOf(
             command("account", "status"),
-            command("account", "status"),
-            command("account", "status", "https://other.example/"),
             command("account", "access"),
+            command("account", "status", "https://other.example/"),
             command("account", "delete"),
-            command("account", "upload"),
             command("account", "status", publicInternet = true),
-            command("account", "status", skillId = "other"),
-            action("execute"),
         ).withIndex()) {
             fixture.firstArguments = args
             val task = fixture.submit(conversation = "account-$index")
             runCurrent()
             val history = fixture.events.of(task)
             assertTrue(history.none { it is TaskEvent.ApprovalRequested })
-            if (index < 2) assertEquals("""{"active":true}""", history.filterIsInstance<TaskEvent.ToolResult>().single().outcome.output)
-            else assertEquals(FailureReason.TOOL_DENIED, assertIs<TaskEvent.TaskFailed>(history.last()).reason)
+            assertEquals(FailureReason.TOOL_DENIED, assertIs<TaskEvent.TaskFailed>(history.last()).reason)
         }
-        fixture.firstArguments = command("account", "status")
-        val selectedFile = fixture.submit(input = SkillInput.snapshot("selected.txt", byteArrayOf(1)))
-        runCurrent()
-        assertEquals(FailureReason.TOOL_DENIED, assertIs<TaskEvent.TaskFailed>(fixture.events.of(selectedFile).last()).reason)
-        fixture.catalog.install(skill("different archive"))
-        val changed = fixture.submit(conversation = "changed")
-        runCurrent()
-        assertEquals(FailureReason.TOOL_DENIED, assertIs<TaskEvent.TaskFailed>(fixture.events.of(changed).last()).reason)
-        assertEquals(List(2) { SkillAccountRead.STATUS }, reads)
         assertTrue(fixture.runs.isEmpty())
     }
 
@@ -199,22 +140,17 @@ class SkillRunTest {
     }
 
     @Test
-    fun approvalBindsArgsAndReadOnlySnapshotAndCannotAuthorizeTheNextCall() = runTest {
+    fun approvalBindsArgsAndCannotAuthorizeTheNextCall() = runTest {
         val fixture = Fixture(this, repeat = true)
-        val bytes = "one selected file".encodeToByteArray()
-        val input = SkillInput.snapshot("chosen.txt", bytes)
-        val task = fixture.submit(input)
-        bytes.fill(0)
+        val task = fixture.submit()
         runCurrent()
         val first = fixture.approval
         assertEquals(JsonPrimitive("[\"node\",\"index.cjs\",\"first\"]"), first.call.description.args["skillCommand"])
-        assertEquals(JsonPrimitive(input.sha256), first.call.description.args["skillInputSha256"])
         assertEquals(JsonPrimitive(fixture.catalog.current!!.cli!!.sha256), first.call.description.args["skillArchiveSha256"])
         assertTrue(fixture.runner.resolve(first.id, ApprovalDecision.APPROVE))
         runCurrent()
         val invocation = fixture.runs.single()
         assertEquals(listOf("first"), invocation.args)
-        assertEquals("one selected file", invocation.input!!.open().use { it.readBytes().decodeToString() })
         assertTrue(invocation.publicInternet)
         val next = fixture.approval
         assertNotEquals(first.id, next.id)
@@ -591,10 +527,8 @@ class SkillRunTest {
         scope: TestScope,
         repeat: Boolean = false,
         hold: Boolean = false,
-        accountAccess: SkillAccounts? = null,
-        otherSkills: List<SkillArtifact> = emptyList(),
     ) {
-        val catalog = Catalog(skill("original"), otherSkills)
+        val catalog = Catalog(skill("original"))
         val events = Events()
         val runs = mutableListOf<CliSkillInvocation>()
         val verifications = mutableListOf<String>()
@@ -620,7 +554,6 @@ class SkillRunTest {
             skillCatalog = catalog,
             cliSkillRuntime = object : CliSkillRuntime {
                 override val available = true
-                override val accounts = accountAccess
                 override suspend fun verifyInstall(packageRevision: CliSkillPackage) {
                     verifications += packageRevision.sha256
                     if (failInstall) throw IOException("fixture failure")
@@ -639,8 +572,8 @@ class SkillRunTest {
             },
         )
         val approval get() = runner.pendingApprovals.value.values.single().event.approval
-        suspend fun submit(input: SkillInput? = null, conversation: String = "chat") =
-            runner.submit(TaskRequest(Origin.User, conversation, "run the skill"), input)
+        suspend fun submit(conversation: String = "chat") =
+            runner.submit(TaskRequest(Origin.User, conversation, "run the skill"))
         fun resolution(id: String) = events.of(id).filterIsInstance<TaskEvent.ApprovalResolved>().single().decision
     }
 

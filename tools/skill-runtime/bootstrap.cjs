@@ -22,7 +22,7 @@ const localArchive = 'file:skill.tgz';
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const operations = new Set(['get', 'wss-open', 'wss-send', 'wss-receive', 'wss-close', 'operation']);
 
-function bridge(input) {
+function bridge() {
     const reply = Buffer.alloc(maxFrameBytes);
     let active = false;
     return Object.freeze({
@@ -58,9 +58,6 @@ function bridge(input) {
             } finally {
                 active = false;
             }
-        },
-        readInput() {
-            return input === null ? null : Buffer.from(input);
         },
     });
 }
@@ -200,10 +197,8 @@ async function main() {
         !Array.isArray(args) || args.some(arg => typeof arg !== 'string') || typeof hasInput !== 'boolean') {
         throw new Error('invalid skill launch specification');
     }
-    // Read the real descriptor before npm swaps fs bindings; only the snapshot remains during execution.
-    let input = null;
-    if (hasInput) input = readAndClose(3);
-    else closeSync(3);
+    // fd 3 is a reserved, always-empty slot in the launch layout; close it before untrusted code runs.
+    closeSync(3);
     if (mode === 'install') {
         closeSync(brokerRequestFd);
         closeSync(brokerReplyFd);
@@ -211,7 +206,7 @@ async function main() {
     const entry = await installOffline(packageName, entrypoint);
     if (mode === 'install') return;
 
-    Object.defineProperty(globalThis, 'lumynoid', { value: bridge(input) });
+    Object.defineProperty(globalThis, 'lumynoid', { value: bridge() });
     process.argv = [process.execPath, entrypoint, ...args];
     if (entry.format === 'module') await import(pathToFileURL(entry.filename).href);
     else Module._load(entry.filename, module, true);

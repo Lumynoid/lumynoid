@@ -1,8 +1,5 @@
 package dev.lusalhi.lumynoid.core
 
-import java.io.ByteArrayInputStream
-import java.io.InputStream
-import java.security.MessageDigest
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
@@ -12,29 +9,12 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** One user-selected file, snapshotted before submission. Its URI and bytes are not model inputs. */
-class SkillInput private constructor(val name: String, val sha256: String, private val bytes: ByteArray) {
-    fun open(): InputStream = ByteArrayInputStream(bytes)
-
-    companion object {
-        const val MAX_BYTES = 1024 * 1024
-
-        fun snapshot(name: String, content: ByteArray): SkillInput {
-            require(name.isSkillDocumentName())
-            require(content.size <= MAX_BYTES)
-            val bytes = content.copyOf()
-            return SkillInput(name, MessageDigest.getInstance("SHA-256").digest(bytes).toHexString(), bytes)
-        }
-    }
-}
-
 /** Receives only requests admitted by the app-owned installer or the runner's approval gate. */
 interface CliSkillRuntime {
     val available: Boolean
 
     /** Process-owned bindings keyed by skill ID. A binding never falls back to the worker for another revision. */
     val financialSkills: Map<String, FinancialSkillPolicy> get() = emptyMap()
-    val accounts: SkillAccounts? get() = null
 
     suspend fun verifyInstall(packageRevision: CliSkillPackage)
     suspend fun run(invocation: CliSkillInvocation): ToolOutcome
@@ -43,7 +23,6 @@ interface CliSkillRuntime {
 class CliSkillInvocation internal constructor(
     val packageRevision: CliSkillPackage,
     val args: List<String>,
-    val input: SkillInput?,
     val publicInternet: Boolean,
     private val approvalExpiresAt: Long?,
     private val elapsedMillis: () -> Long,
@@ -66,23 +45,19 @@ internal class SkillRunTool(
     private val catalog: SkillCatalog,
     private val runtime: CliSkillRuntime,
     private val context: ToolContext,
-    private val input: SkillInput?,
     private val elapsedMillis: () -> Long,
 ) : Tool {
     private val installed = artifacts.associateBy(SkillArtifact::id)
     private val financialSkills = runtime.financialSkills
-    private val accounts = runtime.accounts
     private var successfulPreviews: MutableMap<SkillArtifact, MutableSet<FinancialSkillAction>>? = null
 
     override val name = "skill_run"
     override val description = "Run the declared entrypoint of an installed CLI skill with exact arguments. " +
-        "Use publicInternet only if requested. A file selected by the user is read-only. " +
+        "Use publicInternet only if requested. " +
         "Only commands approved during installation can run offline without another approval." +
         (if (financialSkills.isEmpty()) "" else
             " For an app-managed financial skill use [\"contract-call\", \"preview\" or \"execute\", asset, amount, " +
-                "destination, network] with publicInternet false. Wait for a successful preview before requesting execute.") +
-        (if (accounts?.registrations.isNullOrEmpty()) "" else
-            " Paired account reads use [\"account\", \"status\" or \"access\"] with publicInternet false.")
+                "destination, network] with publicInternet false. Wait for a successful preview before requesting execute.")
     override val inputSchema = buildJsonObject {
         put("type", "object")
         put("additionalProperties", false)
@@ -103,9 +78,6 @@ internal class SkillRunTool(
 
     override fun assess(args: JsonObject): RiskAssessment = when (val selection = decode(args)) {
         is Selection.Cli -> if (selection.reusable) RiskAssessment.READ_ONLY else RiskAssessment.EGRESS
-        is Selection.Account -> if (accounts?.hasSession(selection.policy, selection.read) == true) {
-            RiskAssessment.READ_ONLY
-        } else RiskAssessment.DENIED
         is Selection.Financial -> when (selection.command.operation) {
             FinancialSkillOperation.PREVIEW -> RiskAssessment.EGRESS
             FinancialSkillOperation.EXECUTE ->
@@ -122,7 +94,6 @@ internal class SkillRunTool(
         val cli = checkNotNull(artifact.cli)
         val key = when (selection) {
             is Selection.Cli -> name
-            is Selection.Account -> "skill_account_read"
             is Selection.Financial -> when (selection.command.operation) {
                 FinancialSkillOperation.PREVIEW -> "skill_financial_preview"
                 FinancialSkillOperation.EXECUTE -> "skill_financial_execute"
@@ -138,14 +109,6 @@ internal class SkillRunTool(
                     val command = JsonArray((listOf("node", cli.entrypoint) + selection.arguments).map(::JsonPrimitive))
                     put("skillCommand", JsonPrimitive(command.toString()))
                     put("skillInternet", JsonPrimitive(selection.internet))
-                    input?.let {
-                        put("skillInput", JsonPrimitive(it.name))
-                        put("skillInputSha256", JsonPrimitive(it.sha256))
-                    }
-                }
-                is Selection.Account -> {
-                    put("operation", JsonPrimitive(selection.read.command))
-                    put("destination", JsonPrimitive(checkNotNull(selection.policy.destinations[selection.read])))
                 }
                 is Selection.Financial -> with(selection.command.action) {
                     put("financialAsset", JsonPrimitive(asset))
@@ -180,20 +143,10 @@ internal class SkillRunTool(
                 if (approvalDeadline == null && (!selection.reusable || selection.arguments !in active.approvedOfflineCommands)) {
                     throw SkillApprovalChangedException()
                 }
-                val invocation = CliSkillInvocation(cli, selection.arguments, input, selection.internet,
+                val invocation = CliSkillInvocation(cli, selection.arguments, selection.internet,
                     approvalDeadline, elapsedMillis)
                 invocation.requireUnexpired()
                 runtime.run(invocation)
-            }
-            is Selection.Account -> {
-                val access = accounts ?: throw SkillApprovalChangedException()
-                if (!access.hasSession(selection.policy, selection.read)) throw SkillApprovalChangedException()
-                val value = access.read(selection.policy, selection.read)
-                if (value == null) ToolOutcome("The account read did not complete.", succeeded = false)
-                else ToolOutcome(
-                    buildJsonObject { put(selection.read.resultField, value) }.toString(),
-                    succeeded = true,
-                )
             }
             is Selection.Financial -> dispatchFinancial(selection, checkNotNull(approvalDeadline))
         }
@@ -229,12 +182,6 @@ internal class SkillRunTool(
             val reusable: Boolean,
         ) : Selection
 
-        class Account(
-            override val artifact: SkillArtifact,
-            val policy: SkillAccountPolicy,
-            val read: SkillAccountRead,
-        ) : Selection
-
         class Financial(
             override val artifact: SkillArtifact,
             val policy: FinancialSkillPolicy,
@@ -255,16 +202,16 @@ internal class SkillRunTool(
             return Selection.Financial(artifact, financial, command)
         }
         if (FinancialCommand.isReserved(argv)) return null
-        if (isAccountCommand(argv)) {
-            val policy = accounts?.registrations?.get(id) ?: return null
-            if (internet || input != null || artifact.cli?.sha256 != policy.archiveSha256) return null
-            val read = argv.accountRead()?.takeIf { it in policy.destinations } ?: return null
-            return Selection.Account(artifact, policy, read)
-        }
+        // The account family stays reserved so it can never run as an ordinary skill command.
+        if (isAccountCommand(argv)) return null
         val strings = argv.skillArguments() ?: return null
-        return Selection.Cli(artifact, strings, internet, !internet && input == null && strings in artifact.approvedOfflineCommands)
+        return Selection.Cli(artifact, strings, internet, !internet && strings in artifact.approvedOfflineCommands)
     }
 }
+
+private val accountFamily = JsonPrimitive("account")
+
+internal fun isAccountCommand(args: JsonArray): Boolean = args.firstOrNull() == accountFamily
 
 private const val MAX_SKILL_ARGS = 16
 private const val MAX_SKILL_ARG_CHARS = 1024

@@ -6,9 +6,8 @@ import java.util.zip.GZIPOutputStream
 /** The same fixed package drives the instrumentation suite and one-tap diagnostic. */
 internal object SkillRuntimeFixture {
     const val ID = "runtime-fixture"
-    const val INPUT = "chosen-marker"
     const val ECHO = "wss://ws.postman-echo.com/raw"
-    const val OFFLINE_MARKER = "offline command has no input or egress"
+    const val OFFLINE_MARKER = "offline command has no egress"
 
     fun archive(
         id: String = ID,
@@ -34,9 +33,6 @@ internal object SkillRuntimeFixture {
                         console.log('$OFFLINE_MARKER'); return;
                     }
                     if (mode === 'network') {
-                        if (process.argv[5] === 'selected') {
-                            assert.equal(lumynoid.readInput().toString(), '$INPUT');
-                        }
                         const one = req('get', {url: 'https://example.com/'});
                         const wss = req('wss-open', {url: path});
                         if (profile === 'offline') {
@@ -58,10 +54,6 @@ internal object SkillRuntimeFixture {
                         assert(echoed); assert.equal(req('wss-close').ok, true);
                         console.log('two HTTPS origins and WSS verified'); return;
                     }
-                    const selected = lumynoid.readInput();
-                    assert.equal(selected.toString(), '$INPUT');
-                    selected.fill(0);
-                    assert.equal(lumynoid.readInput().toString(), '$INPUT');
                     assert.throws(() => fs.writeSync(3, '!'), {code: 'EBADF'});
                     for (const protectedFile of process.argv.slice(4)) {
                         assert.throws(() => fs.readFileSync(protectedFile));
@@ -77,7 +69,7 @@ internal object SkillRuntimeFixture {
                         });
                         assert(['EPERM', 'EACCES'].includes(errno));
                     }
-                    console.log('isolated input and sockets verified');
+                    console.log('isolated sockets verified');
                     const opened = req('wss-open', {url: path});
                     assert.equal(opened.ok, true, JSON.stringify(opened));
                     // Finish/fail/cancel/timeout with this connection still held by the app.

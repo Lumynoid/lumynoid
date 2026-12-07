@@ -42,8 +42,6 @@ internal class WebTools(
         return listOf(SearchTool(scope, searchRoute()), ReadTool(scope))
     }
 
-    fun skillSearch(): FallbackTool = SearchTool(null, searchRoute())
-
     private inner class SearchTool(private val taskUrls: MutableSet<String>?, private val route: WebSearchRoute) :
         SearchAttempt(taskUrls, route.primary, route.stillSelected), FallbackTool {
         override fun fallbackAttempt(slot: Int): SearchAttemptTool? {

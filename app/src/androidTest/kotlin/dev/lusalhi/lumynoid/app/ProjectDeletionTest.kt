@@ -54,16 +54,16 @@ class ProjectDeletionTest {
                 parentFile!!.mkdirs()
                 writeText("shared runtime storage")
             }
-            val (initialActivity, model) = openProjects(target.artifact.conversationId)
+            val (initialActivity, model) = openConversations(target.artifact.conversationId)
             var activity = initialActivity
             try {
-                openConfirmation(target.project.name)
+                openConfirmation(model, target.project)
                 tap(app.getString(R.string.conversation_cancel))
                 assertFalse(graph.data.projects.observeAll().first().single { it.id == target.project.id }.deleting)
                 // Deny this one directory only: walkFileTree fails before dropping the owner row.
                 Os.chmod(target.blobs.path, 0)
                 try {
-                    openConfirmation(target.project.name)
+                    openConfirmation(model, target.project)
                     tap(app.getString(R.string.project_delete))
                     withTimeout(12_000) { graph.data.projects.observeAll().first { rows ->
                         rows.any { it.id == target.project.id && it.deleting }
@@ -86,7 +86,7 @@ class ProjectDeletionTest {
                 }
 
                 instrumentation.runOnMainSync { activity.finish() }
-                activity = openProjects().first
+                activity = openConversations().first
                 await(target.project.name)
                 tap(app.getString(R.string.project_resume_deletion, target.project.name))
                 withTimeout(12_000) { graph.data.projects.observeAll().first { rows -> rows.none { it.id == target.project.id } } }
@@ -147,7 +147,7 @@ class ProjectDeletionTest {
         return Fixture(project, artifact, workspace, packages, blobs)
     }
 
-    private suspend fun openProjects(chatId: String? = null): Pair<MainActivity, ChatViewModel> {
+    private suspend fun openConversations(chatId: String? = null): Pair<MainActivity, ChatViewModel> {
         val activity = instrumentation.startActivitySync(
             Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as MainActivity
@@ -156,13 +156,16 @@ class ProjectDeletionTest {
         withTimeout(12_000) { model.state.first { it.screen == Screen.CHAT && it.pendingConversationIds != null } }
         instrumentation.runOnMainSync {
             if (chatId != null) model.openConversation(chatId)
-            model.openProjects()
+            model.openConversations()
         }
-        await(app.getString(R.string.projects_title))
+        await(app.getString(R.string.projects_title).uppercase(java.util.Locale.getDefault()))
         return activity to model
     }
 
-    private fun openConfirmation(name: String) {
+    /** The delete sheet is reached from the project's own ⋮ menu. */
+    private fun openConfirmation(model: ChatViewModel, project: Project) {
+        val name = project.name
+        instrumentation.runOnMainSync { model.openProject(project.id) }
         tap(app.getString(R.string.project_more_actions, name))
         tap(app.getString(R.string.project_delete))
         await(app.getString(R.string.project_delete_title, name))

@@ -10,7 +10,6 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import dev.lusalhi.lumynoid.core.CliSkillPackage
 import dev.lusalhi.lumynoid.core.SkillApprovalExpiredException
-import dev.lusalhi.lumynoid.core.SkillInput
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
@@ -43,24 +42,22 @@ class IsolatedSkillWorker(context: Context) {
         }
 
     suspend fun install(archive: InputStream, packageName: String, entrypoint: String): SkillWorkerResult =
-        invoke(archive, packageName, entrypoint, emptyList(), input = null, broker = null)
+        invoke(archive, packageName, entrypoint, emptyList(), broker = null)
 
     suspend fun run(
         archive: InputStream,
         packageName: String,
         entrypoint: String,
         args: List<String>,
-        input: InputStream?,
         broker: suspend (String) -> String,
         beforeLaunch: () -> Unit = {},
-    ): SkillWorkerResult = invoke(archive, packageName, entrypoint, args, input, broker, beforeLaunch)
+    ): SkillWorkerResult = invoke(archive, packageName, entrypoint, args, broker, beforeLaunch)
 
     private suspend fun invoke(
         archive: InputStream,
         packageName: String,
         entrypoint: String,
         args: List<String>,
-        input: InputStream?,
         broker: (suspend (String) -> String)?,
         beforeLaunch: () -> Unit = {},
     ): SkillWorkerResult = SkillDescriptors().use { files ->
@@ -69,18 +66,17 @@ class IsolatedSkillWorker(context: Context) {
             val payload = withContext(Dispatchers.IO + NonCancellable) {
                 // The worker owns the streams even if cancellation wins before staging is dispatched.
                 archive.use { source ->
-                    input.use { selected ->
-                        invocation.ensureActive()
-                        if (!supported) throw SkillWorkerFailure("Isolated skills require the packaged Android arm64 runtime")
-                        val spec = invocationSpec(packageName, entrypoint, args, selected != null, install = broker == null)
-                        val cache = application.cacheDir
-                        val archiveFd = files.stage(cache, source, CliSkillPackage.MAX_ARCHIVE_BYTES, "Package archive", invocation)
-                        val inputFd = files.stage(cache, selected, SkillInput.MAX_BYTES, "Selected input", invocation)
-                        val npmFd = application.assets.open(NPM_TREE_ASSET).use { tree ->
-                            files.stage(cache, tree, MAX_NPM_TREE, "Packaged npm tree", invocation)
-                        }
-                        Payload(spec, inputFd, npmFd, archiveFd)
+                    invocation.ensureActive()
+                    if (!supported) throw SkillWorkerFailure("Isolated skills require the packaged Android arm64 runtime")
+                    val spec = invocationSpec(packageName, entrypoint, args, install = broker == null)
+                    val cache = application.cacheDir
+                    val archiveFd = files.stage(cache, source, CliSkillPackage.MAX_ARCHIVE_BYTES, "Package archive", invocation)
+                    // The launcher's descriptor layout keeps a slot for a selected file; it is always empty now.
+                    val inputFd = files.stage(cache, null, 0, "Selected input", invocation)
+                    val npmFd = application.assets.open(NPM_TREE_ASSET).use { tree ->
+                        files.stage(cache, tree, MAX_NPM_TREE, "Packaged npm tree", invocation)
                     }
+                    Payload(spec, inputFd, npmFd, archiveFd)
                 }
             }
             withContext(Dispatchers.IO) { bindAndRun(files, payload, broker, beforeLaunch) }
@@ -183,13 +179,13 @@ private class WorkerConnection : ServiceConnection {
     }
 }
 
-private fun invocationSpec(packageName: String, entrypoint: String, args: List<String>, hasInput: Boolean, install: Boolean): String {
+private fun invocationSpec(packageName: String, entrypoint: String, args: List<String>, install: Boolean): String {
     val json = JSONObject()
         .put("mode", if (install) "install" else "run")
         .put("packageName", packageName)
         .put("entrypoint", entrypoint)
         .put("args", JSONArray(args))
-        .put("hasInput", hasInput)
+        .put("hasInput", false)
         .toString()
     // JSON escapes preserve exact UTF-16 arguments through exec's UTF-8 argv (including non-BMP characters).
     val firstNonAscii = json.indexOfFirst { it > '\u007f' }

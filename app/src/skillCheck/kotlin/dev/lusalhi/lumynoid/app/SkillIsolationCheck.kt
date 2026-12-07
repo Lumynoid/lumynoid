@@ -40,7 +40,6 @@ internal suspend fun checkSkillIsolation(context: Context, fixture: ByteArray): 
                 suspend fun run(mode: String): SkillWorkerResult = worker.run(
                     fixture.inputStream(), SkillRuntimeFixture.ID, ENTRYPOINT,
                     listOf(mode, SkillRuntimeFixture.ECHO) + paths,
-                    SkillRuntimeFixture.INPUT.byteInputStream(),
                     broker = { line ->
                         val request = JSONObject(line)
                         // This signal follows the fixture's isolation checks and successful WSS open.
@@ -56,7 +55,7 @@ internal suspend fun checkSkillIsolation(context: Context, fixture: ByteArray): 
                 if (exitCode != null) {
                     val result = run(mode)
                     result.requireExit(mode, exitCode)
-                    check(ready.isCompleted && "isolated input and sockets verified" in result.output) {
+                    check(ready.isCompleted && "isolated sockets verified" in result.output) {
                         "$mode: penanda pemeriksaan isolasi atau kesiapan WSS tidak diterima."
                     }
                 } else {
@@ -86,7 +85,7 @@ internal suspend fun checkSkillIsolation(context: Context, fixture: ByteArray): 
             }
             check(controls.all { it.readText() == PROTECTED_MARKER }) { "$mode: penanda berkas sintetis berubah." }
         }
-        "Salinan input tetap utuh; akses berkas sintetis dan soket loopback langsung ditolak. " +
+        "Akses berkas sintetis dan soket loopback langsung ditolak. " +
             "Setelah WSS dibuka, pemanggilan kembali saat selesai/gagal, atau dibatalkan dan ditunggu saat batal/tenggat; broker menolak kirim ulang."
     } finally {
         directory.deleteRecursively()
@@ -105,7 +104,6 @@ internal suspend fun checkSkillEgress(context: Context, fixture: ByteArray): Str
             worker.run(
                 fixture.inputStream(), SkillRuntimeFixture.ID, ENTRYPOINT,
                 listOf("network", SkillRuntimeFixture.ECHO, if (public) "public" else "offline"),
-                input = null,
                 broker = grant::exchange,
             )
         }

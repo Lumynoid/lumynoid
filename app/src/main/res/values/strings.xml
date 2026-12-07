@@ -7,7 +7,6 @@
     <string name="chat_input_hint">Message</string>
     <string name="chat_send">Send</string>
     <string name="chat_stop">Stop</string>
-    <string name="chat_settings">AI provider</string>
     <string name="chat_needs_provider">Add your AI provider before you chat.</string>
     <string name="chat_open_provider">Set up AI provider</string>
     <string name="setup_first">Set up your AI provider first, then you can start chatting.</string>
@@ -18,30 +17,55 @@
     <string name="chat_status_waiting">Waiting for you</string>
     <string name="chat_status_working">Working…</string>
     <string name="chat_see_action_log">See action log</string>
-    <string name="chat_sample_skill">Install sample skill</string>
-    <string name="chat_sample_skill_request_failed">Could not request sample skill installation.</string>
     <string name="chat_skill_package">Install local npm skill</string>
     <string name="chat_skill_package_invalid">Choose a supported local npm package containing SKILL.md.</string>
     <string name="chat_skill_package_install_failed">Could not request npm skill installation.</string>
-    <string name="chat_skill_discover">Install skill by name or link</string>
-    <string name="chat_skill_name_or_url">Skill name or public HTTPS archive URL</string>
-    <string name="chat_skill_choose_source">Choose a skill source</string>
-    <string name="chat_skill_no_sources">No compatible source found. Use a direct public HTTPS npm archive link.</string>
-    <string name="chat_skill_search_failed">Could not search for that skill.</string>
-    <string name="chat_skill_url_invalid">Could not download the skill. Use a direct public HTTPS archive URL without credentials, query, fragment, or redirects.</string>
-    <string name="chat_skill_archive_unsupported">Unsupported skill archive. Use an npm archive with SKILL.md, a matching package version, and no dependencies.</string>
-    <string name="chat_skill_pair_menu">Connect account for %1$s</string>
-    <string name="chat_skill_revoke_menu">Revoke account access for %1$s</string>
-    <string name="chat_skill_pair_title">Connect skill account</string>
-    <string name="chat_skill_credential">Account token</string>
-    <string name="chat_skill_pair_failed">Could not request access for this installed skill revision.</string>
-    <string name="chat_skill_account_revoked">Skill account access revoked.</string>
-    <string name="chat_skill_review">Review</string>
-    <string name="chat_skill_input_pick">Select file for next skill run</string>
-    <string name="chat_skill_input_selected">Next message, skill input: %1$s</string>
-    <string name="chat_skill_input_remove">Remove</string>
-    <string name="chat_skill_input_invalid">Could not select this file. Choose a file up to 1 MiB.</string>
-    <string name="chat_skill_input_default">Selected file</string>
+
+    <string name="conversations_needs_you">Needs you</string>
+    <string name="conversations_group_today">Chats · today</string>
+    <string name="conversations_group_earlier">Earlier</string>
+    <string name="conversations_group_chats">Chats</string>
+    <string name="conversation_time_yesterday">Yesterday</string>
+    <string name="project_edit_instructions">Edit instructions</string>
+    <plurals name="project_chat_count">
+        <item quantity="one">%d chat</item>
+        <item quantity="other">%d chats</item>
+    </plurals>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_group_assistant">Assistant</string>
+    <string name="settings_group_phone">On this phone</string>
+    <string name="settings_group_about">About</string>
+    <string name="settings_providers">AI providers</string>
+    <string name="settings_providers_detail">Keys, models and quota</string>
+    <string name="settings_skills_installed">%d installed</string>
+    <string name="settings_task_limit">Task limit</string>
+    <string name="settings_task_limit_detail">AI calls per task before it stops</string>
+    <string name="settings_notifications">Notifications</string>
+    <string name="settings_notifications_detail">Results and requests for your OK</string>
+    <string name="settings_on">On</string>
+    <string name="settings_off">Off</string>
+    <string name="settings_battery">Battery and autostart</string>
+    <string name="settings_battery_detail">%1$d of %2$d steps done</string>
+    <string name="settings_about">About Lumynoid</string>
+    <string name="settings_about_version">Version %1$s</string>
+
+    <string name="skills_title">Skills</string>
+    <string name="skills_install">Install skill</string>
+    <string name="skills_intro">Add tools and instructions your assistant can use during tasks.</string>
+    <string name="skills_guidance_title">Skills come as an npm package</string>
+    <string name="skills_guidance_body">Each one has a SKILL.md file. You approve its details and any setup commands in a new chat before anything is installed.</string>
+    <string name="skills_installed">Installed</string>
+    <plurals name="skills_count">
+        <item quantity="one">%d skill</item>
+        <item quantity="other">%d skills</item>
+    </plurals>
+    <string name="skills_empty">No skills installed yet.</string>
+    <string name="skills_footer">Only you can install skills. Your assistant uses only the version you approved.</string>
+    <string name="skills_unavailable">Installing skills is not supported on this phone.</string>
+    <string name="skills_source_local">local file</string>
+    <string name="skills_source_bundled">bundled</string>
+    <string name="skills_source_link">web link</string>
 
     <string name="conversation_untitled">New conversation</string>
     <string name="conversations_title">Conversations</string>
@@ -53,7 +77,6 @@
     <string name="project_create">Create</string>
     <string name="project_create_failed">Could not create the project.</string>
     <string name="project_new_conversation">New Conversation</string>
-    <string name="project_instructions">Instructions</string>
     <string name="project_instructions_title">Project instructions</string>
     <string name="project_instructions_label">Instructions</string>
     <string name="project_instructions_help">Sent to the AI at the start of every task in this project.</string>
@@ -329,9 +352,9 @@
     <string name="tool_field_skill_command">Command and arguments</string>
     <string name="tool_field_skill_entrypoint">Node entrypoint</string>
     <string name="tool_field_skill_internet">Network access</string>
-    <string name="tool_skill_public_internet">Public HTTPS and secure WebSocket for this run only. The skill can send its selected input.</string>
+    <string name="tool_skill_public_internet">Public HTTPS and secure WebSocket for this run only.</string>
     <string name="tool_skill_offline">Offline. The tool output can still be sent to your AI provider.</string>
-    <string name="tool_field_skill_offline_commands">Offline commands allowed without asking again (no selected file or internet)</string>
+    <string name="tool_field_skill_offline_commands">Offline commands allowed without asking again (no internet)</string>
     <string name="tool_skill_no_offline_commands">None</string>
     <string name="tool_field_skill_account_reads">Allowed account reads for this 15-minute session</string>
     <string name="tool_skill_source_bundled">Bundled with the app</string>

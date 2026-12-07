@@ -332,6 +332,7 @@ class WebSourceConfirmationTest {
                 val pending = runner?.pendingApprovals?.collectAsState()?.value.orEmpty()
                 val active = runner?.active?.collectAsState()?.value
                 var screen by remember { mutableStateOf(Screen.CHAT) }
+                openSettingsScreen = { screen = Screen.WEB_SEARCH_SETTINGS }
                 val focus = remember(pending) { pending.keys.singleOrNull()?.let(::ApprovalFocus) }
                 LumynoidTheme {
                     when (screen) {
@@ -358,7 +359,6 @@ class WebSourceConfirmationTest {
                             onStop = { active?.let { runner?.cancel(it.taskId) } },
                             onOpenProvider = {},
                             onOpenWebSearchSettings = { screen = Screen.WEB_SEARCH_SETTINGS },
-                            onInstallSampleSkill = null,
                             onOpenConversations = {},
                             onNewConversation = {},
                             onApprovalDecision = { eventId, decision ->
@@ -473,9 +473,11 @@ class WebSourceConfirmationTest {
         }
     }
 
+    /** The fixture host has no Settings screen; the real route is Conversations > Settings > Web search. */
+    private var openSettingsScreen: (() -> Unit)? = null
+
     private fun openWebSearchSettings() {
-        tap(await(app.getString(R.string.chat_more)))
-        tap(await(app.getString(R.string.web_search_settings_title)))
+        instrumentation.runOnMainSync { checkNotNull(openSettingsScreen)() }
         await(app.getString(R.string.web_search_searx_enable))
     }
 

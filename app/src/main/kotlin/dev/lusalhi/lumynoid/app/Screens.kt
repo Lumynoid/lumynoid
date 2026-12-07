@@ -18,23 +18,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,7 +39,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,9 +65,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -142,20 +133,11 @@ internal fun ChatScreen(
     onStop: () -> Unit,
     onOpenProvider: () -> Unit,
     onOpenWebSearchSettings: () -> Unit,
-    onInstallSampleSkill: (() -> Unit)?,
     onOpenConversations: () -> Unit,
     onNewConversation: () -> Unit,
     onApprovalDecision: (String, ApprovalDecision) -> Unit,
     onOpenActionLog: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
-    onInstallSkillPackage: (() -> Unit)? = null,
-    onRequestSkillInstall: ((String) -> Unit)? = null,
-    onSkillSourceDecision: ((SkillSourceChoices, String?) -> Unit)? = null,
-    skillAccountIds: Set<String> = emptySet(),
-    onConnectSkillAccount: (String, String) -> Unit = { _, _ -> },
-    onRevokeSkillAccount: (String) -> Unit = {},
-    onPickSkillInput: (() -> Unit)? = null,
-    onClearSkillInput: () -> Unit = {},
     /** Approval ids whose setup sheet was already offered. The caller keeps them across screens. */
     shownSetupSheetIds: List<String> = emptyList(),
     onSetupSheetShown: (String) -> Unit = {},
@@ -164,22 +146,6 @@ internal fun ChatScreen(
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
     var draft by draftState
     var sending by remember(draftState) { mutableStateOf(false) }
-    var enteringSkill by remember(state.composerKey) { mutableStateOf(false) }
-    var connectingAccount by remember(state.composerKey) { mutableStateOf<String?>(null) }
-    if (enteringSkill && onRequestSkillInstall != null) {
-        SkillSettingInput(R.string.chat_skill_discover, R.string.chat_skill_name_or_url, KeyboardType.Text,
-            onDismiss = { enteringSkill = false }, onSubmit = onRequestSkillInstall)
-    }
-    val sources = state.skillSourceChoices
-    if (!enteringSkill && sources != null && onSkillSourceDecision != null) {
-        key(sources.taskId) {
-            SkillSourceDialog(sources.urls) { onSkillSourceDecision(sources, it) }
-        }
-    }
-    connectingAccount?.let { skill ->
-        SkillSettingInput(R.string.chat_skill_pair_title, R.string.chat_skill_credential, KeyboardType.Password,
-            onDismiss = { connectingAccount = null }, onSubmit = { onConnectSkillAccount(skill, it) })
-    }
     val listState = rememberLazyListState()
     val liveText = state.live?.text.orEmpty()
     val rows = remember(state.events) { chatRows(state.events) }
@@ -239,12 +205,7 @@ internal fun ChatScreen(
             projectName = state.chatProjectName,
             onOpenConversations = onOpenConversations,
         ) {
-            ChatSettingsMenu(
-                onNewConversation, onOpenActionLog, state.conversationId != null,
-                onOpenProvider, onOpenWebSearchSettings, onInstallSampleSkill, onInstallSkillPackage, onPickSkillInput,
-                onRequestSkillInstall?.let { { enteringSkill = true } },
-                skillAccountIds, { connectingAccount = it }, onRevokeSkillAccount,
-            )
+            ChatMenu(onNewConversation, onOpenActionLog, state.conversationId != null)
         }
 
         Box(Modifier.weight(1f)) {
@@ -291,16 +252,6 @@ internal fun ChatScreen(
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
         } else {
             StatusRow(status)
-            state.skillInputName?.let { name ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(stringResource(R.string.chat_skill_input_selected, name), Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = onClearSkillInput) { Text(stringResource(R.string.chat_skill_input_remove)) }
-                }
-            }
             Composer(
                 draft = draft,
                 onDraft = { draft = it },
@@ -472,20 +423,12 @@ private fun ComposerButton(
     ) { content() }
 }
 
+/** The chat's overflow menu: a new chat, and the action log of this one. Everything else lives in Settings and Skills. */
 @Composable
-private fun ChatSettingsMenu(
+private fun ChatMenu(
     onNewConversation: () -> Unit,
     onOpenActionLog: () -> Unit,
     actionLogEnabled: Boolean,
-    onOpenProvider: () -> Unit,
-    onOpenWebSearchSettings: () -> Unit,
-    onInstallSampleSkill: (() -> Unit)?,
-    onInstallSkillPackage: (() -> Unit)?,
-    onPickSkillInput: (() -> Unit)?,
-    onRequestSkillInstall: (() -> Unit)?,
-    skillAccountIds: Set<String>,
-    onConnectSkillAccount: (String) -> Unit,
-    onRevokeSkillAccount: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -508,113 +451,8 @@ private fun ChatSettingsMenu(
                     onOpenActionLog()
                 },
             )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.chat_settings)) },
-                onClick = {
-                    expanded = false
-                    onOpenProvider()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.web_search_settings_title)) },
-                onClick = {
-                    expanded = false
-                    onOpenWebSearchSettings()
-                },
-            )
-            if (onInstallSampleSkill != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_sample_skill)) },
-                    onClick = {
-                        expanded = false
-                        onInstallSampleSkill()
-                    },
-                )
-            }
-            if (onInstallSkillPackage != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_skill_package)) },
-                    onClick = { expanded = false; onInstallSkillPackage() },
-                )
-            }
-            if (onRequestSkillInstall != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_skill_discover)) },
-                    onClick = { expanded = false; onRequestSkillInstall() },
-                )
-            }
-            for (skill in skillAccountIds) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_skill_pair_menu, skill)) },
-                    onClick = { expanded = false; onConnectSkillAccount(skill) },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_skill_revoke_menu, skill)) },
-                    onClick = { expanded = false; onRevokeSkillAccount(skill) },
-                )
-            }
-            if (onPickSkillInput != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_skill_input_pick)) },
-                    onClick = { expanded = false; onPickSkillInput() },
-                )
-            }
         }
     }
-}
-
-@Composable
-private fun SkillSourceDialog(urls: List<String>, onDecision: (String?) -> Unit) {
-    AlertDialog(
-        onDismissRequest = { onDecision(null) },
-        title = { Text(stringResource(R.string.chat_skill_choose_source)) },
-        text = {
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                for (url in urls) {
-                    TextButton(onClick = { onDecision(url) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(url)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onDecision(null) }) { Text(stringResource(R.string.conversation_cancel)) }
-        },
-    )
-}
-
-@Composable
-private fun SkillSettingInput(
-    @StringRes title: Int,
-    @StringRes label: Int,
-    keyboardType: KeyboardType,
-    onDismiss: () -> Unit,
-    onSubmit: (String) -> Unit,
-) {
-    // A credential must not be stored in saved instance state.
-    var value by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(title)) },
-        text = {
-            OutlinedTextField(
-                value, { if (it.length <= 2_048) value = it },
-                label = { Text(stringResource(label)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                visualTransformation = if (keyboardType == KeyboardType.Password) PasswordVisualTransformation()
-                    else VisualTransformation.None,
-            )
-        },
-        confirmButton = {
-            TextButton(enabled = value.isNotBlank(), onClick = { onSubmit(value.trim()); onDismiss() }) {
-                Text(stringResource(R.string.chat_skill_review))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.conversation_cancel)) }
-        },
-    )
 }
 
 @Composable

@@ -9,8 +9,6 @@ import android.util.Log
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import dev.lusalhi.lumynoid.app.skill.AndroidCliSkillRuntime
-import dev.lusalhi.lumynoid.app.skill.SkillAccountSessions
-import dev.lusalhi.lumynoid.app.skill.SkillDownloads
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
@@ -21,7 +19,6 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.SchedulerPort
-import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.ToolRegistry
@@ -81,17 +78,7 @@ class AppGraph(private val application: Application) {
         )
     }
 
-    internal val sampleSkill by lazy {
-        val document = application.assets.open("skills/sample/SKILL.md").use {
-            it.readBytes().decodeToString(throwOnInvalidSequence = true)
-        }
-        SkillArtifact.fromDocument(document)
-    }
-
-    // Registrations are app-owned. Product builds ship no account provider for the diagnostic.
-    internal val skillAccounts by lazy { SkillAccountSessions(emptyList(), SystemClock::elapsedRealtime) }
-    internal val skillDownloads by lazy { SkillDownloads() }
-    internal val cliSkills by lazy { AndroidCliSkillRuntime(application, accounts = skillAccounts) }
+    internal val cliSkills by lazy { AndroidCliSkillRuntime(application) }
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
@@ -174,7 +161,6 @@ class AppGraph(private val application: Application) {
             },
             skillCatalog = data.skills,
             cliSkillRuntime = cliSkills,
-            skillSearch = webTools::skillSearch,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
 

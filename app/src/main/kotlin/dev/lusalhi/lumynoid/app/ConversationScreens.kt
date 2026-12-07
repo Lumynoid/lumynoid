@@ -1,18 +1,30 @@
 package dev.lusalhi.lumynoid.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -29,215 +41,217 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectPort
+import java.text.NumberFormat
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.time.format.TextStyle
+import java.util.Locale
+
+/** What the screens share about the chats: which ones wait for the user, run a schedule, or are busy. */
+internal class ConversationMarks(
+    val waitingIds: Set<String>,
+    val scheduledIds: Set<String>,
+    val pendingIds: Set<String>?,
+)
 
 @Composable
-fun ConversationListScreen(
+internal fun ConversationsScreen(
     conversations: List<Conversation>,
-    openId: String?,
-    pendingIds: Set<String>?,
+    projects: List<Project>,
+    marks: ConversationMarks,
+    deletingProjectIds: Set<String>,
     providerConfigured: Boolean,
     onOpenProvider: () -> Unit,
     onOpen: (String) -> Unit,
+    onOpenProject: (String) -> Unit,
     onNew: () -> Unit,
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
+    onCreateProject: (String) -> Unit,
+    onDeleteProject: (String) -> Unit,
+    onSchedules: () -> Unit,
+    onSettings: () -> Unit,
     onBack: () -> Unit,
-    projectName: String? = null,
-    onProjects: (() -> Unit)? = null,
-    onSchedules: (() -> Unit)? = null,
-    projectInstructions: String? = null,
-    onSaveInstructions: ((String, (Boolean) -> Unit) -> Unit)? = null,
-    scheduledConversationIds: Set<String> = emptySet(),
 ) {
+    val colors = LumynoidTheme.colors
+    val now = System.currentTimeMillis()
+    val zone = ZoneId.systemDefault()
+    val groups = remember(conversations, marks.waitingIds, now / 60_000) {
+        groupConversations(conversations, marks.waitingIds, now, zone)
+    }
+    val summaries = remember(projects, conversations) { summarizeProjects(projects, conversations) }
+    val projectNames = remember(projects) { projects.associate { it.id to it.name } }
+    val pendingProjects = remember(conversations, marks.pendingIds) { pendingProjectIds(conversations, marks.pendingIds) }
+    var actions by remember { mutableStateOf<Conversation?>(null) }
+    var projectActions by remember { mutableStateOf<Project?>(null) }
     var renaming by remember { mutableStateOf<Conversation?>(null) }
     var deletingId by remember { mutableStateOf<String?>(null) }
-    var editingInstructions by remember { mutableStateOf(false) }
-
-    fun canDelete(id: String): Boolean =
-        canDeleteConversation(id, pendingIds, scheduledConversationIds)
-
-    BackHandler(onBack = onBack)
-
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                projectName ?: stringResource(R.string.conversations_title),
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleLarge,
-            )
-            Row {
-                TextButton(onClick = onNew) {
-                    Text(stringResource(if (projectName == null) R.string.conversation_new_chat else R.string.project_new_conversation))
-                }
-                TextButton(onClick = onBack) { Text(stringResource(R.string.conversations_back)) }
-            }
-        }
-        if (onProjects != null || onSchedules != null) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (onProjects != null) {
-                    TextButton(onClick = onProjects) {
-                        Text(stringResource(R.string.projects_title))
-                    }
-                }
-                if (onSchedules != null) {
-                    TextButton(onClick = onSchedules) {
-                        Text(stringResource(R.string.schedules_title))
-                    }
-                }
-            }
-        }
-        if (projectInstructions != null && onSaveInstructions != null) {
-            TextButton(onClick = { editingInstructions = true }, modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(stringResource(R.string.project_instructions))
-            }
-        }
-        if (conversations.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (providerConfigured) {
-                    Text(stringResource(R.string.conversations_empty), Modifier.padding(24.dp))
-                } else {
-                    SetupPrompt(R.string.setup_first, onOpenProvider, Modifier.padding(24.dp))
-                }
-            }
-        } else {
-            if (!providerConfigured) SetupBanner(onOpenProvider, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-            LazyColumn(Modifier.weight(1f)) {
-                items(conversations, key = { it.id }) { c ->
-                    ConversationRow(
-                        conversation = c,
-                        isOpen = c.id == openId,
-                        canDelete = canDelete(c.id),
-                        isScheduledResult = c.id in scheduledConversationIds,
-                        onOpen = { onOpen(c.id) },
-                        onRename = { renaming = c },
-                        onDelete = { deletingId = c.id },
-                    )
-                    HorizontalDivider()
-                }
-            }
-        }
-    }
-
-    renaming?.let { c ->
-        NameDialog(
-            initial = c.title,
-            title = R.string.conversation_rename_title,
-            label = R.string.conversation_name,
-            confirm = R.string.conversation_save,
-            onConfirm = { onRename(c.id, it); renaming = null },
-            onDismiss = { renaming = null },
-        )
-    }
-    deletingId?.let { id -> conversations.firstOrNull { it.id == id } }?.let { c ->
-        val blockedBySchedule = c.id in scheduledConversationIds
-        AlertDialog(
-            onDismissRequest = { deletingId = null },
-            title = { Text(stringResource(R.string.conversation_delete_title)) },
-            text = {
-                Text(stringResource(
-                    when {
-                        blockedBySchedule -> R.string.conversation_delete_scheduled
-                        c.projectId == null -> R.string.conversation_delete_body
-                        else -> R.string.project_conversation_delete_body
-                    },
-                ))
-            },
-            confirmButton = {
-                Button(
-                    onClick = { onDelete(c.id); deletingId = null },
-                    enabled = canDelete(c.id),
-                ) { Text(stringResource(R.string.conversation_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingId = null }) { Text(stringResource(R.string.conversation_cancel)) }
-            },
-        )
-    }
-    if (editingInstructions && projectInstructions != null && onSaveInstructions != null) {
-        InstructionsDialog(
-            initial = projectInstructions,
-            onSave = onSaveInstructions,
-            onDismiss = { editingInstructions = false },
-        )
-    }
-}
-
-@Composable
-internal fun ProjectsScreen(
-    projects: List<Project>,
-    conversations: List<Conversation>,
-    pendingIds: Set<String>?,
-    deletingIds: Set<String>,
-    onOpen: (String) -> Unit,
-    onCreate: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onBack: () -> Unit,
-) {
+    var deletingProjectId by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
-    var deletingId by remember { mutableStateOf<String?>(null) }
-    // Projects with unfinished member work, derived once per list change; null until the runner is ready.
-    val pendingProjectIds = remember(conversations, pendingIds) {
-        pendingIds?.let { pending -> conversations.mapNotNull { c -> c.projectId?.takeIf { c.id in pending } }.toSet() }
-    }
-
-    fun canDeleteProject(id: String): Boolean =
-        pendingProjectIds != null && id !in pendingProjectIds && id !in deletingIds
 
     BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(stringResource(R.string.projects_title), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = { creating = true }) { Text(stringResource(R.string.project_new)) }
-            TextButton(onClick = onBack) { Text(stringResource(R.string.conversations_back)) }
-        }
-        if (projects.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.projects_empty), Modifier.padding(24.dp))
-            }
-        } else {
-            LazyColumn(Modifier.weight(1f)) {
-                items(projects, key = { it.id }) { project ->
-                    if (project.deleting) {
-                        DeletingProjectRow(
-                            project = project,
-                            canResume = project.id !in deletingIds,
-                            onResume = { onDelete(project.id) },
+
+    Box(Modifier.fillMaxSize().background(colors.bg)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            LumynoidScreenHeader(
+                title = stringResource(R.string.conversations_title),
+                backDescription = stringResource(R.string.conversations_back),
+                onBack = onBack,
+                actions = {
+                    LumynoidIconButton(R.drawable.ic_lucide_calendar_clock, stringResource(R.string.schedules_title), onSchedules)
+                    LumynoidIconButton(R.drawable.ic_lucide_settings, stringResource(R.string.settings_title), onSettings)
+                },
+            )
+            if (conversations.isEmpty() && projects.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (providerConfigured) {
+                        Text(
+                            stringResource(R.string.conversations_empty), Modifier.padding(24.dp),
+                            style = MaterialTheme.typography.bodyLarge, color = colors.text2,
                         )
                     } else {
-                        val inFlight = project.id in deletingIds
+                        SetupPrompt(R.string.setup_first, onOpenProvider, Modifier.padding(24.dp))
+                    }
+                }
+                NewProjectLink({ creating = true }, Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+            } else {
+                if (!providerConfigured) SetupBanner(onOpenProvider, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
+                    if (groups.needsYou.isNotEmpty()) {
+                        item(key = "needs-you-label") {
+                            GroupLabel(
+                                stringResource(R.string.conversations_needs_you),
+                                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                color = colors.signalText,
+                            )
+                        }
+                        items(groups.needsYou, key = { "need-" + it.id }) { c ->
+                            ConversationRow(
+                                conversation = c,
+                                projectName = c.projectId?.let(projectNames::get),
+                                waiting = true,
+                                scheduled = c.id in marks.scheduledIds,
+                                reserveLeading = true,
+                                now = now, zone = zone,
+                                onOpen = { onOpen(c.id) },
+                                onActions = { actions = c },
+                            )
+                        }
+                    }
+                    item(key = "projects-label") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GroupLabel(stringResource(R.string.projects_title), Modifier.weight(1f))
+                            NewProjectLink({ creating = true })
+                        }
+                    }
+                    if (summaries.isEmpty()) {
+                        item(key = "projects-empty") {
+                            Text(
+                                stringResource(R.string.projects_empty),
+                                Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                style = MaterialTheme.typography.bodyMedium, color = colors.text3,
+                            )
+                        }
+                    }
+                    items(summaries, key = { "project-" + it.project.id }) { summary ->
                         ProjectRow(
-                            project = project,
-                            canOpen = !inFlight,
-                            canDelete = canDeleteProject(project.id),
-                            onOpen = { onOpen(project.id) },
-                            onDelete = { deletingId = project.id },
+                            summary = summary,
+                            canResume = summary.project.id !in deletingProjectIds,
+                            canOpen = summary.project.id !in deletingProjectIds,
+                            now = now, zone = zone,
+                            onOpen = { onOpenProject(summary.project.id) },
+                            onActions = { projectActions = summary.project },
+                            onResume = { onDeleteProject(summary.project.id) },
                         )
                     }
-                    HorizontalDivider()
+                    if (groups.today.isNotEmpty()) {
+                        item(key = "today-label") {
+                            GroupLabel(
+                                stringResource(R.string.conversations_group_today),
+                                Modifier.padding(horizontal = 20.dp).padding(top = 20.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(groups.today, key = { "today-" + it.id }) { c ->
+                            ConversationRow(
+                                conversation = c, projectName = null, waiting = false,
+                                scheduled = c.id in marks.scheduledIds, reserveLeading = true,
+                                now = now, zone = zone,
+                                onOpen = { onOpen(c.id) }, onActions = { actions = c },
+                            )
+                        }
+                    }
+                    if (groups.earlier.isNotEmpty()) {
+                        item(key = "earlier-label") {
+                            GroupLabel(
+                                stringResource(
+                                    if (groups.today.isEmpty()) R.string.conversations_group_chats
+                                    else R.string.conversations_group_earlier,
+                                ),
+                                Modifier.padding(horizontal = 20.dp).padding(top = 20.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(groups.earlier, key = { "earlier-" + it.id }) { c ->
+                            ConversationRow(
+                                conversation = c, projectName = null, waiting = false,
+                                scheduled = c.id in marks.scheduledIds, reserveLeading = true,
+                                now = now, zone = zone,
+                                onOpen = { onOpen(c.id) }, onActions = { actions = c },
+                            )
+                        }
+                    }
                 }
             }
         }
+        LumynoidFab(
+            stringResource(R.string.conversation_new_chat), onNew,
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
+        )
+    }
+
+    ConversationDialogs(
+        conversations = conversations, marks = marks,
+        actions = actions, onActions = { actions = it },
+        renaming = renaming, onRenaming = { renaming = it },
+        deletingId = deletingId, onDeletingId = { deletingId = it },
+        onRename = onRename, onDelete = onDelete,
+    )
+    projectActions?.let { project ->
+        val canDelete = canDeleteProject(project.id, pendingProjects, deletingProjectIds)
+        ActionsSheet(
+            onDismiss = { projectActions = null },
+            deleteLabel = stringResource(R.string.project_delete),
+            deleteEnabled = canDelete,
+            deleteHint = if (canDelete) null else stringResource(R.string.project_delete_busy),
+            onRename = null,
+            onDelete = { projectActions = null; deletingProjectId = project.id },
+        )
+    }
+    deletingProjectId?.let { id -> projects.firstOrNull { it.id == id && !it.deleting } }?.let { project ->
+        DeleteSheet(
+            title = stringResource(R.string.project_delete_title, project.name),
+            body = stringResource(R.string.project_delete_body),
+            confirm = stringResource(R.string.project_delete),
+            canConfirm = canDeleteProject(project.id, pendingProjects, deletingProjectIds),
+            onConfirm = { onDeleteProject(project.id); deletingProjectId = null },
+            onDismiss = { deletingProjectId = null },
+        )
     }
     if (creating) {
         NameDialog(
@@ -245,160 +259,510 @@ internal fun ProjectsScreen(
             title = R.string.project_new,
             label = R.string.project_name,
             confirm = R.string.project_create,
-            onConfirm = { onCreate(it); creating = false },
+            onConfirm = { onCreateProject(it); creating = false },
             onDismiss = { creating = false },
         )
     }
-    deletingId?.let { id -> projects.firstOrNull { it.id == id && !it.deleting } }?.let { project ->
-        AlertDialog(
-            onDismissRequest = { deletingId = null },
-            title = { Text(stringResource(R.string.project_delete_title, project.name)) },
-            text = { Text(stringResource(R.string.project_delete_body)) },
-            confirmButton = {
-                Button(
-                    onClick = { onDelete(project.id); deletingId = null },
-                    enabled = canDeleteProject(project.id),
-                ) { Text(stringResource(R.string.project_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingId = null }) { Text(stringResource(R.string.conversation_cancel)) }
-            },
+}
+
+@Composable
+internal fun ProjectScreen(
+    project: Project,
+    conversations: List<Conversation>,
+    marks: ConversationMarks,
+    deletingProjectIds: Set<String>,
+    providerConfigured: Boolean,
+    onOpenProvider: () -> Unit,
+    onOpen: (String) -> Unit,
+    onNew: () -> Unit,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onSaveInstructions: (String, (Boolean) -> Unit) -> Unit,
+    onDeleteProject: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var editing by remember { mutableStateOf(false) }
+    if (editing) {
+        InstructionsEditor(project.instructions, onSaveInstructions, onClose = { editing = false })
+    } else {
+        ProjectPage(
+            project, conversations, marks, deletingProjectIds, providerConfigured, onOpenProvider, onOpen, onNew,
+            onRename, onDelete, onEditInstructions = { editing = true }, onDeleteProject, onBack,
         )
     }
 }
 
 @Composable
-private fun ProjectRow(
+private fun ProjectPage(
     project: Project,
-    canOpen: Boolean,
-    canDelete: Boolean,
-    onOpen: () -> Unit,
-    onDelete: () -> Unit,
+    conversations: List<Conversation>,
+    marks: ConversationMarks,
+    deletingProjectIds: Set<String>,
+    providerConfigured: Boolean,
+    onOpenProvider: () -> Unit,
+    onOpen: (String) -> Unit,
+    onNew: () -> Unit,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onEditInstructions: () -> Unit,
+    onDeleteProject: () -> Unit,
+    onBack: () -> Unit,
 ) {
+    val colors = LumynoidTheme.colors
+    val now = System.currentTimeMillis()
+    val zone = ZoneId.systemDefault()
+    val chats = remember(conversations) { conversations.sortedByDescending { it.lastActivityAt } }
+    val pendingProjects = remember(conversations, marks.pendingIds) { pendingProjectIds(conversations, marks.pendingIds) }
     var menu by remember { mutableStateOf(false) }
-    val moreActions = stringResource(R.string.project_more_actions, project.name)
-    Row(
-        Modifier.fillMaxWidth().clickable(enabled = canOpen, onClick = onOpen).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            project.name,
-            modifier = Modifier.weight(1f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        Box {
-            TextButton(
-                onClick = { menu = true },
-                modifier = Modifier.semantics { contentDescription = moreActions },
-            ) { Text(stringResource(R.string.conversations_more)) }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.project_delete)) },
-                    enabled = canDelete,
-                    onClick = { menu = false; onDelete() },
-                )
-            }
-        }
-    }
-}
+    var deleting by remember { mutableStateOf(false) }
+    var actions by remember { mutableStateOf<Conversation?>(null) }
+    var renaming by remember { mutableStateOf<Conversation?>(null) }
+    var deletingId by remember { mutableStateOf<String?>(null) }
 
-/** A project marked for deletion cannot be opened; the row keeps its resume action until cleanup succeeds. */
-@Composable
-private fun DeletingProjectRow(
-    project: Project,
-    canResume: Boolean,
-    onResume: () -> Unit,
-) {
-    val resumeDeletion = stringResource(R.string.project_resume_deletion, project.name)
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
+    BackHandler(onBack = onBack)
+
+    Box(Modifier.fillMaxSize().background(colors.bg)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LumynoidIconButton(
+                    R.drawable.ic_lucide_arrow_left, stringResource(R.string.conversations_back), onBack,
+                    modifier = Modifier.offset(x = (-11).dp), iconSize = 22.dp,
+                )
+                Spacer(Modifier.weight(1f))
+                Box {
+                    LumynoidIconButton(
+                        R.drawable.ic_lucide_ellipsis_vertical,
+                        stringResource(R.string.project_more_actions, project.name),
+                        { menu = true },
+                    )
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.project_edit_instructions)) },
+                            onClick = { menu = false; onEditInstructions() },
+                        )
+                        val canDelete = canDeleteProject(project.id, pendingProjects, deletingProjectIds)
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(stringResource(R.string.project_delete))
+                                    if (!canDelete) {
+                                        Text(
+                                            stringResource(R.string.project_delete_busy),
+                                            style = MaterialTheme.typography.bodySmall, color = colors.text3,
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = canDelete,
+                            onClick = { menu = false; deleting = true },
+                        )
+                    }
+                }
+            }
             Text(
                 project.name,
+                Modifier.padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 16.dp),
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.text,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyLarge,
             )
-            Text(
-                stringResource(R.string.project_deleting_status),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!providerConfigured) SetupBanner(onOpenProvider, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
+                item(key = "instructions") {
+                    InstructionsCard(project.instructions, Modifier.padding(horizontal = 20.dp), onClick = onEditInstructions)
+                }
+                item(key = "label") {
+                    GroupLabel(
+                        stringResource(R.string.conversations_title),
+                        Modifier.padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 4.dp),
+                    )
+                }
+                if (chats.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            stringResource(R.string.conversations_empty),
+                            Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = colors.text3,
+                        )
+                    }
+                }
+                items(chats, key = { it.id }) { c ->
+                    ConversationRow(
+                        conversation = c, projectName = null,
+                        waiting = c.id in marks.waitingIds, scheduled = c.id in marks.scheduledIds,
+                        reserveLeading = false, now = now, zone = zone,
+                        onOpen = { onOpen(c.id) }, onActions = { actions = c },
+                    )
+                }
+            }
         }
-        TextButton(
-            onClick = onResume,
-            enabled = canResume,
-            modifier = Modifier.semantics { contentDescription = resumeDeletion },
-        ) { Text(stringResource(R.string.project_delete_resume)) }
+        LumynoidFab(
+            stringResource(R.string.project_new_conversation), onNew,
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
+        )
+    }
+
+    ConversationDialogs(
+        conversations = conversations, marks = marks,
+        actions = actions, onActions = { actions = it },
+        renaming = renaming, onRenaming = { renaming = it },
+        deletingId = deletingId, onDeletingId = { deletingId = it },
+        onRename = onRename, onDelete = onDelete,
+    )
+    if (deleting) {
+        DeleteSheet(
+            title = stringResource(R.string.project_delete_title, project.name),
+            body = stringResource(R.string.project_delete_body),
+            confirm = stringResource(R.string.project_delete),
+            canConfirm = canDeleteProject(project.id, pendingProjects, deletingProjectIds),
+            blockedHint = if (canDeleteProject(project.id, pendingProjects, deletingProjectIds)) null
+                else stringResource(R.string.project_delete_busy),
+            onConfirm = { deleting = false; onDeleteProject() },
+            onDismiss = { deleting = false },
+        )
     }
 }
 
-internal fun canDeleteConversation(
-    conversationId: String,
-    pendingIds: Set<String>?,
-    scheduledConversationIds: Set<String>,
-): Boolean = pendingIds != null && conversationId !in pendingIds && conversationId !in scheduledConversationIds
+@Composable
+private fun NewProjectLink(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = LumynoidTheme.colors
+    Row(
+        modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        LucideIcon(R.drawable.ic_lucide_folder_plus, contentDescription = null, size = 15.dp, tint = colors.text)
+        Text(
+            stringResource(R.string.project_new),
+            style = MaterialTheme.typography.labelMedium, color = colors.text,
+        )
+    }
+}
 
+@Composable
+private fun InstructionsCard(instructions: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    val count = instructions.codePointCount(0, instructions.length)
+    val number = remember { NumberFormat.getIntegerInstance() }
+    Column(
+        modifier.fillMaxWidth()
+            .background(colors.bg, LumynoidShapes.card)
+            .border(1.dp, colors.border, LumynoidShapes.card)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LucideIcon(R.drawable.ic_lucide_scroll_text, contentDescription = null, size = 18.dp, tint = colors.text)
+            Text(
+                stringResource(R.string.project_instructions_title),
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
+            )
+            Text(
+                "${number.format(count)} / ${number.format(ProjectPort.MAX_INSTRUCTION_CODE_POINTS)}",
+                style = LumynoidTheme.mono.copy(fontSize = 12.sp),
+                color = colors.text3,
+            )
+            LucideIcon(R.drawable.ic_lucide_chevron_right, contentDescription = null, size = 16.dp, tint = colors.text3)
+        }
+        Text(
+            instructions.ifBlank { stringResource(R.string.project_instructions_help) },
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            color = if (instructions.isBlank()) colors.text3 else colors.text2,
+            maxLines = 5,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationRow(
     conversation: Conversation,
-    isOpen: Boolean,
-    canDelete: Boolean,
-    isScheduledResult: Boolean,
+    projectName: String?,
+    waiting: Boolean,
+    scheduled: Boolean,
+    reserveLeading: Boolean,
+    now: Long,
+    zone: ZoneId,
     onOpen: () -> Unit,
-    onRename: () -> Unit,
+    onActions: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    val actionsLabel = stringResource(R.string.conversations_more)
+    val subtitle = when {
+        waiting -> listOfNotNull(projectName, stringResource(R.string.chat_status_waiting)).joinToString(" · ")
+        scheduled -> stringResource(R.string.conversation_scheduled_label)
+        else -> null
+    }
+    Column {
+        Row(
+            Modifier.fillMaxWidth()
+                .combinedClickable(
+                    onClickLabel = null,
+                    onLongClickLabel = actionsLabel,
+                    onClick = onOpen,
+                    onLongClick = onActions,
+                )
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when {
+                waiting -> Box(Modifier.size(8.dp).background(colors.signal, CircleShape))
+                scheduled -> LucideIcon(R.drawable.ic_lucide_calendar_clock, null, size = 14.dp, tint = colors.text2)
+                reserveLeading -> Spacer(Modifier.size(14.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    conversation.title.ifBlank { stringResource(R.string.conversation_untitled) },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.text,
+                )
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (waiting) colors.signalText else colors.text3,
+                    )
+                }
+            }
+            Text(
+                timeText(timeLabel(conversation.lastActivityAt, now, zone)),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                color = colors.text3,
+            )
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ProjectRow(
+    summary: ProjectSummary,
+    canOpen: Boolean,
+    canResume: Boolean,
+    now: Long,
+    zone: ZoneId,
+    onOpen: () -> Unit,
+    onActions: () -> Unit,
+    onResume: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    val project = summary.project
+    val actionsLabel = stringResource(R.string.project_more_actions, project.name)
+    val resumeDescription = stringResource(R.string.project_resume_deletion, project.name)
+    val resources = LocalContext.current.resources
+    Column {
+        Row(
+            Modifier.fillMaxWidth()
+                .then(
+                    if (project.deleting) Modifier
+                    else Modifier.combinedClickable(
+                        enabled = canOpen,
+                        onLongClickLabel = actionsLabel,
+                        onClick = onOpen,
+                        onLongClick = onActions,
+                    ),
+                )
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(36.dp).background(colors.fill, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                LucideIcon(R.drawable.ic_lucide_folder, contentDescription = null, size = 17.dp, tint = colors.text)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    project.name,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.text,
+                )
+                Text(
+                    if (project.deleting) stringResource(R.string.project_deleting_status)
+                    else resources.getQuantityString(R.plurals.project_chat_count, summary.chatCount, summary.chatCount),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.text3,
+                )
+            }
+            if (project.deleting) {
+                SecondaryButton(
+                    stringResource(R.string.project_delete_resume), onResume,
+                    Modifier.semantics { contentDescription = resumeDescription }, enabled = canResume,
+                )
+            } else {
+                summary.lastActivityAt?.let {
+                    Text(
+                        timeText(timeLabel(it, now, zone)),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                        color = colors.text3,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)
+    }
+}
+
+/** The label of a row's time: a clock time, "Yesterday", a weekday, or a short date, in the phone's language. */
+@Composable
+internal fun timeText(label: TimeLabel): String = when (label) {
+    is TimeLabel.Clock -> DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(label.time)
+    TimeLabel.Yesterday -> stringResource(R.string.conversation_time_yesterday)
+    is TimeLabel.Weekday -> label.day.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+    is TimeLabel.Date -> DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()).format(label.date)
+}
+
+/** The long-press sheet of a row: Rename and Delete. A project has no rename. */
+@Composable
+private fun ActionsSheet(
+    onDismiss: () -> Unit,
+    deleteLabel: String,
+    deleteEnabled: Boolean,
+    deleteHint: String?,
+    onRename: (() -> Unit)?,
     onDelete: () -> Unit,
 ) {
-    var menu by remember { mutableStateOf(false) }
+    val colors = LumynoidTheme.colors
+    LumynoidBottomSheet(onDismiss) {
+        Column(Modifier.padding(bottom = 16.dp)) {
+            if (onRename != null) {
+                SheetAction(R.drawable.ic_lucide_pencil, stringResource(R.string.conversation_rename), null, colors.text, true, onRename)
+            }
+            SheetAction(R.drawable.ic_lucide_trash_2, deleteLabel, deleteHint, colors.error, deleteEnabled, onDelete)
+        }
+    }
+}
+
+@Composable
+private fun SheetAction(
+    icon: Int,
+    text: String,
+    hint: String?,
+    color: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    val tint = if (enabled) color else colors.text3
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                conversation.title.ifBlank { stringResource(R.string.conversation_untitled) },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (isOpen) FontWeight.Bold else FontWeight.Normal,
-            )
-            if (isScheduledResult) {
+        LucideIcon(icon, contentDescription = null, size = 20.dp, tint = tint)
+        Column {
+            Text(text, style = MaterialTheme.typography.titleMedium, color = tint)
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.text3)
+        }
+    }
+}
+
+/** The shared confirmation sheet for deleting a chat or a project. */
+@Composable
+private fun DeleteSheet(
+    title: String,
+    body: String,
+    confirm: String,
+    canConfirm: Boolean,
+    blockedHint: String? = null,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    LumynoidBottomSheet(onDismiss) {
+        Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LucideIcon(R.drawable.ic_lucide_trash_2, contentDescription = null, size = 22.dp, tint = colors.error)
                 Text(
-                    stringResource(R.string.conversation_scheduled_label),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    title, Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
+                    color = colors.text,
                 )
             }
-        }
-        Box {
-            TextButton(onClick = { menu = true }) { Text(stringResource(R.string.conversations_more)) }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.conversation_rename)) },
-                    onClick = { menu = false; onRename() },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(stringResource(R.string.conversation_delete))
-                            if (isScheduledResult) {
-                                Text(
-                                    stringResource(R.string.conversation_delete_scheduled_hint),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    },
-                    enabled = canDelete,
-                    onClick = { menu = false; onDelete() },
-                )
+            Text(body, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = colors.text2)
+            if (blockedHint != null) Text(blockedHint, style = MaterialTheme.typography.bodySmall, color = colors.text3)
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SecondaryButton(stringResource(R.string.conversation_cancel), onDismiss, Modifier.weight(1f))
+                DangerButton(confirm, onConfirm, Modifier.weight(1f), enabled = canConfirm)
             }
         }
+    }
+}
+
+/** Rename, delete and the long-press sheet for chat rows, shared by the Conversations and Project screens. */
+@Composable
+private fun ConversationDialogs(
+    conversations: List<Conversation>,
+    marks: ConversationMarks,
+    actions: Conversation?,
+    onActions: (Conversation?) -> Unit,
+    renaming: Conversation?,
+    onRenaming: (Conversation?) -> Unit,
+    deletingId: String?,
+    onDeletingId: (String?) -> Unit,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    fun canDelete(id: String) = canDeleteConversation(id, marks.pendingIds, marks.scheduledIds)
+    actions?.let { c ->
+        val scheduled = c.id in marks.scheduledIds
+        val canDelete = canDelete(c.id)
+        ActionsSheet(
+            onDismiss = { onActions(null) },
+            deleteLabel = stringResource(R.string.conversation_delete),
+            deleteEnabled = canDelete,
+            deleteHint = when {
+                scheduled -> stringResource(R.string.conversation_delete_scheduled_hint)
+                !canDelete -> stringResource(R.string.conversation_delete_busy)
+                else -> null
+            },
+            onRename = { onActions(null); onRenaming(c) },
+            onDelete = { onActions(null); onDeletingId(c.id) },
+        )
+    }
+    renaming?.let { c ->
+        NameDialog(
+            initial = c.title,
+            title = R.string.conversation_rename_title,
+            label = R.string.conversation_name,
+            confirm = R.string.conversation_save,
+            onConfirm = { onRename(c.id, it); onRenaming(null) },
+            onDismiss = { onRenaming(null) },
+        )
+    }
+    deletingId?.let { id -> conversations.firstOrNull { it.id == id } }?.let { c ->
+        val blockedBySchedule = c.id in marks.scheduledIds
+        DeleteSheet(
+            title = stringResource(R.string.conversation_delete_title),
+            body = stringResource(
+                when {
+                    blockedBySchedule -> R.string.conversation_delete_scheduled
+                    c.projectId == null -> R.string.conversation_delete_body
+                    else -> R.string.project_conversation_delete_body
+                },
+            ),
+            confirm = stringResource(R.string.conversation_delete),
+            canConfirm = canDelete(c.id),
+            onConfirm = { onDelete(c.id); onDeletingId(null) },
+            onDismiss = { onDeletingId(null) },
+        )
     }
 }
 
@@ -432,73 +796,89 @@ private fun NameDialog(
     )
 }
 
+/** The full-screen instructions editor. Save stays disabled over the limit; the editor stays open when saving fails. */
 @Composable
-private fun InstructionsDialog(
+private fun InstructionsEditor(
     initial: String,
     onSave: (String, (Boolean) -> Unit) -> Unit,
-    onDismiss: () -> Unit,
+    onClose: () -> Unit,
 ) {
+    val colors = LumynoidTheme.colors
     var draft by remember { mutableStateOf(initial) }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val count = draft.codePointCount(0, draft.length)
     val overLimit = count > ProjectPort.MAX_INSTRUCTION_CODE_POINTS
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text(stringResource(R.string.project_instructions_title)) },
-        text = {
-            Column {
-                Text(
-                    stringResource(R.string.project_instructions_help),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it; failed = false },
-                    label = { Text(stringResource(R.string.project_instructions_label)) },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    minLines = 4,
-                    maxLines = 6,
-                    enabled = !saving,
-                )
-                Text(
-                    stringResource(R.string.project_instructions_count, count, ProjectPort.MAX_INSTRUCTION_CODE_POINTS),
-                    modifier = Modifier.padding(top = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (overLimit) {
-                    Text(
-                        stringResource(R.string.project_instructions_over_limit, ProjectPort.MAX_INSTRUCTION_CODE_POINTS),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else if (failed) {
-                    Text(
-                        stringResource(R.string.project_instructions_save_failed),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
+    val number = remember { NumberFormat.getIntegerInstance() }
+    BackHandler(enabled = !saving, onBack = onClose)
+
+    Column(
+        Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().navigationBarsPadding().imePadding()
+            .padding(horizontal = 20.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+            LumynoidIconButton(
+                R.drawable.ic_lucide_x, stringResource(R.string.conversation_cancel), onClose,
+                modifier = Modifier.offset(x = (-11).dp), iconSize = 22.dp, enabled = !saving,
+            )
+            Spacer(Modifier.weight(1f))
+            PrimaryButton(
+                stringResource(R.string.conversation_save),
                 onClick = {
-                    if (saving || overLimit) return@Button
+                    if (saving || overLimit) return@PrimaryButton
                     saving = true
                     failed = false
                     onSave(draft) { saved ->
                         saving = false
-                        if (saved) onDismiss() else failed = true
+                        if (saved) onClose() else failed = true
                     }
                 },
                 enabled = !saving && !overLimit,
-            ) { Text(stringResource(R.string.conversation_save)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.conversation_cancel)) }
-        },
-    )
+            )
+        }
+        Text(
+            stringResource(R.string.project_instructions_title),
+            Modifier.padding(top = 8.dp),
+            style = MaterialTheme.typography.headlineMedium,
+            color = colors.text,
+        )
+        Text(
+            stringResource(R.string.project_instructions_help),
+            Modifier.padding(top = 8.dp, bottom = 16.dp),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            color = colors.text2,
+        )
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { draft = it; failed = false },
+            label = { Text(stringResource(R.string.project_instructions_label)) },
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            enabled = !saving,
+            isError = overLimit || failed,
+            shape = LumynoidShapes.field,
+        )
+        Text(
+            stringResource(
+                R.string.project_instructions_count,
+                count, ProjectPort.MAX_INSTRUCTION_CODE_POINTS,
+            ),
+            Modifier.padding(top = 8.dp),
+            style = LumynoidTheme.mono.copy(fontSize = 12.sp),
+            color = if (overLimit) colors.error else colors.text3,
+        )
+        if (overLimit) {
+            Text(
+                stringResource(R.string.project_instructions_over_limit, ProjectPort.MAX_INSTRUCTION_CODE_POINTS),
+                Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = colors.error,
+            )
+        } else if (failed) {
+            Text(
+                stringResource(R.string.project_instructions_save_failed),
+                Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = colors.error,
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+    }
 }

@@ -68,7 +68,6 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLHandshakeException
 
 class WebSearchFallbackTest {
@@ -418,43 +417,6 @@ class WebSearchFallbackTest {
             assertTrue(log.none { KEY in TaskEventJson.encode(it) || REDIRECT_TARGET in TaskEventJson.encode(it) })
             assertEquals(listOf(DDG_URL, BRAVE_URL), urls())
             assertEquals(KEY, wire.requests.last().header(KEY_HEADER))
-        }
-    }
-
-    @Test
-    fun skillDiscoveryDoesNotSendBraveQueryWhenApprovalExpiresDuringKeyLookup() = runBlocking {
-        withTimeout(5_000) {
-            coroutineScope {
-                val keyRequested = CompletableDeferred<Unit>()
-                val key = CompletableDeferred<String>()
-                val elapsed = AtomicLong()
-                val events = MemoryWebEvents()
-                WireWeb { WebResponse(503) }.use { wire ->
-                    val settings = WebSearchSettingsSnapshot(CONFIG.copy(searxEnabled = false))
-                    val tools = makeTools(wire.transport, { settings }) {
-                        keyRequested.complete(Unit)
-                        key.await()
-                    }
-                    val runner = TaskRunner(
-                        LlmPort { error("Discovery must not ask a model") }, events, this,
-                        elapsedMillis = elapsed::get, resolveWorkspace = { ConversationWorkspace.Plain },
-                        skillSearch = tools::skillSearch,
-                    )
-                    try {
-                        val scenario = Scenario(runner, events, wire, MutableStateFlow(settings), AtomicInteger())
-                        val id = runner.submitSkillSearch(TOOL_TASK.request.conversationId, QUERY)
-                        scenario.approve(scenario.awaitSearch(DDG))
-                        scenario.approve(scenario.awaitSearch(BRAVE))
-                        keyRequested.await()
-                        elapsed.set(12 * 60 * 60 * 1_000L)
-                        key.complete(KEY)
-                        scenario.assertFailure(id, FailureReason.APPROVAL_EXPIRED)
-                        assertEquals(listOf(DDG_URL), scenario.urls())
-                    } finally {
-                        coroutineContext.cancelChildren()
-                    }
-                }
-            }
         }
     }
 

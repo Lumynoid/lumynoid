@@ -193,18 +193,6 @@ internal fun Screens(
         Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS -> {
             // Keep the unsent draft when opening the action log or Web Search settings.
             val chatSaveable = rememberSaveableStateHolder()
-            var packagePickerChat by rememberSaveable { mutableStateOf<String?>(null) }
-            var inputPickerChat by rememberSaveable { mutableStateOf<String?>(null) }
-            val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                val chat = packagePickerChat
-                packagePickerChat = null
-                if (uri != null && chat != null) viewModel.pickSkillPackage(chat, uri)
-            }
-            val inputPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                val chat = inputPickerChat
-                inputPickerChat = null
-                if (uri != null && chat != null) viewModel.pickSkillInput(chat, uri)
-            }
             var selected by remember(state.conversationId, state.screen, state.approvalFocus) {
                 mutableStateOf<IndexedValue<ArtifactIdentity>?>(null)
             }
@@ -225,32 +213,11 @@ internal fun Screens(
                         onStop = viewModel::stop,
                         onOpenProvider = viewModel::openProvider,
                         onOpenWebSearchSettings = viewModel::openWebSearchSettings,
-                        onInstallSampleSkill = viewModel::installSampleSkill,
                         onOpenConversations = viewModel::openConversations,
                         onNewConversation = viewModel::newConversation,
                         onApprovalDecision = viewModel::resolveApproval,
                         onOpenActionLog = viewModel::openActionLog,
                         onOpenArtifact = openArtifact,
-                        onInstallSkillPackage = if (viewModel.cliSkillsAvailable) {
-                            {
-                                packagePickerChat = state.composerKey
-                                packagePicker.launch(arrayOf("*/*"))
-                            }
-                        } else null,
-                        onRequestSkillInstall = if (viewModel.cliSkillsAvailable) {
-                            { value -> state.composerKey?.let { viewModel.requestSkillInstall(it, value) } }
-                        } else null,
-                        onSkillSourceDecision = viewModel::decideSkillSource,
-                        skillAccountIds = viewModel.skillAccountIds,
-                        onConnectSkillAccount = viewModel::connectSkillAccount,
-                        onRevokeSkillAccount = viewModel::revokeSkillAccount,
-                        onPickSkillInput = if (viewModel.cliSkillsAvailable && state.providerConfigured) {
-                            {
-                                inputPickerChat = state.composerKey
-                                inputPicker.launch(arrayOf("*/*"))
-                            }
-                        } else null,
-                        onClearSkillInput = viewModel::clearSkillInput,
                         shownSetupSheetIds = shownSetupSheets,
                         onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
                     )
@@ -277,23 +244,24 @@ internal fun Screens(
             }
         }
         Screen.CONVERSATIONS -> {
-            val scheduledConversationIds = remember(state.schedules) {
-                state.schedules.mapTo(HashSet(state.schedules.size)) { it.conversationId }
-            }
-            ConversationListScreen(
-                conversations = remember(state.conversations) { state.conversations.filter { it.projectId == null } },
-                openId = state.conversationId,
-                pendingIds = state.pendingConversationIds,
+            val marks = rememberConversationMarks(state)
+            ConversationsScreen(
+                conversations = state.conversations,
+                projects = state.projects,
+                marks = marks,
+                deletingProjectIds = state.deletingProjectIds,
                 providerConfigured = state.providerConfigured,
                 onOpenProvider = viewModel::openProvider,
                 onOpen = viewModel::openConversation,
+                onOpenProject = viewModel::openProject,
                 onNew = viewModel::newConversation,
                 onRename = viewModel::renameConversation,
                 onDelete = viewModel::deleteConversation,
-                onBack = viewModel::closeConversations,
-                onProjects = viewModel::openProjects,
+                onCreateProject = viewModel::createProject,
+                onDeleteProject = viewModel::deleteProject,
                 onSchedules = viewModel::openSchedules,
-                scheduledConversationIds = scheduledConversationIds,
+                onSettings = viewModel::openSettings,
+                onBack = viewModel::closeConversations,
             )
         }
         Screen.SCHEDULES -> ScheduleScreen(
@@ -310,46 +278,71 @@ internal fun Screens(
             onOpenConversation = viewModel::openConversation,
             onBack = viewModel::openConversations,
         )
-        Screen.PROJECTS -> ProjectsScreen(
-            projects = state.projects,
-            conversations = state.conversations,
-            pendingIds = state.pendingConversationIds,
-            deletingIds = state.deletingProjectIds,
-            onOpen = viewModel::openProject,
-            onCreate = viewModel::createProject,
-            onDelete = viewModel::deleteProject,
-            onBack = viewModel::openConversations,
-        )
         Screen.PROJECT -> {
             val project = state.projectPage
             if (project == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             } else {
-                val scheduledConversationIds = remember(state.schedules) {
-                    state.schedules.mapTo(HashSet(state.schedules.size)) { it.conversationId }
-                }
-                ConversationListScreen(
+                ProjectScreen(
+                    project = project,
                     conversations = remember(state.conversations, project.id) {
                         state.conversations.filter { it.projectId == project.id }
                     },
-                    openId = state.conversationId,
-                    pendingIds = state.pendingConversationIds,
+                    marks = rememberConversationMarks(state),
+                    deletingProjectIds = state.deletingProjectIds,
                     providerConfigured = state.providerConfigured,
                     onOpenProvider = viewModel::openProvider,
                     onOpen = viewModel::openConversation,
                     onNew = { viewModel.newProjectConversation(project.id) },
                     onRename = viewModel::renameConversation,
                     onDelete = viewModel::deleteConversation,
-                    onBack = viewModel::openProjects,
-                    projectName = project.name,
-                    projectInstructions = project.instructions,
                     onSaveInstructions = { instructions, onComplete ->
                         viewModel.saveProjectInstructions(project.id, instructions, onComplete)
                     },
-                    scheduledConversationIds = scheduledConversationIds,
+                    onDeleteProject = { viewModel.deleteProject(project.id) },
+                    onBack = viewModel::openConversations,
                 )
             }
         }
+        Screen.SETTINGS -> SettingsScreen(
+            info = SettingsInfo(
+                webSearch = webSearchSettings.config().primary.label,
+                skillCount = state.skills?.size,
+                taskLimit = state.taskLimit,
+                notificationsGranted = state.notificationsGranted,
+                setupStepsDone = setupStepsDone(
+                    state.notificationsGranted, state.canScheduleExactAlarms, state.ignoringBatteryOptimizations,
+                ),
+            ),
+            onBack = viewModel::closeSettings,
+            onProviders = viewModel::openProvider,
+            onWebSearch = viewModel::openWebSearchSettings,
+            onSkills = viewModel::openSkills,
+            // The call limit is edited on the provider screen, next to the models it applies to.
+            onTaskLimit = viewModel::openProvider,
+            onNotifications = { openNotificationSettings(context) },
+            onBattery = viewModel::openScheduleOnboarding,
+        )
+        Screen.SKILLS -> {
+            val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) viewModel.installSkillPackage(uri)
+            }
+            SkillsScreen(
+                skills = state.skills,
+                canInstall = viewModel.cliSkillsAvailable,
+                onInstall = { packagePicker.launch(arrayOf("*/*")) },
+                onBack = viewModel::closeSkills,
+            )
+        }
+    }
+}
+
+/** The chats that wait for the user, belong to a schedule or are busy, derived once per change of their sources. */
+@Composable
+private fun rememberConversationMarks(state: ChatState): ConversationMarks {
+    val scheduledIds = remember(state.schedules) { state.schedules.mapTo(HashSet(state.schedules.size)) { it.conversationId } }
+    return remember(state.waitingConversationIds, scheduledIds, state.pendingConversationIds) {
+        ConversationMarks(state.waitingConversationIds, scheduledIds, state.pendingConversationIds)
     }
 }
 

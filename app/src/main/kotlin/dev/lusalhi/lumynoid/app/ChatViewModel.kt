@@ -3,15 +3,12 @@ package dev.lusalhi.lumynoid.app
 import android.app.Application
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import dev.lusalhi.lumynoid.app.skill.SkillDownloads
 import dev.lusalhi.lumynoid.app.skill.SkillInstallProposal
-import dev.lusalhi.lumynoid.app.skill.UnsupportedSkillArchive
-import dev.lusalhi.lumynoid.app.skill.discoveredArchiveUrl
-import dev.lusalhi.lumynoid.app.skill.isSkillSearchName
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
@@ -24,7 +21,6 @@ import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SkillArtifact
-import dev.lusalhi.lumynoid.core.SkillInput
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
@@ -50,12 +46,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECTS, PROJECT, SCHEDULES, ACTION_LOG, WEB_SEARCH_SETTINGS }
+enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECT, SCHEDULES, ACTION_LOG, WEB_SEARCH_SETTINGS, SETTINGS, SKILLS }
 
 /** Each notification tap requests a fresh scroll, even when its target has not changed. */
 class ApprovalFocus(val eventId: String)
-
-class SkillSourceChoices(val taskId: String, val urls: List<String>)
 
 data class ChatState(
     val screen: Screen = Screen.LOADING,
@@ -84,8 +78,12 @@ data class ChatState(
     val runningTaskId: String? = null,
     val approvalDeadlines: Map<String, Long> = emptyMap(),
     val approvalFocus: ApprovalFocus? = null,
-    val skillInputName: String? = null,
-    val skillSourceChoices: SkillSourceChoices? = null,
+    /** Conversations with an approval the user can still decide; they are listed under "Needs you". */
+    val waitingConversationIds: Set<String> = emptySet(),
+    /** Active installed skills, read when Settings or Skills opens; null until then. */
+    val skills: List<SkillArtifact>? = null,
+    /** The saved maximum of AI calls per task, read when Settings opens; null until then. */
+    val taskLimit: Int? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -93,10 +91,9 @@ class ChatViewModel internal constructor(
     application: Application,
     private val savedState: SavedStateHandle,
     private val agent: ChatAgentConnection,
-    private val skillDownloads: () -> SkillDownloads,
 ) : AndroidViewModel(application) {
     constructor(application: Application, savedState: SavedStateHandle) : this(
-        application, savedState, AgentConnection(application), { (application as LumynoidApp).graph.skillDownloads },
+        application, savedState, AgentConnection(application),
     )
 
     private val graph = (application as LumynoidApp).graph
@@ -117,25 +114,16 @@ class ChatViewModel internal constructor(
     private val projectPageId = MutableStateFlow<String?>(null)
     private val deletingProjects = MutableStateFlow<Set<String>>(emptySet())
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
-    private val selectedSkillInput = MutableStateFlow<SkillSelection?>(null)
-    private var pendingSkillInput: Job? = null
-    private var discovery: SkillDiscovery? = null
-    private val discoveredSources = MutableStateFlow<DiscoverySources?>(null)
+    private val skills = MutableStateFlow<List<SkillArtifact>?>(null)
+    private val taskLimit = MutableStateFlow<Int?>(null)
+    /** Where Back from the provider and Web Search screens goes: Settings when it opened them, the chat otherwise. */
+    private var settingsReturn = Screen.CHAT
     internal val cliSkillsAvailable: Boolean get() = graph.cliSkills.available
-    internal val skillAccountIds: Set<String> get() = graph.skillAccounts.registrations.keys
-
-    private data class SkillSelection(val composerKey: String, val input: SkillInput)
-    private class SkillDiscovery(val chat: ChatSelection) {
-        var job: Job? = null
-    }
-    private class DiscoverySources(val request: SkillDiscovery, val choices: SkillSourceChoices)
 
     private data class HeaderSelection(
         val chat: ChatSelection,
         val focus: ApprovalFocus?,
         val projectPageId: String?,
-        val skillInputName: String?,
-        val skillSources: SkillSourceChoices?,
     )
 
     private val events = conversation.map { it.id }.distinctUntilChanged().flatMapLatest { id ->
@@ -176,13 +164,7 @@ class ChatViewModel internal constructor(
         val reliability: ScheduleReliabilityState,
     )
 
-    private val selection = combine(conversation, approvalFocus, projectPageId, selectedSkillInput, discoveredSources) {
-        chat, focus, page, input, sources ->
-        HeaderSelection(
-            chat, focus, page, input?.takeIf { it.composerKey == chat.composerKey }?.input?.name,
-            sources?.takeIf { it.request.chat.pickerScope === chat.pickerScope }?.choices,
-        )
-    }
+    private val selection = combine(conversation, approvalFocus, projectPageId, ::HeaderSelection)
     private val reliability = combine(
         canScheduleExactAlarms,
         ignoringBatteryOptimizations,
@@ -196,7 +178,7 @@ class ChatViewModel internal constructor(
     )
     private val header = combine(
         screen, providerConfigured, selection, lists, approvals,
-    ) { screen, configured, (chat, focus, projectPageId, skillInputName, skillSources), snapshot, approvals ->
+    ) { screen, configured, (chat, focus, projectPageId), snapshot, approvals ->
         val all = snapshot.conversations
         val projects = snapshot.projects
         val deleting = snapshot.deletingProjects
@@ -226,28 +208,30 @@ class ChatViewModel internal constructor(
                 }
             },
             approvalFocus = focus,
-            skillInputName = skillInputName,
-            skillSourceChoices = skillSources,
+            waitingConversationIds = waitingConversationIds(approvals.values, SystemClock.elapsedRealtime()),
         )
     }
 
-    val state: StateFlow<ChatState> =
-        combine(header, events, live, active, pending) { header, tagged, live, active, pending ->
-            val events = if (tagged.first == header.conversationId) tagged.second else emptyList()
-            // The saved AssistantMessage can be observed a moment before the runner clears its live
-            // copy; hide the live bubble then so the answer never shows twice. A live answer of
-            // another conversation must never show here either.
-            val visibleLive = live?.takeIf { l ->
-                l.conversationId == header.conversationId &&
-                    events.none { it is TaskEvent.AssistantMessage && it.taskId == l.taskId }
-            }
-            header.copy(
-                events = events,
-                live = visibleLive,
-                pendingConversationIds = pending,
-                runningTaskId = active?.takeIf { it.conversationId == header.conversationId }?.taskId,
-            )
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
+    private val chatState = combine(header, events, live, active, pending) { header, tagged, live, active, pending ->
+        val events = if (tagged.first == header.conversationId) tagged.second else emptyList()
+        // The saved AssistantMessage can be observed a moment before the runner clears its live
+        // copy; hide the live bubble then so the answer never shows twice. A live answer of
+        // another conversation must never show here either.
+        val visibleLive = live?.takeIf { l ->
+            l.conversationId == header.conversationId &&
+                events.none { it is TaskEvent.AssistantMessage && it.taskId == l.taskId }
+        }
+        header.copy(
+            events = events,
+            live = visibleLive,
+            pendingConversationIds = pending,
+            runningTaskId = active?.takeIf { it.conversationId == header.conversationId }?.taskId,
+        )
+    }
+
+    val state: StateFlow<ChatState> = combine(chatState, skills, taskLimit) { chat, skills, taskLimit ->
+        chat.copy(skills = skills, taskLimit = taskLimit)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
         graph.data.conversations.latest()?.let { conversation.value = savedChat(it.id) }
@@ -377,16 +361,63 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun openProvider() { screen.value = Screen.PROVIDER }
+    fun openProvider() {
+        settingsReturn = if (screen.value == Screen.SETTINGS) Screen.SETTINGS else Screen.CHAT
+        screen.value = Screen.PROVIDER
+    }
 
-    internal fun openWebSearchSettings() { screen.value = Screen.WEB_SEARCH_SETTINGS }
+    internal fun openWebSearchSettings() {
+        settingsReturn = if (screen.value == Screen.SETTINGS) Screen.SETTINGS else Screen.CHAT
+        screen.value = Screen.WEB_SEARCH_SETTINGS
+    }
 
-    internal fun closeWebSearchSettings() { screen.value = Screen.CHAT }
+    internal fun closeWebSearchSettings() {
+        screen.value = settingsReturn
+        if (settingsReturn == Screen.SETTINGS) loadSettingsData()
+    }
 
-    /** Leaves the provider screen for the chat, once the app has a provider and model to chat with. */
+    /** Leaves the provider screen, once the app has a provider and model to chat with. Back returns to where it was opened. */
     fun closeProvider() {
         viewModelScope.launch {
-            if (refreshConfigured()) screen.value = Screen.CHAT
+            if (refreshConfigured()) {
+                screen.value = settingsReturn
+                if (settingsReturn == Screen.SETTINGS) loadSettingsData()
+            }
+        }
+    }
+
+    internal fun openSettings() {
+        refreshScheduleReliabilityState()
+        loadSettingsData()
+        screen.value = Screen.SETTINGS
+    }
+
+    internal fun closeSettings() { screen.value = Screen.CONVERSATIONS }
+
+    internal fun openSkills() {
+        loadSettingsData()
+        screen.value = Screen.SKILLS
+    }
+
+    internal fun closeSkills() { screen.value = Screen.SETTINGS }
+
+    /** Reads the values Settings and Skills show. An unreadable catalog shows as empty rather than failing the screen. */
+    private fun loadSettingsData() {
+        viewModelScope.launch {
+            skills.value = try {
+                graph.data.skills.active()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            taskLimit.value = try {
+                graph.data.taskSettings.maxLlmCalls()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
@@ -406,8 +437,6 @@ class ChatViewModel internal constructor(
     fun openConversations() { screen.value = Screen.CONVERSATIONS }
 
     fun closeConversations() { screen.value = Screen.CHAT }
-
-    fun openProjects() { screen.value = Screen.PROJECTS }
 
     fun openSchedules() {
         refreshScheduleReliabilityState()
@@ -517,7 +546,7 @@ class ChatViewModel internal constructor(
         viewModelScope.launch {
             try {
                 val project = graph.data.projects.create(name) ?: return@launch
-                if (screen.value == Screen.PROJECTS) openProject(project.id)
+                if (screen.value == Screen.CONVERSATIONS) openProject(project.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -579,7 +608,7 @@ class ChatViewModel internal constructor(
                     }
                     if (projectPageId.value == id) {
                         projectPageId.value = null
-                        if (screen.value == Screen.PROJECT) screen.value = Screen.PROJECTS
+                        if (screen.value == Screen.PROJECT) screen.value = Screen.CONVERSATIONS
                     }
                 }
             } catch (e: CancellationException) {
@@ -634,7 +663,6 @@ class ChatViewModel internal constructor(
     }
 
     private fun selectChat(selection: ChatSelection) {
-        clearSkillDiscovery()
         conversation.value = selection
     }
 
@@ -672,159 +700,33 @@ class ChatViewModel internal constructor(
         agent.runner.value?.cancel(taskId)
     }
 
-    internal fun installSampleSkill() {
-        if (screen.value != Screen.CHAT) return
-        submitConversationAction(
-            "",
-            R.string.chat_sample_skill_request_failed,
-        ) { runner, id ->
-            runner.submitSkillInstall(id, graph.sampleSkill)
-        }
-    }
-
-    internal fun pickSkillPackage(composerKey: String, uri: Uri) {
-        val chat = pickerChat(composerKey) ?: return
-        proposeSkillInstall(R.string.chat_skill_package_invalid, { isPickerCurrent(chat) }) {
+    /**
+     * Skills screen: reads the picked package, then opens a new chat titled after the file where the existing
+     * `skill_install` approval card waits for the user's decision.
+     */
+    internal fun installSkillPackage(uri: Uri) {
+        if (screen.value != Screen.SKILLS || !cliSkillsAvailable) return
+        readSkillSelection(R.string.chat_skill_package_invalid, { screen.value == Screen.SKILLS }, read = {
             getApplication<Application>().contentResolver.withSkillDocument(
                 uri, CliSkillPackage.MAX_ARCHIVE_BYTES,
             ) { bytes, name ->
                 SkillInstallProposal(SkillArtifact.fromNpmArchive(bytes), SkillArtifact.LOCAL_SOURCE, name)
             }
-        }
-    }
-
-    internal fun requestSkillInstall(composerKey: String, input: String) {
-        val chat = pickerChat(composerKey) ?: return
-        val value = input.trim()
-        if (value.isEmpty()) return
-        clearSkillDiscovery()
-        val request = SkillDiscovery(chat)
-        discovery = request
-        if (!isSkillSearchName(value)) {
-            downloadSkillSource(request, value)
-            return
-        }
-        submitConversationAction("", R.string.chat_skill_search_failed, maySubmit = { isCurrent(request) }) { runner, id ->
-            val taskId = runner.submitSkillSearch(id, value)
-            if (isCurrent(request)) {
-                request.job = viewModelScope.launch { collectSkillSources(request, runner, id, taskId) }
-            } else {
-                runner.cancel(taskId)
+        }) { proposal ->
+            startConversation(null)
+            val chat = conversation.value
+            submitConversationAction(
+                proposal.localDocumentName ?: proposal.artifact.id,
+                R.string.chat_skill_package_install_failed,
+                maySubmit = { isSameChat(chat) },
+            ) { runner, id ->
+                val taskId = runner.submitSkillInstall(id, proposal.artifact, proposal.source, proposal.localDocumentName)
+                if (!isSameChat(chat)) runner.cancel(taskId)
             }
         }
     }
-
-    private suspend fun collectSkillSources(request: SkillDiscovery, runner: TaskRunner, id: String, taskId: String) {
-        val history = try {
-            graph.data.events.observe(id).first { events ->
-                events.any { it.taskId == taskId &&
-                    (it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed || it is TaskEvent.TaskCancelled) }
-            }
-        } catch (e: CancellationException) {
-            runner.cancel(taskId)
-            throw e
-        } catch (_: Exception) {
-            if (isCurrent(request)) showSkillMessage(R.string.chat_skill_search_failed)
-            return
-        }
-        if (!isCurrent(request) || history.last { it.taskId == taskId } !is TaskEvent.TaskFinished) return
-        val result = history.lastOrNull { it.taskId == taskId && it is TaskEvent.ToolResult } as? TaskEvent.ToolResult
-        val urls = buildList {
-            for (raw in result?.outcome?.sourceUrls.orEmpty()) {
-                val url = discoveredArchiveUrl(raw) ?: continue
-                if (url !in this) add(url)
-            }
-        }
-        if (urls.isEmpty()) {
-            showSkillMessage(R.string.chat_skill_no_sources)
-        } else {
-            discoveredSources.value = DiscoverySources(request, SkillSourceChoices(taskId, urls))
-        }
-    }
-
-    internal fun decideSkillSource(choices: SkillSourceChoices, url: String?) {
-        val offered = discoveredSources.value ?: return
-        if (screen.value != Screen.CHAT || offered.choices !== choices || !isCurrent(offered.request)) return
-        if (url == null) {
-            clearSkillDiscovery()
-        } else if (url in offered.choices.urls) {
-            discoveredSources.value = null
-            downloadSkillSource(offered.request, url)
-        }
-    }
-
-    private fun downloadSkillSource(request: SkillDiscovery, url: String) {
-        request.job = proposeSkillInstall(R.string.chat_skill_url_invalid, { isCurrent(request) }) {
-            skillDownloads().proposal(url)
-        }
-    }
-
-    private fun clearSkillDiscovery() {
-        val job = discovery?.job
-        discovery = null
-        discoveredSources.value = null
-        job?.cancel()
-    }
-
-    private fun isCurrent(request: SkillDiscovery) =
-        discovery === request && isSameChat(request.chat)
-
-    private fun showSkillMessage(message: Int) =
-        Toast.makeText(getApplication(), message, Toast.LENGTH_SHORT).show()
-
-    private fun proposeSkillInstall(
-        failure: Int,
-        stillAllowed: () -> Boolean,
-        read: suspend () -> SkillInstallProposal,
-    ): Job = readSkillSelection(failure, stillAllowed, read) { proposal ->
-        submitConversationAction(
-            "", R.string.chat_skill_package_install_failed, maySubmit = stillAllowed,
-        ) { runner, id ->
-            val taskId = runner.submitSkillInstall(id, proposal.artifact, proposal.source, proposal.localDocumentName)
-            if (!stillAllowed()) runner.cancel(taskId)
-        }
-    }
-
-    internal fun connectSkillAccount(skillId: String, credential: String) {
-        if (screen.value != Screen.CHAT || skillId !in skillAccountIds) return
-        submitConversationAction("", R.string.chat_skill_pair_failed) { runner, id ->
-            runner.submitSkillPair(id, graph.skillAccounts.proposal(skillId, credential))
-        }
-    }
-
-    internal fun revokeSkillAccount(skillId: String) {
-        if (skillId !in skillAccountIds) return
-        graph.skillAccounts.revoke(skillId)
-        Toast.makeText(getApplication(), R.string.chat_skill_account_revoked, Toast.LENGTH_SHORT).show()
-    }
-
-    internal fun pickSkillInput(composerKey: String, uri: Uri) {
-        val chat = pickerChat(composerKey) ?: return
-        cancelSkillInputRead()
-        val app = getApplication<Application>()
-        pendingSkillInput = readSkillSelection(R.string.chat_skill_input_invalid, { isPickerCurrent(chat) }, read = {
-            app.contentResolver.withSkillDocument(uri, SkillInput.MAX_BYTES) { bytes, name ->
-                SkillInput.snapshot(name ?: app.getString(R.string.chat_skill_input_default), bytes)
-            }
-        }) { selectedSkillInput.value = SkillSelection(composerKey, it) }
-    }
-
-    internal fun clearSkillInput() {
-        cancelSkillInputRead()
-        selectedSkillInput.value = null
-    }
-
-    private fun cancelSkillInputRead() {
-        pendingSkillInput?.cancel()
-        pendingSkillInput = null
-    }
-
-    private fun pickerChat(composerKey: String): ChatSelection? =
-        conversation.value.takeIf { cliSkillsAvailable && screen.value == Screen.CHAT && it.composerKey == composerKey }
 
     private fun isSameChat(chat: ChatSelection) = conversation.value.pickerScope === chat.pickerScope
-
-    private fun isPickerCurrent(chat: ChatSelection) = screen.value == Screen.CHAT && isSameChat(chat)
 
     private fun <T> readSkillSelection(
         failure: Int,
@@ -840,8 +742,7 @@ class ChatViewModel internal constructor(
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            val message = if (e is UnsupportedSkillArchive) R.string.chat_skill_archive_unsupported else failure
-            if (isCurrent()) showSkillMessage(message)
+            if (isCurrent()) Toast.makeText(getApplication(), failure, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -851,13 +752,8 @@ class ChatViewModel internal constructor(
             onComplete(false)
             return
         }
-        cancelSkillInputRead()
-        val selected = selectedSkillInput.value?.takeIf { it.composerKey == conversation.value.composerKey }
-        submitConversationAction(input, R.string.chat_send_failed, onComplete = { accepted ->
-            if (accepted && selected != null) selectedSkillInput.compareAndSet(selected, null)
-            onComplete(accepted)
-        }) { runner, id ->
-            runner.submit(TaskRequest(Origin.User, id, input), selected?.input)
+        submitConversationAction(input, R.string.chat_send_failed, onComplete = onComplete) { runner, id ->
+            runner.submit(TaskRequest(Origin.User, id, input))
         }
     }
 

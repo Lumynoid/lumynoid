@@ -184,73 +184,6 @@ class SkillRuntimeUiTest {
         }
     }
 
-    @Test fun pairingCardDisclosesExactDestinationsAndReusesOnlySafeAccountReads() = runBlocking {
-        val artifact = SkillArtifact.fromNpmArchive(npmFixture())
-        val account = SkillAccountFixture(artifact, SystemClock::elapsedRealtime)
-        val worker = AndroidCliSkillRuntime(app, accounts = account.sessions)
-        assumeTrue("The app's isolated skill runtime requires a supported arm64 device", worker.available)
-        val runtime = object : CliSkillRuntime by worker {
-            override suspend fun run(invocation: CliSkillInvocation): ToolOutcome = error("Account read reached the worker")
-        }
-        val events = CardEvents()
-        val job = SupervisorJob()
-        val screen = instrumentation.startActivitySync(
-            Intent(app, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        ) as ComponentActivity
-        try {
-            val seenResults = CopyOnWriteArrayList<String>()
-            val runner = TaskRunner(
-                llm = LlmPort { request ->
-                    assertFalse(SkillAccountFixture.MARKER in request.toString())
-                    val last = request.messages.last()
-                    if (last.role == Role.TOOL) {
-                        seenResults += last.content
-                        flowOf(LlmChunk.TextDelta("Done"), LlmChunk.Done)
-                    } else {
-                        val op = last.content.substringBefore(' ')
-                        val args = """{"skill":"${artifact.id}","args":["account","$op"],"publicInternet":false}"""
-                        flowOf(LlmChunk.ToolCallDelta(0, "skill_run", args), LlmChunk.Done)
-                    }
-                },
-                events = events,
-                scope = CoroutineScope(job + Dispatchers.Default),
-                elapsedMillis = SystemClock::elapsedRealtime,
-                resolveWorkspace = { ConversationWorkspace.Plain },
-                skillCatalog = object : SkillCatalog {
-                    override suspend fun install(artifact: SkillArtifact) = error("Fixture is already installed")
-                    override suspend fun active() = listOf(artifact)
-                },
-                cliSkillRuntime = runtime,
-            )
-            showApprovalCards(screen, runner, events.log)
-            val pairing = runner.submitSkillPair("account-fixture", account.sessions.proposal(artifact.id, SkillAccountFixture.MARKER))
-            awaitVisible(app.getString(R.string.tool_skill_account_pair))
-            awaitVisible("status: GET ${SkillAccountFixture.ORIGIN}/status\naccess: GET ${SkillAccountFixture.ORIGIN}/access")
-            assertTrue(account.requests.isEmpty())
-            click(app.getString(R.string.approval_approve))
-            suspend fun finished(id: String) = withTimeout(10_000) {
-                events.log.first { history -> history.any { it is TaskEvent.TaskFinished && it.taskId == id } }
-                    .filter { it.taskId == id }
-            }
-            finished(pairing)
-            for ((prompt, output) in listOf(
-                "status first task" to """{"active":true}""",
-                "access second task" to """{"allowed":false}""",
-                "status third task" to "The account read did not complete.",
-            )) {
-                val history = finished(runner.submit(TaskRequest(Origin.User, "account-fixture", prompt)))
-                assertTrue(history.none { it is TaskEvent.ApprovalRequested })
-                assertEquals(output, history.filterIsInstance<TaskEvent.ToolResult>().single().outcome.output)
-            }
-            assertEquals(listOf("/status", "/access", "/status"), account.requests.map { it.url.encodedPath })
-            assertEquals(3, seenResults.size)
-            assertTrue(events.log.value.none { SkillAccountFixture.MARKER in it.toString() })
-        } finally {
-            job.cancelAndJoin()
-            instrumentation.runOnMainSync { screen.finish() }
-        }
-    }
-
     private class CardEvents : EventRepository {
         val log = MutableStateFlow<List<TaskEvent>>(emptyList())
         override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?) = true
@@ -297,9 +230,6 @@ class SkillRuntimeUiTest {
         val id = SkillArtifact.fromNpmArchive(archive).id
         val catalogFile = app.filesDir.resolve("installed-skills/$id.json")
         val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", folder.resolve("skill.tgz"))
-        val inputName = "selected.txt"
-        val input = folder.resolve(inputName).apply { writeText(SELECTED_INPUT) }
-        val inputUri = FileProvider.getUriForFile(app, "${app.packageName}.files", input)
         var activity: MainActivity? = null
         try {
             graph.data.secrets.put(secret, FIXTURE_KEY)
@@ -313,11 +243,17 @@ class SkillRuntimeUiTest {
             activity = screen
             lateinit var viewModel: ChatViewModel
             instrumentation.runOnMainSync { viewModel = ViewModelProvider(screen)[ChatViewModel::class.java] }
-            val key = withTimeout(15_000) { viewModel.state.first { it.screen == Screen.CHAT }.composerKey!! }
-            fun choose() = instrumentation.runOnMainSync { viewModel.pickSkillPackage(key, uri) }
+            withTimeout(15_000) { viewModel.state.first { it.screen == Screen.CHAT } }
+            // The Skills screen opens a new chat titled after the picked file, where the install card waits.
+            fun choose() = instrumentation.runOnMainSync { viewModel.openSkills(); viewModel.installSkillPackage(uri) }
+            suspend fun awaitNewChat(previous: String?) = withTimeout(15_000) {
+                viewModel.state.first { it.screen == Screen.CHAT && it.conversationId != null && it.conversationId != previous }
+                    .conversationId!!
+            }
 
             choose()
-            val conversation = withTimeout(15_000) { viewModel.state.first { it.conversationId != null }.conversationId!! }
+            var conversation = awaitNewChat(previous = viewModel.state.value.conversationId)
+            assertEquals("skill.tgz", graph.data.conversations.observeAll().first().single { it.id == conversation }.title)
             awaitVisible(app.getString(R.string.tool_skill_install))
             assertTrue(graph.data.skills.active().isEmpty())
             click(app.getString(R.string.approval_deny), scroll = true)
@@ -327,6 +263,7 @@ class SkillRuntimeUiTest {
             assertTrue(graph.data.skills.active().isEmpty())
 
             choose()
+            conversation = awaitNewChat(previous = conversation)
             val install = withTimeout(15_000) { graph.runner.pendingApprovals.first { approvals ->
                 approvals.values.any { it.conversationId == conversation && it.event.approval.call.call.name == "skill_install" }
             } }.values.single { it.conversationId == conversation && it.event.approval.call.call.name == "skill_install" }
@@ -352,36 +289,6 @@ class SkillRuntimeUiTest {
             assertEquals(SkillArtifact.fromNpmArchive(archive).cli!!.sha256, installed.cli!!.sha256)
             verifyReusableOfflineRuns(viewModel, conversation, 0)
 
-            InstrumentationRegistry.getArguments().getString("skillArchiveUrl")?.let { url ->
-                instrumentation.runOnMainSync { viewModel.requestSkillInstall(key, url) }
-                val remote = withTimeout(30_000) { graph.runner.pendingApprovals.first { approvals ->
-                    approvals.values.any { it.conversationId == conversation && it.event.approval.call.call.name == "skill_install" }
-                } }.values.single { it.conversationId == conversation && it.event.approval.call.call.name == "skill_install" }.event
-                val fields = remote.approval.call.description.args
-                assertEquals(url, fields.getValue("source").content)
-                assertEquals(installed.cli!!.sha256, fields.getValue("skillArchiveSha256").content)
-                assertEquals("""[["offline-check"]]""", fields.getValue("skillOfflineCommands").content)
-                click(app.getString(R.string.approval_approve), scroll = true)
-                val remoteEvents = graph.data.events.observe(conversation)
-                val resolution = withTimeoutOrNull(10_000) {
-                    remoteEvents.first { events -> events.any { it is TaskEvent.ApprovalResolved &&
-                        it.approvalId == remote.approval.id } }
-                }?.filterIsInstance<TaskEvent.ApprovalResolved>()?.single { it.approvalId == remote.approval.id }
-                checkNotNull(resolution) { "The HTTPS install card did not resolve after activating Approve." }
-                assertEquals(ApprovalResolution.APPROVED, resolution.decision)
-                val completed = withTimeout(45_000) {
-                    remoteEvents.first { events -> events.any { it.ended(remote.taskId) } }
-                        .last { it.taskId == remote.taskId }
-                }
-                assertTrue("HTTPS skill install ended with $completed", completed is TaskEvent.TaskFinished)
-                val active = graph.data.skills.active().single { it.id == id }
-                assertEquals(url, active.installSource)
-                assertEquals(listOf(listOf("offline-check")), active.approvedOfflineCommands)
-                verifyReusableOfflineRuns(viewModel, conversation, 2)
-            }
-
-            instrumentation.runOnMainSync { viewModel.pickSkillInput(key, inputUri) }
-            withTimeout(15_000) { viewModel.state.first { it.skillInputName == inputName } }
             instrumentation.runOnMainSync { viewModel.send(RUN_PROMPT) }
             val pending = withTimeout(15_000) { graph.runner.pendingApprovals.first { approvals ->
                 approvals.values.any { it.conversationId == conversation && it.event.approval.call.call.name == "skill_run" }
@@ -449,7 +356,7 @@ class SkillRuntimeUiTest {
     private fun TaskEvent.ended(task: String): Boolean =
         taskId == task && (this is TaskEvent.TaskFinished || this is TaskEvent.TaskFailed || this is TaskEvent.TaskCancelled)
 
-    @Test fun workerIsolatesInputPrivateDataAndSocketsAndReapsOnEveryTerminalPath() = runBlocking {
+    @Test fun workerIsolatesPrivateDataAndSocketsAndReapsOnEveryTerminalPath() = runBlocking {
         val worker = IsolatedSkillWorker(app)
         val archive = npmFixture()
         val echo = echoUrl()
@@ -463,7 +370,6 @@ class SkillRuntimeUiTest {
             suspend fun run(mode: String, grant: SkillEgress, pid: CompletableDeferred<Int>) = grant.use {
                 worker.run(
                     archive.inputStream(), SKILL_ID, "index.cjs", listOf(mode, echo) + controls.map { it.path },
-                    SELECTED_INPUT.byteInputStream(),
                     broker = { line ->
                         val process = framePid(line)
                         if (process == null) grant.exchange(line) else {
@@ -479,7 +385,7 @@ class SkillRuntimeUiTest {
                 val grant = SkillEgress(SkillEgressPolicy.Public)
                 val result = run(mode, grant, pid)
                 assertEquals(result.output, if (mode == "finish") 0 else 17, result.exitCode)
-                assertTrue(result.output, "isolated input and sockets verified" in result.output)
+                assertTrue(result.output, "isolated sockets verified" in result.output)
                 controls.forEach { assertEquals("protected-marker", it.readText()) }
                 awaitReaped(pid.await())
                 assertRevoked(grant)
@@ -515,17 +421,17 @@ class SkillRuntimeUiTest {
         val archive = npmFixture()
         val request = listOf("network", echo)
         val denied = SkillEgress(SkillEgressPolicy.Offline).use { broker ->
-            worker.run(archive.inputStream(), SKILL_ID, "index.cjs", request + "offline", null, broker::exchange)
+            worker.run(archive.inputStream(), SKILL_ID, "index.cjs", request + "offline", broker::exchange)
         }
         assertEquals(denied.output, 0, denied.exitCode)
         assertTrue("offline network denied" in denied.output)
         val approved = SkillEgress(SkillEgressPolicy.Public).use { broker ->
-            worker.run(archive.inputStream(), SKILL_ID, "index.cjs", request + "public", null, broker::exchange)
+            worker.run(archive.inputStream(), SKILL_ID, "index.cjs", request + "public", broker::exchange)
         }
         assertEquals(approved.output, 0, approved.exitCode)
         assertTrue("two HTTPS origins and WSS verified" in approved.output)
         val fresh = SkillEgress(SkillEgressPolicy.Offline).use { broker ->
-            worker.run(archive.inputStream(), SKILL_ID, "index.cjs", request + "offline", null, broker::exchange)
+            worker.run(archive.inputStream(), SKILL_ID, "index.cjs", request + "offline", broker::exchange)
         }
         assertEquals(fresh.output, 0, fresh.exitCode)
         assertTrue("offline network denied" in fresh.output)
@@ -598,7 +504,7 @@ class SkillRuntimeUiTest {
         private val failure = AtomicReference<Exception>()
         private val arguments = JSONObject()
             .put("skill", SKILL_ID)
-            .put("args", JSONArray(listOf("network", echo, "public", "selected")))
+            .put("args", JSONArray(listOf("network", echo, "public")))
             .put("publicInternet", true)
             .toString()
         private val worker = thread(isDaemon = true, name = "runtime-fixture-provider") {
@@ -619,7 +525,6 @@ class SkillRuntimeUiTest {
             val payload = ByteArray(headers.getValue("content-length").toInt().also { check(it in 1..262_144) })
             input.readFully(payload)
             val body = payload.decodeToString()
-            check(SELECTED_INPUT !in body) { "Selected file bytes reached the model" }
             val request = JSONObject(body)
             val messages = request.getJSONArray("messages")
             val last = messages.getJSONObject(messages.length() - 1)
@@ -663,7 +568,6 @@ class SkillRuntimeUiTest {
     private companion object {
         const val SKILL_ID = SkillRuntimeFixture.ID
         const val NO_GRANT = """{"ok":false,"error":"No network grant"}"""
-        const val SELECTED_INPUT = SkillRuntimeFixture.INPUT
         const val FIXTURE_KEY = "local-runtime-fixture"
         const val RUN_PROMPT = "Run the isolated network fixture."
         const val OFFLINE_PROMPT = "Run the preapproved offline fixture."

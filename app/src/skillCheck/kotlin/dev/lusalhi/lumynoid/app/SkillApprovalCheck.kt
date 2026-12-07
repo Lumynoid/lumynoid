@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.SystemClock
 import dev.lusalhi.lumynoid.app.skill.AndroidCliSkillRuntime
-import dev.lusalhi.lumynoid.app.skill.SkillDownloads
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.CliSkillInvocation
@@ -17,9 +16,7 @@ import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
-import dev.lusalhi.lumynoid.core.SkillAccountRead
 import dev.lusalhi.lumynoid.core.SkillArtifact
-import dev.lusalhi.lumynoid.core.SkillInput
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
@@ -28,9 +25,7 @@ import dev.lusalhi.lumynoid.data.LumynoidData
 import dev.lusalhi.lumynoid.userland.UserlandRuntime
 import java.io.File
 import java.nio.file.Files
-import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,17 +44,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 private const val INSTALL = "skill_install"
-private const val PAIR = "skill_account_pair"
 private const val RUN = "skill_run"
 private const val DENY_PROMPT = "Skenario uji: tolak eksekusi skill."
 private const val APPROVE_PROMPT = "Skenario uji: setujui eksekusi skill."
 private const val NETWORK_MARKER = "two HTTPS origins and WSS verified"
 private const val OFFLINE_PROMPT = "Skenario uji: jalankan perintah luring"
-private const val ACCOUNT_PROMPT = "Skenario uji: baca akun "
 private const val GATE_TIMEOUT_MS = 20_000L
 private const val WORKER_TIMEOUT_MS = 90_000L
-private const val OTHER_SKILL = "second-runtime-fixture"
-private const val SESSION_TIMEOUT_MS = 15 * 60 * 1_000L
 
 internal suspend fun checkSkillApproval(context: Context, fixture: ByteArray): String = withContext(Dispatchers.IO) {
     val artifact = SkillArtifact.fromNpmArchive(fixture)
@@ -68,9 +59,7 @@ internal suspend fun checkSkillApproval(context: Context, fixture: ByteArray): S
     try {
         val isolated = SkillApprovalContext(context.applicationContext, root)
         val model = SkillApprovalModel()
-        val sessionTimeOffset = AtomicLong()
-        val account = SkillAccountFixture(artifact) { SystemClock.elapsedRealtime() + sessionTimeOffset.get() }
-        val runtime = ObservedSkillRuntime(AndroidCliSkillRuntime(isolated, accounts = account.sessions))
+        val runtime = ObservedSkillRuntime(AndroidCliSkillRuntime(isolated))
         lateinit var runner: TaskRunner
         LumynoidData(
             isolated,
@@ -93,18 +82,14 @@ internal suspend fun checkSkillApproval(context: Context, fixture: ByteArray): S
                     data.conversations.create("Uji persetujuan skill").id
                 }
                 SkillApprovalTrace(data, runner, conversationId)
-                    .verify(artifact, archiveSha256, isolated.filesDir, runtime, model, account, fixture) {
-                        sessionTimeOffset.addAndGet(SESSION_TIMEOUT_MS)
-                    }
+                    .verify(artifact, archiveSha256, isolated.filesDir, runtime, model)
             } finally {
                 withContext(NonCancellable) { runnerJob.cancelAndJoin() }
             }
         }
         "Persetujuan disimulasikan: penolakan tidak memasang atau menjalankan skill. " +
             "Arsip SHA-256 $archiveSha256 terpasang tanpa postinstall; akses HTTPS/WSS per panggilan tetap terpisah. " +
-            "Perintah luring dan dua pembacaan akun uji dipakai ulang; respons gagal juga tidak membocorkan token. " +
-            "Skill lain, operasi atau tujuan berbeda, sesi kedaluwarsa atau dicabut, dan revisi pengganti ditolak. " +
-            "Arsip lokal dan HTTPS yang sama diuji."
+            "Perintah luring yang disetujui dipakai ulang tanpa kartu baru, dan revisi pengganti memerlukan persetujuan sendiri."
     } finally {
         check(root.deleteRecursively()) { "Penyimpanan sementara uji tidak terhapus." }
     }
@@ -121,9 +106,6 @@ private class SkillApprovalTrace(
         filesDir: File,
         runtime: ObservedSkillRuntime,
         model: SkillApprovalModel,
-        account: SkillAccountFixture,
-        fixture: ByteArray,
-        expireAccount: () -> Unit,
     ) {
         val declinedInstall = requestInstall(artifact, archiveSha256)
         check(runtime.installs.get() == 0 && data.skills.active().isEmpty()) { "Skill dipasang sebelum izin." }
@@ -145,8 +127,7 @@ private class SkillApprovalTrace(
         ) { "Instalasi tanpa postinstall gagal: ${installResult.outcome.output}" }
         verifyInstalled(artifact, SkillArtifact.LOCAL_SOURCE, "Instalasi lokal")
 
-        val input = SkillInput.snapshot("selected.txt", SkillRuntimeFixture.INPUT.encodeToByteArray())
-        val declinedRun = requestRun(DENY_PROMPT, input, archiveSha256)
+        val declinedRun = requestRun(DENY_PROMPT, archiveSha256)
         check(runtime.runs.get() == 0) { "Skill dijalankan sebelum izin." }
         val deniedRunEvents = decide(declinedRun, ApprovalDecision.DENY)
         check(runtime.runs.get() == 0 && deniedRunEvents.none { it is TaskEvent.ToolResult } &&
@@ -155,90 +136,27 @@ private class SkillApprovalTrace(
 
         repeat(2) { runWithoutCard("$OFFLINE_PROMPT lokal $it", SkillRuntimeFixture.OFFLINE_MARKER) }
 
-        // Send only the example archive, after verifying the local approval and execution path.
-        val archiveUrl = "https://httpbingo.org/base64/" + Base64.getUrlEncoder().encodeToString(fixture)
-        val remote = SkillDownloads().proposal(archiveUrl)
-        check(remote.artifact.cli?.sha256 == archiveSha256) { "Arsip HTTPS berbeda dari fixture lokal." }
-        val fromUrl = requestInstall(remote.artifact, archiveSha256, remote.source)
-        approveInstall(fromUrl, "Instalasi HTTPS")
-        verifyInstalled(remote.artifact, remote.source, "Instalasi HTTPS")
-        repeat(2) { runWithoutCard("$OFFLINE_PROMPT HTTPS $it", SkillRuntimeFixture.OFFLINE_MARKER) }
+        val workerRunsBefore = runtime.runs.get()
 
-        check(account.requests.isEmpty()) { "Permintaan akun terkirim sebelum pairing." }
-        pairAccount(artifact, account)
-
-        val workerRunsBeforeAccount = runtime.runs.get()
-        runWithoutCard(accountPrompt(SkillAccountRead.STATUS.command), """{"active":true}""")
-        runWithoutCard(accountPrompt(SkillAccountRead.ACCESS.command), """{"allowed":false}""")
-        runWithoutCard(accountPrompt(SkillAccountRead.STATUS.command), "The account read did not complete.", succeeded = false)
-        check(runtime.runs.get() == workerRunsBeforeAccount) { "Pembacaan akun masuk ke worker CLI." }
-        val expectedRequests = listOf("/status", "/access", "/status")
-        check(account.requests.map { it.url.encodedPath } == expectedRequests) {
-            "Urutan atau tujuan pembacaan akun uji tidak cocok."
-        }
-
-        data.skills.install(SkillArtifact.fromNpmArchive(SkillRuntimeFixture.archive(OTHER_SKILL)))
-        rejectAccountRead(accountPrompt(SkillAccountRead.STATUS.command, skillId = OTHER_SKILL))
-        rejectAccountRead(accountPrompt(SkillAccountRead.STATUS.command, "https://other.example/"))
-        rejectAccountRead(accountPrompt("upload"))
-        rejectAccountRead(accountPrompt("delete"))
-
-        // Run the public worker while the unrelated authenticated lane has an active session.
-        val approvedRun = requestRun(APPROVE_PROMPT, input, archiveSha256)
+        val approvedRun = requestRun(APPROVE_PROMPT, archiveSha256)
         check(approvedRun.taskId != declinedRun.taskId && approvedRun.approval.id != declinedRun.approval.id &&
             approvedRun.approval.call.call.id != declinedRun.approval.call.call.id &&
-            runtime.runs.get() == workerRunsBeforeAccount
+            runtime.runs.get() == workerRunsBefore
         ) { "Eksekusi baru tidak menunggu persetujuan tersendiri." }
         val runEvents = decide(approvedRun, ApprovalDecision.APPROVE, WORKER_TIMEOUT_MS, "Eksekusi CLI publik")
         val result = runEvents.resultFor(approvedRun, "Eksekusi CLI publik")
-        check(runtime.runs.get() == workerRunsBeforeAccount + 1 &&
+        check(runtime.runs.get() == workerRunsBefore + 1 &&
             result.outcome.succeeded == true && result.outcome.exitCode == 0 &&
             result.outcome.target == artifact.id && NETWORK_MARKER in result.outcome.output
-        ) { "Skill tidak memverifikasi input dan jaringan uji: ${result.outcome.output}" }
+        ) { "Skill tidak memverifikasi jaringan uji: ${result.outcome.output}" }
         check(result.modelCallId == result.callId && model.returnedCallId.get() == result.callId &&
             runEvents.last() is TaskEvent.TaskFinished
         ) { "Hasil eksekusi tidak kembali tepat sekali dengan ID panggilan yang disetujui." }
-        check(account.requests.size == expectedRequests.size) { "CLI publik mencapai layanan akun uji." }
 
-        val status = accountPrompt(SkillAccountRead.STATUS.command)
-        expireAccount()
-        rejectAccountRead(status)
-        pairAccount(artifact, account)
-        account.sessions.revoke(artifact.id)
-        rejectAccountRead(status)
-        pairAccount(artifact, account)
         val replacement = SkillArtifact.fromNpmArchive(SkillRuntimeFixture.archive(version = "1.0.1"))
         val changed = requestInstall(replacement, checkNotNull(replacement.cli).sha256)
         approveInstall(changed, "Pemasangan revisi pengganti")
         verifyInstalled(replacement, SkillArtifact.LOCAL_SOURCE, "Pemasangan revisi pengganti")
-        rejectAccountRead(status)
-        check(account.requests.size == expectedRequests.size && runtime.runs.get() == workerRunsBeforeAccount + 1) {
-            "Sesi yang kedaluwarsa, dicabut, atau diganti mencoba mengakses akun atau worker."
-        }
-        check(data.events.history(conversationId).none { SkillAccountFixture.MARKER in it.toString() }) {
-            "Token akun uji muncul di log."
-        }
-    }
-
-    private suspend fun pairAccount(artifact: SkillArtifact, account: SkillAccountFixture) {
-        val pairing = request(PAIR, RiskAssessment.PERSISTENT) {
-            runner.submitSkillPair(conversationId, account.sessions.proposal(artifact.id, SkillAccountFixture.MARKER))
-        }
-        val reads = pairing.approval.call.description.args.getValue("skillAccountReads").content
-        check(account.policy.destinations.all { (read, url) -> "${read.command}: GET $url" in reads }) {
-            "Kartu pairing tidak menampilkan operasi dan tujuan yang diizinkan."
-        }
-        val result = decide(pairing, ApprovalDecision.APPROVE, phase = "Pairing akun").resultFor(pairing, "Pairing akun")
-        check(result.outcome.succeeded == true &&
-            account.sessions.hasSession(account.policy, SkillAccountRead.STATUS)
-        ) { "Pairing disetujui tetapi sesi akun uji tidak aktif." }
-    }
-
-    private suspend fun rejectAccountRead(prompt: String) {
-        val history = taskHistory(runner.submit(TaskRequest(Origin.User, conversationId, prompt)), prompt)
-        check((history.last() as? TaskEvent.TaskFailed)?.reason == FailureReason.TOOL_DENIED &&
-            history.none { it is TaskEvent.ToolResult }
-        ) { "Akses di luar izin akun tidak ditolak: $prompt" }
     }
 
     private suspend fun runWithoutCard(prompt: String, output: String, succeeded: Boolean = true) {
@@ -299,16 +217,14 @@ private class SkillApprovalTrace(
 
     private suspend fun requestRun(
         prompt: String,
-        input: SkillInput,
         archiveSha256: String,
     ): TaskEvent.ApprovalRequested = request(RUN, RiskAssessment.EGRESS) {
-        runner.submit(TaskRequest(Origin.User, conversationId, prompt), input)
+        runner.submit(TaskRequest(Origin.User, conversationId, prompt))
     }.also {
         val fields = it.approval.call.description.args
         check(fields["skillArchiveSha256"] == JsonPrimitive(archiveSha256) &&
-            fields["skillInternet"] == JsonPrimitive(true) && fields["skillInput"] == JsonPrimitive(input.name) &&
-            fields["skillInputSha256"] == JsonPrimitive(input.sha256)
-        ) { "Permintaan eksekusi tidak cocok dengan revisi, input, atau izin internet uji." }
+            fields["skillInternet"] == JsonPrimitive(true) && "skillInput" !in fields
+        ) { "Permintaan eksekusi tidak cocok dengan revisi atau izin internet uji." }
     }
 
     private suspend fun request(
@@ -360,34 +276,19 @@ private fun List<TaskEvent>.resultFor(pending: TaskEvent.ApprovalRequested, phas
     return result
 }
 
-private fun accountPrompt(vararg args: String, skillId: String = SkillRuntimeFixture.ID): String =
-    "$ACCOUNT_PROMPT$skillId ${args.joinToString(" ")}"
-
 private class SkillApprovalModel : LlmPort {
     val returnedCallId = AtomicReference<String>()
     private val arguments = buildJsonObject {
         put("skill", SkillRuntimeFixture.ID)
-        put("args", JsonArray(listOf("network", SkillRuntimeFixture.ECHO, "public", "selected").map(::JsonPrimitive)))
+        put("args", JsonArray(listOf("network", SkillRuntimeFixture.ECHO, "public").map(::JsonPrimitive)))
         put("publicInternet", true)
     }.toString()
 
     override fun stream(request: LlmRequest): Flow<LlmChunk> {
-        check(request.messages.none { message ->
-            SkillRuntimeFixture.INPUT in message.content || message.toolCalls.any { SkillRuntimeFixture.INPUT in it.argsJson }
-        }) { "Isi input terpilih sampai ke model uji." }
-        check(SkillAccountFixture.MARKER !in request.toString()) { "Token akun sampai ke model." }
         val userIndex = request.messages.indexOfLast { it.role == Role.USER }
         val prompt = request.messages[userIndex].content
         val args = when {
             prompt.startsWith(OFFLINE_PROMPT) -> """{"skill":"${SkillRuntimeFixture.ID}","args":["offline-check"],"publicInternet":false}"""
-            prompt.startsWith(ACCOUNT_PROMPT) -> {
-                val invocation = prompt.removePrefix(ACCOUNT_PROMPT).split(' ')
-                buildJsonObject {
-                    put("skill", invocation.first())
-                    put("args", JsonArray((listOf("account") + invocation.drop(1)).map(::JsonPrimitive)))
-                    put("publicInternet", false)
-                }.toString()
-            }
             prompt == DENY_PROMPT || prompt == APPROVE_PROMPT -> arguments
             else -> error("Permintaan model bukan dari skenario uji.")
         }
@@ -399,7 +300,7 @@ private class SkillApprovalModel : LlmPort {
         val result = turn.filter { it.role == Role.TOOL }.single()
         val call = turn.flatMap { it.toolCalls }.single()
         check(request.messages.last() == result && call.name == RUN && result.toolCallId == call.id)
-        if (prompt.startsWith(OFFLINE_PROMPT) || prompt.startsWith(ACCOUNT_PROMPT)) {
+        if (prompt.startsWith(OFFLINE_PROMPT)) {
             return flowOf(LlmChunk.TextDelta("Tugas uji selesai."), LlmChunk.Done)
         }
         val reply = if (prompt == DENY_PROMPT) {
@@ -426,7 +327,6 @@ private class ObservedSkillRuntime(private val runtime: AndroidCliSkillRuntime) 
     }
 
     override suspend fun run(invocation: CliSkillInvocation): ToolOutcome {
-        check(invocation.args.none { SkillAccountFixture.MARKER in it }) { "Token akun sampai ke worker." }
         runs.incrementAndGet()
         return runtime.run(invocation)
     }
