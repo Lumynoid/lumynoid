@@ -1,0 +1,18 @@
+Lumynoid is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product bundles the third-party files listed below. Each ships with its
+licence text inside the APK under assets/licenses/ and in this repository.
+
+Geist and Geist Mono (fonts)
+  Version:   v1.9.2
+  Source:    https://github.com/vercel/geist-font (fonts/Geist/ttf, fonts/GeistMono/ttf)
+  Licence:   SIL Open Font License 1.1
+  Licence file: app/src/main/assets/licenses/geist-OFL.txt
+  Files:     app/src/main/res/font/geist_*.ttf, app/src/main/res/font/geistmono_*.ttf
+
+Lucide (icons, converted to Android vector drawables by scripts/lucide_to_vector.py)
+  Version:   v1.88.0
+  Source:    https://github.com/lucide-icons/lucide (lucide-icons-1.88.0.zip release asset)
+  Licence:   ISC License (some icons derived from Feather are also under the MIT License; both texts are in the file)
+  Licence file: app/src/main/assets/licenses/lucide-LICENSE.txt
+  Files:     app/src/main/res/drawable/ic_lucide_*.xml

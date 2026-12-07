@@ -31,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -385,7 +384,7 @@ private fun LabeledValue(label: String, value: String) {
 private fun ToolText(@StringRes label: Int, value: String, maxHeight: Dp = 240.dp) {
     Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
     SelectionContainer(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
-        Text(value, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        Text(value, style = MaterialTheme.typography.bodySmall, fontFamily = LumynoidTheme.monoFamily)
     }
 }
 

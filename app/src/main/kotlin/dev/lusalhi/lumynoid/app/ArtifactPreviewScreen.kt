@@ -31,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -49,7 +48,7 @@ internal fun PreviewCard(artifact: ArtifactIdentity, onOpen: (ArtifactIdentity) 
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
-            Text(artifact.path, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+            Text(artifact.path, style = MaterialTheme.typography.bodyMedium, fontFamily = LumynoidTheme.monoFamily)
             Text(artifact.mediaType, style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -82,7 +81,7 @@ internal fun PreviewHeader(path: String, onClose: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.preview_open), style = MaterialTheme.typography.labelLarge)
-            Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Monospace)
+            Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = LumynoidTheme.monoFamily)
         }
         TextButton(onClick = onClose) { Text(stringResource(R.string.preview_close)) }
     }
@@ -120,7 +119,7 @@ private fun TextFilePreview(graph: AppGraph, artifact: ArtifactIdentity, index: 
                 SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
                     LazyColumn(contentPadding = PaddingValues(16.dp), modifier = Modifier.fillMaxSize()) {
                         items(chunks.size) { index ->
-                            Text(chunks[index], fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+                            Text(chunks[index], fontFamily = LumynoidTheme.monoFamily, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Wonder "Lumynoid - Monochrome + Pink" bg token, light. Shown as the window background while the app opens. -->
+    <color name="lumynoid_bg">#ffffff</color>
+    <!-- Signal (pink) token, light; accent of the framework date/time pickers. -->
+    <color name="lumynoid_signal">#d61f69</color>
+    <!-- White launcher tile (design/logo/api-bot/icon-light.svg); launchers do not switch it by night mode. -->
+    <color name="ic_launcher_background">#ffffff</color>
+</resources>

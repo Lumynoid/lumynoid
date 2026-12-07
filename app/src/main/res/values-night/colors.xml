@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Wonder "Lumynoid - Monochrome + Pink" bg token, dark. -->
+    <color name="lumynoid_bg">#0a0a0a</color>
+    <!-- Signal (pink) token, dark. -->
+    <color name="lumynoid_signal">#ff5c9a</color>
+</resources>
