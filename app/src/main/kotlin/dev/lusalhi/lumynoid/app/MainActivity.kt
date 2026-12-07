@@ -175,6 +175,8 @@ internal fun Screens(
     webSearchSettings: WebSearchSettings,
 ) {
     val context = LocalContext.current
+    // Kept here, above the screen switch, so leaving the chat and coming back does not offer the same setup sheet again.
+    var shownSetupSheets by rememberSaveable { mutableStateOf(ArrayList<String>()) }
     when (state.screen) {
         Screen.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
@@ -249,6 +251,8 @@ internal fun Screens(
                             }
                         } else null,
                         onClearSkillInput = viewModel::clearSkillInput,
+                        shownSetupSheetIds = shownSetupSheets,
+                        onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
                     )
                 }
             } else if (state.screen == Screen.WEB_SEARCH_SETTINGS) {

@@ -1,34 +1,35 @@
 package dev.lusalhi.lumynoid.app
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
-import com.mikepenz.markdown.compose.LocalMarkdownColors
-import com.mikepenz.markdown.compose.LocalMarkdownDimens
-import com.mikepenz.markdown.compose.LocalMarkdownPadding
-import com.mikepenz.markdown.compose.elements.MarkdownCodeBackground
-import com.mikepenz.markdown.compose.elements.material.MarkdownBasicText
 import org.intellij.markdown.ast.findChildOfType
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
@@ -108,7 +109,8 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier) {
     }
 
     val referenceLinks = remember { ReferenceLinkHandlerImpl() }
-    val linkStyle = SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline)
+    val tokens = LumynoidTheme.colors
+    val linkStyle = SpanStyle(color = tokens.text, textDecoration = TextDecoration.Underline)
     val imageTemplate = stringResource(R.string.link_image_label)
     val annotator = remember(linkStyle, imageTemplate) { safeMarkdownAnnotator(referenceLinks, linkStyle, imageTemplate) }
     val components = remember(referenceLinks, linkStyle, imageTemplate) {
@@ -140,12 +142,13 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier) {
     CompositionLocalProvider(LocalUriHandler provides dialogHandler) {
         Markdown(
             markdownState = state,
-            colors = markdownColor(text = textColor, codeBackground = textColor.copy(alpha = 0.1f)),
+            colors = markdownColor(text = textColor, codeBackground = tokens.fill, inlineCodeBackground = tokens.fill),
             typography = markdownTypography(
-                code = MaterialTheme.typography.bodyMedium.copy(fontFamily = LumynoidTheme.monoFamily),
+                textLink = TextLinkStyles(style = linkStyle),
+                code = LumynoidTheme.mono.copy(fontSize = 12.5.sp, lineHeight = 19.sp),
                 inlineCode = MaterialTheme.typography.bodyLarge.copy(
                     fontFamily = LumynoidTheme.monoFamily,
-                    fontSize = TextUnit.Unspecified,
+                    fontSize = 14.sp,
                 ),
             ),
             modifier = modifier,
@@ -173,51 +176,95 @@ private fun CodeFence(model: MarkdownComponentModel) {
 
 @Composable
 private fun CodeBlock(code: String, language: String?, style: TextStyle) {
-    val shape = RoundedCornerShape(LocalMarkdownDimens.current.codeBackgroundCornerSize)
-    MarkdownCodeBackground(
-        color = LocalMarkdownColors.current.codeBackground,
-        shape = shape,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        language = language,
-        code = code,
+    val colors = LumynoidTheme.colors
+    val shape = LumynoidShapes.field
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .clip(shape)
+            .background(colors.fill),
     ) {
-        MarkdownBasicText(
-            text = AnnotatedString(code),
-            style = style,
-            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(LocalMarkdownPadding.current.codeBlock),
+        // The language header only appears when the fence names one.
+        language?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.text3,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+        }
+        Text(
+            AnnotatedString(code),
+            style = style.copy(color = colors.text),
+            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
         )
     }
 }
 
+/** The link confirmation sheet: the full address, selectable and scrollable, then Cancel or Open (AD-9). */
 @Composable
 private fun LinkDialog(url: String, platformHandler: UriHandler, onDismiss: () -> Unit) {
+    val colors = LumynoidTheme.colors
     val openable = openableUri(url)
     var failed by remember(url) { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.link_dialog_title)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                SelectionContainer { Text(url) }
-                if (openable == null) {
-                    Text(stringResource(R.string.link_cannot_open), color = MaterialTheme.colorScheme.error)
-                } else if (failed) {
-                    Text(stringResource(R.string.link_no_app), color = MaterialTheme.colorScheme.error)
+    val domain = remember(url) { urlDomain(url) }
+    LumynoidBottomSheet(onDismiss) {
+        Column(Modifier.padding(top = 10.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LucideIcon(R.drawable.ic_lucide_external_link, contentDescription = null, size = 20.dp, tint = colors.text)
+                Text(
+                    stringResource(R.string.link_dialog_title),
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
+                    color = colors.text,
+                )
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(LumynoidShapes.field)
+                    .background(colors.fill)
+                    .heightIn(max = 240.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+            ) {
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (domain != null) {
+                            Text(
+                                domain,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.text,
+                            )
+                        }
+                        Text(url, style = LumynoidTheme.mono, color = colors.text2)
+                    }
                 }
             }
-        },
-        confirmButton = {
-            if (openable != null) {
-                TextButton(onClick = {
-                    try {
-                        platformHandler.openUri(openable)
-                        onDismiss()
-                    } catch (_: Exception) {
-                        failed = true
-                    }
-                }) { Text(stringResource(R.string.link_open)) }
+            if (openable == null) {
+                Text(stringResource(R.string.link_cannot_open), style = MaterialTheme.typography.bodyMedium, color = colors.error)
+            } else {
+                if (failed) Text(stringResource(R.string.link_no_app), style = MaterialTheme.typography.bodyMedium, color = colors.error)
+                Text(stringResource(R.string.link_helper), style = MaterialTheme.typography.bodyMedium, color = colors.text2)
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.link_cancel)) } },
-    )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton(stringResource(R.string.link_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
+                if (openable != null) {
+                    PrimaryButton(
+                        stringResource(R.string.link_open),
+                        onClick = {
+                            try {
+                                platformHandler.openUri(openable)
+                                onDismiss()
+                            } catch (_: Exception) {
+                                failed = true
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
 }

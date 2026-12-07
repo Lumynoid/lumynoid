@@ -26,6 +26,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
@@ -221,11 +222,14 @@ class SkillInstallationUiTest {
     }
 
     private fun requestInstall(sample: SkillArtifact) {
-        tap(await(app.getString(R.string.chat_settings_menu)))
+        tap(await(app.getString(R.string.chat_more)))
         tap(await(app.getString(R.string.chat_sample_skill)))
-        await(app.getString(R.string.approval_required), scroll = true)
-        await(field(R.string.tool_field_skill, sample.id))
-        await(field(R.string.tool_field_skill_version, sample.version))
+        await(app.getString(R.string.approval_required).uppercase(Locale.getDefault()), scroll = true)
+        // The chat card shows each field as a label and a separate value, so check the values.
+        await(app.getString(R.string.tool_field_skill))
+        await(sample.id)
+        await(app.getString(R.string.tool_field_skill_version))
+        await(sample.version)
     }
 
     private fun assertApprovedRevision(sample: SkillArtifact) {
@@ -239,7 +243,8 @@ class SkillInstallationUiTest {
     }
 
     private suspend fun startDraft(model: ChatViewModel): ChatState {
-        tap(await(app.getString(R.string.chat_new)))
+        tap(await(app.getString(R.string.chat_more)))
+        tap(await(app.getString(R.string.chat_menu_new)))
         await(app.getString(R.string.chat_empty))
         awaitInput("")
         return withTimeout(TIMEOUT) {
@@ -248,15 +253,17 @@ class SkillInstallationUiTest {
     }
 
     private fun openLog() {
-        tap(await(app.getString(R.string.chat_action_log)))
-        await(app.getString(R.string.action_log_title))
+        tap(await(app.getString(R.string.chat_more)))
+        tap(await(app.getString(R.string.action_log_title)))
+        // The menu item and the screen title share a label, so wait for the log screen's own Back button.
+        await(app.getString(R.string.action_log_back))
     }
 
     private fun closeApprovedRevision() {
         backFromLog()
         await(app.getString(R.string.action_log_title))
         backFromLog()
-        await(app.getString(R.string.chat_settings_menu))
+        await(app.getString(R.string.chat_more))
     }
 
     private fun backFromLog() = tap(await(app.getString(R.string.action_log_back)))

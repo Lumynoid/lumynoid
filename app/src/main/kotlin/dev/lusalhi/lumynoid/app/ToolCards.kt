@@ -3,22 +3,28 @@ package dev.lusalhi.lumynoid.app
 import android.content.Context
 import android.os.SystemClock
 import android.text.format.DateFormat
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,16 +35,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
-import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
@@ -222,44 +232,215 @@ internal fun ScheduleSummaryBlock(summary: ScheduleCardSummary, selectablePrompt
     }
 }
 
+/** How a requested call stands in the chat, from recorded evidence only. */
+internal enum class ActivityStatus { RUNNING, SUCCEEDED, FAILED, UNCONFIRMED, NO_RESULT }
+
+/**
+ * A recorded failure or a nonzero exit is a failure even when the tool also marked success; a result with
+ * neither verdict is unconfirmed, and a call with no result that is not running is never shown as done.
+ */
+internal fun activityStatus(row: ChatRow.Activity, runningTaskId: String?): ActivityStatus {
+    val outcome = row.outcome
+        ?: return if (runningTaskId != null && row.taskId == runningTaskId) ActivityStatus.RUNNING else ActivityStatus.NO_RESULT
+    return when {
+        outcome.succeeded == false || (outcome.exitCode != null && outcome.exitCode != 0) -> ActivityStatus.FAILED
+        outcome.succeeded == true -> ActivityStatus.SUCCEEDED
+        else -> ActivityStatus.UNCONFIRMED
+    }
+}
+
+/** Every card key that [toolTitle] names. A new tool needs an entry in both. */
+internal val TOOL_CARD_KEYS = listOf(
+    "shell_read_file", "shell_create_file", "shell_replace_file", "shell_npm_install", "shell_run_script",
+    "runtime_setup", "runtime_probe", "glibc_setup", "package_plan", "package_install", "package_run",
+    ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
+    ScheduleToolProvider.CARD_DELETE,
+    "web_search", "web_read",
+    "skill_install", "skill_run", "skill_account_pair", "skill_account_read",
+    "skill_financial_preview", "skill_financial_execute",
+)
+
+/** The icon for an unknown tool; no known tool uses it. */
+@DrawableRes
+internal const val TOOL_ICON_DEFAULT = R.drawable.ic_lucide_wrench
+
+@DrawableRes
+internal fun toolIcon(key: String): Int = when (key) {
+    "shell_read_file" -> R.drawable.ic_lucide_file_text
+    "shell_create_file" -> R.drawable.ic_lucide_file_plus
+    "shell_replace_file" -> R.drawable.ic_lucide_pencil
+    "shell_npm_install", "package_install" -> R.drawable.ic_lucide_package
+    "shell_run_script", "package_run" -> R.drawable.ic_lucide_square_terminal
+    "runtime_setup", "glibc_setup" -> R.drawable.ic_lucide_hard_drive_download
+    "runtime_probe" -> R.drawable.ic_lucide_terminal
+    "package_plan" -> R.drawable.ic_lucide_scroll_text
+    ScheduleToolProvider.CARD_CREATE -> R.drawable.ic_lucide_calendar_plus
+    ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE -> R.drawable.ic_lucide_calendar_clock
+    ScheduleToolProvider.CARD_DELETE -> R.drawable.ic_lucide_trash_2
+    "web_search" -> R.drawable.ic_lucide_search
+    "web_read" -> R.drawable.ic_lucide_globe
+    "skill_install", "skill_run" -> R.drawable.ic_lucide_puzzle
+    "skill_account_pair", "skill_account_read" -> R.drawable.ic_lucide_key_round
+    "skill_financial_preview", "skill_financial_execute" -> R.drawable.ic_lucide_shield_check
+    else -> TOOL_ICON_DEFAULT
+}
+
+/** Where an approval card stands. Only [PENDING] can still be decided. */
+internal enum class ApprovalStatus { PENDING, APPROVED, DENIED, EXPIRED, CANCELLED, INACTIVE }
+
+internal fun approvalStatus(row: ChatRow.Approval, elapsedDeadline: Long?, now: Long): ApprovalStatus = when {
+    row.resolution == ApprovalResolution.APPROVED -> ApprovalStatus.APPROVED
+    row.resolution == ApprovalResolution.DENIED -> ApprovalStatus.DENIED
+    row.resolution == ApprovalResolution.EXPIRED -> ApprovalStatus.EXPIRED
+    row.resolution == ApprovalResolution.CANCELLED -> ApprovalStatus.CANCELLED
+    row.canDecide(elapsedDeadline, now) -> ApprovalStatus.PENDING
+    !row.closed && elapsedDeadline != null -> ApprovalStatus.EXPIRED
+    else -> ApprovalStatus.INACTIVE
+}
+
+@StringRes
+internal fun ApprovalStatus.labelRes(): Int = when (this) {
+    ApprovalStatus.PENDING -> R.string.approval_required
+    ApprovalStatus.APPROVED -> R.string.approval_approved
+    ApprovalStatus.DENIED -> R.string.approval_denied
+    ApprovalStatus.EXPIRED -> R.string.approval_expired
+    ApprovalStatus.CANCELLED -> R.string.approval_cancelled
+    ApprovalStatus.INACTIVE -> R.string.approval_inactive
+}
+
+/** The risk line under an approval's title; null for risks that have no plain-language phrase. */
+@StringRes
+internal fun riskLabelRes(risk: RiskAssessment, descriptionKey: String): Int? = when (risk) {
+    RiskAssessment.DESTRUCTIVE -> if (descriptionKey == "package_run") R.string.tool_risk_package_run else R.string.tool_risk_destructive
+    RiskAssessment.EGRESS -> if (descriptionKey == "skill_run") R.string.tool_risk_skill_run else R.string.tool_risk_egress
+    RiskAssessment.FINANCIAL -> R.string.tool_risk_financial
+    RiskAssessment.PERSISTENT -> R.string.tool_risk_persistent
+    else -> null
+}
+
+@DrawableRes
+internal fun riskIcon(risk: RiskAssessment): Int? = when (risk) {
+    RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL -> R.drawable.ic_lucide_triangle_alert
+    RiskAssessment.EGRESS -> R.drawable.ic_lucide_globe
+    RiskAssessment.PERSISTENT -> R.drawable.ic_lucide_clock
+    else -> null
+}
+
+private val RowShape = RoundedCornerShape(10.dp)
+
 @Composable
-internal fun ActivityCard(row: ChatRow.Activity, conversationId: String?, onOpenArtifact: (ArtifactIdentity) -> Unit) {
+internal fun ActivityCard(
+    row: ChatRow.Activity,
+    conversationId: String?,
+    runningTaskId: String?,
+    onOpenArtifact: (ArtifactIdentity) -> Unit,
+) {
     val outcome = row.outcome
     val description = row.call.description
+    val colors = LumynoidTheme.colors
     val context = LocalContext.current
     val scheduleSummary = scheduleCardSummary(context, description)
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(toolTitle(description)), style = MaterialTheme.typography.titleMedium)
-            if (scheduleSummary != null) ScheduleSummaryBlock(scheduleSummary)
-            if (outcome == null) {
-                Text(stringResource(R.string.tool_no_result), style = MaterialTheme.typography.bodySmall)
-            } else {
-                outcome.target?.let { ToolField(R.string.tool_field_target, it) }
-                outcome.exitCode?.let { ToolField(R.string.tool_field_exit_code, it.toString()) }
-                if (conversationId != null) {
-                    val artifacts = remember(row, conversationId) { row.artifactIdentities(conversationId) }
-                    for (artifact in artifacts) PreviewCard(artifact, onOpenArtifact)
-                }
-                if (row.call.call.name == "shell_run_script" && outcome.artifacts.isEmpty()) {
-                    Text(stringResource(R.string.tool_no_artifact), style = MaterialTheme.typography.bodySmall)
-                }
+    val status = activityStatus(row, runningTaskId)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    // The row shows one line of the target; the full value is in the details.
+    val target = if (scheduleSummary == null) actionTarget(row.call, outcome) else null
+    val failedExit = outcome?.exitCode?.takeIf { it != 0 }
+    val surface = when (status) {
+        ActivityStatus.RUNNING -> Modifier.border(1.dp, colors.borderStrong, RowShape)
+        ActivityStatus.FAILED -> Modifier.background(colors.errorSoft, RowShape)
+        ActivityStatus.SUCCEEDED -> Modifier.background(colors.fill, RowShape)
+        // Without a recorded result the row stays plain: nothing here may look like it worked.
+        ActivityStatus.UNCONFIRMED, ActivityStatus.NO_RESULT -> Modifier.border(1.dp, colors.border, RowShape)
+    }
+    val labelColor = when (status) {
+        ActivityStatus.RUNNING -> colors.text
+        ActivityStatus.FAILED -> colors.error
+        else -> colors.text2
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(surface)
+                .clip(RowShape)
+                .clickable(
+                    onClickLabel = stringResource(if (expanded) R.string.tool_hide_details else R.string.tool_show_details),
+                    role = Role.Button,
+                ) { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (status) {
+                ActivityStatus.RUNNING -> Spinner(14.dp, colors.text)
+                ActivityStatus.FAILED -> LucideIcon(R.drawable.ic_lucide_x, null, size = 14.dp, tint = colors.error)
+                else -> LucideIcon(toolIcon(description.key), null, size = 14.dp, tint = colors.text2)
             }
-            ToolDetails {
-                CallFields(description, exclude = scheduleSummary?.excludedCallFieldKeys().orEmpty())
-                if (outcome != null) {
-                    for (source in outcome.sourceUrls) ToolField(R.string.tool_field_source, source)
-                    if (outcome.output.isNotEmpty()) {
-                        val preview = remember(outcome.output) { outcome.output.take(OUTPUT_PREVIEW_LENGTH) }
-                        ToolText(R.string.tool_field_output, preview)
-                        if (preview.length < outcome.output.length) {
-                            Text(stringResource(R.string.tool_output_preview), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
+            Text(
+                stringResource(toolTitle(description)),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (status == ActivityStatus.RUNNING) FontWeight.Medium else FontWeight.Normal,
+                color = labelColor,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (target != null) {
+                Text(
+                    target,
+                    style = LumynoidTheme.mono.copy(fontSize = 12.5.sp),
+                    color = colors.text3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 160.dp),
+                )
+            }
+            if (failedExit != null) {
+                Text(
+                    stringResource(R.string.tool_exit_short, failedExit),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.error,
+                )
+            }
+            LucideIcon(
+                if (expanded) R.drawable.ic_lucide_chevron_up else R.drawable.ic_lucide_chevron_down,
+                contentDescription = null,
+                size = 16.dp,
+                tint = colors.text3,
+            )
+        }
+        if (scheduleSummary != null) FieldGroup(scheduleItems(scheduleSummary))
+        when (status) {
+            ActivityStatus.NO_RESULT -> NoteText(stringResource(R.string.tool_no_result))
+            ActivityStatus.UNCONFIRMED -> NoteText(stringResource(R.string.tool_unconfirmed))
+            else -> Unit
+        }
+        if (outcome != null) {
+            if (conversationId != null) {
+                val artifacts = remember(row, conversationId) { row.artifactIdentities(conversationId) }
+                for (artifact in artifacts) PreviewCard(artifact, onOpenArtifact)
+            }
+            if (row.call.call.name == "shell_run_script" && outcome.artifacts.isEmpty()) {
+                NoteText(stringResource(R.string.tool_no_artifact))
             }
         }
+        if (expanded) {
+            val exclude = scheduleSummary?.excludedCallFieldKeys().orEmpty()
+            val preview = remember(outcome?.output) { outcome?.output?.take(OUTPUT_PREVIEW_LENGTH).orEmpty() }
+            val items = buildList {
+                outcome?.target?.let { add(FieldItem(stringResource(R.string.tool_field_target), it)) }
+                outcome?.exitCode?.let { add(FieldItem(stringResource(R.string.tool_field_exit_code), it.toString())) }
+                addAll(callFieldItems(description, description.args.keys.filter { it !in exclude }))
+                outcome?.sourceUrls?.forEach { add(FieldItem(stringResource(R.string.tool_field_source), it)) }
+                if (preview.isNotEmpty()) add(FieldItem(stringResource(R.string.tool_field_output), preview, maxHeight = 240.dp))
+            }
+            FieldGroup(items)
+            if (outcome != null && preview.length < outcome.output.length) NoteText(stringResource(R.string.tool_output_preview))
+        }
     }
+}
+
+@Composable
+private fun NoteText(text: String) {
+    Text(text, style = MaterialTheme.typography.labelSmall, color = LumynoidTheme.colors.text3)
 }
 
 @Composable
@@ -275,70 +456,116 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
             now = SystemClock.elapsedRealtime()
         }
     }
-    val pending = row.canDecide(elapsedDeadline, now)
+    val status = approvalStatus(row, elapsedDeadline, now)
     val approval = row.event.approval
     val description = approval.call.description
+    val colors = LumynoidTheme.colors
     val context = LocalContext.current
     val scheduleSummary = scheduleCardSummary(context, description)
-    val summaryFields = when {
-        scheduleSummary != null -> scheduleSummary.excludedCallFieldKeys()
-        description.key == "skill_install" || description.key == "skill_account_pair" -> SKILL_GRANT_SUMMARY_FIELDS
-        description.key == "package_plan" || description.key == "package_install" -> PACKAGE_SUMMARY_FIELDS
-        description.key == "package_run" -> PACKAGE_RUN_SUMMARY_FIELDS
-        else -> APPROVAL_SUMMARY_FIELDS
-    }
-    val label = row.resolution?.approvalLabelRes() ?: when {
-        pending -> R.string.approval_required
-        !row.closed && elapsedDeadline != null -> R.string.approval_expired
-        else -> R.string.approval_inactive
-    }
-    Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(toolTitle(description)), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(label), style = MaterialTheme.typography.labelLarge)
-            if (scheduleSummary != null) {
-                ScheduleSummaryBlock(scheduleSummary)
-            } else {
-                for (key in summaryFields) description.args[key]?.let { CallField(key, it) }
+    val summaryKeys = approvalSummaryKeys(description, scheduleSummary)
+    val split = approvalFieldSplit(description, summaryKeys)
+    val faceItems = if (scheduleSummary != null) scheduleItems(scheduleSummary) else callFieldItems(description, split.face)
+    val detailItems = buildList {
+        addAll(callFieldItems(description, split.details))
+        if (approval.call.call.name == "shell_replace_file") {
+            val proposed = remember(approval.call.call.argsJson) {
+                (parseToolArguments(approval.call.call.argsJson)?.get("content") as? JsonPrimitive)?.content
             }
-            ToolDetails {
-                val riskLabel = when (approval.risk) {
-                    RiskAssessment.DESTRUCTIVE ->
-                        if (description.key == "package_run") R.string.tool_risk_package_run else R.string.tool_risk_destructive
-                    RiskAssessment.EGRESS -> if (description.key == "skill_run") R.string.tool_risk_skill_run else R.string.tool_risk_egress
-                    RiskAssessment.FINANCIAL -> R.string.tool_risk_financial
-                    RiskAssessment.PERSISTENT -> R.string.tool_risk_persistent
-                    else -> R.string.tool_unknown
-                }
-                ToolField(R.string.tool_field_risk, stringResource(riskLabel))
-                CallFields(description, exclude = summaryFields)
-                if (approval.call.call.name == "shell_replace_file") {
-                    val proposed = remember(approval.call.call.argsJson) {
-                        (parseToolArguments(approval.call.call.argsJson)?.get("content") as? JsonPrimitive)?.content
+            if (proposed != null) add(FieldItem(stringResource(R.string.tool_field_new_content), proposed, maxHeight = 240.dp))
+        }
+    }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val title = stringResource(toolTitle(description))
+    if (status == ApprovalStatus.PENDING) {
+        val riskRes = riskLabelRes(approval.risk, description.key)
+        val riskIcon = riskIcon(approval.risk)
+        LumynoidCard(Modifier.fillMaxWidth(), LumynoidCardStyle.Approval) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(8.dp).background(colors.signal, CircleShape))
+                    Text(
+                        stringResource(R.string.approval_required).uppercase(Locale.getDefault()),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.72.sp),
+                        color = colors.signalText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (riskIcon != null) {
+                        LucideIcon(riskIcon, riskRes?.let { stringResource(it) }, size = 13.dp, tint = colors.signalText)
                     }
-                    if (proposed != null) ToolText(R.string.tool_field_new_content, proposed)
                 }
-            }
-            if (pending) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                    TextButton(onClick = { onDecision(ApprovalDecision.DENY) }) { Text(stringResource(R.string.approval_deny)) }
-                    Button(onClick = { onDecision(ApprovalDecision.APPROVE) }) { Text(stringResource(R.string.approval_approve)) }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, color = colors.text)
+                    if (riskRes != null) Text(stringResource(riskRes), style = MaterialTheme.typography.bodyMedium, color = colors.text2)
+                }
+                FieldGroup(faceItems)
+                if (detailItems.isNotEmpty()) {
+                    DetailsToggle(expanded) { expanded = !expanded }
+                    if (expanded) FieldGroup(detailItems)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton(
+                        stringResource(R.string.approval_deny),
+                        onClick = { onDecision(ApprovalDecision.DENY) },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                    )
+                    PrimaryButton(
+                        stringResource(R.string.approval_approve),
+                        onClick = { onDecision(ApprovalDecision.APPROVE) },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                    )
                 }
             }
         }
+    } else {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RowShape)
+                    .border(1.dp, colors.border, RowShape)
+                    .clickable(
+                        onClickLabel = stringResource(if (expanded) R.string.tool_hide_details else R.string.tool_show_details),
+                        role = Role.Button,
+                    ) { expanded = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val (icon, tint) = when (status) {
+                    ApprovalStatus.APPROVED -> R.drawable.ic_lucide_check to colors.signalText
+                    ApprovalStatus.DENIED -> R.drawable.ic_lucide_ban to colors.text2
+                    ApprovalStatus.EXPIRED -> R.drawable.ic_lucide_clock to colors.text2
+                    else -> R.drawable.ic_lucide_x to colors.text3
+                }
+                LucideIcon(icon, null, size = 14.dp, tint = tint)
+                Text(
+                    stringResource(status.labelRes()),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.text,
+                )
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.text3,
+                    modifier = Modifier.weight(1f),
+                )
+                LucideIcon(
+                    if (expanded) R.drawable.ic_lucide_chevron_up else R.drawable.ic_lucide_chevron_down,
+                    contentDescription = null,
+                    size = 16.dp,
+                    tint = colors.text3,
+                )
+            }
+            if (expanded) {
+                FieldGroup(faceItems)
+                val riskRes = riskLabelRes(approval.risk, description.key)
+                val riskItems = if (riskRes == null) emptyList() else {
+                    listOf(FieldItem(stringResource(R.string.tool_field_risk), stringResource(riskRes)))
+                }
+                FieldGroup(detailItems + riskItems)
+            }
+        }
     }
-}
-
-@Composable
-private fun ToolDetails(content: @Composable () -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { expanded = !expanded }) {
-        Text(stringResource(if (expanded) R.string.tool_hide_details else R.string.tool_show_details))
-    }
-    if (expanded) content()
 }
 
 @Composable
@@ -352,21 +579,10 @@ internal fun CallFields(description: UiText, exclude: Set<String> = emptySet()) 
 @Composable
 private fun CallField(key: String, value: JsonPrimitive) {
     val label = fieldLabel(key)
-    val text = when (key) {
-        "skillInternet" -> stringResource(if (value.content == "true") R.string.tool_skill_public_internet else R.string.tool_skill_offline)
-        "skillOfflineCommands" -> if (value.content == "[]") stringResource(R.string.tool_skill_no_offline_commands) else value.content
-        "source" -> when (value.content) {
-            SkillArtifact.BUNDLED_SOURCE -> stringResource(R.string.tool_skill_source_bundled)
-            SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.tool_skill_source_local)
-            else -> value.content
-        }
-        else -> value.content
-    }
+    val text = callFieldText(key, value)
+    val scrollHeight = callFieldScrollHeight(key, value)
     when {
-        key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> ToolText(label, text)
-        key == "source" && value.content.startsWith("https://") -> ToolText(label, text, maxHeight = 112.dp)
-        key == "packages" || key == "dependencies" -> ToolText(label, text, maxHeight = 112.dp)
-        key == "arguments" || key == "stdin" -> ToolText(label, text, maxHeight = 160.dp)
+        scrollHeight != null -> ToolText(label, text, maxHeight = scrollHeight)
         label == 0 -> LabeledValue(key, text)
         else -> ToolField(label, text)
     }
@@ -454,14 +670,14 @@ private val SCHEDULE_SUMMARY_KEYS = setOf(
     ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE,
 )
-private val APPROVAL_SUMMARY_FIELDS =
+internal val APPROVAL_SUMMARY_FIELDS =
     setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "skill", "skillVersion",
         "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet",
         "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
-private val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
+internal val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
     setOf("skillSourceDocument", "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
 /** Package cards show what is installed, from where, into which environment and project on the card face; the digest is a detail. */
-private val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment", "project")
+internal val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment", "project")
 /** A program run shows everything it will do on the card face: program, each argument, stdin, working folder and time limit. */
-private val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project")
+internal val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

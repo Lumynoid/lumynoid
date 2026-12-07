@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.app
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,8 +13,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -21,6 +27,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -150,19 +159,25 @@ internal fun LumynoidTopBar(
     modifier: Modifier = Modifier,
     navigation: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
+    /** Replaces the one-line [title], for a title with a second line. [title] is then unused. */
+    titleContent: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         Layout(
             content = {
                 Row(verticalAlignment = Alignment.CenterVertically) { navigation() }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (titleContent != null) {
+                    Box(contentAlignment = Alignment.Center) { titleContent() }
+                } else {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) { actions() }
             },
             modifier = Modifier.fillMaxWidth().height(BarHeight - 1.dp).padding(horizontal = 4.dp),
@@ -209,5 +224,33 @@ internal fun LumynoidCard(
         border = if (approval) BorderStroke(1.5.dp, colors.signal) else BorderStroke(1.dp, colors.border),
     ) {
         Column(Modifier.padding(16.dp), content = content)
+    }
+}
+
+/**
+ * The shared bottom sheet: page colour, 24 dp top corners, a handle, 20 dp side padding. The content scrolls when it is
+ * taller than the screen. Swiping down or pressing Back calls [onDismiss].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LumynoidBottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val colors = LumynoidTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = colors.bg,
+        contentColor = colors.text,
+        tonalElevation = 0.dp,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderStrong) },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp),
+            content = content,
+        )
     }
 }

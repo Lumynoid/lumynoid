@@ -116,10 +116,11 @@ class WebSourceConfirmationTest {
                         val card = runner.pendingApprovals.first { it.isNotEmpty() }.values.single().event.approval
                         assertTrue(fixture.requests.isEmpty())
                         activity = launchChat()
-                        fun field(label: Int, value: String) =
-                            app.getString(R.string.tool_field_value, app.getString(label), value)
-                        await(field(R.string.tool_field_query, WebFixture.QUERY))
-                        await(field(R.string.tool_field_search_destination, "${exa.label} — $endpoint"))
+                        // The chat card shows each field as a label and a separate value, so check the values.
+                        await(app.getString(R.string.tool_field_query))
+                        await(WebFixture.QUERY)
+                        await(app.getString(R.string.tool_field_search_destination))
+                        await("${exa.label} — $endpoint")
                         assertTrue(runner.resolve(card.id, ApprovalDecision.APPROVE))
                         val log = events.observe(conversation.id).first { log ->
                             log.any { it.taskId == id && (it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed) }
@@ -148,7 +149,8 @@ class WebSourceConfirmationTest {
             instrumentation.runOnMainSync { requireNotNull(activity).finish() }
             instrumentation.waitForIdleSync()
             activity = launchChat()
-            tap(await(app.getString(R.string.chat_action_log)))
+            tap(await(app.getString(R.string.chat_more)))
+            tap(await(app.getString(R.string.action_log_title)))
             tap(await(app.getString(R.string.tool_web_read)))
             await(app.getString(R.string.tool_field_value, app.getString(R.string.tool_field_source), WebFixture.SOURCE))
             tapOnDevice(await(app.getString(R.string.action_jump_end)))
@@ -240,7 +242,7 @@ class WebSourceConfirmationTest {
             setSwitch(R.string.web_search_brave_enable, true)
             setText(braveKeyField(), key)
             tap(await(app.getString(R.string.web_search_settings_save), scroll = true))
-            await(app.getString(R.string.chat_settings_menu))
+            await(app.getString(R.string.chat_more))
 
             instrumentation.runOnMainSync { firstActivity.finish() }
             instrumentation.waitForIdleSync()
@@ -268,14 +270,16 @@ class WebSourceConfirmationTest {
             assertTrue(searchSwitch(R.string.web_search_brave_enable).isChecked)
             assertTrue("Reopened credential field must be blank", braveKeyField().text.isNullOrEmpty())
             tap(await(app.getString(R.string.action_log_back)))
-            await(app.getString(R.string.chat_settings_menu))
+            await(app.getString(R.string.chat_more))
 
             setText(awaitNode(app.getString(R.string.chat_input_hint)) { it.isEditable }, "Find the atlas marker.")
             tap(await(app.getString(R.string.chat_send)))
             val destinations = listOf(fixture.backend.destination, searx) + if (searxSucceeds) emptyList() else listOf(brave)
             for ((index, destination) in destinations.withIndex()) {
-                await(toolField(R.string.tool_field_search_destination, destination), scroll = true)
-                await(toolField(R.string.tool_field_query, WebFixture.QUERY))
+                await(app.getString(R.string.tool_field_search_destination), scroll = true)
+                await(destination, scroll = true)
+                await(app.getString(R.string.tool_field_query))
+                await(WebFixture.QUERY)
                 val approve = await(app.getString(R.string.approval_approve), scroll = true)
                 assertEquals(destinations.take(index), requests.toList())
                 assertEquals(0, keyReads.get())
@@ -298,7 +302,8 @@ class WebSourceConfirmationTest {
             assertEquals(destinations, rows.map { actionTarget(it.call, it.outcome) })
             val expectedStatuses = List(destinations.size - 1) { ActionStatus.FAILED } + ActionStatus.SUCCEEDED
             assertEquals(expectedStatuses, rows.map { it.status() })
-            tap(await(app.getString(R.string.chat_action_log)))
+            tap(await(app.getString(R.string.chat_more)))
+            tap(await(app.getString(R.string.action_log_title)))
             destinations.forEach { await(it, scroll = true) }
         } finally {
             activity?.let { opened -> instrumentation.runOnMainSync { opened.finish() } }
@@ -381,9 +386,6 @@ class WebSourceConfirmationTest {
     private fun braveKeyField() = awaitNode(app.getString(R.string.web_search_brave_key), scroll = true) {
         it.isEditable && it.isPassword
     }
-
-    private fun toolField(label: Int, value: String) =
-        app.getString(R.string.tool_field_value, app.getString(label), value)
 
     private fun jsonResponse(body: String) =
         WebResponse(200, contentType = "application/json", body = body.encodeToByteArray())
@@ -472,7 +474,7 @@ class WebSourceConfirmationTest {
     }
 
     private fun openWebSearchSettings() {
-        tap(await(app.getString(R.string.chat_settings_menu)))
+        tap(await(app.getString(R.string.chat_more)))
         tap(await(app.getString(R.string.web_search_settings_title)))
         await(app.getString(R.string.web_search_searx_enable))
     }

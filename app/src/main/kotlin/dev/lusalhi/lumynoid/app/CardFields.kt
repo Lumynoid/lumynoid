@@ -1,0 +1,224 @@
+package dev.lusalhi.lumynoid.app
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.core.SkillArtifact
+import dev.lusalhi.lumynoid.core.UiText
+import kotlinx.serialization.json.JsonPrimitive
+import java.net.URI
+
+/** One labelled value in a card's field group. [maxHeight] makes a long value scroll instead of being cut. */
+internal data class FieldItem(
+    val label: String,
+    val value: String,
+    val maxHeight: Dp? = null,
+    /** A host shown above the full address, so the part that decides where the request goes is easy to read. */
+    val domain: String? = null,
+)
+
+/** The host of an address, or null when it has none (a `mailto:` link, or text that is not an address). */
+internal fun urlDomain(url: String): String? =
+    try {
+        URI(url.trim()).host?.takeIf { it.isNotEmpty() }
+    } catch (_: Exception) {
+        null
+    }
+
+/** Which call fields stay on an approval card's face and which move to its details. Together they hold every field. */
+internal data class ApprovalFieldSplit(val face: List<String>, val details: List<String>)
+
+/** The keys an approval card shows on its face; a schedule card summarises its own keys instead. */
+internal fun approvalSummaryKeys(description: UiText, scheduleSummary: ScheduleCardSummary?): Set<String> = when {
+    scheduleSummary != null -> scheduleSummary.excludedCallFieldKeys()
+    description.key == "skill_install" || description.key == "skill_account_pair" -> SKILL_GRANT_SUMMARY_FIELDS
+    description.key == "package_plan" || description.key == "package_install" -> PACKAGE_SUMMARY_FIELDS
+    description.key == "package_run" -> PACKAGE_RUN_SUMMARY_FIELDS
+    else -> APPROVAL_SUMMARY_FIELDS
+}
+
+/** Face keys in summary order, then every other argument in call order. No argument is dropped (C9). */
+internal fun approvalFieldSplit(description: UiText, summaryKeys: Set<String>): ApprovalFieldSplit =
+    ApprovalFieldSplit(
+        face = summaryKeys.filter { it in description.args },
+        details = description.args.keys.filter { it !in summaryKeys },
+    )
+
+@Composable
+private fun callFieldLabel(key: String): String =
+    fieldLabel(key).let { if (it == 0) key else stringResource(it) }
+
+/** The text a call field shows, with the fixed phrases for skill grants. Shared by the chat and the action log. */
+@Composable
+internal fun callFieldText(key: String, value: JsonPrimitive): String = when (key) {
+    "skillInternet" -> stringResource(if (value.content == "true") R.string.tool_skill_public_internet else R.string.tool_skill_offline)
+    "skillOfflineCommands" -> if (value.content == "[]") stringResource(R.string.tool_skill_no_offline_commands) else value.content
+    "source" -> when (value.content) {
+        SkillArtifact.BUNDLED_SOURCE -> stringResource(R.string.tool_skill_source_bundled)
+        SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.tool_skill_source_local)
+        else -> value.content
+    }
+    else -> value.content
+}
+
+/** The height after which a field scrolls, or null when the value is shown whole at its natural height. */
+internal fun callFieldScrollHeight(key: String, value: JsonPrimitive): Dp? = when {
+    key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> 240.dp
+    key == "source" && value.content.startsWith("https://") -> 112.dp
+    key == "packages" || key == "dependencies" -> 112.dp
+    key == "arguments" || key == "stdin" -> 160.dp
+    else -> null
+}
+
+/** The fields for [keys], in that order; a key the call does not carry is skipped. */
+@Composable
+internal fun callFieldItems(description: UiText, keys: Iterable<String>): List<FieldItem> = buildList {
+    for (key in keys) {
+        val value = description.args[key] ?: continue
+        val text = callFieldText(key, value)
+        add(
+            FieldItem(
+                label = callFieldLabel(key),
+                value = text,
+                maxHeight = callFieldScrollHeight(key, value),
+                domain = if (key == "url") urlDomain(text) else null,
+            ),
+        )
+    }
+}
+
+/** The face of a schedule card: id, timing, status and the full task text, which is never cut. */
+@Composable
+internal fun scheduleItems(summary: ScheduleCardSummary): List<FieldItem> = buildList {
+    summary.scheduleId?.let { add(FieldItem(stringResource(R.string.tool_field_schedule_id), it)) }
+    summary.timing?.let { add(FieldItem(stringResource(R.string.tool_field_schedule_timing), it)) }
+    summary.enabled?.let {
+        add(
+            FieldItem(
+                stringResource(R.string.tool_field_schedule_enabled),
+                stringResource(if (it) R.string.tool_schedule_status_enabled else R.string.tool_schedule_status_disabled),
+            ),
+        )
+    }
+    summary.prompt?.let { add(FieldItem(stringResource(R.string.tool_field_schedule_prompt), it)) }
+}
+
+/** A bordered group of label/value rows split by hairlines. Values are shown whole; only [FieldItem.maxHeight] ones scroll. */
+@Composable
+internal fun FieldGroup(items: List<FieldItem>, modifier: Modifier = Modifier) {
+    if (items.isEmpty()) return
+    val colors = LumynoidTheme.colors
+    val shape = LumynoidShapes.commandField
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.bg)
+            .border(1.dp, colors.border, shape),
+    ) {
+        items.forEachIndexed { index, item ->
+            key(index) {
+                if (index > 0) HorizontalDivider(thickness = 1.dp, color = colors.border)
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(item.label, style = MaterialTheme.typography.labelSmall, color = colors.text3)
+                    item.domain?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.text,
+                        )
+                    }
+                    if (item.maxHeight != null) {
+                        SelectionContainer(
+                            Modifier.fillMaxWidth().heightIn(max = item.maxHeight).verticalScroll(rememberScrollState()),
+                        ) { FieldValue(item.value) }
+                    } else {
+                        SelectionContainer { FieldValue(item.value) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldValue(value: String) {
+    Text(value, style = LumynoidTheme.mono, color = LumynoidTheme.colors.text)
+}
+
+/** The "Show details" / "Hide details" row under a card's face. */
+@Composable
+internal fun DetailsToggle(expanded: Boolean, onToggle: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    Row(
+        Modifier
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            stringResource(if (expanded) R.string.tool_hide_details else R.string.tool_show_details),
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium, fontSize = 14.sp),
+            color = colors.text2,
+        )
+        LucideIcon(
+            if (expanded) R.drawable.ic_lucide_chevron_up else R.drawable.ic_lucide_chevron_down,
+            contentDescription = null,
+            size = 16.dp,
+            tint = colors.text3,
+        )
+    }
+}
+
+/** A loader icon that turns while a call runs. */
+@Composable
+internal fun Spinner(size: Dp, tint: Color, modifier: Modifier = Modifier) {
+    val turn = rememberInfiniteTransition(label = "spinner").animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = LinearEasing), RepeatMode.Restart),
+        label = "spinner-turn",
+    )
+    LucideIcon(
+        R.drawable.ic_lucide_loader_circle,
+        contentDescription = null,
+        modifier = modifier.rotate(turn.value),
+        size = size,
+        tint = tint,
+    )
+}

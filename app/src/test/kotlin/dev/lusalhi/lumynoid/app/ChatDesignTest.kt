@@ -1,0 +1,221 @@
+package dev.lusalhi.lumynoid.app
+
+import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.ToolApproval
+import dev.lusalhi.lumynoid.core.ToolCall
+import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Locale
+
+class ChatDesignTest {
+    private val call = TaskEvent.RequestedToolCall(ToolCall("call", "shell_read_file", "{}"), UiText("shell_read_file"))
+
+    private fun activity(outcome: ToolOutcome? = null, taskId: String = "task") =
+        ChatRow.Activity("row", taskId, call, outcome)
+
+    @Test
+    fun everyToolTitleKeyHasItsOwnIconAndTitle() {
+        for (key in TOOL_CARD_KEYS) {
+            assertNotEquals("title for $key", R.string.tool_unknown, toolTitle(UiText(key)))
+            assertNotEquals("icon for $key", TOOL_ICON_DEFAULT, toolIcon(key))
+        }
+        assertEquals(TOOL_ICON_DEFAULT, toolIcon("something_new"))
+        assertEquals(TOOL_CARD_KEYS.size, TOOL_CARD_KEYS.toSet().size)
+    }
+
+    @Test
+    fun everyFailureReasonHasAnIconAndOnlyGaugeAndKeyReadInTextColour() {
+        for (reason in FailureReason.entries) assertNotEquals(reason.name, 0, failureIcon(reason))
+        assertTrue(failureIconUsesText(failureIcon(FailureReason.AUTH_FAILED)))
+        assertTrue(failureIconUsesText(failureIcon(FailureReason.BUDGET_EXHAUSTED)))
+        assertFalse(failureIconUsesText(failureIcon(FailureReason.SERVER)))
+        assertFalse(failureIconUsesText(failureIcon(FailureReason.INTERRUPTED)))
+    }
+
+    @Test
+    fun activityStatusNeverShowsMissingEvidenceAsSuccess() {
+        assertEquals(ActivityStatus.RUNNING, activityStatus(activity(), "task"))
+        assertEquals(ActivityStatus.NO_RESULT, activityStatus(activity(), null))
+        assertEquals(ActivityStatus.NO_RESULT, activityStatus(activity(), "other-task"))
+        assertEquals(ActivityStatus.SUCCEEDED, activityStatus(activity(ToolOutcome("ok", succeeded = true)), "task"))
+        assertEquals(ActivityStatus.FAILED, activityStatus(activity(ToolOutcome("no", succeeded = false)), null))
+        assertEquals(ActivityStatus.FAILED, activityStatus(activity(ToolOutcome("no", exitCode = 2)), null))
+        // A nonzero exit wins over a tool that still marked success; this is the safer reading.
+        assertEquals(ActivityStatus.FAILED, activityStatus(activity(ToolOutcome("x", exitCode = 1, succeeded = true)), null))
+        assertEquals(ActivityStatus.SUCCEEDED, activityStatus(activity(ToolOutcome("ok", exitCode = 0, succeeded = true)), null))
+        // No typed verdict and no exit code, or a zero exit without a verdict: not confirmed.
+        assertEquals(ActivityStatus.UNCONFIRMED, activityStatus(activity(ToolOutcome("?")), null))
+        assertEquals(ActivityStatus.UNCONFIRMED, activityStatus(activity(ToolOutcome("?", exitCode = 0)), null))
+        // A result ends the running state even while the task is still running.
+        assertEquals(ActivityStatus.UNCONFIRMED, activityStatus(activity(ToolOutcome("?")), "task"))
+    }
+
+    @Test
+    fun chatRowsCarryTheRequestingTask() {
+        val requested = TaskEvent.ToolCallRequested("request", "task-9", 1L, "", listOf(call))
+        val row = chatRows(listOf(requested)).single() as ChatRow.Activity
+        assertEquals("task-9", row.taskId)
+        val result = TaskEvent.ToolResult("result", "task-9", 2L, "call", ToolOutcome("done", succeeded = true))
+        assertEquals("task-9", (chatRows(listOf(requested, result)).single() as ChatRow.Activity).taskId)
+    }
+
+    private fun approvalRow(
+        key: String,
+        args: Map<String, JsonPrimitive>,
+        id: String = "approval-$key",
+        risk: RiskAssessment = RiskAssessment.EGRESS,
+        resolution: ApprovalResolution? = null,
+        closed: Boolean = false,
+        taskId: String = "task",
+    ): ChatRow.Approval {
+        val description = UiText(key, args)
+        val approval = ToolApproval(id, TaskEvent.RequestedToolCall(ToolCall("call-$id", "tool", "{}"), description), risk, 10_000L)
+        return ChatRow.Approval(TaskEvent.ApprovalRequested("event-$id", taskId, 1L, approval), resolution, closed)
+    }
+
+    private fun prim(vararg pairs: Pair<String, String>) = pairs.associate { (k, v) -> k to JsonPrimitive(v) }
+
+    @Test
+    fun approvalFaceAndDetailsTogetherShowEveryArgumentOfEveryKind() {
+        val extra = "unexpectedField" to "kept"
+        val kinds = mapOf(
+            "shell_create_file" to prim("path" to "a.txt", "expectedSha256" to "abc", extra),
+            "shell_replace_file" to prim("path" to "a.txt", "expectedSha256" to "abc", extra),
+            "runtime_setup" to prim("version" to "1", "source" to "https://x", "sizeBytes" to "12", extra),
+            "glibc_setup" to prim("version" to "1", "source" to "https://x", "sizeBytes" to "12", extra),
+            "package_plan" to prim("packages" to "[]", "dependencies" to "[]", "source" to "s", "environment" to "e", "project" to "p", "plan" to "digest", extra),
+            "package_install" to prim("packages" to "[]", "sizeBytes" to "9", "plan" to "digest", "project" to "p", extra),
+            "package_run" to prim("program" to "node", "arguments" to "[]", "stdin" to "", "directory" to "/", "timeout" to "5", "project" to "p", extra),
+            "skill_install" to prim("skill" to "s", "skillVersion" to "1", "skillSha256" to "h", "skillArchiveSha256" to "h2", "skillSourceDocument" to "d", extra),
+            "skill_run" to prim("skill" to "s", "skillCommand" to "c", "skillInput" to "i", "skillInputSha256" to "h", "skillInternet" to "true", extra),
+            "web_read" to prim("url" to "https://example.com/page", extra),
+            "web_search" to prim("query" to "q", "destination" to "d", extra),
+        )
+        for ((key, args) in kinds) {
+            val description = UiText(key, args)
+            val split = approvalFieldSplit(description, approvalSummaryKeys(description, null))
+            assertEquals(key, args.keys, (split.face + split.details).toSet())
+            assertEquals("$key lists no field twice", args.size, split.face.size + split.details.size)
+            assertTrue("$key keeps the unknown field in the details", "unexpectedField" in split.details)
+        }
+        val url = UiText("web_read", kinds.getValue("web_read"))
+        assertEquals(listOf("url"), approvalFieldSplit(url, approvalSummaryKeys(url, null)).face)
+        val replace = UiText("shell_replace_file", kinds.getValue("shell_replace_file"))
+        assertEquals(listOf("expectedSha256", "unexpectedField"), approvalFieldSplit(replace, approvalSummaryKeys(replace, null)).details)
+    }
+
+    @Test
+    fun scheduleApprovalFieldsAreSummarisedOrKept() {
+        fun summary(description: UiText) = scheduleCardSummary(
+            description, is24Hour = true, locale = Locale.US,
+            dayLabel = { it.name }, formatOnce = { "once $it" }, formatDaily = { "daily $it" }, formatWeekly = { d, t -> "$d $t" },
+        )
+        val withTiming = UiText(
+            ScheduleToolProvider.CARD_CREATE,
+            prim(
+                ScheduleToolProvider.UI_PROMPT to "Water the plants",
+                ScheduleToolProvider.UI_KIND to "daily",
+                ScheduleToolProvider.UI_HOUR to "8",
+                ScheduleToolProvider.UI_MINUTE to "30",
+                "unexpectedField" to "kept",
+            ),
+        )
+        val summarised = summary(withTiming)!!
+        val split = approvalFieldSplit(withTiming, approvalSummaryKeys(withTiming, summarised))
+        assertEquals(withTiming.args.keys, (split.face + split.details).toSet())
+        assertEquals(listOf("unexpectedField"), split.details)
+        assertEquals("daily 08:30", summarised.timing)
+
+        // Timing that cannot be read stays visible as its raw fields instead of vanishing.
+        val broken = UiText(
+            ScheduleToolProvider.CARD_CREATE,
+            prim(ScheduleToolProvider.UI_PROMPT to "Task", ScheduleToolProvider.UI_KIND to "weekly", ScheduleToolProvider.UI_HOUR to "8"),
+        )
+        val brokenSummary = summary(broken)!!
+        assertNull(brokenSummary.timing)
+        val brokenSplit = approvalFieldSplit(broken, approvalSummaryKeys(broken, brokenSummary))
+        assertEquals(broken.args.keys, (brokenSplit.face + brokenSplit.details).toSet())
+        assertEquals(setOf(ScheduleToolProvider.UI_KIND, ScheduleToolProvider.UI_HOUR), brokenSplit.details.toSet())
+    }
+
+    @Test
+    fun approvalStatusFollowsTheRecordAndTheClock() {
+        val deadline = 5_000L
+        val pending = approvalRow("shell_read_file", emptyMap())
+        assertEquals(ApprovalStatus.PENDING, approvalStatus(pending, deadline, 4_999L))
+        assertEquals(ApprovalStatus.EXPIRED, approvalStatus(pending, deadline, 5_000L))
+        assertEquals(ApprovalStatus.INACTIVE, approvalStatus(pending, null, 1L))
+        assertEquals(ApprovalStatus.INACTIVE, approvalStatus(pending.copy(closed = true), deadline, 1L))
+        assertEquals(ApprovalStatus.APPROVED, approvalStatus(pending.copy(resolution = ApprovalResolution.APPROVED), deadline, 1L))
+        assertEquals(ApprovalStatus.DENIED, approvalStatus(pending.copy(resolution = ApprovalResolution.DENIED), null, 9L))
+        assertEquals(ApprovalStatus.EXPIRED, approvalStatus(pending.copy(resolution = ApprovalResolution.EXPIRED), null, 9L))
+        assertEquals(ApprovalStatus.CANCELLED, approvalStatus(pending.copy(resolution = ApprovalResolution.CANCELLED), null, 9L))
+    }
+
+    @Test
+    fun statusLineWaitsOnlyForAnApprovalOfTheRunningTask() {
+        val deadlines = mapOf("event-approval-a" to 5_000L)
+        val waiting = approvalRow("shell_read_file", emptyMap(), id = "approval-a")
+        val rows = listOf<ChatRow>(waiting)
+        assertEquals(StatusLine.NONE, statusLine(rows, null, deadlines, 1L))
+        assertEquals(StatusLine.WAITING, statusLine(rows, "task", deadlines, 4_999L))
+        // Expired, resolved or another task's approval is not something the user is being waited on for.
+        assertEquals(StatusLine.WORKING, statusLine(rows, "task", deadlines, 5_000L))
+        assertEquals(StatusLine.WORKING, statusLine(rows, "other", deadlines, 1L))
+        assertEquals(StatusLine.WORKING, statusLine(listOf(waiting.copy(resolution = ApprovalResolution.APPROVED)), "task", deadlines, 1L))
+        assertEquals(StatusLine.WORKING, statusLine(listOf(activity()), "task", deadlines, 1L))
+        assertEquals(StatusLine.WORKING, statusLine(emptyList(), "task", emptyMap(), 1L))
+    }
+
+    @Test
+    fun setupSheetOffersOnlyAPendingSetupApprovalOnce() {
+        val runtime = approvalRow("runtime_setup", prim("sizeBytes" to "1048576"), id = "a-runtime")
+        val glibc = approvalRow("glibc_setup", prim("sizeBytes" to "2097152"), id = "a-glibc")
+        val other = approvalRow("shell_read_file", prim("path" to "a"), id = "a-other")
+        val deadlines = listOf(runtime, glibc, other).associate { it.event.id to 5_000L }
+        val rows = listOf<ChatRow>(other, runtime, glibc)
+
+        assertEquals(runtime, setupSheetApproval(rows, deadlines, 1L, emptySet()))
+        // Dismissed ids are remembered by approval id, so the same approval never reopens the sheet.
+        assertEquals(glibc, setupSheetApproval(rows, deadlines, 1L, listOf("a-runtime")))
+        assertNull(setupSheetApproval(rows, deadlines, 1L, listOf("a-runtime", "a-glibc")))
+        assertNull(setupSheetApproval(listOf(other), deadlines, 1L, emptySet()))
+        assertNull(setupSheetApproval(rows, deadlines, 5_000L, emptySet()))
+        assertNull(setupSheetApproval(rows, emptyMap(), 1L, emptySet()))
+        assertNull(setupSheetApproval(listOf(runtime.copy(resolution = ApprovalResolution.DENIED)), deadlines, 1L, emptySet()))
+        assertNull(setupSheetApproval(listOf(runtime.copy(closed = true)), deadlines, 1L, emptySet()))
+        assertNull(setupSheetApproval(emptyList(), deadlines, 1L, emptySet()))
+    }
+
+    @Test
+    fun setupSizeIsNeverInvented() {
+        assertEquals(1_048_576L, setupDownloadBytes(approvalRow("runtime_setup", prim("sizeBytes" to "1048576"))))
+        assertNull(setupDownloadBytes(approvalRow("runtime_setup", emptyMap())))
+        assertNull(setupDownloadBytes(approvalRow("runtime_setup", prim("sizeBytes" to "many"))))
+        assertNull(setupDownloadBytes(approvalRow("runtime_setup", prim("sizeBytes" to "0"))))
+    }
+
+    @Test
+    fun riskLineAndDomain() {
+        assertNull(riskLabelRes(RiskAssessment.LOCAL_WRITE, "shell_create_file"))
+        assertNull(riskLabelRes(RiskAssessment.READ_ONLY, "shell_read_file"))
+        assertEquals(R.string.tool_risk_package_run, riskLabelRes(RiskAssessment.DESTRUCTIVE, "package_run"))
+        assertEquals(R.string.tool_risk_skill_run, riskLabelRes(RiskAssessment.EGRESS, "skill_run"))
+        assertEquals("example.com", urlDomain("https://example.com/a/b?q=1"))
+        assertEquals("example.com", urlDomain(" https://user@example.com:8443/x "))
+        assertNull(urlDomain("mailto:someone@example.com"))
+        assertNull(urlDomain("not an address"))
+        assertNull(urlDomain(""))
+    }
+}

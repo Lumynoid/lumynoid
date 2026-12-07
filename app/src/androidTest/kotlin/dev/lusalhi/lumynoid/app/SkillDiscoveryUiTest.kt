@@ -133,8 +133,10 @@ class SkillDiscoveryUiTest {
                 val hold = if (visitLog) CompletableDeferred<Unit>().also(holdSearch::set) else null
                 tap(await(app.getString(R.string.approval_approve), scroll = true))
                 if (hold != null) {
-                    tap(await(app.getString(R.string.chat_action_log)))
-                    await(app.getString(R.string.action_log_title))
+                    tap(await(app.getString(R.string.chat_more)))
+                    tap(await(app.getString(R.string.action_log_title)))
+                    // The menu item and the screen title share a label, so wait for the log screen's own Back button.
+                    await(app.getString(R.string.action_log_back))
                     hold.complete(Unit)
                     assertTrue(terminal(search) is TaskEvent.TaskFinished)
                     withTimeout(TIMEOUT) { model.state.first { it.screen == Screen.ACTION_LOG && it.skillSourceChoices != null } }
@@ -175,8 +177,11 @@ class SkillDiscoveryUiTest {
             assertEquals(pinned.version, shown.getValue("skillVersion").content)
             assertEquals(digest, shown.getValue("skillArchiveSha256").content)
             assertEquals("""[["offline-check"]]""", shown.getValue("skillOfflineCommands").content)
-            await(field(R.string.tool_field_skill_version, pinned.version))
-            await(field(R.string.tool_field_skill_archive_hash, digest), scroll = true)
+            // The chat card shows each field as a label and a separate value, so check the values.
+            await(app.getString(R.string.tool_field_skill_version))
+            await(pinned.version)
+            await(app.getString(R.string.tool_field_skill_archive_hash), scroll = true)
+            await(digest, scroll = true)
             bytesAtSource.set(SkillRuntimeFixture.archive(skillId, "2.0.0"))
             tap(await(app.getString(R.string.approval_approve), scroll = true))
             assertTrue(terminal(install) is TaskEvent.TaskFinished)
@@ -272,7 +277,7 @@ class SkillDiscoveryUiTest {
     }
 
     private fun request(input: String) {
-        tap(await(app.getString(R.string.chat_settings_menu)))
+        tap(await(app.getString(R.string.chat_more)))
         tap(await(app.getString(R.string.chat_skill_discover)))
         val review = app.getString(R.string.chat_skill_review)
         await(review)
@@ -295,12 +300,12 @@ class SkillDiscoveryUiTest {
         }, TIMEOUT).recycle()
     }
 
-    private fun field(label: Int, value: String) = app.getString(R.string.tool_field_value, app.getString(label), value)
-
     private fun await(
         label: String,
         scroll: Boolean = false,
-        predicate: (AccessibilityNodeInfo) -> Boolean = { it.text?.lineSequence()?.any { line -> line == label } == true },
+        predicate: (AccessibilityNodeInfo) -> Boolean = {
+            it.text?.lineSequence()?.any { line -> line == label } == true || it.contentDescription?.toString() == label
+        },
     ): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + TIMEOUT
         do {

@@ -21,6 +21,8 @@ internal sealed interface ChatRow {
 
     data class Activity(
         override val key: String,
+        /** The task that requested the call; the chat uses it to tell a running call from one that never got a result. */
+        val taskId: String,
         val call: TaskEvent.RequestedToolCall,
         val outcome: ToolOutcome? = null,
         val resultEventId: String? = null,
@@ -64,7 +66,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
                 if (!event.auditOnly && event.assistantText.isNotBlank()) add(ChatRow.Event(event))
                 for (call in event.calls) {
                     callRows[event.taskId to call.call.id] = size
-                    add(ChatRow.Activity("${event.id}:${call.call.id}", call))
+                    add(ChatRow.Activity("${event.id}:${call.call.id}", event.taskId, call))
                 }
             }
             is TaskEvent.ToolResult -> {

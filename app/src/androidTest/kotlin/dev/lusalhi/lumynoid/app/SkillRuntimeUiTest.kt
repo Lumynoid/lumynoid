@@ -140,8 +140,13 @@ class SkillRuntimeUiTest {
             )
             showApprovalCards(screen, runner, log)
             val task = runner.submit(TaskRequest(Origin.User, "financial-fixture", "preview then execute"))
-            val summary = listOf("Asset: TST", "Amount: 12.50", "Destination: fixture-target", "Network: fixture-net")
+            val labels = listOf(
+                R.string.tool_field_financial_asset, R.string.tool_field_financial_amount,
+                R.string.tool_field_financial_destination, R.string.tool_field_financial_network,
+            ).map(app::getString)
+            val summary = listOf("TST", "12.50", "fixture-target", "fixture-net")
             awaitVisible("Preview financial action")
+            labels.forEach { awaitVisible(it) }
             summary.forEach { awaitVisible(it) }
             assertTrue(requests.isEmpty())
             click(app.getString(R.string.approval_approve))
@@ -328,8 +333,8 @@ class SkillRuntimeUiTest {
             val installFields = install.event.approval.call.description.args
             assertEquals(SkillArtifact.LOCAL_SOURCE, installFields.getValue("source").content)
             assertEquals("skill.tgz", installFields.getValue("skillSourceDocument").content)
-            awaitVisible(app.getString(R.string.tool_field_value, app.getString(R.string.tool_field_skill_source_document),
-                "skill.tgz"), scroll = true)
+            awaitVisible(app.getString(R.string.tool_field_skill_source_document), scroll = true)
+            awaitVisible("skill.tgz", scroll = true)
             assertEquals("""[["offline-check"]]""", installFields.getValue("skillOfflineCommands").content)
             click(app.getString(R.string.approval_approve), scroll = true)
             val approved = withTimeoutOrNull(15_000) { graph.data.events.observe(conversation).first { history ->
@@ -386,9 +391,8 @@ class SkillRuntimeUiTest {
                 it is TaskEvent.ToolResult && it.taskId == pending.taskId
             })
             awaitVisible(app.getString(R.string.tool_skill_run), scroll = true)
-            val publicAccess = app.getString(R.string.tool_field_value, app.getString(R.string.tool_field_skill_internet),
-                app.getString(R.string.tool_skill_public_internet))
-            awaitVisible(publicAccess, scroll = true)
+            awaitVisible(app.getString(R.string.tool_field_skill_internet), scroll = true)
+            awaitVisible(app.getString(R.string.tool_skill_public_internet), scroll = true)
             click(app.getString(R.string.approval_approve), scroll = true)
             val runHistory = withTimeout(65_000) { graph.data.events.observe(conversation).first { history ->
                 history.any { it.taskId == pending.taskId && (it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed) }
