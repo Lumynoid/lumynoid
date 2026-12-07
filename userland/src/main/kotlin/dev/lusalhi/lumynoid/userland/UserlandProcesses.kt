@@ -19,7 +19,7 @@ internal data class OutputLimit(val headBytes: Int, val tailBytes: Int) {
 
 /**
  * Reads [input] to EOF so the writer never blocks on a full pipe, keeping only the head and tail of what it wrote. When bytes
- * were dropped, a marker line with their count sits between the two parts.
+ * were dropped, a marker line with their count sits between the two parts, and neither part ends inside a UTF-8 character.
  */
 internal fun readLimited(input: InputStream, limit: OutputLimit): String {
     val head = ByteArray(limit.headBytes)
@@ -49,10 +49,32 @@ internal fun readLimited(input: InputStream, limit: OutputLimit): String {
     val omitted = total - headLength - ringLength
     val tailStart = (ringNext - ringLength + ring.size) % maxOf(ring.size, 1)
     val tail = ByteArray(ringLength) { ring[(tailStart + it) % ring.size] }
-    val marker = if (omitted > 0) "\n[... $omitted bytes of output omitted ...]\n" else ""
     // Decode once when nothing was dropped, so a character split across the head/tail boundary stays whole.
     if (omitted == 0L) return (head.copyOf(headLength) + tail).decodeToString()
-    return head.decodeToString(0, headLength) + marker + tail.decodeToString()
+    // A cut inside a character drops the whole character, so the count covers it too.
+    val headEnd = completeUtf8Length(head, headLength)
+    var tailBegin = 0
+    while (tailBegin < minOf(3, tail.size) && tail[tailBegin].isUtf8Continuation()) tailBegin++
+    val dropped = omitted + (headLength - headEnd) + tailBegin
+    return head.decodeToString(0, headEnd) + "\n[... $dropped bytes of output omitted ...]\n" + tail.decodeToString(tailBegin)
+}
+
+private fun Byte.isUtf8Continuation() = toInt() and 0xC0 == 0x80
+
+/** [length], less a final character of [bytes] that is cut off before its last byte. */
+private fun completeUtf8Length(bytes: ByteArray, length: Int): Int {
+    var lead = length - 1
+    while (lead >= 0 && length - lead < 4 && bytes[lead].isUtf8Continuation()) lead--
+    if (lead < 0) return length
+    val first = bytes[lead].toInt() and 0xFF
+    // Bytes that never start a character (binary output) count as one and stay for the decoder.
+    val size = when (first) {
+        in 0xC2..0xDF -> 2
+        in 0xE0..0xEF -> 3
+        in 0xF0..0xF4 -> 4
+        else -> 1
+    }
+    return if (lead + size > length) lead else length
 }
 
 internal sealed interface ProcessResult {

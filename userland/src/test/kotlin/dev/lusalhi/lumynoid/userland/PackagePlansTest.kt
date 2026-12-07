@@ -22,6 +22,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -485,6 +486,19 @@ class PackagePlansTest {
     }
 
     @Test
+    fun aReadOnlyRootMarkerDoesNotBlockTheNextInstall() {
+        installRootfs()
+        val plans = plans()
+        assertEquals(true, installPlan(plans, planned(plans, "python3")).succeeded)
+        val marker = workspaceA.resolve("root/.lumynoid-package-root")
+        Files.setPosixFilePermissions(marker, PosixFilePermissions.fromString("r--------"))
+
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6", "libjq1" to "1.7.1-6"))
+        val outcome = installPlan(plans, planned(plans, "jq"))
+        assertEquals(outcome.output, true, outcome.succeeded)
+    }
+
+    @Test
     fun secondInstallPlansAgainstRootAndKeepsEarlierPackages() {
         installRootfs()
         val plans = plans()
@@ -904,6 +918,52 @@ class PackagePlansTest {
             forceDeleteTree(target)
         }
         assertFalse(Files.exists(source) || Files.exists(target))
+    }
+
+    @Test
+    fun copyAndRetargetPassEntriesTheOwnerCannotOpenAndKeepTheirModes() {
+        val source = files.newFolder("closed-source").toPath()
+        val closed = Files.createDirectory(source.resolve("closed"))
+        Files.write(closed.resolve("file"), byteArrayOf(4))
+        Files.createSymbolicLink(closed.resolve("link"), closed.resolve("file"))
+        val secret = Files.write(source.resolve("secret"), byteArrayOf(5))
+        val none = PosixFilePermissions.fromString("---------")
+        Files.setPosixFilePermissions(closed, none)
+        Files.setPosixFilePermissions(secret, none)
+        val target = Files.createDirectory(files.root.toPath().resolve("closed-copy"))
+        try {
+            run { copyRootfsTree(source, target) }
+            retargetLinks(target, target.toString(), "/final/root")
+            for (path in listOf(closed, secret, target.resolve("closed"), target.resolve("secret"))) {
+                assertEquals(path.toString(), none, Files.getPosixFilePermissions(path))
+            }
+            makeOwnerAccessible(target.resolve("closed"))
+            makeOwnerAccessible(target.resolve("secret"))
+            assertEquals(Path.of("/final/root/closed/file"), Files.readSymbolicLink(target.resolve("closed/link")))
+            assertArrayEquals(byteArrayOf(4), Files.readAllBytes(target.resolve("closed/file")))
+            assertArrayEquals(byteArrayOf(5), Files.readAllBytes(target.resolve("secret")))
+        } finally {
+            forceDeleteTree(source)
+            forceDeleteTree(target)
+        }
+    }
+
+    @Test
+    fun anUnreadableDpkgStatusRefusesTheInstallInsteadOfThrowing() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        val status = base.resolve("var/lib/dpkg/status")
+        Files.setPosixFilePermissions(status, PosixFilePermissions.fromString("---------"))
+        assumeFalse("modes do not restrict this user", Files.isReadable(status))
+        try {
+            val install = tool(plans, "shell_package_install")
+            install.assess(planArgs(digest))
+            install.describe(planArgs(digest))
+            assertEquals(false, installPlan(plans, digest).succeeded)
+        } finally {
+            Files.setPosixFilePermissions(status, PosixFilePermissions.fromString("rw-------"))
+        }
     }
 
     @Test

@@ -92,7 +92,7 @@ internal class PackageRunTool(
     /** Null for a request whose form is broken: wrong types, unknown keys or a size over its limit. Values are checked later. */
     private fun parse(args: JsonObject): Request? {
         if (!KEYS.containsAll(args.keys)) return null
-        val program = text(args["program"], PROGRAM_BYTES) ?: return null
+        val program = text(args["program"], PROGRAM_LIMIT) ?: return null
         val argList = when (val element = args["args"]) {
             null -> emptyList()
             is JsonArray -> {
@@ -239,7 +239,6 @@ internal class PackageRunTool(
         const val MAX_TIMEOUT_SECONDS = 900
         const val DEFAULT_TIMEOUT_SECONDS = 120
         private const val PROGRAM_LIMIT = 255
-        private const val PROGRAM_BYTES = 4 * 1024
         private const val CWD_LIMIT = 1024
         private const val WORKSPACE_GUEST = "/workspace"
         private const val STDIN_PREFIX = ".lumynoid-stdin-"
@@ -262,8 +261,11 @@ internal class PackageRunTool(
 
         /**
          * True when [program] is a shell that would take commands from an option (`-c`), from stdin (`-s`, no script) or from
-         * standard input without a script file. The first argument that is not an option is the script file. This keeps the
-         * contract that the model supplies no shell command text; a script written to the workspace can still do anything.
+         * standard input without a script file. The first argument that is not an option is the script file.
+         *
+         * This steers the model to script files; it is not a boundary and not complete. Other forms get through (`env sh -c`,
+         * `python3 -c`, `bash --rcfile file` with stdin). The control is the owner's card, which shows each call in full. Do
+         * not add bypasses here one by one.
          */
         fun inlineShell(program: String, args: List<String>): Boolean {
             if (program.substringAfterLast('/') !in SHELLS) return false

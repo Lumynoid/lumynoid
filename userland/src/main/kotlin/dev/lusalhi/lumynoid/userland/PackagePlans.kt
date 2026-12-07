@@ -404,17 +404,18 @@ internal class PackagePlans(
     }
 
     private fun readMarker(root: Path): Pair<String, String>? {
-        val file = root.resolve(ROOT_MARKER)
-        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 512) return null
-        val parts = Files.readAllBytes(file).decodeToString().trim().split(' ')
+        val parts = readSmallFile(root.resolve(ROOT_MARKER), 512L)?.decodeToString()?.trim()?.split(' ') ?: return null
         if (parts.size != 2 || !PackagePlan.ENVIRONMENT_VERSION.matches(parts[0]) || !PlannedPackage.SHA256.matches(parts[1])) return null
         return parts[0] to parts[1]
     }
 
-    private fun readStatus(rootfs: Path): ByteArray? {
-        val file = rootfs.resolve("var/lib/dpkg/status")
-        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > STATUS_LIMIT) return null
-        return Files.readAllBytes(file)
+    private fun readStatus(rootfs: Path): ByteArray? = readSmallFile(rootfs.resolve("var/lib/dpkg/status"), STATUS_LIMIT)
+
+    /** Null for anything but a readable regular file within [limit]: a program in the root can change its own files. */
+    private fun readSmallFile(file: Path, limit: Long): ByteArray? = try {
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > limit) null else Files.readAllBytes(file)
+    } catch (_: IOException) {
+        null
     }
 
     /**
@@ -678,6 +679,8 @@ internal class PackagePlans(
                 // PRoot's link2symlink records faked hard links as symlinks with the absolute host path of the rootfs they
                 // were made in; point them at the place the staging copy is about to take.
                 retargetLinks(stage, stage.toString(), directory.resolve(ROOT_DIR).toString())
+                // The copied marker keeps its mode, which a program may have made read-only.
+                Files.deleteIfExists(stage.resolve(ROOT_MARKER))
                 Files.write(stage.resolve(ROOT_MARKER), "${plan.environmentVersion} ${plan.environmentSha256}\n".encodeToByteArray())
 
                 currentCoroutineContext().ensureActive()

@@ -21,12 +21,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 
 class PackageRunTest {
     @get:Rule val files = TemporaryFolder()
@@ -229,6 +231,19 @@ class PackageRunTest {
     }
 
     @Test
+    fun aRootWithAnUnreadableMarkerIsRefusedInsteadOfThrowing() {
+        installRoot()
+        val marker = root.resolve(PackagePlans.ROOT_MARKER)
+        Files.setPosixFilePermissions(marker, PosixFilePermissions.fromString("---------"))
+        assumeFalse("modes do not restrict this user", Files.isReadable(marker))
+        val outcome = run(plans(), args())
+        assertEquals(false, outcome.succeeded)
+        assertTrue(calls.isEmpty())
+        val planTool = plans().tools(context()).single { it.name == "shell_package_plan" }
+        planTool.describe(buildJsonObject { put("packages", JsonArray(listOf(JsonPrimitive("jq")))) })
+    }
+
+    @Test
     fun anInterruptedSwapIsRepairedBeforeTheProgramRuns() {
         installRoot()
         Files.move(root, projectDirectory.resolve("root.old"))
@@ -417,6 +432,7 @@ class PackageRunTest {
             buildJsonObject { },
             buildJsonObject { put("args", JsonArray(emptyList())) },
             buildJsonObject { put("program", 5) },
+            buildJsonObject { put("program", "a".repeat(256)) },
             buildJsonObject { put("program", "ls"); put("extra", "x") },
             buildJsonObject { put("program", "ls"); put("env", "A=B") },
             buildJsonObject { put("program", "ls"); put("args", "a b") },
@@ -435,7 +451,7 @@ class PackageRunTest {
         for (request in denied) assertEquals(request.toString(), RiskAssessment.DENIED, tool.assess(request))
         assertEquals(RiskAssessment.DESTRUCTIVE, tool.assess(args(timeout = 900)))
         assertEquals(RiskAssessment.DESTRUCTIVE, tool.assess(args(args = List(PackageRunTool.MAX_ARGS) { "a" }, stdin = "x".repeat(PackageRunTool.STDIN_BYTES))))
-        val outcome = runBlocking { tool.execute(denied[3], context()) }
+        val outcome = runBlocking { tool.execute(denied[4], context()) }
         assertEquals(false, outcome.succeeded)
         assertTrue(calls.isEmpty())
     }
@@ -552,6 +568,16 @@ class PackageRunTest {
         val big = OutputLimit(PackageRunTool.OUTPUT_LIMIT.headBytes, PackageRunTool.OUTPUT_LIMIT.tailBytes)
         val wide = "x".repeat(big.headBytes - 1) + "é" + "y".repeat(100)
         assertEquals(wide, readLimited(ByteArrayInputStream(wide.encodeToByteArray()), big))
+    }
+
+    @Test
+    fun cutOutputNeverSplitsACharacter() {
+        fun cut(text: String) = readLimited(ByteArrayInputStream(text.encodeToByteArray()), OutputLimit(4, 4))
+        // Both cuts fall inside a two-byte "é": the whole character is omitted, and counted as omitted.
+        assertEquals("abc\n[... 9 bytes of output omitted ...]\nbcd", cut("abcébbbbbébcd"))
+        // A four-byte character that does not fit goes whole; one that ends exactly at the cut stays.
+        assertEquals("ab\n[... 8 bytes of output omitted ...]\nwxyz", cut("ab😀0000wxyz"))
+        assertEquals("abé\n[... 3 bytes of output omitted ...]\néyz", cut("abé000éyz"))
     }
 
     @Test

@@ -21,11 +21,12 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.FileVisitResult
-import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE
+import java.nio.file.attribute.PosixFilePermission.OWNER_READ
+import java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
 import java.security.MessageDigest
 import java.util.Properties
 
@@ -208,13 +209,7 @@ internal fun forceDeleteTree(root: Path) {
     }
     if (attrs.isDirectory) {
         makeOwnerAccessible(root)
-        // Iterating a DirectoryStream reports I/O errors unchecked; callers handle IOException.
-        val entries = try {
-            Files.newDirectoryStream(root).use { it.toList() }
-        } catch (e: DirectoryIteratorException) {
-            throw e.cause ?: IOException(e)
-        }
-        entries.forEach(::forceDeleteTree)
+        entriesOf(root).forEach(::forceDeleteTree)
     }
     Files.delete(root)
 }
@@ -222,6 +217,7 @@ internal fun forceDeleteTree(root: Path) {
 /**
  * Copies a rootfs into the existing, empty [target] directory. Symlinks are recreated as links (never followed), file and
  * directory modes are preserved, anything else (devices, sockets) fails the copy, and cancellation is checked per entry.
+ * An entry the guest left without owner access is opened for the copy and gets its mode back.
  *
  * PRoot's link2symlink records its faked hard links as symlinks whose content is the absolute host path of the rootfs they
  * were made in. A link that points inside [source] is therefore repointed inside [target], so the copy stays self-contained
@@ -231,42 +227,47 @@ internal suspend fun copyRootfsTree(source: Path, target: Path) {
     val job = currentCoroutineContext()
     val from = source.toString()
     val to = target.toString()
-    fun destination(path: Path): Path = target.resolve(source.relativize(path).toString())
-    Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
-        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-            job.ensureActive()
-            if (dir != source) Files.createDirectory(destination(dir))
-            return FileVisitResult.CONTINUE
-        }
-
-        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-            job.ensureActive()
-            val copy = destination(file)
-            when {
-                attrs.isSymbolicLink -> Files.createSymbolicLink(copy, movedLink(Files.readSymbolicLink(file), from, to))
-                attrs.isRegularFile -> {
-                    Files.copy(file, copy)
-                    copyPermissions(file, copy)
-                }
-                else -> throw IOException("The environment contains a file that cannot be copied")
+    fun copyEntry(entry: Path, destination: Path) {
+        job.ensureActive()
+        val attrs = Files.readAttributes(entry, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        val mode = when {
+            attrs.isSymbolicLink -> {
+                Files.createSymbolicLink(destination, movedLink(Files.readSymbolicLink(entry), from, to))
+                return
             }
-            return FileVisitResult.CONTINUE
+            attrs.isDirectory -> {
+                if (entry != source) Files.createDirectory(destination)
+                withOwnerAccess(entry, OWNER_READ, OWNER_EXECUTE) {
+                    entriesOf(entry).forEach { copyEntry(it, destination.resolve(it.fileName.toString())) }
+                }
+            }
+            attrs.isRegularFile -> withOwnerAccess(entry, OWNER_READ) { Files.copy(entry, destination) }
+            else -> throw IOException("The environment contains a file that cannot be copied")
         }
-
-        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-            if (exc != null) throw exc
-            // Last, so a directory without owner write access does not block its own children.
-            copyPermissions(dir, destination(dir))
-            return FileVisitResult.CONTINUE
-        }
-    })
+        // Last, so a directory without owner write access does not block its own children.
+        Files.setPosixFilePermissions(destination, mode)
+    }
+    copyEntry(source, target)
 }
 
-private fun copyPermissions(from: Path, to: Path) {
+/** Runs [block] while the owner has the [needed] permissions on [path], restores its mode and returns that mode. */
+private inline fun withOwnerAccess(path: Path, vararg needed: PosixFilePermission, block: () -> Unit): Set<PosixFilePermission> {
+    val mode = Files.getPosixFilePermissions(path, NOFOLLOW_LINKS)
+    val widen = !mode.containsAll(needed.asList())
+    if (widen) Files.setPosixFilePermissions(path, mode + needed)
     try {
-        Files.setPosixFilePermissions(to, Files.getPosixFilePermissions(from, NOFOLLOW_LINKS))
-    } catch (_: UnsupportedOperationException) {
+        block()
+    } finally {
+        if (widen) Files.setPosixFilePermissions(path, mode)
     }
+    return mode
+}
+
+private fun entriesOf(directory: Path): List<Path> = try {
+    Files.newDirectoryStream(directory).use { it.toList() }
+} catch (e: DirectoryIteratorException) {
+    // Iterating a DirectoryStream reports I/O errors unchecked; callers handle IOException.
+    throw e.cause ?: IOException(e)
 }
 
 /** [link] with the host prefix [from] replaced by [to] when it is an absolute address inside [from]; otherwise unchanged. */
@@ -277,17 +278,22 @@ private fun movedLink(link: Path, from: String, to: String): Path {
 
 /** Repoints every symlink under [root] that is an absolute address inside [from] to the same place inside [to]. */
 internal fun retargetLinks(root: Path, from: String, to: String) {
-    Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
-        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-            if (attrs.isSymbolicLink) {
-                val link = Files.readSymbolicLink(file)
+    withOwnerAccess(root, OWNER_READ, OWNER_EXECUTE) {
+        for (entry in entriesOf(root)) {
+            val attrs = Files.readAttributes(entry, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            if (attrs.isDirectory) {
+                retargetLinks(entry, from, to)
+            } else if (attrs.isSymbolicLink) {
+                val link = Files.readSymbolicLink(entry)
                 val moved = movedLink(link, from, to)
                 if (moved != link) {
-                    Files.delete(file)
-                    Files.createSymbolicLink(file, moved)
+                    // Replacing a link writes to its directory, which may be read-only.
+                    withOwnerAccess(root, OWNER_WRITE) {
+                        Files.delete(entry)
+                        Files.createSymbolicLink(entry, moved)
+                    }
                 }
             }
-            return FileVisitResult.CONTINUE
         }
-    })
+    }
 }
