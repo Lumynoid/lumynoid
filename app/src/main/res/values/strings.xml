@@ -197,8 +197,6 @@
     <string name="provider_save">Save</string>
     <string name="provider_cancel">Cancel</string>
     <string name="provider_back">Back</string>
-    <string name="provider_welcome_title">Welcome to Lumynoid</string>
-    <string name="provider_welcome_body">Connect an AI provider and you can start chatting. Pick one below, paste your API key and choose a model. Your key stays on this phone.</string>
     <string name="provider_key_hint">You can create a key in your %1$s account, in its API keys section.</string>
     <string name="provider_key_hint_custom">Paste the API key your provider gave you.</string>
     <string name="provider_connect">Connect and start</string>
@@ -206,6 +204,37 @@
     <string name="provider_missing_base_url">Enter the base URL.</string>
     <string name="provider_missing_api_key">Enter your API key.</string>
     <string name="provider_missing_model">Enter a model name.</string>
+
+    <string name="onboarding_step">Step %1$d of 2</string>
+    <string name="onboarding_hero_user">Build a tip calculator page, then summarize Bandung’s weather every morning at 7.</string>
+    <string name="onboarding_hero_done">Built the page and set the schedule</string>
+    <string name="onboarding_hero_file_label">Created a file</string>
+    <string name="onboarding_hero_file_value">index.html</string>
+    <string name="onboarding_hero_task_label">Scheduled a task</string>
+    <string name="onboarding_hero_task_value">daily 07:00</string>
+    <string name="onboarding_hero_closing">Done. The preview is ready, and tomorrow’s weather will arrive at 7.</string>
+    <string name="onboarding_welcome_headline">Your own AI agent, on your phone</string>
+    <string name="onboarding_welcome_body">Chat, build things and run daily tasks with the AI key you already have. No account, no Lumynoid server in between.</string>
+    <string name="onboarding_welcome_action">Add your AI key</string>
+    <string name="onboarding_welcome_caption">Free and open source · Apache-2.0</string>
+    <string name="onboarding_choose_title">Which AI service do you use?</string>
+    <string name="onboarding_choose_body">Pick the one you have a key for. You can add more later.</string>
+    <string name="onboarding_preset_openrouter">Many models, some free</string>
+    <string name="onboarding_preset_groq">Fast open models</string>
+    <string name="onboarding_preset_gemini">OpenAI-compatible endpoint</string>
+    <string name="onboarding_preset_openai">GPT models</string>
+    <string name="onboarding_preset_anthropic">Claude models, API key only</string>
+    <string name="onboarding_custom_description">Any OpenAI-compatible address</string>
+    <string name="onboarding_continue">Continue</string>
+    <string name="onboarding_continue_with">Continue with %1$s</string>
+    <string name="onboarding_key_title">Paste your %1$s key</string>
+    <string name="onboarding_key_title_custom">Paste your API key</string>
+    <string name="onboarding_key_body">Then test it. Lumynoid only talks to %1$s with this key.</string>
+    <string name="onboarding_key_body_custom">Then test it. Lumynoid only talks to this address with this key.</string>
+    <string name="onboarding_key_show">Show key</string>
+    <string name="onboarding_key_hide">Hide key</string>
+    <string name="onboarding_key_private">Stays on this phone, encrypted.</string>
+    <string name="onboarding_tools_chip">Can use tools</string>
 
     <string name="crash_banner_title">Lumynoid closed unexpectedly last time.</string>
     <string name="crash_banner_body">A crash report was saved on this phone. It has no messages, keys or prompts. Share it if you want to help find the cause.</string>

@@ -81,6 +81,8 @@ internal fun PrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     @DrawableRes icon: Int? = null,
+    /** An 18 dp icon after the text, such as an arrow. */
+    @DrawableRes trailingIcon: Int? = null,
 ) {
     Button(
         onClick = onClick,
@@ -95,7 +97,7 @@ internal fun PrimaryButton(
         ),
         contentPadding = ButtonPadding,
     ) {
-        ButtonContent(text, icon)
+        ButtonContent(text, icon, trailingIcon)
     }
 }
 
@@ -126,12 +128,16 @@ internal fun SecondaryButton(
 }
 
 @Composable
-private fun RowScope.ButtonContent(text: String, @DrawableRes icon: Int?) {
+private fun RowScope.ButtonContent(text: String, @DrawableRes icon: Int?, @DrawableRes trailingIcon: Int? = null) {
     if (icon != null) {
         LucideIcon(icon, contentDescription = null, size = 18.dp)
         Spacer(Modifier.size(8.dp))
     }
     Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (trailingIcon != null) {
+        Spacer(Modifier.size(8.dp))
+        LucideIcon(trailingIcon, contentDescription = null, size = 18.dp)
+    }
 }
 
 /**
