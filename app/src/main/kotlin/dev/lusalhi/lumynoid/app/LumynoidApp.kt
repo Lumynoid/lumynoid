@@ -201,6 +201,20 @@ class AppGraph(private val application: Application) {
         }
     }
 
+    /** Removes the retired pre-Debian rootfs folder of an older version. A failure is logged and retried at the next start. */
+    internal fun removeLegacyRootfs() {
+        if (Application.getProcessName() != application.packageName) return
+        agentScope.launch {
+            try {
+                UserlandRuntime.removeLegacyRootfs(application)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("LegacyRootfsCleanup", "Cleanup paused; will retry when the app starts again", e)
+            }
+        }
+    }
+
     internal fun reconcileSchedulesInBackground(
         updateSystemZone: Boolean = false,
         overrideZoneId: String? = null,

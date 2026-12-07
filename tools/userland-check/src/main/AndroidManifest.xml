@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- Spike 9.1 only: the glibc checks download packages from the Debian archive. The product manifest is untouched. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <queries>
         <package android:name="dev.lusalhi.lumynoid.userland.test" />
     </queries>

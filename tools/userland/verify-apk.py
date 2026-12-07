@@ -1,4 +1,4 @@
-"""Verify the pinned arm64 runtimes, skill assets, and staged rootfs."""
+"""Verify the pinned arm64 runtimes, skill assets, and the runtime download metadata in the APK."""
 import argparse
 import gzip
 import hashlib
@@ -146,15 +146,34 @@ def check_skill_runtime(apk, jni_directory):
     print("Skill runtime: generated ELF bytes, pinned bootstrap, npm tree, and notices verified")
 
 
+def check_runtime_downloads(apk):
+    names = apk.namelist()
+    if any(name.startswith("assets/lumynoid-rootfs-") or name.startswith("assets/node-v") for name in names):
+        raise ValueError("The production APK includes a downloadable runtime archive")
+    if any(name.endswith(".fixture") for name in names):
+        raise ValueError("The production APK includes a test fixture")
+    if "assets/lumynoid-userland.properties" in names:
+        raise ValueError("The production APK still carries the retired rootfs metadata")
+    # The release publishes the Debian rootfs itself; Node is downloaded from nodejs.org at the pinned digest.
+    assets = Path(__file__).resolve().parents[2] / "userland/src/main/assets"
+    for name in ("lumynoid-userland-glibc.properties", "lumynoid-userland-node.properties"):
+        if apk.read(f"assets/{name}") != (assets / name).read_bytes():
+            raise ValueError(f"APK runtime metadata differs from source: {name}")
+    node = dict(
+        line.split("=", 1) for line in (assets / "lumynoid-userland-node.properties").read_text().splitlines() if line
+    )
+    if node["url"] != f"https://nodejs.org/dist/v{node['version']}/{node['asset']}":
+        raise ValueError("The pinned Node download is not the official nodejs.org tarball")
+    print("Runtime metadata: Debian rootfs and Node pins match the source; no archive is bundled")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
-    parser.add_argument("rootfs_directory", type=Path)
     parser.add_argument(
         "--skill-jni-dir", type=Path, required=True,
         help="trusted arm64-v8a output directory from :userland:buildSkillRuntime",
     )
-    parser.add_argument("--test-apk", type=Path)
     args = parser.parse_args()
     with zipfile.ZipFile(args.apk) as apk:
         for name in RUNTIME_LIBRARIES:
@@ -163,26 +182,7 @@ def main():
                 raise ValueError(f"{name} must be packaged for extraction")
             check_elf(name, apk.read(entry))
         check_skill_runtime(apk, args.skill_jni_dir)
-        if any(name.startswith("assets/lumynoid-rootfs-") for name in apk.namelist()):
-            raise ValueError("The production APK includes the downloadable rootfs")
-        metadata = dict(
-            line.split("=", 1)
-            for line in apk.read("assets/lumynoid-userland.properties").decode("ascii").splitlines()
-        )
-    archive = args.rootfs_directory / metadata["asset"]
-    with archive.open("rb") as rootfs:
-        digest = hashlib.file_digest(rootfs, "sha256").hexdigest()
-    if archive.stat().st_size != int(metadata["size"]) or digest != metadata["sha256"]:
-        raise ValueError("The staged rootfs does not match the APK's pinned digest and size")
-    print(f"{archive.name}: digest and size match APK metadata")
-    if args.test_apk:
-        with zipfile.ZipFile(args.test_apk) as test_apk:
-            fixture = test_apk.getinfo(f"assets/{archive.name}.fixture")
-            with test_apk.open(fixture) as test_rootfs:
-                fixture_digest = hashlib.file_digest(test_rootfs, "sha256").hexdigest()
-            if fixture.file_size != int(metadata["size"]) or fixture_digest != digest:
-                raise ValueError("The instrumentation fixture does not match the release archive")
-        print(f"{archive.name}: instrumentation fixture matches the staged archive")
+        check_runtime_downloads(apk)
 
 
 if __name__ == "__main__":

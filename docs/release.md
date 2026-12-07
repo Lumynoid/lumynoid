@@ -74,8 +74,24 @@ gh secret set RELEASE_KEY_PASSWORD --env release     # same as the store passwor
 4. The `verify` job checks the tag (on `main`, name equals `versionName`, `versionCode` higher than every other `v*` tag,
    Room schemas on main's line) and runs the gates and tests. Approve the `release` environment when the `build` job waits.
 5. The workflow signs, checks the certificate against the committed fingerprint, and publishes a pre-release for `v0.*`
-   with `lumynoid-<versionName>.apk`, the pinned Alpine rootfs, native source archives, provenance, and `SHA256SUMS`.
-   The workflow checks that the rootfs matches the digest and size embedded in the APK.
+   with `lumynoid-<versionName>.apk`, the Debian glibc rootfs (step 6), native source archives, provenance, and `SHA256SUMS`.
+   `tools/userland/verify-apk.py` checks that the APK bundles no runtime archive and that its Debian and Node pins match the source.
+6. The same release carries the Debian glibc rootfs, the one Linux environment of the app (Epic 9 packages and the Epic 2
+   built-in operations, story 9.8), which the APK never bundles:
+   `lumynoid-rootfs-debian-trixie-minbase-<snapshot>-r<n>-arm64.tar.gz`, built by `./gradlew :userland:buildGlibcRootfs`
+   (needs `mmdebstrap` and `snapshot.debian.org`; `verify` installs the former). The build fails unless the archive
+   matches the size and SHA-256 in `userland/src/main/assets/lumynoid-userland-glibc.properties`, and the `build` job checks
+   that digest again before copying the archive, `debian-inputs.lock` and `debian-packages.tsv` into the release.
+   The app downloads it from `releases/download/<versionName>/` after the owner approves `shell_glibc_setup`, so a release
+   without this asset breaks package planning. Current asset: `lumynoid-rootfs-debian-trixie-minbase-20261121-r1-arm64.tar.gz`,
+   31,598,273 bytes, SHA-256 `9abe69af1d07826ba8c6b9c9dcd6e380eaf7926891b37117f10026778faf1407` (spike 9.1).
+   This release path has not been run yet; the first tag after Story 9.2 exercises it.
+   Node 22.23.5 is not a release asset: `shell_runtime_setup` downloads it, in one approval with the rootfs when that is missing, from the official
+   `https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-arm64.tar.gz` (56,713,682 bytes, SHA-256
+   `8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3`, pinned in
+   `userland/src/main/assets/lumynoid-userland-node.properties`), with no mirror. Its bundled npm is 10.9.9
+   (owner decision 2026-12-07; the former musl rootfs shipped 11.6.4). Bumping Node means editing that file with the new
+   size and digest. The former musl rootfs is no longer built, bundled or released, and an update removes it from the device.
 
 Run the tag checks locally before tagging: `python3 .github/scripts/check_release.py tag --tag v0.1.0 --main origin/main`
 (after creating the tag), and `python3 .github/scripts/check_release.py --self-test`.

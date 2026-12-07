@@ -16,29 +16,36 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.FileVisitResult
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermission
 import java.security.MessageDigest
 import java.util.Properties
 
 internal data class RootfsSpec(val version: String, val asset: String, val size: Long, val sha256: String) {
     init {
         require(Regex("[a-z0-9.\\-]+").matches(version))
-        require(asset == "lumynoid-rootfs-$version-arm64.tar.gz")
+        require(Regex("[A-Za-z0-9._\\-]+\\.tar\\.gz").matches(asset))
         require(size > 0 && Regex("[0-9a-f]{64}").matches(sha256))
     }
 
     companion object {
-        fun load(assets: AssetManager): RootfsSpec {
-            val values = Properties()
-            assets.open("lumynoid-userland.properties").use(values::load)
-            return RootfsSpec(
-                values.getProperty("version"), values.getProperty("asset"),
-                values.getProperty("size").toLong(), values.getProperty("sha256"),
-            )
-        }
+        const val GLIBC_PROPERTIES = "lumynoid-userland-glibc.properties"
+
+        fun load(assets: AssetManager, properties: String = GLIBC_PROPERTIES): RootfsSpec =
+            from(Properties().also { values -> assets.open(properties).use(values::load) })
+
+        fun from(values: Properties) = RootfsSpec(
+            values.getProperty("version"), values.getProperty("asset"),
+            values.getProperty("size").toLong(), values.getProperty("sha256"),
+        )
     }
 }
 
@@ -61,11 +68,34 @@ internal class ReleaseRootfsSource(private val http: HttpClient, private val url
     }
 }
 
+/** Unpacks a verified archive into [into], an existing empty directory; [workDirectory] is the install stage. */
+internal fun interface RootfsExtractor {
+    suspend fun extract(taskId: String, archive: Path, into: Path, workDirectory: Path)
+}
+
+/**
+ * Downloads, verifies and publishes one pinned archive under [directory]/<version>. The archive is checked for size and SHA-256
+ * before anything is unpacked, and the unpacked tree replaces the install by a single rename. With [singleTopFolder] the archive
+ * (an upstream tarball) must hold exactly one top-level directory, whose contents become the install; the unpack itself uses
+ * only plain `tar -xzf`, which every Android toybox supports. [extractTimeoutMillis] bounds the unpack.
+ */
 internal class RootfsInstaller(
     private val directory: Path,
     val spec: RootfsSpec,
     private val source: RootfsSource,
     private val processes: UserlandProcesses,
+    private val singleTopFolder: Boolean = false,
+    private val extractTimeoutMillis: Long = 60_000,
+    private val extractor: RootfsExtractor = RootfsExtractor { taskId, archive, into, workDirectory ->
+        val result = processes.run(
+            taskId,
+            listOf("/system/bin/toybox", "tar", "-xzf", archive.toString(), "-C", into.toString()),
+            workDirectory,
+            emptyMap(),
+            timeoutMillis = extractTimeoutMillis,
+        )
+        if (result !is ProcessResult.Exited || result.code != 0) throw IOException("Rootfs extraction failed: $result")
+    },
 ) {
     private val mutex = Mutex()
     private val installed = directory.resolve(spec.version)
@@ -87,8 +117,19 @@ internal class RootfsInstaller(
                 try {
                     val archive = stage.resolve(spec.asset)
                     download(archive)
-                    val candidate = Files.createDirectory(stage.resolve("rootfs"))
-                    extract(taskId, archive, candidate, stage)
+                    val candidate = stage.resolve("rootfs")
+                    if (singleTopFolder) {
+                        val unpacked = Files.createDirectory(stage.resolve("unpacked"))
+                        extractor.extract(taskId, archive, unpacked, stage)
+                        val top = Files.newDirectoryStream(unpacked).use { it.toList() }.singleOrNull()
+                        if (top == null || !Files.isDirectory(top, NOFOLLOW_LINKS)) {
+                            throw IOException("Rootfs archive does not hold exactly one top-level folder")
+                        }
+                        Files.move(top, candidate, ATOMIC_MOVE)
+                    } else {
+                        Files.createDirectory(candidate)
+                        extractor.extract(taskId, archive, candidate, stage)
+                    }
                     candidate.resolve(marker.fileName).toFile().writeText(spec.sha256)
                     currentCoroutineContext().ensureActive()
                     deleteTree(installed)
@@ -105,17 +146,6 @@ internal class RootfsInstaller(
             if (published) withContext(NonCancellable + Dispatchers.IO) { deleteTree(installed) }
             throw e
         }
-    }
-
-    private suspend fun extract(taskId: String, archive: Path, candidate: Path, stage: Path) {
-        val result = processes.run(
-            taskId,
-            listOf("/system/bin/toybox", "tar", "-xzf", archive.toString(), "-C", candidate.toString()),
-            stage,
-            emptyMap(),
-            timeoutMillis = 60_000,
-        )
-        if (result !is ProcessResult.Exited || result.code != 0) throw IOException("Rootfs extraction failed: $result")
     }
 
     private suspend fun download(archive: Path) {
@@ -136,9 +166,128 @@ internal class RootfsInstaller(
     }
 }
 
+/** Where the app kept its first, now retired, userland rootfs; a retired install may still be there after an update. */
+private const val LEGACY_ROOTFS_DIRECTORY = "userland"
+
+/**
+ * Deletes the retired rootfs directory `files/userland` and nothing else; a missing directory is a no-op. The first failure
+ * throws so the caller can try again on the next start.
+ */
+internal fun removeLegacyRootfs(files: Path) = forceDeleteTree(files.resolve(LEGACY_ROOTFS_DIRECTORY))
+
 internal fun deleteTree(root: Path) {
     if (!Files.exists(root, NOFOLLOW_LINKS)) return
     Files.walk(root).use { paths ->
         paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
     }
+}
+
+/** Gives the owner access to a directory so it can be listed and emptied; modes the guest set may forbid both. */
+internal fun makeOwnerAccessible(directory: Path) {
+    try {
+        val permissions = Files.getPosixFilePermissions(directory, NOFOLLOW_LINKS).toMutableSet()
+        if (permissions.addAll(listOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE))) {
+            Files.setPosixFilePermissions(directory, permissions)
+        }
+    } catch (_: UnsupportedOperationException) {
+    } catch (_: IOException) {
+    }
+}
+
+/**
+ * Like [deleteTree], for a rootfs copy whose directories may lack owner access. Each directory is given owner access
+ * before its entries are listed (a walker opens it first, too late), files go before their directory, links are
+ * deleted and never followed, and the first failure stops the delete so a later call can finish it. A missing [root]
+ * is a no-op.
+ */
+internal fun forceDeleteTree(root: Path) {
+    val attrs = try {
+        Files.readAttributes(root, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+    } catch (_: NoSuchFileException) {
+        return
+    }
+    if (attrs.isDirectory) {
+        makeOwnerAccessible(root)
+        // Iterating a DirectoryStream reports I/O errors unchecked; callers handle IOException.
+        val entries = try {
+            Files.newDirectoryStream(root).use { it.toList() }
+        } catch (e: DirectoryIteratorException) {
+            throw e.cause ?: IOException(e)
+        }
+        entries.forEach(::forceDeleteTree)
+    }
+    Files.delete(root)
+}
+
+/**
+ * Copies a rootfs into the existing, empty [target] directory. Symlinks are recreated as links (never followed), file and
+ * directory modes are preserved, anything else (devices, sockets) fails the copy, and cancellation is checked per entry.
+ *
+ * PRoot's link2symlink records its faked hard links as symlinks whose content is the absolute host path of the rootfs they
+ * were made in. A link that points inside [source] is therefore repointed inside [target], so the copy stays self-contained
+ * while a guest runs on it; [retargetLinks] moves them again when the copy takes its final place.
+ */
+internal suspend fun copyRootfsTree(source: Path, target: Path) {
+    val job = currentCoroutineContext()
+    val from = source.toString()
+    val to = target.toString()
+    fun destination(path: Path): Path = target.resolve(source.relativize(path).toString())
+    Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+            job.ensureActive()
+            if (dir != source) Files.createDirectory(destination(dir))
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            job.ensureActive()
+            val copy = destination(file)
+            when {
+                attrs.isSymbolicLink -> Files.createSymbolicLink(copy, movedLink(Files.readSymbolicLink(file), from, to))
+                attrs.isRegularFile -> {
+                    Files.copy(file, copy)
+                    copyPermissions(file, copy)
+                }
+                else -> throw IOException("The environment contains a file that cannot be copied")
+            }
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+            if (exc != null) throw exc
+            // Last, so a directory without owner write access does not block its own children.
+            copyPermissions(dir, destination(dir))
+            return FileVisitResult.CONTINUE
+        }
+    })
+}
+
+private fun copyPermissions(from: Path, to: Path) {
+    try {
+        Files.setPosixFilePermissions(to, Files.getPosixFilePermissions(from, NOFOLLOW_LINKS))
+    } catch (_: UnsupportedOperationException) {
+    }
+}
+
+/** [link] with the host prefix [from] replaced by [to] when it is an absolute address inside [from]; otherwise unchanged. */
+private fun movedLink(link: Path, from: String, to: String): Path {
+    val text = link.toString()
+    return if (link.isAbsolute && text.startsWith("$from/")) link.fileSystem.getPath(to + text.substring(from.length)) else link
+}
+
+/** Repoints every symlink under [root] that is an absolute address inside [from] to the same place inside [to]. */
+internal fun retargetLinks(root: Path, from: String, to: String) {
+    Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            if (attrs.isSymbolicLink) {
+                val link = Files.readSymbolicLink(file)
+                val moved = movedLink(link, from, to)
+                if (moved != link) {
+                    Files.delete(file)
+                    Files.createSymbolicLink(file, moved)
+                }
+            }
+            return FileVisitResult.CONTINUE
+        }
+    })
 }

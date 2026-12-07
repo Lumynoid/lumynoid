@@ -57,6 +57,10 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_run_script" -> R.string.tool_run_script
     "runtime_setup" -> R.string.tool_runtime_setup
     "runtime_probe" -> R.string.tool_runtime_probe
+    "glibc_setup" -> R.string.tool_glibc_setup
+    "package_plan" -> R.string.tool_package_plan
+    "package_install" -> R.string.tool_package_install
+    "package_run" -> R.string.tool_package_run
     ScheduleToolProvider.CARD_CREATE -> R.string.tool_schedule_create
     ScheduleToolProvider.CARD_LIST -> R.string.tool_schedule_list
     ScheduleToolProvider.CARD_UPDATE -> R.string.tool_schedule_update
@@ -280,6 +284,8 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
     val summaryFields = when {
         scheduleSummary != null -> scheduleSummary.excludedCallFieldKeys()
         description.key == "skill_install" || description.key == "skill_account_pair" -> SKILL_GRANT_SUMMARY_FIELDS
+        description.key == "package_plan" || description.key == "package_install" -> PACKAGE_SUMMARY_FIELDS
+        description.key == "package_run" -> PACKAGE_RUN_SUMMARY_FIELDS
         else -> APPROVAL_SUMMARY_FIELDS
     }
     val label = row.resolution?.approvalLabelRes() ?: when {
@@ -301,7 +307,8 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
             }
             ToolDetails {
                 val riskLabel = when (approval.risk) {
-                    RiskAssessment.DESTRUCTIVE -> R.string.tool_risk_destructive
+                    RiskAssessment.DESTRUCTIVE ->
+                        if (description.key == "package_run") R.string.tool_risk_package_run else R.string.tool_risk_destructive
                     RiskAssessment.EGRESS -> if (description.key == "skill_run") R.string.tool_risk_skill_run else R.string.tool_risk_egress
                     RiskAssessment.FINANCIAL -> R.string.tool_risk_financial
                     RiskAssessment.PERSISTENT -> R.string.tool_risk_persistent
@@ -359,6 +366,8 @@ private fun CallField(key: String, value: JsonPrimitive) {
     when {
         key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> ToolText(label, text)
         key == "source" && value.content.startsWith("https://") -> ToolText(label, text, maxHeight = 112.dp)
+        key == "packages" || key == "dependencies" -> ToolText(label, text, maxHeight = 112.dp)
+        key == "arguments" || key == "stdin" -> ToolText(label, text, maxHeight = 160.dp)
         label == 0 -> LabeledValue(key, text)
         else -> ToolField(label, text)
     }
@@ -398,6 +407,16 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "operation" -> R.string.tool_field_operation
     "expectedSha256" -> R.string.tool_field_expected_hash
     "version" -> R.string.tool_field_version
+    "packages" -> R.string.tool_field_packages
+    "dependencies" -> R.string.tool_field_dependencies
+    "environment" -> R.string.tool_field_environment
+    "project" -> R.string.tool_field_project
+    "plan" -> R.string.tool_field_plan_digest
+    "program" -> R.string.tool_field_program
+    "arguments" -> R.string.tool_field_arguments
+    "stdin" -> R.string.tool_field_stdin
+    "directory" -> R.string.tool_field_directory
+    "timeout" -> R.string.tool_field_timeout
     "skill" -> R.string.tool_field_skill
     "skillVersion" -> R.string.tool_field_skill_version
     "skillSha256" -> R.string.tool_field_skill_hash
@@ -442,4 +461,8 @@ private val APPROVAL_SUMMARY_FIELDS =
         "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
 private val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
     setOf("skillSourceDocument", "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
+/** Package cards show what is installed, from where, into which environment and project on the card face; the digest is a detail. */
+private val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment", "project")
+/** A program run shows everything it will do on the card face: program, each argument, stdin, working folder and time limit. */
+private val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

@@ -8,7 +8,7 @@ Lumynoid is an Android app for chatting with an AI model using your own API key.
 
 Lumynoid is distributed only as a signed APK downloaded manually from this repository's [GitHub Releases](../../releases). There is no Play Store or F-Droid listing and the app does not update itself: to update, download the newer APK.
 
-New releases carry the signed `lumynoid-<version>.apk`, a versioned arm64 Linux rootfs, source provenance, and a `SHA256SUMS` file. Release signing-key SHA-256 fingerprint:
+New releases carry the signed `lumynoid-<version>.apk`, a versioned arm64 Debian (glibc) rootfs, source provenance, and a `SHA256SUMS` file. Release signing-key SHA-256 fingerprint:
 
 ```
 19:39:03:AA:56:2F:76:B0:88:B0:F0:AE:60:5C:7B:21:63:5C:47:59:1D:9E:DC:93:56:A0:B4:ED:28:73:DC:B4
@@ -130,10 +130,10 @@ For a macOS app build, install GNU Make as `gmake`.
 ./gradlew :app:assembleRelease        # unsigned arm64-v8a APK unless the release key env vars are set
 ```
 
-The arm64 instrumentation suite exercises the runtime installer, TaskRunner process cleanup, workspace file operations and deletion, overwrite approval, and the bundled offline npm and JSON formatter flow. Building the fixture archive requires a Linux host with `chroot` access through root or passwordless sudo. On x86-64, install `qemu-aarch64-static` before building it.
+The arm64 instrumentation suite exercises the runtime installer, TaskRunner process cleanup, workspace file operations and deletion, overwrite approval, and the bundled offline npm and JSON formatter flow. It runs on the Debian rootfs and the pinned Node tarball, which the APK never bundles: stage them first with `./gradlew :userland:stageGlibcFixture :userland:stageNodeFixture` (they land in `userland/build/userland/glibc-test-assets` and `node-test-assets` and are packaged by `assembleDebugAndroidTest`).
+`stageGlibcFixture` builds the rootfs with `tools/userland/build-debian-rootfs.sh`, which needs `mmdebstrap`, passwordless sudo, curl and, off arm64, `qemu-user-static`. `stageNodeFixture` downloads the official Node tarball and checks its pinned size and SHA-256.
 
-The rootfs build is offline: it uses the Alpine inputs bundled in `tools/userland/alpine-inputs.tar` and checks each one against `alpine-inputs.lock` before installation.
-The lock records the upstream URLs; `alpine-source-provenance.tsv` records the exact Alpine recipes and licenses for the installed packages.
+The built-in operations (`shell_runtime_probe`, `shell_npm_install`, the JSON formatter) run on that Debian rootfs with Node 22.23.5 from the official `nodejs.org` tarball (glibc arm64, pinned in `userland/src/main/assets/lumynoid-userland-node.properties`). Its bundled npm is 10.9.9, so `versions` reports `v22.23.5` and `10.9.9`. `shell_runtime_setup` downloads what is missing (the release's Debian rootfs and the Node tarball) after one approval; Node lives in its own app folder and is bound into the guest, so it is never copied into a project's package root. An update from a version that shipped the earlier musl rootfs deletes that retired `files/userland` folder at the next start.
 
 Run the same instrumentation APK on a connected arm64 device. Use an API 37 handset for the device check and the arm64 emulator for the separate emulator check.
 

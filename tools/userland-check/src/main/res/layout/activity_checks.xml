@@ -22,7 +22,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:textAppearance="@android:style/TextAppearance.Material.Caption" />
+            android:textAppearance="@android:style/TextAppearance.Material.Caption"
+            android:textIsSelectable="true" />
 
         <TextView
             android:layout_width="match_parent"
@@ -37,6 +38,14 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:text="@string/run_checks"
+            android:textAllCaps="false" />
+
+        <Button
+            android:id="@+id/run_all"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/run_all"
             android:textAllCaps="false" />
 
         <TextView
@@ -54,6 +63,15 @@
             android:layout_marginTop="12dp"
             android:textAppearance="@android:style/TextAppearance.Material.Body1"
             android:textIsSelectable="true"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/copy_report"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/copy_report"
+            android:textAllCaps="false"
             android:visibility="gone" />
 
         <Button

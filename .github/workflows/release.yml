@@ -18,7 +18,7 @@ concurrency:
 jobs:
   verify:
     # No secrets here: tag rules, the CI gates and the tests.
-    runs-on: ubuntu-24.04 # The rootfs build uses Noble's qemu-aarch64-static.
+    runs-on: ubuntu-24.04 # The Debian rootfs build uses Noble's qemu-aarch64-static.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -66,7 +66,7 @@ jobs:
       - name: Install native runtime build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static patchelf
+          sudo apt-get install -y qemu-user-static patchelf mmdebstrap
 
       - name: Keep :core free of Android, Ktor and Room (AD-1)
         run: |
@@ -85,13 +85,16 @@ jobs:
       - name: JVM tests
         run: ./gradlew :core:test :llm:test :data:testDebugUnitTest :app:testDebugUnitTest :userland:testDebugUnitTest
 
-      - name: Build and stage the pinned rootfs
-        run: ./gradlew :userland:buildUserlandRootfs
+      # The Debian glibc rootfs (Epic 9) is the one runtime environment, a release asset, never bundled in the APK.
+      # Node for the built-in operations is downloaded from nodejs.org by the app and is not a release asset.
+      # build-debian-rootfs.sh fails if the archive differs from the digest in lumynoid-userland-glibc.properties.
+      - name: Build and stage the pinned glibc rootfs
+        run: ./gradlew :userland:buildGlibcRootfs
 
       - uses: actions/upload-artifact@v7
         with:
-          name: userland-rootfs
-          path: userland/build/userland/rootfs/*
+          name: userland-rootfs-glibc
+          path: userland/build/userland/rootfs-glibc/*
           if-no-files-found: error
 
   build:
@@ -116,15 +119,15 @@ jobs:
         with:
           packages: 'platforms;android-37.0 build-tools;37.0.0 ndk;28.2.13676358'
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: userland-rootfs-glibc
+          path: glibc-dist
+
       - name: Install skill runtime build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y patchelf
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: userland-rootfs
-          path: runtime-dist
 
       - name: Generate fresh pinned skill runtime binaries
         run: ./gradlew :userland:buildSkillRuntime --rerun-tasks
@@ -151,7 +154,7 @@ jobs:
           staged="dist/lumynoid-$TAG.apk"
           cp "$apk" "$staged"
           "$tools/zipalign" -c -P 16 4 "$staged"
-          python3 tools/userland/verify-apk.py "$staged" runtime-dist \
+          python3 tools/userland/verify-apk.py "$staged" \
             --skill-jni-dir userland/build/userland/skill-runtime/jni/arm64-v8a
           "$tools/apksigner" verify --print-certs "$staged" > "$RUNNER_TEMP/certs.txt"
           "$tools/aapt2" dump badging "$staged" > "$RUNNER_TEMP/badging.txt"
@@ -160,7 +163,11 @@ jobs:
             exit 1
           fi
           python3 .github/scripts/check_release.py apk --certs "$RUNNER_TEMP/certs.txt" --badging "$RUNNER_TEMP/badging.txt"
-          cp runtime-dist/* userland/build/userland/native/sources/* dist/
+          cp userland/build/userland/native/sources/* dist/
+          glibc_asset="$(sed -n 's/^asset=//p' userland/src/main/assets/lumynoid-userland-glibc.properties)"
+          glibc_sha="$(sed -n 's/^sha256=//p' userland/src/main/assets/lumynoid-userland-glibc.properties)"
+          echo "$glibc_sha  glibc-dist/$glibc_asset" | sha256sum -c -
+          cp glibc-dist/* dist/
           if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
             cp app/build/outputs/mapping/release/mapping.txt dist/mapping.txt
           fi

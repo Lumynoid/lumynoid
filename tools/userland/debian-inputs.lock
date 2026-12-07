@@ -1,0 +1,9 @@
+# Pinned inputs for the glibc (Debian stable, arm64, minbase) rootfs. Read by build-debian-rootfs.sh.
+# snapshot: snapshot.debian.org crawl that every package is installed from; the signed Release is checked against the keyring.
+snapshot=20261121T100000Z
+suite=trixie
+# SOURCE_DATE_EPOCH for the archive: 2026-11-21T09:56:40Z, the date of the pinned Release.
+epoch=1795255000
+# The keyring is the trust anchor. Its bytes are pinned here, not fetched from the snapshot being verified.
+keyring_url=https://snapshot.debian.org/archive/debian/20261121T100000Z/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb
+keyring_sha256=9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac

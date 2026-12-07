@@ -29,7 +29,8 @@ android {
         kotlin.directories += userland.file("src/main/kotlin").absolutePath
         kotlin.directories += userland.file("src/checks/kotlin").absolutePath
         assets.directories += userland.file("src/main/assets").absolutePath
-        assets.directories += runtimeBuild.dir("test-assets").asFile.absolutePath
+        assets.directories += runtimeBuild.dir("glibc-test-assets").asFile.absolutePath
+        assets.directories += runtimeBuild.dir("node-test-assets").asFile.absolutePath
         jniLibs.directories += runtimeBuild.dir("native/jni").asFile.absolutePath
     }
 
@@ -48,7 +49,9 @@ androidComponents.beforeVariants { variant ->
     if (variant.buildType != "debug") variant.enable = false
 }
 
-tasks.matching { it.name == "mergeDebugAssets" }.configureEach { dependsOn(":userland:stageUserlandTestAssets") }
+tasks.matching { it.name == "mergeDebugAssets" }.configureEach {
+    dependsOn(":userland:stageGlibcFixture", ":userland:stageNodeFixture")
+}
 tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach { dependsOn(":userland:buildUserlandNative") }
 
 kotlin { jvmToolchain(17) }
