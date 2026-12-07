@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04 # The rootfs build uses Noble's qemu-aarch64-static.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -36,7 +36,7 @@ jobs:
       - name: Install native runtime build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static patchelf
+          sudo apt-get install -y patchelf
 
       - name: Keep :core free of Android, Ktor and Room (AD-1)
         run: |
@@ -55,17 +55,16 @@ jobs:
       - name: JVM tests (include the persisted-name check)
         run: ./gradlew :core:test :llm:test :scheduler:testDebugUnitTest :data:testDebugUnitTest :app:testDebugUnitTest :userland:testDebugUnitTest
 
-      - name: Build the debug and instrumentation APKs and pinned rootfs
-        run: ./gradlew :app:assembleDebug :userland:assembleDebugAndroidTest :userland:buildUserlandRootfs
+      - name: Build the debug and instrumentation APKs
+        run: ./gradlew :app:assembleDebug :userland:assembleDebugAndroidTest
 
-      - name: Verify debug APK and staged runtime archive
+      - name: Verify the debug APK and its runtime metadata
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 4 "$apk"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$apk"
-          python3 tools/userland/verify-apk.py "$apk" userland/build/userland/rootfs \
-            --skill-jni-dir userland/build/userland/skill-runtime/jni/arm64-v8a \
-            --test-apk userland/build/outputs/apk/androidTest/debug/userland-debug-androidTest.apk
+          python3 tools/userland/verify-apk.py "$apk" \
+            --skill-jni-dir userland/build/userland/skill-runtime/jni/arm64-v8a
 
       - uses: actions/upload-artifact@v7
         with:
@@ -73,7 +72,6 @@ jobs:
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             userland/build/outputs/apk/androidTest/debug/*.apk
-            userland/build/userland/rootfs/*
             userland/build/userland/native/sources/*
           if-no-files-found: error
 

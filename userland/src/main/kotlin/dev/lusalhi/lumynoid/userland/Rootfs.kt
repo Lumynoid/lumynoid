@@ -32,22 +32,20 @@ import java.util.Properties
 internal data class RootfsSpec(val version: String, val asset: String, val size: Long, val sha256: String) {
     init {
         require(Regex("[a-z0-9.\\-]+").matches(version))
-        require(asset == "lumynoid-rootfs-$version-arm64.tar.gz")
+        require(Regex("[A-Za-z0-9._\\-]+\\.tar\\.gz").matches(asset))
         require(size > 0 && Regex("[0-9a-f]{64}").matches(sha256))
     }
 
     companion object {
-        const val ALPINE_PROPERTIES = "lumynoid-userland.properties"
         const val GLIBC_PROPERTIES = "lumynoid-userland-glibc.properties"
 
-        fun load(assets: AssetManager, properties: String = ALPINE_PROPERTIES): RootfsSpec {
-            val values = Properties()
-            assets.open(properties).use(values::load)
-            return RootfsSpec(
-                values.getProperty("version"), values.getProperty("asset"),
-                values.getProperty("size").toLong(), values.getProperty("sha256"),
-            )
-        }
+        fun load(assets: AssetManager, properties: String = GLIBC_PROPERTIES): RootfsSpec =
+            from(Properties().also { values -> assets.open(properties).use(values::load) })
+
+        fun from(values: Properties) = RootfsSpec(
+            values.getProperty("version"), values.getProperty("asset"),
+            values.getProperty("size").toLong(), values.getProperty("sha256"),
+        )
     }
 }
 
@@ -70,11 +68,34 @@ internal class ReleaseRootfsSource(private val http: HttpClient, private val url
     }
 }
 
+/** Unpacks a verified archive into [into], an existing empty directory; [workDirectory] is the install stage. */
+internal fun interface RootfsExtractor {
+    suspend fun extract(taskId: String, archive: Path, into: Path, workDirectory: Path)
+}
+
+/**
+ * Downloads, verifies and publishes one pinned archive under [directory]/<version>. The archive is checked for size and SHA-256
+ * before anything is unpacked, and the unpacked tree replaces the install by a single rename. With [singleTopFolder] the archive
+ * (an upstream tarball) must hold exactly one top-level directory, whose contents become the install; the unpack itself uses
+ * only plain `tar -xzf`, which every Android toybox supports. [extractTimeoutMillis] bounds the unpack.
+ */
 internal class RootfsInstaller(
     private val directory: Path,
     val spec: RootfsSpec,
     private val source: RootfsSource,
     private val processes: UserlandProcesses,
+    private val singleTopFolder: Boolean = false,
+    private val extractTimeoutMillis: Long = 60_000,
+    private val extractor: RootfsExtractor = RootfsExtractor { taskId, archive, into, workDirectory ->
+        val result = processes.run(
+            taskId,
+            listOf("/system/bin/toybox", "tar", "-xzf", archive.toString(), "-C", into.toString()),
+            workDirectory,
+            emptyMap(),
+            timeoutMillis = extractTimeoutMillis,
+        )
+        if (result !is ProcessResult.Exited || result.code != 0) throw IOException("Rootfs extraction failed: $result")
+    },
 ) {
     private val mutex = Mutex()
     private val installed = directory.resolve(spec.version)
@@ -96,8 +117,19 @@ internal class RootfsInstaller(
                 try {
                     val archive = stage.resolve(spec.asset)
                     download(archive)
-                    val candidate = Files.createDirectory(stage.resolve("rootfs"))
-                    extract(taskId, archive, candidate, stage)
+                    val candidate = stage.resolve("rootfs")
+                    if (singleTopFolder) {
+                        val unpacked = Files.createDirectory(stage.resolve("unpacked"))
+                        extractor.extract(taskId, archive, unpacked, stage)
+                        val top = Files.newDirectoryStream(unpacked).use { it.toList() }.singleOrNull()
+                        if (top == null || !Files.isDirectory(top, NOFOLLOW_LINKS)) {
+                            throw IOException("Rootfs archive does not hold exactly one top-level folder")
+                        }
+                        Files.move(top, candidate, ATOMIC_MOVE)
+                    } else {
+                        Files.createDirectory(candidate)
+                        extractor.extract(taskId, archive, candidate, stage)
+                    }
                     candidate.resolve(marker.fileName).toFile().writeText(spec.sha256)
                     currentCoroutineContext().ensureActive()
                     deleteTree(installed)
@@ -114,17 +146,6 @@ internal class RootfsInstaller(
             if (published) withContext(NonCancellable + Dispatchers.IO) { deleteTree(installed) }
             throw e
         }
-    }
-
-    private suspend fun extract(taskId: String, archive: Path, candidate: Path, stage: Path) {
-        val result = processes.run(
-            taskId,
-            listOf("/system/bin/toybox", "tar", "-xzf", archive.toString(), "-C", candidate.toString()),
-            stage,
-            emptyMap(),
-            timeoutMillis = 60_000,
-        )
-        if (result !is ProcessResult.Exited || result.code != 0) throw IOException("Rootfs extraction failed: $result")
     }
 
     private suspend fun download(archive: Path) {
@@ -144,6 +165,15 @@ internal class RootfsInstaller(
         if (size != spec.size || sha256 != spec.sha256) throw IOException("Rootfs archive failed SHA-256 or size validation")
     }
 }
+
+/** Where the app kept its first, now retired, userland rootfs; a retired install may still be there after an update. */
+private const val LEGACY_ROOTFS_DIRECTORY = "userland"
+
+/**
+ * Deletes the retired rootfs directory `files/userland` and nothing else; a missing directory is a no-op. The first failure
+ * throws so the caller can try again on the next start.
+ */
+internal fun removeLegacyRootfs(files: Path) = forceDeleteTree(files.resolve(LEGACY_ROOTFS_DIRECTORY))
 
 internal fun deleteTree(root: Path) {
     if (!Files.exists(root, NOFOLLOW_LINKS)) return

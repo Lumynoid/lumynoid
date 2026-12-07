@@ -209,7 +209,7 @@ private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Any?>> = listOf(
     R.string.check_glibc_stop to UserlandChecks::glibcStopAndTimeoutReapDescendantsAndLeaveNoPartialInstall,
 )
 
-// The spike 9.1 checks only: one tap on a phone, no Alpine regression checks.
+// The spike 9.1 checks only: one tap on a phone, without the Epic 2 built-in operation checks.
 private val GLIBC_LABELS = setOf(
     R.string.check_glibc_exec, R.string.check_glibc_denied, R.string.check_glibc_install,
     R.string.check_glibc_tampered, R.string.check_glibc_stop,

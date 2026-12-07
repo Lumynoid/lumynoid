@@ -154,29 +154,30 @@ internal class ScriptedLlm(private val script: Map<String, List<FixtureStep>>) :
 }
 
 /**
- * Offline stand-in for the release download: serves exactly the URL [UserlandRuntime.create]
- * derives from the installed version tag, from the packaged `${asset}.fixture` bytes. Any other
- * request is refused, so no check can reach the network.
+ * Offline stand-in for the runtime downloads: serves exactly the two URLs [UserlandRuntime.create] derives (the Debian base
+ * rootfs from the release of the installed version tag, and the pinned Node tarball from nodejs.org), each from its packaged
+ * `${asset}.fixture` bytes. Any other request is refused, so no check can reach the network.
  */
 internal fun fixtureHttpClient(context: Context): HttpClient {
-    val properties = Properties()
-    context.assets.open("lumynoid-userland.properties").use(properties::load)
-    val asset = expectNotNull(
-        properties.getProperty("asset"),
-        "rootfs spec asset name in lumynoid-userland.properties",
-    )
-    val size = expectNotNull(properties.getProperty("size"), "rootfs spec size")
+    fun load(name: String) = Properties().also { properties -> context.assets.open(name).use(properties::load) }
+    val rootfs = load("lumynoid-userland-glibc.properties")
+    val node = load("lumynoid-userland-node.properties")
     val tag = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-    val url = "https://github.com/lusalhi/lumynoid/releases/download/$tag/$asset"
+    val rootfsAsset = expectNotNull(rootfs.getProperty("asset"), "rootfs spec asset name in lumynoid-userland-glibc.properties")
+    val served = mapOf(
+        "https://github.com/lusalhi/lumynoid/releases/download/$tag/$rootfsAsset" to
+            (rootfsAsset to expectNotNull(rootfs.getProperty("size"), "rootfs spec size")),
+        expectNotNull(node.getProperty("url"), "node spec url") to
+            (expectNotNull(node.getProperty("asset"), "node spec asset name") to
+                expectNotNull(node.getProperty("size"), "node spec size")),
+    )
     return HttpClient(MockEngine) {
         engine {
             addHandler { request ->
-                if (request.url.toString() == url) {
-                    val stream = context.assets.open("$asset.fixture").toByteReadChannel(Dispatchers.IO)
-                    respond(stream, HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, size))
-                } else {
-                    respond("Fixture engine refuses unexpected request: ${request.url}", HttpStatusCode.NotFound)
-                }
+                val (asset, size) = served[request.url.toString()]
+                    ?: return@addHandler respond("Fixture engine refuses unexpected request: ${request.url}", HttpStatusCode.NotFound)
+                val stream = context.assets.open("$asset.fixture").toByteReadChannel(Dispatchers.IO)
+                respond(stream, HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, size))
             }
         }
     }

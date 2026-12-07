@@ -39,7 +39,7 @@ import java.util.UUID
  * it builds its own production graph over the launcher's isolated fixture context, exercises real
  * Room storage, the real TaskRunner and the real coding tools with deterministic fixture responses,
  * and returns on success or throws an AssertionError naming the first failed observation. No check
- * opens a network connection; the packaged rootfs is served by the fixture HTTP engine.
+ * opens a network connection; the packaged Debian rootfs and Node archives are served by the fixture HTTP engine.
  */
 
 /** 8.1 — two chats share one project's file and bundled package, with separate logs and history. */
@@ -109,9 +109,12 @@ internal suspend fun checkSharedProject(context: Context) {
         fixture.expectFinished(chatSetup.id, setupTask, "runtime setup task")
         val setupResults = fixture.results(chatSetup.id, setupTask)
         expectEquals(2, setupResults.size, "runtime setup tool results")
-        expect(setupResults[0].succeeded == true, "rootfs installed from packaged fixture")
+        expect(setupResults[0].succeeded == true, "rootfs and Node installed from packaged fixtures")
         expectEquals(0, setupResults[1].exitCode, "node/npm probe exit code")
-        expect(setupResults[1].output.lineSequence().any { it.startsWith("v") }, "node/npm probe reports versions")
+        expect(
+            setupResults[1].output.lineSequence().toList().containsAll(listOf("v22.23.5", "10.9.9")),
+            "node/npm probe reports the pinned versions",
+        )
 
         // A writes the file and installs the bundled package.
         val taskA = runner.submit(TaskRequest(Origin.User, chatA.id, inputA))

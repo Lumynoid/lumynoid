@@ -18,8 +18,8 @@ import java.util.Base64
 internal data class CodingFormatResult(val outcome: ToolOutcome, val bytes: ByteArray? = null)
 
 /**
- * App-owned npm operations over the bundled Linux runtime. Installs only the digest-pinned
- * first-party tarball from app assets, with app-owned manifest, config, HOME and fresh cache;
+ * App-owned npm operations over the pinned Node runtime (the official tarball's npm, bound into the Debian base guest).
+ * Installs only the digest-pinned first-party tarball from app assets, with app-owned manifest, config, HOME and fresh cache;
  * project files, npm config and other installs are never bound into coding guests. Verified
  * installs are promoted atomically per workspace and bundle digest, and the formatter loads
  * one committed entrypoint by fixed path. Guest writers are reaped before output validation
@@ -53,9 +53,10 @@ internal class CodingRuntime(
             Files.createDirectory(stage.resolve("home"))
             Files.createDirectory(stage.resolve("cache"))
             val result = runGuest(
-                context, NPM_ARGV, "/work", mapOf(stage.toString() to "/work"),
+                context, NPM_ARGV, "/work", npmBinds(stage),
                 mapOf(
                     "HOME" to "/work/home",
+                    "TMPDIR" to "/work/home",
                     "NPM_CONFIG_USERCONFIG" to "/work/npmrc",
                     "NPM_CONFIG_GLOBALCONFIG" to "/dev/null",
                 ),
@@ -86,7 +87,7 @@ internal class CodingRuntime(
         try {
             Files.write(stage.resolve("input.json"), input)
             val result = runGuest(
-                context, FORMAT_ARGV, "/io", mapOf(installed.toString() to "/coding", stage.toString() to "/io"),
+                context, FORMAT_ARGV, "/io", formatBinds(installed, stage),
                 emptyMap(), SCRIPT_ID, FORMAT_TIMEOUT_MS,
             )
             if (result.exitCode != 0) return CodingFormatResult(result)
@@ -117,7 +118,7 @@ internal class CodingRuntime(
     ): ToolOutcome {
         currentCoroutineContext().ensureActive()
         val session = try {
-            userland.startGuest(context, argv, cwd, binds, environment)
+            userland.startBuiltInGuest(context, argv, cwd, binds, environment)
         } catch (e: UserlandSetupRequired) {
             return ToolOutcome(e.message.orEmpty(), target = target, succeeded = false)
         }
@@ -173,13 +174,19 @@ internal class CodingRuntime(
         private const val APP_NPMRC =
             "offline=true\nignore-scripts=true\naudit=false\nfund=false\npackage-lock=false\nupdate-notifier=false\n"
 
-        private val NPM_ARGV = listOf(
-            "/usr/bin/npm", "install",
+        /** The only host folders an npm install sees: its own staging folder. The project workspace is never bound. */
+        internal fun npmBinds(stage: Path) = mapOf(stage.toString() to "/work")
+
+        /** The only host folders a format run sees: the verified install and its own staging folder. */
+        internal fun formatBinds(installed: Path, stage: Path) = mapOf(installed.toString() to "/coding", stage.toString() to "/io")
+
+        internal val NPM_ARGV = listOf(
+            NodeRuntime.NODE, NodeRuntime.NPM_CLI, "install",
             "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock", "--no-progress",
             "--cache", "/work/cache",
             "/work/$BUNDLE_NAME",
         )
-        private val FORMAT_ARGV = listOf("/usr/bin/node", "/coding/$ENTRYPOINT", "/io/input.json", "/io/output.json")
+        internal val FORMAT_ARGV = listOf(NodeRuntime.NODE, "/coding/$ENTRYPOINT", "/io/input.json", "/io/output.json")
     }
 }
 
