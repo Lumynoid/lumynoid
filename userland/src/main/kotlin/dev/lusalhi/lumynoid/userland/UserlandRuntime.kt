@@ -196,7 +196,7 @@ class UserlandRuntime internal constructor(
         override val name = "shell_runtime_setup"
         override val requiresWorkspace = true
         override val description = "Install the pinned Linux runtime with user approval. Use only when setup is required."
-        override val inputSchema = schema(JsonObject(emptyMap()))
+        override val inputSchema = strictObjectSchema(JsonObject(emptyMap()))
 
         override fun assess(args: JsonObject) = if (args.isEmpty()) RiskAssessment.EGRESS else RiskAssessment.DENIED
         override fun describe(args: JsonObject) = UiText(
@@ -218,7 +218,7 @@ class UserlandRuntime internal constructor(
         override val name = "shell_runtime_probe"
         override val requiresWorkspace = true
         override val description = "Report installed Node and npm versions or list files in the active workspace."
-        override val inputSchema = schema(buildJsonObject {
+        override val inputSchema = strictObjectSchema(buildJsonObject {
             put("operation", buildJsonObject {
                 put("type", "string")
                 put("enum", JsonArray(RuntimeOperation.entries.map { JsonPrimitive(it.wireName) }))
@@ -304,13 +304,6 @@ class UserlandRuntime internal constructor(
             deleteWorkspaceTree(workspaces, id)
             deleteWorkspaceTree(installRoot(workspaces), id)
             deleteWorkspaceTree(packageRoot(workspaces), id)
-        }
-
-        private fun schema(properties: JsonObject): JsonObject = buildJsonObject {
-            put("type", "object")
-            put("properties", properties)
-            put("additionalProperties", false)
-            put("required", JsonArray(properties.keys.map { JsonPrimitive(it) }))
         }
     }
 }

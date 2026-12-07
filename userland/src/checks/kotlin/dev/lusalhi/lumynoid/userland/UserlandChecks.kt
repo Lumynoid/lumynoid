@@ -77,7 +77,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertEquals(RiskAssessment.EGRESS, approval.approval.risk)
         assertEquals(0, fixture.opens.get())
         assertTrue(runner.resolve(approval.approval.id, ApprovalDecision.DENY))
-        assertEquals(FailureReason.APPROVAL_DENIED, (fixture.terminal(denied) as TaskEvent.TaskFailed).reason)
+        fixture.assertDeclined(denied)
         assertEquals(0, fixture.opens.get())
         fixture.assertNoInstall()
 
@@ -299,7 +299,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertTrue(before in fixture.results(denied).single().output)
         assertEquals(before, target.toFile().readText())
         assertTrue(runner.resolve(approval.approval.id, ApprovalDecision.DENY))
-        assertEquals(FailureReason.APPROVAL_DENIED, (fixture.terminal(denied) as TaskEvent.TaskFailed).reason)
+        assertDeclinedTerminal(fixture.terminal(denied))
         assertEquals(before, target.toFile().readText())
 
         val pending = fixture.submit(runner, "stale")
@@ -1114,11 +1114,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
          * normal reply. Both leave the approval resolved as DENIED and the tool never executed.
          */
         suspend fun assertDeclined(task: String) {
-            val terminal = terminal(task)
-            assertTrue(
-                "Unexpected terminal event $terminal",
-                terminal is TaskEvent.TaskFinished || (terminal as? TaskEvent.TaskFailed)?.reason == FailureReason.APPROVAL_DENIED,
-            )
+            assertDeclinedTerminal(terminal(task))
             val resolved = events.all.value.map { it.second }.filterIsInstance<TaskEvent.ApprovalResolved>().filter { it.taskId == task }
             assertEquals(listOf(ApprovalResolution.DENIED), resolved.map { it.decision })
             assertTrue("A declined tool still produced a result", resultEvents(task).isEmpty())
@@ -1363,6 +1359,13 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
     private fun format(input: String, output: String) =
         call("shell_run_script", "script" to "format_json", "input" to input, "output" to output)
 
+    // Independent of the production helper on purpose: the checks compare the app's digests against this formatter.
     private fun sha256(text: String) =
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 }
+
+/** A declined approval ends as APPROVAL_DENIED, or, since the text alternative after Decline (`3aec09f`), as a normal reply. */
+private fun assertDeclinedTerminal(terminal: TaskEvent) = assertTrue(
+    "Unexpected terminal event $terminal",
+    terminal is TaskEvent.TaskFinished || (terminal as? TaskEvent.TaskFailed)?.reason == FailureReason.APPROVAL_DENIED,
+)

@@ -24,7 +24,6 @@ import kotlinx.serialization.json.put
 import java.io.IOException
 import java.nio.charset.CharacterCodingException
 import java.nio.file.Path
-import java.security.MessageDigest
 
 internal class CodingTools(
     private val workspace: CodingWorkspace,
@@ -107,7 +106,7 @@ internal class CodingTools(
         val bytes = workspace.readBounded(workspace.regularFile(directory, components(path)))
         val output = buildJsonObject {
             put("content", decodeUtf8(bytes))
-            put("sha256", sha256(bytes))
+            put("sha256", sha256Hex(bytes))
         }
         ToolOutcome(output.toString(), target = path, truncationHint = TruncationHint.FILE_CONTENT, succeeded = true)
     }
@@ -129,7 +128,7 @@ internal class CodingTools(
                 val file = workspace.regularFile(directory, parts)
                 val current = workspace.readBounded(file)
                 decodeUtf8(current)
-                if (!sha256(current).equals(expected, ignoreCase = true)) {
+                if (!sha256Hex(current).equals(expected, ignoreCase = true)) {
                     throw CodingReject("File content changed. Read it again for the current SHA-256.")
                 }
                 workspace.replaceExisting(file, bytes, job::ensureActive)
@@ -203,8 +202,5 @@ internal class CodingTools(
         } catch (_: CharacterCodingException) {
             throw CodingReject("File is not valid UTF-8.")
         }
-
-        fun sha256(bytes: ByteArray): String =
-            MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
     }
 }

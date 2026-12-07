@@ -12,7 +12,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.security.MessageDigest
 import java.util.Base64
 
 /** Formatter result: [bytes] is non-null only after exit and lossless output validation. */
@@ -147,7 +146,7 @@ internal class CodingRuntime(
 
     private fun matchesDigest(file: Path, expected: String) =
         Files.isRegularFile(file, NOFOLLOW_LINKS) &&
-            MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)).toHexString() == expected
+            sha256Hex(Files.readAllBytes(file)) == expected
 
     private fun ToolOutcome.withCheckFailure(message: String) =
         copy(output = if (output.isEmpty()) message else "$output\n$message", succeeded = false)

@@ -30,7 +30,6 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /** How the glibc (Debian stable arm64) rootfs is launched: apt and dpkg need fake root, /proc and an sbin PATH. */
@@ -128,7 +127,7 @@ internal class PackagePlan(
         }
     }
 
-    val digest: String = MessageDigest.getInstance("SHA-256").digest(canonical.encodeToByteArray()).toHexString()
+    val digest: String = sha256Hex(canonical.encodeToByteArray())
 
     fun toJson(): String = buildJsonObject {
         put("format", FORMAT)
@@ -382,13 +381,6 @@ internal class PackagePlans(
 
     private fun tail(output: String) = redact(output).trim().takeLast(1_200)
 
-    private fun schema(properties: JsonObject) = buildJsonObject {
-        put("type", "object")
-        put("properties", properties)
-        put("additionalProperties", false)
-        put("required", JsonArray(properties.keys.map(::JsonPrimitive)))
-    }
-
     // --- target environment: the project's own root when it has one, otherwise the shared base rootfs
 
     /** The rootfs a plan is made against and an install copies from, plus the environment it descends from. */
@@ -454,7 +446,7 @@ internal class PackagePlans(
         override val requiresWorkspace = true
         override val description =
             "Download the Debian arm64 glibc package environment with owner approval. Use only when a package tool says setup is required."
-        override val inputSchema = schema(JsonObject(emptyMap()))
+        override val inputSchema = strictObjectSchema(JsonObject(emptyMap()))
 
         override fun assess(args: JsonObject) = if (args.isEmpty()) RiskAssessment.EGRESS else RiskAssessment.DENIED
 
@@ -479,7 +471,7 @@ internal class PackagePlans(
         override val description =
             "Resolve Debian arm64 (glibc) packages and their dependencies into a plan for this project, after the owner approves " +
                 "contacting the Debian repository. Nothing is downloaded or installed. Then call shell_package_install with the plan digest."
-        override val inputSchema = schema(buildJsonObject {
+        override val inputSchema = strictObjectSchema(buildJsonObject {
             put("packages", buildJsonObject {
                 put("type", "array")
                 put("minItems", 1)
@@ -591,7 +583,7 @@ internal class PackagePlans(
             "Ask the owner to approve a saved package plan by its digest, then download exactly those packages, verify them, and " +
                 "install them in this project's own Linux environment. Other projects are not affected. Fails without changing " +
                 "the project if anything differs from the plan."
-        override val inputSchema = schema(buildJsonObject {
+        override val inputSchema = strictObjectSchema(buildJsonObject {
             put("plan", buildJsonObject {
                 put("type", "string")
                 put("pattern", "^[0-9a-f]{64}$")
@@ -860,19 +852,4 @@ internal class PackagePlans(
         fun dependencyLines(plan: PackagePlan): String =
             plan.packages.filter { it.name !in plan.requested }.joinToString("\n") { "${it.name} ${it.version}" }.ifEmpty { "none" }
     }
-}
-
-internal fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
-
-internal fun sha256Hex(file: Path): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    Files.newInputStream(file).use { input ->
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            digest.update(buffer, 0, count)
-        }
-    }
-    return digest.digest().toHexString()
 }
