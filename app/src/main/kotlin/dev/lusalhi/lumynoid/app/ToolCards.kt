@@ -70,6 +70,8 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "package_plan" -> R.string.tool_package_plan
     "package_install" -> R.string.tool_package_install
     "package_run" -> R.string.tool_package_run
+    "package_remove_plan" -> R.string.tool_package_remove_plan
+    "package_remove" -> R.string.tool_package_remove
     ScheduleToolProvider.CARD_CREATE -> R.string.tool_schedule_create
     ScheduleToolProvider.CARD_LIST -> R.string.tool_schedule_list
     ScheduleToolProvider.CARD_UPDATE -> R.string.tool_schedule_update
@@ -253,6 +255,7 @@ internal fun activityStatus(row: ChatRow.Activity, runningTaskId: String?): Acti
 internal val TOOL_CARD_KEYS = listOf(
     "shell_read_file", "shell_create_file", "shell_replace_file", "shell_npm_install", "shell_run_script",
     "runtime_setup", "runtime_probe", "glibc_setup", "package_plan", "package_install", "package_run",
+    "package_remove_plan", "package_remove",
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE,
     "web_search", "web_read",
@@ -273,7 +276,8 @@ internal fun toolIcon(key: String): Int = when (key) {
     "shell_run_script", "package_run" -> R.drawable.ic_lucide_square_terminal
     "runtime_setup", "glibc_setup" -> R.drawable.ic_lucide_hard_drive_download
     "runtime_probe" -> R.drawable.ic_lucide_terminal
-    "package_plan" -> R.drawable.ic_lucide_scroll_text
+    "package_plan", "package_remove_plan" -> R.drawable.ic_lucide_scroll_text
+    "package_remove" -> R.drawable.ic_lucide_trash_2
     ScheduleToolProvider.CARD_CREATE -> R.drawable.ic_lucide_calendar_plus
     ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE -> R.drawable.ic_lucide_calendar_clock
     ScheduleToolProvider.CARD_DELETE -> R.drawable.ic_lucide_trash_2
@@ -311,7 +315,11 @@ internal fun ApprovalStatus.labelRes(): Int = when (this) {
 /** The risk line under an approval's title; null for risks that have no plain-language phrase. */
 @StringRes
 internal fun riskLabelRes(risk: RiskAssessment, descriptionKey: String): Int? = when (risk) {
-    RiskAssessment.DESTRUCTIVE -> if (descriptionKey == "package_run") R.string.tool_risk_package_run else R.string.tool_risk_destructive
+    RiskAssessment.DESTRUCTIVE -> when (descriptionKey) {
+        "package_run" -> R.string.tool_risk_package_run
+        "package_remove" -> R.string.tool_risk_package_remove
+        else -> R.string.tool_risk_destructive
+    }
     RiskAssessment.EGRESS -> if (descriptionKey == "skill_run") R.string.tool_risk_skill_run else R.string.tool_risk_egress
     RiskAssessment.FINANCIAL -> R.string.tool_risk_financial
     RiskAssessment.PERSISTENT -> R.string.tool_risk_persistent
@@ -624,6 +632,8 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "version" -> R.string.tool_field_version
     "packages" -> R.string.tool_field_packages
     "dependencies" -> R.string.tool_field_dependencies
+    "alsoRemoved" -> R.string.tool_field_also_removed
+    "freedBytes" -> R.string.tool_field_freed_bytes
     "environment" -> R.string.tool_field_environment
     "project" -> R.string.tool_field_project
     "plan" -> R.string.tool_field_plan_digest
@@ -683,4 +693,6 @@ internal val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
 internal val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment")
 /** A program run shows everything it will do on the card face: program, each argument, stdin, working folder and time limit. */
 internal val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project")
+/** A removal shows on the card face every package it purges, the space it frees and the shared environment it changes. */
+internal val PACKAGE_REMOVE_SUMMARY_FIELDS = setOf("packages", "alsoRemoved", "freedBytes", "environment")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

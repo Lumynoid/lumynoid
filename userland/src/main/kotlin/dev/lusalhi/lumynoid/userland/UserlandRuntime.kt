@@ -70,7 +70,7 @@ class UserlandRuntime internal constructor(
 
     override fun tools(task: ToolTask): List<Tool> =
         listOf(setupTool, probeTool) + codingTools.tools() +
-            packagePlans.tools(task.context, allowRun = task.request.origin !is Origin.Scheduled)
+            packagePlans.tools(task.context, interactive = task.request.origin !is Origin.Scheduled)
 
     override suspend fun release(context: ToolContext) = processes.release(context.taskId)
 

@@ -65,6 +65,7 @@ internal fun approvalSummaryKeys(description: UiText, scheduleSummary: ScheduleC
     description.key == "skill_install" || description.key == "skill_account_pair" -> SKILL_GRANT_SUMMARY_FIELDS
     description.key == "package_plan" || description.key == "package_install" -> PACKAGE_SUMMARY_FIELDS
     description.key == "package_run" -> PACKAGE_RUN_SUMMARY_FIELDS
+    description.key == "package_remove" -> PACKAGE_REMOVE_SUMMARY_FIELDS
     else -> APPROVAL_SUMMARY_FIELDS
 }
 
@@ -96,7 +97,7 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
 internal fun callFieldScrollHeight(key: String, value: JsonPrimitive): Dp? = when {
     key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> 240.dp
     key == "source" && value.content.startsWith("https://") -> 112.dp
-    key == "packages" || key == "dependencies" -> 112.dp
+    key == "packages" || key == "dependencies" || key == "alsoRemoved" -> 112.dp
     key == "arguments" || key == "stdin" -> 160.dp
     else -> null
 }

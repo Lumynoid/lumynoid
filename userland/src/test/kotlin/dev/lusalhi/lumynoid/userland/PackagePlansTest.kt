@@ -52,6 +52,8 @@ class PackagePlansTest {
     private var installResult: ProcessResult = ProcessResult.Exited(0, printUris("python3" to "3.13.5-1", "libpython3.13-stdlib" to "3.13.5-2", "tzdata" to "2025b-4+deb13u1"))
     private var downloadHandler: Handler = { archives, pins -> downloadAll(archives, pins) }
     private var installHandler: Handler = { root, pins -> installAll(root, pins) }
+    private var purgeHandler: Handler = { root, names -> purgeAll(root, names) }
+    private var freeBytes = Long.MAX_VALUE
 
     private val storage: Path get() = files.root.toPath().resolve("package-plans")
     private val workspaceA: Path get() = storage.resolve("workspace-a")
@@ -67,13 +69,24 @@ class PackagePlansTest {
     private fun content(name: String, version: String) = "deb $name $version".encodeToByteArray()
     private fun shaOf(bytes: ByteArray) = sha256Hex(bytes)
 
-    private fun writeStatus(root: Path, packages: Map<String, String>) {
-        val status = root.resolve("var/lib/dpkg/status")
-        Files.createDirectories(status.parent)
-        Files.write(status, packages.entries.joinToString("") { (name, version) ->
-            "Package: $name\nStatus: install ok installed\nPriority: optional\nArchitecture: arm64\nVersion: $version\nDescription: x\n continued\n\n"
-        }.encodeToByteArray())
+    private fun stanza(
+        name: String,
+        version: String,
+        depends: String? = null,
+        size: Long = 0,
+        essential: Boolean = false,
+        priority: String = "optional",
+    ) = buildString {
+        append("Package: $name\nStatus: install ok installed\nPriority: $priority\n")
+        if (essential) append("Essential: yes\n")
+        if (size > 0) append("Installed-Size: $size\n")
+        append("Architecture: arm64\nVersion: $version\n")
+        if (depends != null) append("Depends: $depends\n")
+        append("Description: x\n continued\n\n")
     }
+
+    private fun writeStatus(root: Path, packages: Map<String, String>) =
+        writeStanzas(root, packages.map { (name, version) -> stanza(name, version) })
 
     private fun statusOf(root: Path): Map<String, String> =
         parseDpkgStatus(Files.readAllBytes(root.resolve("var/lib/dpkg/status")))!!.mapValues { it.value.version }
@@ -93,16 +106,44 @@ class PackagePlansTest {
         return ProcessResult.Exited(0, "")
     }
 
+    /** The status file's stanzas by package name, as written, so a fake dpkg keeps fields it does not change. */
+    private fun stanzas(root: Path): LinkedHashMap<String, String> {
+        val result = linkedMapOf<String, String>()
+        for (block in Files.readAllBytes(root.resolve("var/lib/dpkg/status")).decodeToString().split("\n\n")) {
+            if (block.isBlank()) continue
+            result[block.lines().first { it.startsWith("Package: ") }.removePrefix("Package: ")] = block.trim('\n') + "\n\n"
+        }
+        return result
+    }
+
+    private fun writeStanzas(root: Path, stanzas: Collection<String>) {
+        val status = root.resolve("var/lib/dpkg/status")
+        Files.createDirectories(status.parent)
+        Files.write(status, stanzas.joinToString("").encodeToByteArray())
+    }
+
     /** Default fake dpkg: adds the pinned packages to the status file of the root it runs in. */
     private fun installAll(root: Path, pins: List<String>): ProcessResult {
-        val packages = statusOf(root).toMutableMap()
+        val packages = stanzas(root)
         for (pin in pins) {
             val (name, version) = pin.split('=', limit = 2)
-            packages[name] = version
+            packages[name] = stanza(name, version)
             Files.createDirectories(root.resolve("usr/share/doc"))
             Files.write(root.resolve("usr/share/doc/$name"), content(name, version))
         }
-        writeStatus(root, packages)
+        writeStanzas(root, packages.values)
+        return ProcessResult.Exited(0, "")
+    }
+
+    /** Default fake `dpkg --purge`: drops the named stanzas and each package's program and documentation. */
+    private fun purgeAll(root: Path, names: List<String>): ProcessResult {
+        val packages = stanzas(root)
+        for (name in names) {
+            packages.remove(name)
+            Files.deleteIfExists(root.resolve("usr/bin/$name"))
+            Files.deleteIfExists(root.resolve("usr/share/doc/$name"))
+        }
+        writeStanzas(root, packages.values)
         return ProcessResult.Exited(0, "")
     }
 
@@ -115,6 +156,7 @@ class PackagePlansTest {
             fun bound(guest: String) = Path.of(binds.entries.first { it.value == guest }.key)
             val pins = argv.dropWhile { it != "--no-remove" }.drop(1)
             when {
+                argv.first() == "/usr/bin/dpkg" -> purgeHandler(checkNotNull(root), argv.drop(2))
                 "update" in argv -> updateResult.also {
                     if (it is ProcessResult.Exited && it.code == 0) {
                         Files.write(bound("/var/lib/apt/lists").resolve("deb.debian.org_debian_dists_trixie_main_binary-arm64_Packages"), byteArrayOf(1))
@@ -126,6 +168,7 @@ class PackagePlansTest {
                 else -> error("Unexpected apt command $argv")
             }
         },
+        usableSpace = { freeBytes },
     )
 
     private fun context(project: String? = "project-a", workspace: String? = "workspace-a") =
@@ -240,8 +283,12 @@ class PackagePlansTest {
         assertEquals(emptyList<Tool>(), plans.tools(context(workspace = null)))
         assertEquals(emptyList<Tool>(), plans.tools(context(project = "bad project")))
         assertEquals(
-            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_install"),
+            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
             plans.tools(context()).map { it.name },
+        )
+        assertEquals(
+            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_install"),
+            plans.tools(context(), interactive = false).map { it.name },
         )
         assertFalse(Files.exists(storage))
         assertFalse(Files.exists(env))
@@ -600,9 +647,7 @@ class PackagePlansTest {
         assertEquals(
             setOf("bash", "libc6", "python3", "libpython3.13-stdlib", "tzdata", "jq", "libjq1"), statusOf(root).keys,
         )
-        // A second install leaves the previous root for the next recovery, so no cancellable work follows the swap.
-        assertEquals(setOf("root", "root.old"), names(env))
-        run { plans.installedRoot() }
+        // The swap frees the previous root at once.
         assertEquals(setOf("root"), names(env))
         assertEquals(setOf("plan.json"), names(workspaceA))
         // The staging copy was made from `root`, so the earlier install's files came along.
@@ -747,9 +792,7 @@ class PackagePlansTest {
         assertEquals(true, installPlan(plans, planned(plans, "jq")).succeeded)
         assertEquals(root.resolve("usr/share/doc/python3"), Files.readSymbolicLink(link))
         assertTrue(Files.exists(link))
-        // A second install leaves the previous root for the next recovery, so no cancellable work follows the swap.
-        assertEquals(setOf("root", "root.old"), names(env))
-        run { plans.installedRoot() }
+        // The swap frees the previous root at once.
         assertEquals(setOf("root"), names(env))
     }
 
@@ -944,6 +987,363 @@ class PackagePlansTest {
         assertEquals(true, installPlan(plans, digest, contextB()).succeeded)
         assertTrue(statusOf(root).containsKey("jq"))
         assertEquals(marker, Files.readAllBytes(root.resolve(".lumynoid-package-root")).decodeToString())
+    }
+
+    // --- removal
+
+    private val baseStanzas = listOf(
+        stanza("bash", "5.2.37-2", essential = true, priority = "required"),
+        stanza("libc6", "2.41-12", priority = "required"),
+        stanza("coreutils", "9.7-3", essential = true, priority = "required"),
+        stanza("zlib1g", "1:1.3.dfsg-3", depends = "libc6"),
+    )
+    private val baseList = listOf("bash", "coreutils", "libc6", "zlib1g")
+    private val jqStanzas = listOf(
+        stanza("jq", "1.7.1-6", depends = "libjq1 (= 1.7.1-6), libc6 (>= 2.34)", size = 100),
+        stanza("libjq1", "1.7.1-6", depends = "libonig5 (>= 6.9.1), libc6", size = 400),
+        stanza("libonig5", "6.9.9-1+b1", depends = "libc6 (>= 2.17)", size = 600),
+    )
+
+    /**
+     * What earlier installs leave: the base rootfs, and the shared root with its marker, base and requested lists, the given
+     * packages, and a program for each package that is not part of the base.
+     */
+    private fun sharedEnvironment(stanzas: List<String>, requested: List<String>, base: List<String>? = baseList) {
+        installRootfs()
+        Files.createDirectories(sharedRoot.resolve("tmp"))
+        Files.write(sharedRoot.resolve(PackagePlans.ROOT_MARKER), "${spec.version} ${spec.sha256}\n".encodeToByteArray())
+        writeStanzas(sharedRoot, baseStanzas + stanzas)
+        if (base != null) Files.write(sharedRoot.resolve(PackagePlans.ROOT_BASE), base.joinToString("") { "$it\n" }.encodeToByteArray())
+        Files.write(sharedRoot.resolve(PackagePlans.ROOT_REQUESTED), requested.joinToString("") { "$it\n" }.encodeToByteArray())
+        Files.createDirectories(sharedRoot.resolve("usr/bin"))
+        for (name in stanzas(sharedRoot).keys - baseList.toSet()) Files.write(sharedRoot.resolve("usr/bin/$name"), name.encodeToByteArray())
+    }
+
+    private fun removePlan(plans: PackagePlans, vararg names: String, context: ToolContext = context()): ToolOutcome =
+        run { tool(plans, "shell_package_remove_plan", context).execute(packagesArgs(*names), context) }
+
+    private fun removalPlanned(plans: PackagePlans, vararg names: String, context: ToolContext = context()): String {
+        val outcome = removePlan(plans, *names, context = context)
+        assertEquals(outcome.output, true, outcome.succeeded)
+        return outcome.target!!
+    }
+
+    private fun remove(plans: PackagePlans, digest: String, context: ToolContext = context()): ToolOutcome =
+        run { tool(plans, "shell_package_remove", context).execute(planArgs(digest), context) }
+
+    private fun dpkgCalls() = calls.filter { it.argv.first() == "/usr/bin/dpkg" }
+
+    private fun listed(root: Path, file: String): List<String> =
+        Files.readAllBytes(root.resolve(file)).decodeToString().lines().filter { it.isNotEmpty() }
+
+    /** Every entry under [root] with its bytes or link target, to prove a failed removal left `root` byte-identical. */
+    private fun snapshot(root: Path): Map<String, String> = Files.walk(root).use { paths ->
+        paths.toList().associate { path ->
+            val key = root.relativize(path).toString()
+            key to when {
+                Files.isSymbolicLink(path) -> "link:" + Files.readSymbolicLink(path)
+                Files.isDirectory(path) -> "dir"
+                else -> "file:" + shaOf(Files.readAllBytes(path))
+            }
+        }
+    }
+
+    @Test
+    fun theRemovalPlanTheCardAndThePurgeAreOneSet() {
+        sharedEnvironment(jqStanzas, requested = listOf("jq"))
+        val plans = plans()
+        val planTool = tool(plans, "shell_package_remove_plan")
+        assertEquals(RiskAssessment.READ_ONLY, planTool.assess(packagesArgs("jq")))
+        assertEquals("package_remove_plan", planTool.describe(packagesArgs("jq")).key)
+        assertEquals("jq", planTool.describe(packagesArgs("jq")).args.getValue("packages").content)
+
+        val outcome = removePlan(plans, "jq")
+        assertEquals(outcome.output, true, outcome.succeeded)
+        val digest = outcome.target!!
+        assertTrue(outcome.output, "jq 1.7.1-6" in outcome.output && "libjq1 1.7.1-6\nlibonig5 6.9.9-1+b1" in outcome.output)
+        assertTrue(outcome.output, "Nothing was removed" in outcome.output && "shell_package_remove" in outcome.output)
+        // The removal plan sits beside (never in place of) the install plan, and nothing ran.
+        assertEquals(setOf("remove-plan.json"), names(workspaceA))
+        assertTrue(calls.isEmpty())
+
+        val removeTool = tool(plans, "shell_package_remove")
+        assertEquals(RiskAssessment.DESTRUCTIVE, removeTool.assess(planArgs(digest)))
+        val card = removeTool.describe(planArgs(digest))
+        assertEquals("package_remove", card.key)
+        assertEquals(digest, card.args.getValue("plan").content)
+        assertEquals("jq 1.7.1-6", card.args.getValue("packages").content)
+        assertEquals("libjq1 1.7.1-6\nlibonig5 6.9.9-1+b1", card.args.getValue("alsoRemoved").content)
+        assertEquals(((100L + 400 + 600) * 1024).toString(), card.args.getValue("freedBytes").content)
+        assertEquals("${spec.version} (sha256 ${spec.sha256})", card.args.getValue("environment").content)
+        assertFalse("project" in card.args)
+
+        val removed = remove(plans, digest)
+        assertEquals(removed.output, true, removed.succeeded)
+        assertEquals(digest, removed.target)
+        assertTrue(removed.output, "Removed 3 package(s)" in removed.output && "libonig5 6.9.9-1+b1" in removed.output)
+        // dpkg purged exactly the card's packages plus alsoRemoved, with no binds, in a staging copy beside the root.
+        val purge = dpkgCalls().single()
+        assertEquals(listOf("/usr/bin/dpkg", "--purge", "jq", "libjq1", "libonig5"), purge.argv)
+        assertEquals(emptyMap<String, String>(), purge.binds)
+        assertEquals(env, purge.root!!.parent)
+        assertTrue(purge.root!!.fileName.toString().startsWith(".stage-"))
+
+        assertEquals(baseList.toSet(), statusOf(sharedRoot).keys)
+        assertFalse(Files.exists(sharedRoot.resolve("usr/bin/jq")))
+        assertEquals(emptyList<String>(), listed(sharedRoot, PackagePlans.ROOT_REQUESTED))
+        assertEquals(baseList, listed(sharedRoot, PackagePlans.ROOT_BASE))
+        assertEquals("${spec.version} ${spec.sha256}\n", Files.readAllBytes(sharedRoot.resolve(PackagePlans.ROOT_MARKER)).decodeToString())
+        // The old environment is freed right after the swap, so the space is free at once.
+        assertEquals(setOf("root"), names(env))
+        // The plan is consumed: the same digest is now stale and changes nothing.
+        assertEquals(PackagePlans.STALE_PLAN, remove(plans, digest).output)
+        assertEquals(1, dpkgCalls().size)
+    }
+
+    @Test
+    fun aDependencyAnotherPackageNeedsStaysWithThatPackage() {
+        sharedEnvironment(jqStanzas + stanza("foo", "2.0", depends = "libonig5"), requested = listOf("foo", "jq"))
+        val plans = plans()
+        val digest = removalPlanned(plans, "jq")
+        assertEquals("libjq1 1.7.1-6", tool(plans, "shell_package_remove").describe(planArgs(digest)).args.getValue("alsoRemoved").content)
+        assertEquals(true, remove(plans, digest).succeeded)
+        assertEquals(baseList.toSet() + setOf("foo", "libonig5"), statusOf(sharedRoot).keys)
+        assertTrue(Files.exists(sharedRoot.resolve("usr/bin/foo")))
+        assertFalse(Files.exists(sharedRoot.resolve("usr/bin/jq")))
+        assertEquals(listOf("foo"), listed(sharedRoot, PackagePlans.ROOT_REQUESTED))
+    }
+
+    @Test
+    fun aReverseDependentIsShownAndRemovedWithIt() {
+        sharedEnvironment(
+            listOf(stanza("nodejs", "20.19.2", size = 50_000), stanza("npm", "9.2.0", depends = "nodejs (>= 18)", size = 9_000)),
+            requested = listOf("npm"),
+        )
+        val plans = plans()
+        val digest = removalPlanned(plans, "nodejs")
+        val card = tool(plans, "shell_package_remove").describe(planArgs(digest))
+        assertEquals("nodejs 20.19.2", card.args.getValue("packages").content)
+        assertEquals("npm 9.2.0", card.args.getValue("alsoRemoved").content)
+        assertEquals(true, remove(plans, digest).succeeded)
+        assertEquals(listOf("/usr/bin/dpkg", "--purge", "nodejs", "npm"), dpkgCalls().single().argv)
+        assertEquals(baseList.toSet(), statusOf(sharedRoot).keys)
+    }
+
+    @Test
+    fun aDeniedRemovalCardChangesNothing() {
+        sharedEnvironment(jqStanzas, requested = listOf("jq"))
+        val plans = plans()
+        val digest = removalPlanned(plans, "jq")
+        val before = snapshot(sharedRoot)
+        // A declined card means the runner only calls assess and describe.
+        val removeTool = tool(plans, "shell_package_remove")
+        assertEquals(RiskAssessment.DESTRUCTIVE, removeTool.assess(planArgs(digest)))
+        removeTool.describe(planArgs(digest))
+        assertTrue(calls.isEmpty())
+        assertEquals(before, snapshot(sharedRoot))
+        assertEquals(setOf("root"), names(env))
+    }
+
+    @Test
+    fun refusedRemovalsSaveNoPlanAndChangeNothing() {
+        // Nothing installed yet: no environment folder and no workspace folder are made.
+        installRootfs()
+        val none = removePlan(plans(), "jq")
+        assertEquals(false, none.succeeded)
+        assertEquals(PackagePlans.NO_PACKAGES, none.output)
+        assertFalse(Files.exists(storage))
+        assertFalse(Files.exists(env))
+
+        sharedEnvironment(jqStanzas, requested = listOf("jq"))
+        val plans = plans()
+        val before = snapshot(sharedRoot)
+        // A pending install plan is independent of removal plans; an earlier removal plan is superseded by a refused one.
+        assertEquals(true, plan(plans, "python3").succeeded)
+        val installPlan = Files.readAllBytes(workspaceA.resolve("plan.json"))
+        removalPlanned(plans, "jq")
+        for ((name, reason) in listOf(
+            "zzz" to "not installed", "coreutils" to "base system", "zlib1g" to "base system", "libc6" to "base system",
+        )) {
+            val outcome = removePlan(plans, name)
+            assertEquals(name, false, outcome.succeeded)
+            assertTrue("$name: ${outcome.output}", reason in outcome.output && "No plan was saved" in outcome.output)
+            assertEquals(name, setOf("plan.json"), names(workspaceA))
+        }
+        assertArrayEquals(installPlan, Files.readAllBytes(workspaceA.resolve("plan.json")))
+        assertTrue(dpkgCalls().isEmpty())
+        assertEquals(before, snapshot(sharedRoot))
+    }
+
+    @Test
+    fun withoutABaseListTheBaseRootfsIsProtectedAndWithoutEitherNothingIsRemoved() {
+        sharedEnvironment(jqStanzas, requested = listOf("jq"), base = null)
+        writeStatus(base, mapOf("bash" to "5.2.37-2", "libc6" to "2.41-12", "zlib1g" to "1:1.3.dfsg-3"))
+        val plans = plans()
+        // The base rootfs's packages stand in for the missing list: zlib1g is neither essential nor required.
+        assertTrue(removePlan(plans, "zlib1g").output.contains("base system"))
+        removalPlanned(plans, "jq")
+        // An empty or malformed list is not trusted either.
+        for (list in listOf("", "-oFoo\n")) {
+            Files.write(sharedRoot.resolve(PackagePlans.ROOT_BASE), list.encodeToByteArray())
+            assertTrue(list, removePlan(plans, "zlib1g").output.contains("base system"))
+        }
+
+        // Without the base rootfs as well, every removal is refused: nothing is assumed unprotected.
+        Files.delete(base.resolve(".lumynoid-rootfs-sha256"))
+        val outcome = removePlan(plans, "jq")
+        assertEquals(false, outcome.succeeded)
+        assertTrue(outcome.output, "cannot tell" in outcome.output)
+        assertFalse(Files.exists(workspaceA.resolve("remove-plan.json")))
+    }
+
+    @Test
+    fun anInstallFromAnotherProjectMakesAWaitingRemovalStale() {
+        sharedEnvironment(jqStanzas, requested = listOf("jq"))
+        val plans = plans()
+        val digest = removalPlanned(plans, "jq")
+        val removeTool = tool(plans, "shell_package_remove")
+        val card = removeTool.describe(planArgs(digest))
+
+        installResult = ProcessResult.Exited(0, printUris("python3" to "3.13.5-1"))
+        assertEquals(true, installPlan(plans, planned(plans, "python3", context = contextB()), contextB()).succeeded)
+        // B's install does not void A's waiting card, and the approved removal explains that it is stale.
+        assertEquals(RiskAssessment.DESTRUCTIVE, removeTool.assess(planArgs(digest)))
+        assertEquals(card, removeTool.describe(planArgs(digest)))
+        val outcome = remove(plans, digest)
+        assertEquals(false, outcome.succeeded)
+        assertEquals(PackagePlans.STALE_PLAN, outcome.output)
+        assertTrue(dpkgCalls().isEmpty())
+        assertTrue(statusOf(sharedRoot).keys.containsAll(setOf("jq", "libjq1", "libonig5", "python3")))
+    }
+
+    @Test
+    fun aRemovalMakesEveryPendingInstallAndRemovalPlanStale() {
+        sharedEnvironment(jqStanzas + stanza("foo", "2.0"), requested = listOf("foo", "jq"))
+        val plans = plans()
+        installResult = ProcessResult.Exited(0, printUris("python3" to "3.13.5-1"))
+        val install = planned(plans, "python3")
+        val otherRemoval = removalPlanned(plans, "foo", context = contextB())
+        assertEquals(true, remove(plans, removalPlanned(plans, "jq")).succeeded)
+
+        val installOutcome = installPlan(plans, install)
+        assertEquals(PackagePlans.STALE_PLAN, installOutcome.output)
+        assertTrue(aptCalls("--download-only").isEmpty())
+        assertEquals(PackagePlans.STALE_PLAN, remove(plans, otherRemoval, contextB()).output)
+        assertEquals(1, dpkgCalls().size)
+        assertTrue("foo" in statusOf(sharedRoot))
+    }
+
+    @Test
+    fun lowSpaceRefusesTheRemovalBeforeCopying() {
+        sharedEnvironment(jqStanzas, requested = listOf("jq"))
+        val plans = plans()
+        val digest = removalPlanned(plans, "jq")
+        val before = snapshot(sharedRoot)
+        freeBytes = 10
+        val outcome = remove(plans, digest)
+        assertEquals(false, outcome.succeeded)
+        assertTrue(outcome.output, "needs about 1 MB free" in outcome.output && "The installed packages are unchanged." in outcome.output)
+        assertTrue(dpkgCalls().isEmpty())
+        assertEquals(before, snapshot(sharedRoot))
+        assertEquals(setOf("root"), names(env))
+        // With room again, the same approved plan still applies.
+        freeBytes = Long.MAX_VALUE
+        assertEquals(true, remove(plans, digest).succeeded)
+    }
+
+    @Test
+    fun aFailedDeadlinedOrMismatchedPurgeLeavesRootByteIdentical() {
+        sharedEnvironment(jqStanzas + stanza("foo", "2.0"), requested = listOf("foo", "jq"))
+        val plans = plans()
+        val digest = removalPlanned(plans, "jq")
+        val before = snapshot(sharedRoot)
+        val variants: List<Pair<String, Handler>> = listOf(
+            "exit 1" to handler { _, _ -> ProcessResult.Exited(1, "dpkg: error processing package jq (--purge)\n") },
+            "deadline" to handler { _, _ -> ProcessResult.Deadline },
+            "did not remove" to handler { r, names -> purgeAll(r, names - "libonig5") },
+            "not in the plan" to handler { r, names -> purgeAll(r, names + "foo") },
+            "state" to handler { r, names ->
+                purgeAll(r, names)
+                val status = r.resolve("var/lib/dpkg/status")
+                Files.write(status, Files.readAllBytes(status).decodeToString().replace("Package: foo\nStatus: install ok installed", "Package: foo\nStatus: install ok half-configured").encodeToByteArray())
+                ProcessResult.Exited(0, "")
+            },
+        )
+        for ((reason, variant) in variants) {
+            purgeHandler = variant
+            val outcome = remove(plans, digest)
+            assertEquals(reason, false, outcome.succeeded)
+            assertTrue("$reason: ${outcome.output}", reason in outcome.output && "The installed packages are unchanged." in outcome.output)
+            assertEquals(reason, setOf("root"), names(env))
+            assertEquals(reason, before, snapshot(sharedRoot))
+        }
+        assertEquals(variants.size, dpkgCalls().size)
+    }
+
+    @Test
+    fun stopDuringThePurgeDiscardsTheStageAndKeepsRoot() {
+        sharedEnvironment(jqStanzas, requested = listOf("jq"))
+        val plans = plans()
+        val digest = removalPlanned(plans, "jq")
+        val before = snapshot(sharedRoot)
+        val started = CompletableDeferred<Path>()
+        purgeHandler = { r, _ ->
+            started.complete(r)
+            awaitCancellation()
+        }
+        runBlocking {
+            val job = launch(Dispatchers.Default) { tool(plans, "shell_package_remove").execute(planArgs(digest), context()) }
+            val stage = started.await()
+            assertTrue(Files.isDirectory(stage))
+            job.cancelAndJoin()
+            assertFalse(Files.exists(stage))
+        }
+        assertEquals(setOf("root"), names(env))
+        assertEquals(before, snapshot(sharedRoot))
+
+        // The lock was released: the same plan still applies.
+        purgeHandler = { r, names -> purgeAll(r, names) }
+        assertEquals(true, remove(plans, digest).succeeded)
+    }
+
+    @Test
+    fun removalPlansAreBoundToTheirProjectAndCannotBeAltered() {
+        sharedEnvironment(jqStanzas, requested = listOf("jq"))
+        val plans = plans()
+        val digest = removalPlanned(plans, "jq")
+        for (other in listOf(context(project = "project-b"), context(workspace = "workspace-b"))) {
+            assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_remove", other).assess(planArgs(digest)))
+            assertEquals(false, remove(plans, digest, other).succeeded)
+        }
+        // A removal digest is never an install plan, and the plan tool's argument form is checked like the install plan's.
+        assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_install").assess(planArgs(digest)))
+        assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_remove_plan").assess(packagesArgs("-oFoo")))
+        val removeTool = tool(plans, "shell_package_remove")
+        val file = workspaceA.resolve("remove-plan.json")
+        val original = Files.readAllBytes(file).decodeToString()
+        Files.write(file, original.replace("libonig5", "libonig6").encodeToByteArray())
+        assertEquals(RiskAssessment.DENIED, removeTool.assess(planArgs(digest)))
+        assertEquals("package_remove", removeTool.describe(planArgs(digest)).key)
+        Files.write(file, original.encodeToByteArray())
+        assertEquals(RiskAssessment.DESTRUCTIVE, removeTool.assess(planArgs(digest)))
+        assertTrue(dpkgCalls().isEmpty())
+    }
+
+    @Test
+    fun installsRecordTheRequestedNamesAndTheFirstOneTheBaseList() {
+        installRootfs()
+        val plans = plans()
+        assertEquals(true, installPlan(plans, planned(plans, "python3")).succeeded)
+        // The first install is made from the base rootfs, so its packages are the base list.
+        assertEquals(listOf("bash", "libc6"), listed(sharedRoot, PackagePlans.ROOT_BASE))
+        assertEquals(listOf("python3"), listed(sharedRoot, PackagePlans.ROOT_REQUESTED))
+
+        // A name that is no longer installed is dropped; a later install keeps the base list as it was.
+        Files.write(sharedRoot.resolve(PackagePlans.ROOT_REQUESTED), "gone\npython3\n".encodeToByteArray())
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6", "libjq1" to "1.7.1-6"))
+        assertEquals(true, installPlan(plans, planned(plans, "jq", context = contextB()), contextB()).succeeded)
+        assertEquals(listOf("jq", "python3"), listed(sharedRoot, PackagePlans.ROOT_REQUESTED))
+        assertEquals(listOf("bash", "libc6"), listed(sharedRoot, PackagePlans.ROOT_BASE))
     }
 
     // --- units

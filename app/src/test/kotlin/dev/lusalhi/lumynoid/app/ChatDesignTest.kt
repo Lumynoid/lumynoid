@@ -97,6 +97,7 @@ class ChatDesignTest {
             "package_plan" to prim("packages" to "[]", "dependencies" to "[]", "source" to "s", "environment" to "e", "project" to "p", "plan" to "digest", extra),
             "package_install" to prim("packages" to "[]", "sizeBytes" to "9", "plan" to "digest", "project" to "p", extra),
             "package_run" to prim("program" to "node", "arguments" to "[]", "stdin" to "", "directory" to "/", "timeout" to "5", "project" to "p", extra),
+            "package_remove" to prim("plan" to "digest", "packages" to "jq 1", "alsoRemoved" to "none", "freedBytes" to "9", "environment" to "e", extra),
             "skill_install" to prim("skill" to "s", "skillVersion" to "1", "skillSha256" to "h", "skillArchiveSha256" to "h2", "skillSourceDocument" to "d", extra),
             "skill_run" to prim("skill" to "s", "skillCommand" to "c", "skillInput" to "i", "skillInputSha256" to "h", "skillInternet" to "true", extra),
             "web_read" to prim("url" to "https://example.com/page", extra),
@@ -211,6 +212,8 @@ class ChatDesignTest {
         assertNull(riskLabelRes(RiskAssessment.LOCAL_WRITE, "shell_create_file"))
         assertNull(riskLabelRes(RiskAssessment.READ_ONLY, "shell_read_file"))
         assertEquals(R.string.tool_risk_package_run, riskLabelRes(RiskAssessment.DESTRUCTIVE, "package_run"))
+        assertEquals(R.string.tool_risk_package_remove, riskLabelRes(RiskAssessment.DESTRUCTIVE, "package_remove"))
+        assertEquals(R.string.tool_risk_destructive, riskLabelRes(RiskAssessment.DESTRUCTIVE, "shell_replace_file"))
         assertEquals(R.string.tool_risk_skill_run, riskLabelRes(RiskAssessment.EGRESS, "skill_run"))
         assertEquals("example.com", urlDomain("https://example.com/a/b?q=1"))
         assertEquals("example.com", urlDomain(" https://user@example.com:8443/x "))

@@ -13,6 +13,7 @@ import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
+import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -304,6 +305,20 @@ class ToolCardsTest {
         for (key in listOf("packages", "dependencies", "environment", "project", "plan", "source", "sizeBytes", "version")) {
             assertNotEquals(key, 0, fieldLabel(key))
         }
+    }
+
+    @Test
+    fun packageRemovalCardsHaveTitlesARiskLineAndLabelsForEveryField() {
+        assertEquals(R.string.tool_package_remove_plan, toolTitle(UiText("package_remove_plan")))
+        assertEquals(R.string.tool_package_remove, toolTitle(UiText("package_remove")))
+        assertEquals(R.drawable.ic_lucide_trash_2, toolIcon("package_remove"))
+        assertEquals(R.drawable.ic_lucide_scroll_text, toolIcon("package_remove_plan"))
+        assertEquals(R.string.tool_risk_package_remove, riskLabelRes(RiskAssessment.DESTRUCTIVE, "package_remove"))
+        for (key in listOf("plan", "packages", "alsoRemoved", "freedBytes", "environment")) {
+            assertNotEquals(key, 0, fieldLabel(key))
+        }
+        assertEquals(PACKAGE_REMOVE_SUMMARY_FIELDS, approvalSummaryKeys(UiText("package_remove"), null))
+        assertEquals(112.dp, callFieldScrollHeight("alsoRemoved", JsonPrimitive("libjq1 1.7.1-6")))
     }
 
     @Test
