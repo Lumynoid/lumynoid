@@ -33,7 +33,7 @@ static int close_inherited_fds(void) {
         if (entry == NULL) break;
         if (entry->d_name[0] == '.') continue;
         int fd = atoi(entry->d_name);
-        if (fd > 7 && fd != listing && close(fd) < 0 && errno != EINTR) {
+        if (fd > 6 && fd != listing && close(fd) < 0 && errno != EINTR) {
             closedir(directory);
             return -1;
         }

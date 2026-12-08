@@ -11,8 +11,8 @@ const { gunzipSync } = require('node:zlib');
 
 // Capture the actual fd operations before installing the virtual fs API.
 const { closeSync, readFileSync, readSync, writeSync } = fs;
-const brokerRequestFd = 6;
-const brokerReplyFd = 7;
+const brokerRequestFd = 5;
+const brokerReplyFd = 6;
 const maxFrameBytes = 64 * 1024;
 const root = '/lumynoid-offline';
 const work = root + '/work';
@@ -138,7 +138,7 @@ function readAndClose(fd) {
 }
 
 async function installOffline(packageName, entrypoint) {
-    const tree = JSON.parse(gunzipSync(readAndClose(4), { maxOutputLength: 48 * 1024 * 1024 }));
+    const tree = JSON.parse(gunzipSync(readAndClose(3), { maxOutputLength: 48 * 1024 * 1024 }));
     const tools = { exports: {} };
     new Function('require', 'module', 'exports', tree.tools)(require, tools, tools.exports);
     const { createFsFromVolume, Volume, ResolverFactory } = tools.exports;
@@ -148,7 +148,7 @@ async function installOffline(packageName, entrypoint) {
         virtual.mkdirSync(path.dirname(filename), { recursive: true });
         virtual.writeFileSync(filename, Buffer.from(bytes, 'base64'));
     }
-    const archive = readAndClose(5);
+    const archive = readAndClose(4);
     const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64');
     virtual.mkdirSync(work + '/tmp', { recursive: true });
     virtual.writeFileSync(workManifest, '{"name":"lumynoid-skill-runtime","version":"1.0.0","private":true}');
@@ -190,15 +190,13 @@ async function installOffline(packageName, entrypoint) {
 }
 
 async function main() {
-    const { mode, packageName, entrypoint, args, hasInput } = JSON.parse(process.argv[1]);
+    const { mode, packageName, entrypoint, args } = JSON.parse(process.argv[1]);
     if (!['install', 'run'].includes(mode) || typeof packageName !== 'string' ||
         !/^(?:@[a-z0-9._~-]+\/)?[a-z0-9~-][a-z0-9._~-]*$/.test(packageName) ||
         typeof entrypoint !== 'string' || !/\.(?:js|cjs|mjs)$/.test(entrypoint) || path.isAbsolute(entrypoint) ||
-        !Array.isArray(args) || args.some(arg => typeof arg !== 'string') || typeof hasInput !== 'boolean') {
+        !Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {
         throw new Error('invalid skill launch specification');
     }
-    // fd 3 is a reserved, always-empty slot in the launch layout; close it before untrusted code runs.
-    closeSync(3);
     if (mode === 'install') {
         closeSync(brokerRequestFd);
         closeSync(brokerReplyFd);

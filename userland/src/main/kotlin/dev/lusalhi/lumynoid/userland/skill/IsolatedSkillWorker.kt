@@ -71,12 +71,10 @@ class IsolatedSkillWorker(context: Context) {
                     val spec = invocationSpec(packageName, entrypoint, args, install = broker == null)
                     val cache = application.cacheDir
                     val archiveFd = files.stage(cache, source, CliSkillPackage.MAX_ARCHIVE_BYTES, "Package archive", invocation)
-                    // The launcher's descriptor layout keeps a slot for a selected file; it is always empty now.
-                    val inputFd = files.stage(cache, null, 0, "Selected input", invocation)
                     val npmFd = application.assets.open(NPM_TREE_ASSET).use { tree ->
                         files.stage(cache, tree, MAX_NPM_TREE, "Packaged npm tree", invocation)
                     }
-                    Payload(spec, inputFd, npmFd, archiveFd)
+                    Payload(spec, npmFd, archiveFd)
                 }
             }
             withContext(Dispatchers.IO) { bindAndRun(files, payload, broker, beforeLaunch) }
@@ -101,7 +99,7 @@ class IsolatedSkillWorker(context: Context) {
         val (brokerRequestRead, brokerRequestWrite) = files.pipe()
         val (cancelRead, cancelWrite) = files.pipe()
         val descriptors = listOf(
-            brokerReplyRead, outputWrite, payload.input, payload.npmTree, payload.archive, brokerRequestWrite, cancelRead,
+            brokerReplyRead, outputWrite, payload.npmTree, payload.archive, brokerRequestWrite, cancelRead,
         )
         val connection = WorkerConnection()
         try {
@@ -157,7 +155,6 @@ class IsolatedSkillWorker(context: Context) {
 
 private data class Payload(
     val spec: String,
-    val input: ParcelFileDescriptor,
     val npmTree: ParcelFileDescriptor,
     val archive: ParcelFileDescriptor,
 )
@@ -185,7 +182,6 @@ private fun invocationSpec(packageName: String, entrypoint: String, args: List<S
         .put("packageName", packageName)
         .put("entrypoint", entrypoint)
         .put("args", JSONArray(args))
-        .put("hasInput", false)
         .toString()
     // JSON escapes preserve exact UTF-16 arguments through exec's UTF-8 argv (including non-BMP characters).
     val firstNonAscii = json.indexOfFirst { it > '\u007f' }

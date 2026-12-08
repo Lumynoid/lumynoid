@@ -60,7 +60,7 @@ class SkillRuntimeService : Service() {
                 File(libraries, SKILL_NODE).absolutePath,
                 bootstrap,
                 spec,
-                intArrayOf(fds[0], fds[1], fds[1], fds[2], fds[3], fds[4], fds[5], fds[6]),
+                intArrayOf(fds[0], fds[1], fds[1], fds[2], fds[3], fds[4], fds[5]),
             )
             SkillWorkerResult(exit, nativeFailure(exit))
         } catch (failure: SkillWorkerFailure) {
@@ -150,6 +150,6 @@ private const val SKILL_BINDER_INTERFACE = "dev.lusalhi.lumynoid.userland.skill.
 private const val SKILL_RESULT_INTERFACE = "$SKILL_BINDER_INTERFACE.Result"
 private const val LAUNCH_TRANSACTION = IBinder.FIRST_CALL_TRANSACTION
 private const val RESULT_TRANSACTION = IBinder.FIRST_CALL_TRANSACTION
-private const val BINDER_FD_COUNT = 7
+private const val BINDER_FD_COUNT = 6
 private const val BOOTSTRAP_ASSET = "skill-runtime/bootstrap.cjs"
 private const val MAX_BOOTSTRAP = 64 * 1024

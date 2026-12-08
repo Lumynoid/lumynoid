@@ -26,7 +26,7 @@ internal class SkillDescriptors : Closeable {
 
     fun pipe(): Array<ParcelFileDescriptor> = ParcelFileDescriptor.createPipe().also { pair -> pair.forEach { own(it) } }
 
-    fun stage(cache: File, source: InputStream?, limit: Int, label: String, invocation: CoroutineContext): ParcelFileDescriptor {
+    fun stage(cache: File, source: InputStream, limit: Int, label: String, invocation: CoroutineContext): ParcelFileDescriptor {
         invocation.ensureActive()
         val path = File.createTempFile("skill-", ".snapshot", cache)
         var linked = true
@@ -36,18 +36,16 @@ internal class SkillDescriptors : Closeable {
                 // No path survives staging, and the writer is closed before returning the reader.
                 linked = !path.delete()
                 if (linked) throw SkillWorkerFailure("Could not unlink a skill staging file")
-                if (source != null) {
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    var copied = 0
-                    while (true) {
-                        invocation.ensureActive()
-                        val count = source.read(buffer)
-                        if (count < 0) break
-                        if (count == 0) throw SkillWorkerFailure("Could not read $label")
-                        if (count > limit - copied) throw SkillWorkerFailure("$label exceeds ${limit / 1024} KiB")
-                        writer.write(buffer, 0, count)
-                        copied += count
-                    }
+                val buffer = ByteArray(BUFFER_SIZE)
+                var copied = 0
+                while (true) {
+                    invocation.ensureActive()
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) throw SkillWorkerFailure("Could not read $label")
+                    if (count > limit - copied) throw SkillWorkerFailure("$label exceeds ${limit / 1024} KiB")
+                    writer.write(buffer, 0, count)
+                    copied += count
                 }
                 return reader
             }

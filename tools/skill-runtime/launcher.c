@@ -14,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { CHILD_FDS = 7, BROKER_REPLY_FD = 7, CANCEL_FD = 7, DESCRIPTOR_COUNT = 8, MAX_ARG_BYTES = 65536 };
+enum { CHILD_FDS = 6, BROKER_REPLY_FD = 6, CANCEL_FD = 6, DESCRIPTOR_COUNT = 7, MAX_ARG_BYTES = 65536 };
 
 static int reap(pid_t pid, int result) {
     // The leader remains waitable until signalled, preventing PID/group reuse.
@@ -186,8 +186,8 @@ Java_dev_lusalhi_lumynoid_userland_skill_SkillRuntimeService_launch(
         for (int j = 0; j < i; j++) {
             if (descriptors[j] == descriptors[i]) return -EBADF;
         }
-        int mode = i == STDOUT_FILENO || i == 6 ? O_WRONLY : O_RDONLY;
-        int result = validate_fd(descriptors[i], mode, i >= 3 && i <= 5);
+        int mode = i == STDOUT_FILENO || i == 5 ? O_WRONLY : O_RDONLY;
+        int result = validate_fd(descriptors[i], mode, i >= 3 && i <= 4);
         if (result != 0) return result;
     }
     struct pollfd cancel = {.fd = descriptors[CANCEL_FD], .events = POLLIN};

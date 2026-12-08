@@ -27,7 +27,6 @@ internal object SkillRuntimeFixture {
                 const [mode, path, profile] = process.argv.slice(2);
                 async function main() {
                     if (mode === 'offline-check') {
-                        assert.equal(lumynoid.readInput(), null);
                         assert.equal(req('operation', {name: 'status'}).ok, false);
                         assert.equal(req('get', {url: 'https://example.com/'}).ok, false);
                         console.log('$OFFLINE_MARKER'); return;
