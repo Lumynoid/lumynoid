@@ -31,10 +31,14 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +55,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxSize
 
 private val ButtonHeight = 48.dp
 private val ButtonPadding = PaddingValues(horizontal = 20.dp)
@@ -240,11 +262,20 @@ internal fun LumynoidCard(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LumynoidBottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun LumynoidBottomSheet(
+    onDismiss: () -> Unit,
+    /** False keeps the sheet open: swipe, scrim and Back cannot hide it, so it never closes without [onDismiss]. */
+    canDismiss: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = LumynoidTheme.colors
+    val dismissible by rememberUpdatedState(canDismiss)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || dismissible },
+        ),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = colors.bg,
         contentColor = colors.text,
@@ -290,26 +321,41 @@ internal fun DangerButton(text: String, onClick: () -> Unit, modifier: Modifier 
 internal fun LumynoidScreenHeader(
     title: String,
     backDescription: String,
-    onBack: () -> Unit,
+    /** Null leaves the back arrow out, for a screen there is nowhere to go back from. */
+    onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** A 14 sp text-2 line under the title. */
+    subtitle: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().height(IconSlot), verticalAlignment = Alignment.CenterVertically) {
             // The 44 dp slot is wider than the glyph; pull it left so the arrow lines up with the title.
-            LumynoidIconButton(
-                R.drawable.ic_lucide_arrow_left, backDescription, onBack,
-                modifier = Modifier.offset(x = (-11).dp), iconSize = 22.dp,
-            )
+            if (onBack != null) {
+                LumynoidIconButton(
+                    R.drawable.ic_lucide_arrow_left, backDescription, onBack,
+                    modifier = Modifier.offset(x = (-11).dp), iconSize = 22.dp,
+                )
+            }
             Spacer(Modifier.weight(1f))
             actions()
         }
         Text(
             title,
-            modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
+            modifier = Modifier.padding(top = 8.dp, bottom = if (subtitle == null) 16.dp else 4.dp),
             style = MaterialTheme.typography.headlineMedium,
             color = LumynoidTheme.colors.text,
         )
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                modifier = Modifier.padding(bottom = 16.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = LumynoidTheme.colors.text2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -340,5 +386,409 @@ internal fun LumynoidFab(text: String, onClick: () -> Unit, modifier: Modifier =
     ) {
         LucideIcon(R.drawable.ic_lucide_plus, contentDescription = null, size = 18.dp, tint = colors.onSignal)
         Text(text, style = MaterialTheme.typography.labelLarge, color = colors.onSignal, maxLines = 1)
+    }
+}
+
+/** A settings-style row: icon, title with a detail line, an optional value, and a chevron when it opens something. */
+@Composable
+internal fun SettingsRow(
+    @DrawableRes icon: Int,
+    title: String,
+    detail: String,
+    onClick: (() -> Unit)?,
+    value: String? = null,
+    valueMono: Boolean = false,
+    valueColor: Color = LumynoidTheme.colors.text,
+) {
+    val colors = LumynoidTheme.colors
+    Column {
+        Row(
+            Modifier.fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            LucideIcon(icon, contentDescription = null, size = 18.dp, tint = colors.text)
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = colors.text)
+                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.text3)
+            }
+            if (value != null) {
+                Text(
+                    value,
+                    style = if (valueMono) LumynoidTheme.mono.copy(color = valueColor) else MaterialTheme.typography.labelLarge,
+                    color = valueColor,
+                )
+            }
+            if (onClick != null) {
+                LucideIcon(R.drawable.ic_lucide_chevron_right, contentDescription = null, size = 16.dp, tint = colors.text3)
+            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)
+    }
+}
+
+/** One action row in a bottom sheet: 20 dp icon, a title and an optional hint. Disabled rows turn text-3. */
+@Composable
+internal fun SheetAction(
+    @DrawableRes icon: Int,
+    text: String,
+    hint: String?,
+    color: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    val tint = if (enabled) color else colors.text3
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        LucideIcon(icon, contentDescription = null, size = 20.dp, tint = tint)
+        Column {
+            Text(text, style = MaterialTheme.typography.titleMedium, color = tint)
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.text3)
+        }
+    }
+}
+
+/** The long-press sheet of a row: Rename and Delete. A null [onRename] leaves Rename out. */
+@Composable
+internal fun ActionsSheet(
+    onDismiss: () -> Unit,
+    deleteLabel: String,
+    deleteEnabled: Boolean,
+    deleteHint: String?,
+    onRename: (() -> Unit)?,
+    onDelete: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    LumynoidBottomSheet(onDismiss) {
+        Column(Modifier.padding(bottom = 16.dp)) {
+            if (onRename != null) {
+                SheetAction(R.drawable.ic_lucide_pencil, stringResource(R.string.conversation_rename), null, colors.text, true, onRename)
+            }
+            SheetAction(R.drawable.ic_lucide_trash_2, deleteLabel, deleteHint, colors.error, deleteEnabled, onDelete)
+        }
+    }
+}
+
+/**
+ * The shared confirmation sheet for deleting something: trash icon and title, body, Cancel and a red confirm.
+ * [error] shows under the body when the last attempt failed; [busy] blocks both buttons and dismissal.
+ */
+@Composable
+internal fun DeleteSheet(
+    title: String,
+    body: String,
+    confirm: String,
+    canConfirm: Boolean,
+    blockedHint: String? = null,
+    error: String? = null,
+    busy: Boolean = false,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    LumynoidBottomSheet(onDismiss = onDismiss, canDismiss = !busy) {
+        Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LucideIcon(R.drawable.ic_lucide_trash_2, contentDescription = null, size = 22.dp, tint = colors.error)
+                Text(
+                    title, Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
+                    color = colors.text,
+                )
+            }
+            Text(body, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = colors.text2)
+            if (blockedHint != null) Text(blockedHint, style = MaterialTheme.typography.bodySmall, color = colors.text3)
+            if (error != null) Text(error, style = MaterialTheme.typography.bodySmall, color = colors.error)
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SecondaryButton(stringResource(R.string.conversation_cancel), onDismiss, Modifier.weight(1f), enabled = !busy)
+                DangerButton(confirm, onConfirm, Modifier.weight(1f), enabled = canConfirm && !busy)
+            }
+        }
+    }
+}
+
+/**
+ * A text field with the label above it: 1 dp strong border, 1.5 dp signal border while focused, an error line below.
+ * One line and 48 dp tall by default; [minLines] above 1 makes it a multi-line box that grows.
+ */
+@Composable
+internal fun OnboardingField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String? = null,
+    mono: Boolean = false,
+    errorText: String? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    enabled: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (minLines > 1) Int.MAX_VALUE else 1,
+    shape: Shape = LumynoidShapes.field,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val colors = LumynoidTheme.colors
+    var focused by remember { mutableStateOf(false) }
+    val singleLine = minLines <= 1 && maxLines <= 1
+    val style = (if (mono) LumynoidTheme.mono.copy(fontSize = 14.sp) else MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp))
+        .copy(color = if (enabled) colors.text else colors.text3)
+    // The label and error live inside the text field's decoration, so TalkBack reads them with the field's own value.
+    // The trailing button keeps its own focus.
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else minLines,
+        maxLines = if (singleLine) 1 else maxLines,
+        textStyle = style,
+        cursorBrush = SolidColor(colors.signal),
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        decorationBox = { inner ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(label, style = MaterialTheme.typography.labelMedium, color = colors.text2)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(if (singleLine) Modifier.height(48.dp) else Modifier.heightIn(min = 48.dp))
+                        .border(
+                            width = if (focused && errorText == null) 1.5.dp else 1.dp,
+                            color = when {
+                                errorText != null -> colors.error
+                                focused -> colors.signal
+                                else -> colors.borderStrong
+                            },
+                            shape = shape,
+                        )
+                        .padding(
+                            start = if (leading != null) 12.dp else 14.dp,
+                            end = if (trailing != null) 2.dp else 14.dp,
+                            top = if (singleLine) 0.dp else 12.dp,
+                            bottom = if (singleLine) 0.dp else 12.dp,
+                        ),
+                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                ) {
+                    if (leading != null) {
+                        leading()
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart) {
+                        if (value.isEmpty() && placeholder != null) {
+                            Text(placeholder, style = style.copy(color = colors.text3), maxLines = if (singleLine) 1 else 3)
+                        }
+                        inner()
+                    }
+                    trailing?.invoke()
+                }
+                if (errorText != null) Text(errorText, style = MaterialTheme.typography.labelSmall, color = colors.error)
+            }
+        },
+    )
+}
+
+/** A 38 dp outlined pill for small actions next to content. */
+@Composable
+internal fun SmallPill(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    @DrawableRes icon: Int? = null,
+) {
+    val colors = LumynoidTheme.colors
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.height(38.dp),
+        enabled = enabled,
+        shape = CircleShape,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.text, disabledContentColor = colors.text3),
+        border = BorderStroke(1.dp, colors.borderStrong),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+    ) {
+        if (icon != null) {
+            LucideIcon(icon, contentDescription = null, size = 16.dp)
+            Spacer(Modifier.size(6.dp))
+        }
+        Text(text, style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp))
+    }
+}
+
+/**
+ * The design's switch: a 44x26 pill. On is signal with an on-signal thumb at the end; off is fill-strong with a
+ * page-colour thumb. Pass a [contentDescription] when no text next to it names what it switches.
+ */
+@Composable
+internal fun LumynoidSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentDescription: String? = null,
+) {
+    val colors = LumynoidTheme.colors
+    val track = if (checked) colors.signal else colors.fillStrong
+    val thumb = if (checked) colors.onSignal else colors.bg
+    Box(
+        modifier
+            .size(width = 44.dp, height = 26.dp)
+            .clip(CircleShape)
+            .background(if (enabled) track else track.copy(alpha = 0.5f))
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier)
+            .padding(horizontal = 3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .size(20.dp)
+                .then(if (checked) Modifier else Modifier.shadow(1.dp, CircleShape))
+                .background(thumb, CircleShape),
+        )
+    }
+}
+
+/** A segmented control: a fill track with the selected option on a raised page-colour segment. */
+@Composable
+internal fun <T> LumynoidSegmented(
+    options: List<T>,
+    selected: T,
+    label: @Composable (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = LumynoidTheme.colors
+    Row(
+        modifier.fillMaxWidth().height(44.dp).background(colors.fill, LumynoidShapes.field).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        for (option in options) {
+            val isSelected = option == selected
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .then(if (isSelected) Modifier.shadow(1.dp, RoundedCornerShape(10.dp)) else Modifier)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSelected) colors.bg else Color.Transparent)
+                    .selectable(selected = isSelected, enabled = enabled, role = Role.Tab) { onSelect(option) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label(option),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                    ),
+                    color = if (isSelected) colors.text else colors.text2,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * A bordered banner card that opens something: 18 dp [icon], a 14 sp medium title, a 13 sp body and a chevron.
+ * The whole card is the button.
+ */
+@Composable
+internal fun BannerCard(
+    @DrawableRes icon: Int,
+    title: String,
+    body: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LumynoidTheme.colors
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(LumynoidShapes.card)
+            .border(1.dp, colors.borderStrong, LumynoidShapes.card)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        LucideIcon(icon, contentDescription = null, size = 18.dp, tint = colors.text)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.text)
+            if (body != null) Text(body, style = MaterialTheme.typography.bodySmall, color = colors.text2)
+        }
+        LucideIcon(R.drawable.ic_lucide_chevron_right, contentDescription = null, size = 18.dp, tint = colors.text3)
+    }
+}
+
+/** A clickable field that opens a picker: label above, 48 dp bordered box with an icon, a mono value and a trailing note. */
+@Composable
+internal fun PickerField(
+    label: String,
+    @DrawableRes icon: Int,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingText: String? = null,
+    enabled: Boolean = true,
+) {
+    val colors = LumynoidTheme.colors
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), color = colors.text2)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .clip(LumynoidShapes.card)
+                .border(1.dp, colors.borderStrong, LumynoidShapes.card)
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            LucideIcon(icon, contentDescription = null, size = 18.dp, tint = colors.text)
+            Text(
+                value,
+                Modifier.weight(1f),
+                style = LumynoidTheme.mono.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                color = if (enabled) colors.text else colors.text3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (trailingText != null) {
+                Text(trailingText, style = MaterialTheme.typography.bodySmall, color = colors.text3, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** A 13 sp text-2 line led by a 14 dp icon, for short facts under a form. */
+@Composable
+internal fun InfoLine(@DrawableRes icon: Int, text: String, modifier: Modifier = Modifier) {
+    val colors = LumynoidTheme.colors
+    Row(modifier, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        LucideIcon(icon, contentDescription = null, size = 15.dp, tint = colors.text2, modifier = Modifier.padding(top = 1.dp))
+        Text(text, style = MaterialTheme.typography.bodySmall, color = colors.text2)
+    }
+}
+
+/** A small capsule tag: an optional 11 dp icon and 12 sp text in text-2 inside a strong border. */
+@Composable
+internal fun TagChip(text: String, @DrawableRes icon: Int? = null, modifier: Modifier = Modifier) {
+    val colors = LumynoidTheme.colors
+    Row(
+        modifier.border(1.dp, colors.borderStrong, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (icon != null) LucideIcon(icon, contentDescription = null, size = 11.dp, tint = colors.text2)
+        Text(text, style = MaterialTheme.typography.labelSmall, color = colors.text2)
     }
 }

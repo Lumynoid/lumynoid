@@ -4,10 +4,16 @@ import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.PendingApproval
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.ScheduledTask
+import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.llm.OpenRouterCredits
+import dev.lusalhi.lumynoid.llm.ProviderQuota
+import dev.lusalhi.lumynoid.llm.RateLimitQuota
+import dev.lusalhi.lumynoid.llm.RateLimitUnit
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -105,5 +111,63 @@ class ScreensDesignTest {
         assertTrue(canDeleteProject("p2", pendingProjects, emptySet()))
         assertFalse(canDeleteProject("p2", pendingProjects, setOf("p2")))
         assertFalse(canDeleteProject("p2", null, emptySet()))
+    }
+
+    @Test fun phoneStepsLeftCountsOnlyTheCheckableSteps() {
+        assertEquals(3, phoneStepsLeft(setupStepsDone(false, false, false)))
+        assertEquals(1, phoneStepsLeft(setupStepsDone(true, false, true)))
+        assertEquals(0, phoneStepsLeft(setupStepsDone(true, true, true)))
+        // Never negative and never more than the steps there are.
+        assertEquals(0, phoneStepsLeft(5))
+        assertEquals(SETUP_STEP_COUNT, phoneStepsLeft(-1))
+    }
+
+    @Test fun scheduleMetaShowsNextRunsOncePausedOrRearming() {
+        val daily = ScheduledTask(
+            "s", "Weather", TaskSchedule.Daily(7, 0, "UTC"), "c", nextFireAtMillis = 1_000L, createdAt = 0L,
+        )
+        assertEquals(ScheduleMeta.Next(1_000L), scheduleMeta(daily, canScheduleExactAlarms = true))
+        val once = daily.copy(schedule = TaskSchedule.Once(5_000L, "UTC"), nextFireAtMillis = 5_000L)
+        assertEquals(ScheduleMeta.RunsOnce, scheduleMeta(once, canScheduleExactAlarms = true))
+        // Switched off: paused, whatever the permission.
+        assertEquals(ScheduleMeta.Paused, scheduleMeta(daily.copy(enabled = false), canScheduleExactAlarms = false))
+        assertEquals(ScheduleMeta.Paused, scheduleMeta(once.copy(enabled = false), canScheduleExactAlarms = true))
+        // Switched on but not armed: waiting for permission, or being armed again.
+        assertEquals(ScheduleMeta.PausedForPermission, scheduleMeta(daily, canScheduleExactAlarms = false))
+        assertEquals(ScheduleMeta.Rearming, scheduleMeta(daily.copy(nextFireAtMillis = null), canScheduleExactAlarms = true))
+        assertTrue(ScheduleMeta.Paused.dimmed() && ScheduleMeta.PausedForPermission.dimmed())
+        assertFalse(ScheduleMeta.Rearming.dimmed() || ScheduleMeta.RunsOnce.dimmed())
+    }
+
+    @Test fun actionLogTimeIsTheClockInTheGivenZone() {
+        assertEquals("14:06", actionTimeLabel(at(2026, 12, 7, 14, 6), zone))
+        assertEquals("21:06", actionTimeLabel(at(2026, 12, 7, 14, 6), ZoneId.of("Asia/Jakarta")))
+        assertNull(actionTimeLabel(0L, zone))
+    }
+
+    @Test fun activeQuotaShowsCreditsFirstThenTheFirstReportedRateLimit() {
+        assertNull(activeQuota(null))
+        assertNull(activeQuota(ProviderQuota()))
+        val limits = listOf(
+            RateLimitQuota(RateLimitUnit.TOKENS, null, null),
+            RateLimitQuota(RateLimitUnit.REQUESTS, 34, 50),
+        )
+        val requests = activeQuota(ProviderQuota(rateLimits = limits))!!
+        assertEquals(R.string.provider_quota_requests, requests.label)
+        assertEquals(0.68f, requests.fraction()!!, 0.0001f)
+        val credits = activeQuota(ProviderQuota(credits = OpenRouterCredits(2.5, null), rateLimits = limits))!!
+        assertEquals(R.string.provider_quota_credits, credits.label)
+        assertTrue(credits.credits)
+        // Without a limit there is no bar.
+        assertNull(credits.fraction())
+    }
+
+    @Test fun phoneNameAddsTheMakerOnlyWhenTheModelLacksIt() {
+        assertEquals("Xiaomi 13T", phoneName("Xiaomi", "13T"))
+        assertEquals("Google Pixel 9", phoneName("Google", "Pixel 9"))
+        assertEquals("SM-S921B", phoneName("", "SM-S921B"))
+        assertEquals("Samsung SM-S921B", phoneName("samsung", "SM-S921B"))
+        assertEquals("Xiaomi 13T", phoneName("Xiaomi", "Xiaomi 13T"))
+        assertNull(phoneName(null, null))
     }
 }

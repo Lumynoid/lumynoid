@@ -1,55 +1,68 @@
 package dev.lusalhi.lumynoid.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderPreset
 import dev.lusalhi.lumynoid.core.ProviderPresets
 import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.llm.RouterState
+import java.util.Locale
 
 /** The provider screen: the saved providers, or the add/edit form while one is open. */
 @Composable
@@ -114,176 +127,339 @@ private fun ProviderListScreen(
     onSaveCallLimit: () -> Unit,
     onLeave: () -> Unit,
 ) {
+    val colors = LumynoidTheme.colors
+    val byId = remember(state.providers) { state.providers.associateBy { it.id } }
+    val active = state.active?.let { a -> byId[a.providerId]?.let { it to a.modelId } }
+    val backupIds = remember(state.backups) { state.backups.mapTo(HashSet()) { it.providerId } }
+    val unused = state.providers.filter { it.id != active?.first?.id && it.id !in backupIds }
+    var actionsFor by remember { mutableStateOf<String?>(null) }
+    var choosingModelFor by remember { mutableStateOf<String?>(null) }
+
     Column(
         Modifier
             .fillMaxSize()
+            .background(colors.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .imePadding(),
     ) {
-        Text(stringResource(R.string.provider_title), style = MaterialTheme.typography.headlineSmall)
-        Text(stringResource(R.string.provider_intro), style = MaterialTheme.typography.bodyMedium)
-
-        state.providers.forEach { provider ->
-            val active = state.active?.takeIf { it.providerId == provider.id }
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(provider.name, style = MaterialTheme.typography.titleMedium)
-                    Text(provider.baseUrl, style = MaterialTheme.typography.bodySmall)
-                    if (active != null) {
-                        Text(
-                            stringResource(R.string.provider_active, active.modelId),
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    ProviderAvailability(provider.id, router)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (active == null && provider.models.isNotEmpty()) {
-                            Button(onClick = { onUse(provider) }) { Text(stringResource(R.string.provider_use)) }
-                        }
-                        TextButton(onClick = { onEdit(provider) }) { Text(stringResource(R.string.provider_edit)) }
-                    }
-                }
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onAdd) { Text(stringResource(R.string.provider_add)) }
-            if (canLeave) TextButton(onClick = onLeave) { Text(stringResource(R.string.provider_back)) }
-        }
-
-        state.callLimit?.let { CallLimitSetting(it, onEditCallLimit, onSaveCallLimit) }
-
-        if (state.providers.any { it.models.isNotEmpty() }) {
-            BackupSettings(state, onChooseBackupModel, onDisableBackup, onMoveBackup)
-        }
-    }
-}
-
-@Composable
-private fun BackupSettings(
-    state: ProvidersState,
-    onChoose: (String, String) -> Unit,
-    onDisable: (String) -> Unit,
-    onMove: (String, Boolean) -> Unit,
-) {
-    Text(stringResource(R.string.provider_backups), style = MaterialTheme.typography.titleMedium)
-    Text(stringResource(R.string.provider_backups_help), style = MaterialTheme.typography.bodyMedium)
-    if (state.backups.isEmpty()) {
-        Text(stringResource(R.string.provider_backups_off), style = MaterialTheme.typography.bodySmall)
-    }
-    if (state.backupSaveFailed) {
-        Text(
-            stringResource(R.string.provider_backups_save_failed),
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall,
+        LumynoidScreenHeader(
+            title = stringResource(R.string.provider_title),
+            backDescription = stringResource(R.string.provider_back),
+            onBack = if (canLeave) onLeave else null,
+            actions = { SmallPill(stringResource(R.string.provider_add), onAdd, icon = R.drawable.ic_lucide_plus) },
         )
-    }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            Text(stringResource(R.string.provider_intro), style = MaterialTheme.typography.bodyMedium, color = colors.text2)
 
-    val remaining = state.providers.associateByTo(LinkedHashMap()) { it.id }
-    val canEdit = !state.savingBackups
-    state.backups.forEachIndexed { index, backup ->
-        val provider = remaining.remove(backup.providerId) ?: return@forEachIndexed
-        key(provider.id) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        stringResource(R.string.provider_backup_rank, index + 1, provider.name),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(backup.modelId, style = MaterialTheme.typography.bodyMedium)
-                    Row {
-                        BackupModelMenu(provider, backup, canEdit, onChoose)
-                        TextButton(enabled = canEdit, onClick = { onDisable(provider.id) }) {
-                            Text(stringResource(R.string.provider_backup_disable))
-                        }
-                    }
-                    if (state.backups.size > 1) {
-                        Row {
-                            TextButton(enabled = canEdit && index > 0, onClick = { onMove(provider.id, true) }) {
-                                Text(stringResource(R.string.provider_backup_move_earlier))
-                            }
-                            TextButton(
-                                enabled = canEdit && index < state.backups.lastIndex,
-                                onClick = { onMove(provider.id, false) },
-                            ) { Text(stringResource(R.string.provider_backup_move_later)) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    remaining.values.forEach { provider ->
-        if (provider.models.isNotEmpty()) {
-            key(provider.id) {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(provider.name, style = MaterialTheme.typography.titleSmall)
-                        BackupModelMenu(provider, null, canEdit, onChoose)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BackupModelMenu(
-    provider: ProviderSummary,
-    backup: BackupModel?,
-    canEdit: Boolean,
-    onChoose: (String, String) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        TextButton(enabled = canEdit, onClick = { expanded = true }) {
-            val label = if (backup == null) R.string.provider_backup_enable else R.string.provider_backup_change_model
-            Text(stringResource(label))
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            provider.models.forEach { modelId ->
-                DropdownMenuItem(
-                    text = { Text(modelId) },
-                    enabled = canEdit && backup?.modelId != modelId,
-                    onClick = {
-                        expanded = false
-                        onChoose(provider.id, modelId)
-                    },
+            if (active != null) {
+                GroupLabel(stringResource(R.string.provider_group_active), Modifier.padding(top = 24.dp, bottom = 10.dp))
+                ActiveProviderCard(
+                    provider = active.first,
+                    modelId = active.second,
+                    router = router,
+                    onClick = { onEdit(active.first) },
+                    onActions = { actionsFor = active.first.id },
                 )
             }
+
+            GroupLabel(stringResource(R.string.provider_group_backups), Modifier.padding(top = 28.dp, bottom = 4.dp))
+            Text(stringResource(R.string.provider_backups_help), style = MaterialTheme.typography.bodySmall, color = colors.text2)
+            if (state.backupSaveFailed) {
+                Text(
+                    stringResource(R.string.provider_backups_save_failed),
+                    Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
+            // The router never falls back to the provider used for chat, so a saved entry for it is not listed here.
+            val fallbacks = state.backups.filter { it.providerId in byId && it.providerId != state.active?.providerId }
+            if (fallbacks.isEmpty()) {
+                Text(
+                    stringResource(R.string.provider_backups_off),
+                    Modifier.padding(top = 12.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.text3,
+                )
+            }
+            fallbacks.forEach { backup ->
+                val provider = byId.getValue(backup.providerId)
+                key("backup-" + provider.id) {
+                    ProviderRow(provider, backup.modelId, router, onClick = { onEdit(provider) }, onActions = { actionsFor = provider.id })
+                }
+            }
+
+            if (unused.isNotEmpty()) {
+                GroupLabel(stringResource(R.string.provider_group_unused), Modifier.padding(top = 28.dp, bottom = 4.dp))
+                unused.forEach { provider ->
+                    key("unused-" + provider.id) {
+                        ProviderRow(
+                            provider, provider.models.lastOrNull(), router,
+                            onClick = { onEdit(provider) }, onActions = { actionsFor = provider.id },
+                        )
+                    }
+                }
+            }
+
+            InfoLine(
+                R.drawable.ic_lucide_info,
+                stringResource(R.string.provider_list_footer),
+                Modifier.padding(top = 20.dp),
+            )
+
+            state.callLimit?.let { CallLimitSetting(it, onEditCallLimit, onSaveCallLimit) }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    actionsFor?.let { id -> byId[id] }?.let { provider ->
+        ProviderActionsSheet(
+            provider = provider,
+            isActive = state.active?.providerId == provider.id,
+            backups = state.backups,
+            saving = state.savingBackups,
+            onDismiss = { actionsFor = null },
+            onEdit = { actionsFor = null; onEdit(provider) },
+            onUse = { actionsFor = null; onUse(provider) },
+            onChooseModel = { actionsFor = null; choosingModelFor = provider.id },
+            onMove = { earlier -> actionsFor = null; onMoveBackup(provider.id, earlier) },
+            onDisable = { actionsFor = null; onDisableBackup(provider.id) },
+        )
+    }
+    choosingModelFor?.let { id -> byId[id] }?.let { provider ->
+        val current = state.backups.firstOrNull { it.providerId == provider.id }?.modelId
+        BackupModelSheet(
+            provider = provider,
+            current = current,
+            enabled = !state.savingBackups,
+            onDismiss = { choosingModelFor = null },
+            onChoose = { model -> choosingModelFor = null; onChooseBackupModel(provider.id, model) },
+        )
+    }
+}
+
+/** The provider used for chat: a signal-bordered card with its model, the first reported quota and its status. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ActiveProviderCard(
+    provider: ProviderSummary,
+    modelId: String,
+    router: RouterState,
+    onClick: () -> Unit,
+    onActions: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    val quota = activeQuota(router.quota[provider.id])
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(LumynoidShapes.card)
+            .border(1.dp, colors.signal, LumynoidShapes.card)
+            .combinedClickable(
+                onLongClickLabel = stringResource(R.string.provider_more_actions, provider.name),
+                onClick = onClick,
+                onLongClick = onActions,
+            )
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(colors.signal),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    provider.initial(),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.onSignal,
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(provider.name, style = MaterialTheme.typography.titleLarge, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(modelId, style = LumynoidTheme.mono, color = colors.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (quota != null) QuotaRow(quota)
+        ProviderStatus(provider.id, router, MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal, color = colors.text3))
+    }
+}
+
+/** A backup or unused provider: a bordered initial tile, name, mono model, status and a chevron. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ProviderRow(
+    provider: ProviderSummary,
+    modelId: String?,
+    router: RouterState,
+    onClick: () -> Unit,
+    onActions: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onLongClickLabel = stringResource(R.string.provider_more_actions, provider.name),
+                    onClick = onClick,
+                    onLongClick = onActions,
+                )
+                .padding(vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).border(1.dp, colors.borderStrong, RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    provider.initial(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.text,
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    provider.name,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    modelId ?: provider.baseUrl,
+                    style = LumynoidTheme.mono, color = colors.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                ProviderStatus(provider.id, router, MaterialTheme.typography.bodySmall.copy(color = colors.text2))
+            }
+            LucideIcon(R.drawable.ic_lucide_chevron_right, contentDescription = null, size = 18.dp, tint = colors.text3)
+        }
+        HorizontalDivider(color = colors.border)
+    }
+}
+
+private fun ProviderSummary.initial(): String = name.trim().take(1).uppercase(Locale.getDefault()).ifEmpty { "?" }
+
+/**
+ * The long-press sheet of a provider: Edit, Use for chat, and its backup choices. Backup edits wait while one saves;
+ * Use for chat needs a saved model, as [ProvidersViewModel.use] does.
+ */
+@Composable
+private fun ProviderActionsSheet(
+    provider: ProviderSummary,
+    isActive: Boolean,
+    backups: List<BackupModel>,
+    saving: Boolean,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit,
+    onUse: () -> Unit,
+    onChooseModel: () -> Unit,
+    onMove: (earlier: Boolean) -> Unit,
+    onDisable: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    val index = backups.indexOfFirst { it.providerId == provider.id }
+    val hasModels = provider.models.isNotEmpty()
+    LumynoidBottomSheet(onDismiss) {
+        Column(Modifier.padding(bottom = 16.dp)) {
+            GroupLabel(provider.name, Modifier.padding(vertical = 8.dp))
+            SheetAction(R.drawable.ic_lucide_pencil, stringResource(R.string.provider_edit), null, colors.text, true, onEdit)
+            if (!isActive) {
+                SheetAction(R.drawable.ic_lucide_message_square, stringResource(R.string.provider_use), null, colors.text, hasModels, onUse)
+            }
+            if (index == -1) {
+                SheetAction(
+                    R.drawable.ic_lucide_plus, stringResource(R.string.provider_backup_enable), null, colors.text,
+                    hasModels && !saving, onChooseModel,
+                )
+            } else {
+                SheetAction(
+                    R.drawable.ic_lucide_shuffle, stringResource(R.string.provider_backup_change_model), backups[index].modelId,
+                    colors.text, hasModels && !saving, onChooseModel,
+                )
+                if (backups.size > 1) {
+                    SheetAction(
+                        R.drawable.ic_lucide_chevron_up, stringResource(R.string.provider_backup_move_earlier), null, colors.text,
+                        !saving && index > 0,
+                    ) { onMove(true) }
+                    SheetAction(
+                        R.drawable.ic_lucide_chevron_down, stringResource(R.string.provider_backup_move_later), null, colors.text,
+                        !saving && index < backups.lastIndex,
+                    ) { onMove(false) }
+                }
+                SheetAction(R.drawable.ic_lucide_x, stringResource(R.string.provider_backup_disable), null, colors.text, !saving, onDisable)
+            }
         }
     }
 }
 
+/** The saved models of a provider, to use as its backup. The current backup model is checked and cannot be chosen again. */
+@Composable
+private fun BackupModelSheet(
+    provider: ProviderSummary,
+    current: String?,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onChoose: (String) -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    LumynoidBottomSheet(onDismiss) {
+        Column(Modifier.padding(bottom = 16.dp)) {
+            GroupLabel(
+                stringResource(if (current == null) R.string.provider_backup_enable else R.string.provider_backup_change_model),
+                Modifier.padding(vertical = 8.dp),
+            )
+            provider.models.forEach { modelId ->
+                val selected = modelId == current
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = enabled && !selected, role = Role.Button) { onChoose(modelId) }
+                        .padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        modelId, Modifier.weight(1f),
+                        style = LumynoidTheme.mono.copy(fontSize = 14.sp),
+                        color = if (enabled || selected) colors.text else colors.text3,
+                    )
+                    if (selected) {
+                        LucideIcon(
+                            R.drawable.ic_lucide_check, contentDescription = stringResource(R.string.schedule_selected),
+                            size = 18.dp, tint = colors.signal,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The per-task call limit: an undesigned section under the providers, in the shared field style. */
 @Composable
 private fun CallLimitSetting(state: CallLimitState, onEdit: (String) -> Unit, onSave: () -> Unit) {
-    OutlinedTextField(
-        value = state.input,
-        onValueChange = onEdit,
-        label = { Text(stringResource(R.string.provider_call_limit)) },
-        supportingText = {
-            Text(
-                stringResource(
-                    when {
-                        state.limit == null -> R.string.provider_call_limit_invalid
-                        state.saveFailed -> R.string.provider_call_limit_save_failed
-                        else -> R.string.provider_call_limit_help
-                    },
-                ),
-            )
-        },
-        isError = state.limit == null || state.saveFailed,
-        enabled = !state.saving,
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = Modifier.fillMaxWidth(),
-    )
-    OutlinedButton(onClick = onSave, enabled = state.canSave) {
-        Text(stringResource(R.string.provider_save_call_limit))
+    val colors = LumynoidTheme.colors
+    Column(Modifier.padding(top = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        GroupLabel(stringResource(R.string.settings_task_limit))
+        val error = when {
+            state.limit == null -> stringResource(R.string.provider_call_limit_invalid)
+            state.saveFailed -> stringResource(R.string.provider_call_limit_save_failed)
+            else -> null
+        }
+        OnboardingField(
+            label = stringResource(R.string.provider_call_limit),
+            value = state.input,
+            onValueChange = onEdit,
+            mono = true,
+            errorText = error,
+            enabled = !state.saving,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            shape = LumynoidShapes.card,
+        )
+        if (error == null) {
+            Text(stringResource(R.string.provider_call_limit_help), style = MaterialTheme.typography.bodySmall, color = colors.text3)
+        }
+        SmallPill(stringResource(R.string.provider_save_call_limit), onSave, enabled = state.canSave)
     }
 }
 
@@ -298,157 +474,244 @@ private fun ProviderFormScreen(
     onSave: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val colors = LumynoidTheme.colors
+    var keyVisible by rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxSize()
+            .background(colors.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .imePadding(),
     ) {
-        Text(
-            stringResource(if (form.id == null) R.string.provider_add_title else R.string.provider_edit_title),
-            style = MaterialTheme.typography.headlineSmall,
+        LumynoidScreenHeader(
+            title = if (form.id == null) {
+                stringResource(R.string.provider_add_title)
+            } else {
+                form.name.ifBlank { stringResource(R.string.provider_edit_title) }
+            },
+            backDescription = stringResource(R.string.provider_cancel),
+            onBack = if (canCancel) onCancel else null,
         )
-
-        if (form.id == null) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProviderPresets.all.forEach { preset ->
-                    FilterChip(
-                        selected = form.presetId == preset.id,
-                        onClick = { onPreset(preset) },
-                        label = { Text(preset.name) },
-                    )
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            if (form.id == null) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProviderPresets.all.forEach { preset ->
+                        PresetChip(preset.name, selected = form.presetId == preset.id) { onPreset(preset) }
+                    }
+                    PresetChip(stringResource(R.string.provider_custom), selected = form.presetId == null) { onPreset(null) }
                 }
-                FilterChip(
-                    selected = form.presetId == null,
-                    onClick = { onPreset(null) },
-                    label = { Text(stringResource(R.string.provider_custom)) },
-                )
             }
-        }
-
-        OutlinedTextField(
-            value = form.name,
-            onValueChange = { v -> onEdit { it.copy(name = v) } },
-            label = { Text(stringResource(R.string.provider_name)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = form.baseUrl,
-            onValueChange = { v -> onEdit { it.copy(baseUrl = v) } },
-            label = { Text(stringResource(R.string.provider_base_url)) },
-            placeholder = { Text(stringResource(R.string.provider_base_url_hint)) },
-            singleLine = true,
-            isError = form.showMissing && form.baseUrlMissing,
-            supportingText = {
-                if (form.showMissing && form.baseUrlMissing) Text(stringResource(R.string.provider_missing_base_url))
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = form.apiKey,
-            onValueChange = { v -> onEdit { it.copy(apiKey = v) } },
-            label = { Text(stringResource(R.string.provider_api_key)) },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            isError = form.showMissing && form.apiKeyMissing,
-            supportingText = {
-                when {
-                    form.showMissing && form.apiKeyMissing -> Text(stringResource(R.string.provider_missing_api_key))
-                    form.keySaved -> Text(stringResource(R.string.provider_api_key_saved))
+            OnboardingField(
+                label = stringResource(R.string.provider_name),
+                value = form.name,
+                onValueChange = { v -> onEdit { it.copy(name = v) } },
+                shape = LumynoidShapes.card,
+            )
+            OnboardingField(
+                label = stringResource(R.string.provider_base_url),
+                value = form.baseUrl,
+                onValueChange = { v -> onEdit { it.copy(baseUrl = v) } },
+                placeholder = stringResource(R.string.provider_base_url_hint),
+                mono = true,
+                errorText = if (form.showMissing && form.baseUrlMissing) stringResource(R.string.provider_missing_base_url) else null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                shape = LumynoidShapes.card,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OnboardingField(
+                    label = stringResource(R.string.provider_api_key),
+                    value = form.apiKey,
+                    onValueChange = { v -> onEdit { it.copy(apiKey = v) } },
+                    mono = true,
+                    errorText = if (form.showMissing && form.apiKeyMissing) stringResource(R.string.provider_missing_api_key) else null,
+                    visualTransformation = if (keyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = LumynoidShapes.card,
+                    trailing = {
+                        LumynoidIconButton(
+                            icon = if (keyVisible) R.drawable.ic_lucide_eye_off else R.drawable.ic_lucide_eye,
+                            contentDescription = stringResource(if (keyVisible) R.string.onboarding_key_hide else R.string.onboarding_key_show),
+                            onClick = { keyVisible = !keyVisible },
+                            iconSize = 18.dp,
+                        )
+                    },
+                )
+                if (form.keySaved && !(form.showMissing && form.apiKeyMissing)) {
+                    Text(stringResource(R.string.provider_api_key_saved), style = MaterialTheme.typography.bodySmall, color = colors.text3)
                 }
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        OutlinedTextField(
-            value = form.model,
-            onValueChange = { v -> onEdit { it.copy(model = v) } },
-            label = { Text(stringResource(R.string.provider_model)) },
-            placeholder = {
-                Text(
-                    stringResource(
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OnboardingField(
+                    label = stringResource(R.string.provider_model),
+                    value = form.model,
+                    onValueChange = { v -> onEdit { it.copy(model = v) } },
+                    placeholder = stringResource(
                         if (form.kind == ProviderKind.ANTHROPIC) R.string.provider_model_hint_anthropic else R.string.provider_model_hint,
                     ),
+                    mono = true,
+                    errorText = if (form.showMissing && form.modelMissing) stringResource(R.string.provider_missing_model) else null,
+                    shape = LumynoidShapes.card,
+                    leading = { LucideIcon(R.drawable.ic_lucide_search, contentDescription = null, size = 18.dp, tint = colors.text2) },
                 )
-            },
-            singleLine = true,
-            isError = form.showMissing && form.modelMissing,
-            supportingText = {
-                if (form.showMissing && form.modelMissing) Text(stringResource(R.string.provider_missing_model))
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        ModelChoices(form, onLoadModels) { id -> onEdit { it.copy(model = id) } }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Switch(
-                checked = form.makeActive,
-                onCheckedChange = { v -> onEdit { it.copy(makeActive = v) } },
-                enabled = !form.alreadyActive,
-            )
-            Text(stringResource(R.string.provider_use_for_chat), style = MaterialTheme.typography.bodyLarge)
-        }
-
-        TestResult(form.test)
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = onTest, enabled = form.test != TestState.Running && !form.busy) {
-                Text(stringResource(R.string.provider_test))
+                ModelChoices(form, onLoadModels) { id -> onEdit { it.copy(model = id) } }
             }
-            Button(onClick = onSave, enabled = !form.busy) { Text(stringResource(R.string.provider_save)) }
-            if (canCancel) TextButton(onClick = onCancel) { Text(stringResource(R.string.provider_cancel)) }
+            Row(
+                Modifier.fillMaxWidth().toggleable(
+                    value = form.makeActive,
+                    enabled = !form.alreadyActive,
+                    role = Role.Switch,
+                    onValueChange = { v -> onEdit { it.copy(makeActive = v) } },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.provider_use_for_chat), Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (form.alreadyActive) colors.text3 else colors.text,
+                )
+                // The row carries the toggle semantics; the pill only draws it.
+                Box(Modifier.clearAndSetSemantics {}) {
+                    LumynoidSwitch(
+                        checked = form.makeActive,
+                        onCheckedChange = { v -> onEdit { it.copy(makeActive = v) } },
+                        enabled = !form.alreadyActive,
+                    )
+                }
+            }
+            TestResult(form.test)
+            Spacer(Modifier.height(4.dp))
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SecondaryButton(
+                stringResource(R.string.provider_test), onTest, Modifier.weight(1f).height(52.dp),
+                enabled = form.test != TestState.Running && !form.busy,
+            )
+            PrimaryButton(stringResource(R.string.provider_save), onSave, Modifier.weight(1f).height(52.dp), enabled = !form.busy)
         }
     }
 }
 
-/** Fetched model ids narrowed by what is typed; typing a name by hand always works. */
+@Composable
+private fun PresetChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    Text(
+        text,
+        Modifier
+            .clip(CircleShape)
+            .background(if (selected) colors.signal else colors.bg)
+            .then(if (selected) Modifier else Modifier.border(1.dp, colors.borderStrong, CircleShape))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp),
+        color = if (selected) colors.onSignal else colors.text,
+    )
+}
+
+/**
+ * Fetched model ids narrowed by what is typed, in a bordered list: the typed one is checked, each shows whether it can
+ * use tools. Typing a name by hand always works.
+ */
 @Composable
 private fun ModelChoices(form: ProviderFormState, onLoad: () -> Unit, onPick: (String) -> Unit) {
+    val colors = LumynoidTheme.colors
     when (val models = form.models) {
-        ModelsState.Idle -> TextButton(onClick = onLoad) { Text(stringResource(R.string.provider_load_models)) }
-        is ModelsState.Loading -> CircularProgressIndicator(Modifier.size(24.dp))
-        is ModelsState.Unavailable -> Column {
-            Text(stringResource(R.string.provider_models_unavailable), style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = onLoad) { Text(stringResource(R.string.provider_load_models_again)) }
+        ModelsState.Idle -> SmallPill(stringResource(R.string.provider_load_models), onLoad)
+        is ModelsState.Loading -> CircularProgressIndicator(Modifier.size(22.dp), color = colors.signal, strokeWidth = 2.dp)
+        is ModelsState.Unavailable -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.provider_models_unavailable), style = MaterialTheme.typography.bodySmall, color = colors.text3)
+            SmallPill(stringResource(R.string.provider_load_models_again), onLoad)
         }
         is ModelsState.Loaded -> {
             val query = form.model.trim()
             val entries = models.catalog.entries
-            val matches = entries.asSequence().map { it.id }.filter { it.contains(query, ignoreCase = true) && it != query }
-                .take(MAX_SUGGESTIONS)
-            Column {
-                Text(stringResource(R.string.provider_models_loaded, entries.size), style = MaterialTheme.typography.bodySmall)
-                matches.forEach { id -> TextButton(onClick = { onPick(id) }) { Text(id) } }
+            val matches = entries.asSequence().filter { it.id.contains(query, ignoreCase = true) }.take(MAX_SUGGESTIONS).toList()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (matches.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().clip(LumynoidShapes.card).border(1.dp, colors.border, LumynoidShapes.card)) {
+                        matches.forEachIndexed { index, entry ->
+                            if (index > 0) HorizontalDivider(color = colors.border)
+                            ModelRow(entry, selected = entry.id == query) { onPick(entry.id) }
+                        }
+                    }
+                }
+                Text(stringResource(R.string.provider_models_loaded, entries.size), style = MaterialTheme.typography.bodySmall, color = colors.text3)
             }
         }
     }
 }
 
 @Composable
-private fun TestResult(test: TestState) {
-    when (test) {
-        TestState.Idle -> Unit
-        TestState.Running -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CircularProgressIndicator(Modifier.size(20.dp))
-            Text(stringResource(R.string.provider_testing))
+private fun ModelRow(entry: CatalogModel, selected: Boolean, onClick: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(if (selected) colors.fill else colors.bg)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+            if (selected) LucideIcon(R.drawable.ic_lucide_check, contentDescription = null, size = 16.dp, tint = colors.signal)
         }
-        TestState.Success -> Text(
-            stringResource(R.string.provider_test_ok),
-            color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.bodyLarge,
+        Text(
+            entry.id, Modifier.weight(1f),
+            style = LumynoidTheme.mono.copy(fontSize = 14.sp), color = colors.text,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        is TestState.Failed -> Text(
-            stringResource(R.string.provider_test_failed, stringResource(test.error.reasonRes())),
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodyLarge,
-        )
+        when (entry.supportsTools) {
+            true -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                LucideIcon(R.drawable.ic_lucide_wrench, contentDescription = null, size = 12.dp, tint = colors.text2)
+                Text(stringResource(R.string.onboarding_tools_chip), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal), color = colors.text2)
+            }
+            false -> Text(stringResource(R.string.provider_model_chat_only), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal), color = colors.text3)
+            null -> Unit
+        }
+    }
+}
+
+/** The connection test: a fill box while it runs or after it worked, an error box with an x when it failed. */
+@Composable
+private fun TestResult(test: TestState) {
+    val colors = LumynoidTheme.colors
+    if (test == TestState.Idle) return
+    val failed = test is TestState.Failed
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(LumynoidShapes.card)
+            .background(if (failed) colors.errorSoft else colors.fill)
+            .padding(14.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        when (test) {
+            TestState.Idle -> Unit
+            TestState.Running -> {
+                CircularProgressIndicator(Modifier.size(18.dp), color = colors.signal, strokeWidth = 2.dp)
+                Text(stringResource(R.string.provider_testing), style = MaterialTheme.typography.bodyMedium, color = colors.text)
+            }
+            TestState.Success -> {
+                LucideIcon(R.drawable.ic_lucide_check, contentDescription = null, size = 18.dp, tint = colors.signal)
+                Text(stringResource(R.string.provider_test_ok), style = MaterialTheme.typography.bodyMedium, color = colors.text)
+            }
+            is TestState.Failed -> {
+                LucideIcon(R.drawable.ic_lucide_x, contentDescription = null, size = 18.dp, tint = colors.error)
+                Text(
+                    stringResource(R.string.provider_test_failed, stringResource(test.error.reasonRes())),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.text,
+                )
+            }
+        }
     }
 }
 

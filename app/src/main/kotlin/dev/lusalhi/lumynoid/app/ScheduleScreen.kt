@@ -6,53 +6,57 @@ import android.content.Context
 import android.text.format.DateFormat
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
@@ -63,7 +67,13 @@ import dev.lusalhi.lumynoid.core.isPaused
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+/** The form is open for a new task when it holds this value, for an existing one when it holds its id. */
+private const val NEW_TASK = "\u0000new"
 
 @Composable
 internal fun ScheduleScreen(
@@ -71,6 +81,7 @@ internal fun ScheduleScreen(
     projects: List<Project>,
     canScheduleExactAlarms: Boolean,
     providerConfigured: Boolean,
+    setupStepsDone: Int,
     onOpenProvider: () -> Unit,
     onOpenReliabilityGuide: () -> Unit,
     onCreateSchedule: (prompt: String, schedule: TaskSchedule, projectId: String?, onResult: (ScheduleCreateResult?) -> Unit) -> Unit,
@@ -81,336 +92,219 @@ internal fun ScheduleScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val initialZone = remember { ZoneId.systemDefault() }
-    val initialDefaultMillis = remember { defaultOnceTriggerMillis(System.currentTimeMillis(), initialZone) }
-    val initialDateTime = remember(initialDefaultMillis, initialZone) {
-        Instant.ofEpochMilli(initialDefaultMillis).atZone(initialZone)
+    var form by rememberSaveable { mutableStateOf<String?>(null) }
+    val openForm = form
+
+    if (openForm == NEW_TASK) {
+        ScheduleFormScreen(
+            task = null,
+            projects = projects,
+            onSave = { prompt, schedule, projectId, onResult ->
+                onCreateSchedule(prompt, schedule, projectId) { result ->
+                    if (result is ScheduleCreateResult.Created && result.pausedForPermission) {
+                        Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
+                    }
+                    onResult(result.toFormOutcome())
+                }
+            },
+            onClose = { form = null },
+        )
+        return
     }
-
-    val activeProjects = remember(projects) { activeScheduleProjects(projects) }
-    val projectsById = remember(projects) { projects.associateBy { it.id } }
-
-    var selectedKind by rememberSaveable { mutableStateOf(ScheduleKind.ONCE) }
-    var prompt by rememberSaveable { mutableStateOf("") }
-    var selectedProjectId by rememberSaveable { mutableStateOf<String?>(null) }
-    var triggerAtMillis by rememberSaveable { mutableLongStateOf(initialDefaultMillis) }
-    var recurringHour by rememberSaveable { mutableIntStateOf(initialDateTime.hour) }
-    var recurringMinute by rememberSaveable { mutableIntStateOf(initialDateTime.minute) }
-    var weeklyDayMask by rememberSaveable { mutableIntStateOf(dayMaskOf(initialDateTime.dayOfWeek.toScheduleDayOfWeek())) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<ScheduleFormError?>(null) }
-    var togglingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var editingId by remember { mutableStateOf<String?>(null) }
-    var deletingId by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(activeProjects) {
-        if (selectedProjectId != null && activeProjects.none { it.id == selectedProjectId }) {
-            selectedProjectId = null
+    if (openForm != null) {
+        val task = schedules.firstOrNull { it.id == openForm }
+        if (task == null) {
+            // Deleted elsewhere while the form was open: nothing is left to edit.
+            LaunchedEffect(openForm) { form = null }
+            return
         }
+        ScheduleFormScreen(
+            task = task,
+            projects = projects,
+            onSave = { prompt, schedule, _, onResult ->
+                onUpdateSchedule(task.id, prompt, schedule) { result ->
+                    when (result) {
+                        is ScheduleUpdateResult.Updated -> if (result.pausedForPermission) {
+                            Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
+                        }
+                        ScheduleUpdateResult.NotFound ->
+                            Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
+                        else -> Unit
+                    }
+                    onResult(result.toFormOutcome())
+                }
+            },
+            onClose = { form = null },
+        )
+        return
     }
 
-    val zoneId = ZoneId.systemDefault().id
+    ScheduleList(
+        schedules = schedules,
+        projects = projects,
+        canScheduleExactAlarms = canScheduleExactAlarms,
+        providerConfigured = providerConfigured,
+        setupStepsDone = setupStepsDone,
+        onOpenProvider = onOpenProvider,
+        onOpenReliabilityGuide = onOpenReliabilityGuide,
+        onNew = { form = NEW_TASK },
+        onEdit = { form = it },
+        onToggleSchedule = onToggleSchedule,
+        onDeleteSchedule = onDeleteSchedule,
+        onOpenConversation = onOpenConversation,
+        onBack = onBack,
+    )
+}
+
+/** What the form does after a save: stay open with an error, or close. */
+private enum class FormOutcome { CLOSE, INVALID_INPUT, PROJECT_UNAVAILABLE, KEEP_OPEN }
+
+private fun ScheduleCreateResult?.toFormOutcome(): FormOutcome = when (this) {
+    is ScheduleCreateResult.Created -> FormOutcome.CLOSE
+    ScheduleCreateResult.InvalidInput -> FormOutcome.INVALID_INPUT
+    ScheduleCreateResult.ProjectUnavailable -> FormOutcome.PROJECT_UNAVAILABLE
+    null -> FormOutcome.KEEP_OPEN
+}
+
+private fun ScheduleUpdateResult?.toFormOutcome(): FormOutcome = when (this) {
+    is ScheduleUpdateResult.Updated, ScheduleUpdateResult.NotFound -> FormOutcome.CLOSE
+    ScheduleUpdateResult.InvalidInput -> FormOutcome.INVALID_INPUT
+    null -> FormOutcome.KEEP_OPEN
+}
+
+@Composable
+private fun ScheduleList(
+    schedules: List<ScheduledTask>,
+    projects: List<Project>,
+    canScheduleExactAlarms: Boolean,
+    providerConfigured: Boolean,
+    setupStepsDone: Int,
+    onOpenProvider: () -> Unit,
+    onOpenReliabilityGuide: () -> Unit,
+    onNew: () -> Unit,
+    onEdit: (String) -> Unit,
+    onToggleSchedule: (id: String, enabled: Boolean, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
+    onDeleteSchedule: (id: String, onResult: (Boolean?) -> Unit) -> Unit,
+    onOpenConversation: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = LumynoidTheme.colors
+    val projectsById = remember(projects) { projects.associateBy { it.id } }
+    var togglingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var actionsId by remember { mutableStateOf<String?>(null) }
+    var deletingId by remember { mutableStateOf<String?>(null) }
+    val stepsLeft = phoneStepsLeft(setupStepsDone)
 
     BackHandler(onBack = onBack)
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                stringResource(R.string.schedules_title),
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleLarge,
+    Box(Modifier.fillMaxSize().background(colors.bg)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            LumynoidScreenHeader(
+                title = stringResource(R.string.schedules_title),
+                backDescription = stringResource(R.string.conversations_back),
+                onBack = onBack,
             )
-            TextButton(onClick = onBack) { Text(stringResource(R.string.conversations_back)) }
-        }
-
-        TextButton(
-            onClick = onOpenReliabilityGuide,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        ) {
-            Text(stringResource(R.string.schedule_reliability_action))
-        }
-
-        if (!providerConfigured) {
-            SetupBanner(onOpenProvider, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        }
-
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            item(key = "form") {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.schedule_create_section),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-
-                    if (!canScheduleExactAlarms) {
-                        ExactAlarmPermissionCard(
-                            onOpenSettings = { openExactAlarmSettings(context) },
-                        )
-                    }
-
-                    ScheduleKindChips(
-                        selectedKind = selectedKind,
-                        enabled = !saving,
-                        onSelect = {
-                            selectedKind = it
-                            if (error == ScheduleFormError.INVALID_INPUT) error = null
-                        },
-                    )
-
-                    OutlinedTextField(
-                        value = prompt,
-                        onValueChange = {
-                            prompt = it
-                            if (error == ScheduleFormError.INVALID_INPUT) error = null
-                        },
-                        label = { Text(stringResource(R.string.schedule_prompt_label)) },
-                        placeholder = { Text(stringResource(R.string.schedule_prompt_hint)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2,
-                        maxLines = 4,
-                        enabled = !saving,
-                    )
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            stringResource(R.string.schedule_project_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = selectedProjectId == null,
-                                onClick = {
-                                    selectedProjectId = null
-                                    if (error == ScheduleFormError.PROJECT_UNAVAILABLE) error = null
-                                },
-                                enabled = !saving,
-                                label = { Text(stringResource(R.string.schedule_target_none)) },
-                            )
-                            for (project in activeProjects) {
-                                FilterChip(
-                                    selected = selectedProjectId == project.id,
-                                    onClick = {
-                                        selectedProjectId = project.id
-                                        if (error == ScheduleFormError.PROJECT_UNAVAILABLE) error = null
-                                    },
-                                    enabled = !saving,
-                                    label = {
-                                        Text(
-                                            project.name,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    ScheduleTimingFields(
-                        selectedKind = selectedKind,
-                        triggerAtMillis = triggerAtMillis,
-                        recurringHour = recurringHour,
-                        recurringMinute = recurringMinute,
-                        weeklyDayMask = weeklyDayMask,
-                        zoneId = zoneId,
-                        enabled = !saving,
-                        onTriggerChange = {
-                            triggerAtMillis = it
-                            if (error == ScheduleFormError.INVALID_INPUT) error = null
-                        },
-                        onTimeChange = { hour, minute ->
-                            recurringHour = hour
-                            recurringMinute = minute
-                            if (error == ScheduleFormError.INVALID_INPUT) error = null
-                        },
-                        onToggleDay = { day ->
-                            weeklyDayMask = weeklyDayMask xor dayMaskOf(day)
-                            if (error == ScheduleFormError.INVALID_INPUT) error = null
-                        },
-                    )
-
-                    if (error == ScheduleFormError.INVALID_INPUT || error == ScheduleFormError.PROJECT_UNAVAILABLE) {
-                        val messageRes = when (error) {
-                            ScheduleFormError.PROJECT_UNAVAILABLE -> R.string.schedule_project_unavailable
-                            else -> invalidInputMessageRes(selectedKind)
-                        }
-                        Text(
-                            stringResource(messageRes),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            if (saving) return@Button
-                            saving = true
-                            error = null
-                            val schedule = buildTaskSchedule(
-                                kind = selectedKind,
-                                triggerAtMillis = triggerAtMillis,
-                                hour = recurringHour,
-                                minute = recurringMinute,
-                                weeklyDayMask = weeklyDayMask,
-                                zoneId = zoneId,
-                            )
-                            onCreateSchedule(prompt, schedule, selectedProjectId) { result ->
-                                saving = false
-                                when (result) {
-                                    is ScheduleCreateResult.Created -> {
-                                        prompt = ""
-                                        triggerAtMillis = defaultOnceTriggerMillis(System.currentTimeMillis())
-                                        error = null
-                                        if (result.pausedForPermission) {
-                                            Toast.makeText(
-                                                context,
-                                                R.string.schedule_saved_paused,
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                    }
-                                    ScheduleCreateResult.InvalidInput -> {
-                                        error = ScheduleFormError.INVALID_INPUT
-                                    }
-                                    ScheduleCreateResult.ProjectUnavailable -> {
-                                        error = ScheduleFormError.PROJECT_UNAVAILABLE
-                                    }
-                                    null -> Unit
-                                }
-                            }
-                        },
-                        enabled = !saving,
-                    ) {
-                        Text(stringResource(R.string.schedule_save))
-                    }
-                }
-                HorizontalDivider(Modifier.padding(top = 8.dp))
+            if (!providerConfigured) {
+                SetupBanner(onOpenProvider, Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp))
             }
-
-            if (schedules.isEmpty()) {
-                item(key = "empty") {
-                    Text(
-                        stringResource(R.string.schedules_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(24.dp),
-                    )
+            if (stepsLeft > 0) {
+                BannerCard(
+                    icon = R.drawable.ic_lucide_triangle_alert,
+                    title = stringResource(R.string.schedule_setup_banner_title),
+                    body = pluralStringResource(R.plurals.schedule_setup_steps_left, stepsLeft, stepsLeft, SETUP_STEP_COUNT),
+                    onClick = onOpenReliabilityGuide,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+            }
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 96.dp),
+            ) {
+                if (schedules.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            stringResource(R.string.schedules_empty),
+                            Modifier.padding(vertical = 12.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.text3,
+                        )
+                    }
                 }
-            } else {
                 items(schedules, key = { it.id }) { task ->
-                    val targetLabel = formatScheduleTargetLabel(
-                        context = context,
-                        target = resolveScheduleTarget(task.projectId, projectsById),
-                    )
                     ScheduledTaskRow(
                         task = task,
-                        targetLabel = targetLabel,
+                        targetLabel = when (val target = resolveScheduleTarget(task.projectId, projectsById)) {
+                            ScheduleTargetDisplay.None -> null
+                            else -> formatScheduleTargetLabel(context, target)
+                        },
                         canScheduleExactAlarms = canScheduleExactAlarms,
                         toggling = task.id in togglingIds,
                         onOpen = { onOpenConversation(task.conversationId) },
-                        onOpenExactAlarmSettings = { openExactAlarmSettings(context) },
+                        onActions = { actionsId = task.id },
                         onToggle = { checked ->
                             if (task.id in togglingIds) return@ScheduledTaskRow
                             togglingIds = togglingIds + task.id
                             onToggleSchedule(task.id, checked) { result ->
                                 togglingIds = togglingIds - task.id
                                 when (result) {
-                                    is ScheduleUpdateResult.Updated -> {
-                                        if (result.pausedForPermission) {
-                                            Toast.makeText(
-                                                context,
-                                                R.string.schedule_saved_paused,
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
+                                    is ScheduleUpdateResult.Updated -> if (result.pausedForPermission) {
+                                        Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
                                     }
-                                    ScheduleUpdateResult.InvalidInput -> {
-                                        Toast.makeText(
-                                            context,
-                                            R.string.schedule_reenable_past_once,
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                    ScheduleUpdateResult.NotFound -> {
-                                        Toast.makeText(
-                                            context,
-                                            R.string.schedule_not_found,
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
+                                    ScheduleUpdateResult.InvalidInput ->
+                                        Toast.makeText(context, R.string.schedule_reenable_past_once, Toast.LENGTH_LONG).show()
+                                    ScheduleUpdateResult.NotFound ->
+                                        Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
                                     null -> Unit
                                 }
                             }
                         },
-                        onEdit = { editingId = task.id },
-                        onDelete = { deletingId = task.id },
                     )
-                    HorizontalDivider()
                 }
+            }
+        }
+        LumynoidFab(
+            stringResource(R.string.schedule_new_task), onNew,
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
+        )
+    }
+
+    actionsId?.let { id -> schedules.firstOrNull { it.id == id } }?.let { task ->
+        LumynoidBottomSheet(onDismiss = { actionsId = null }) {
+            Column(Modifier.padding(bottom = 16.dp)) {
+                SheetAction(
+                    R.drawable.ic_lucide_pencil, stringResource(R.string.schedule_edit), null, colors.text, true,
+                ) { actionsId = null; onEdit(task.id) }
+                SheetAction(
+                    R.drawable.ic_lucide_trash_2, stringResource(R.string.schedule_delete), null, colors.error, true,
+                ) { actionsId = null; deletingId = task.id }
             }
         }
     }
 
-    editingId?.let { id -> schedules.firstOrNull { it.id == id } }?.let { task ->
-        val targetLabel = formatScheduleTargetLabel(
-            context = context,
-            target = resolveScheduleTarget(task.projectId, projectsById),
-        )
-        EditScheduleDialog(
-            task = task,
-            targetLabel = targetLabel,
-            onSave = { updatedPrompt, updatedSchedule, onResult ->
-                onUpdateSchedule(task.id, updatedPrompt, updatedSchedule) { result ->
-                    if (result is ScheduleUpdateResult.Updated && result.pausedForPermission) {
-                        Toast.makeText(
-                            context,
-                            R.string.schedule_saved_paused,
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                    onResult(result)
-                }
-            },
-            onDismiss = { editingId = null },
-        )
-    }
-
     deletingId?.let { id -> schedules.firstOrNull { it.id == id } }?.let { task ->
-        DeleteScheduleDialog(
-            onConfirm = { onResult ->
+        var deleting by remember(task.id) { mutableStateOf(false) }
+        var errorRes by remember(task.id) { mutableStateOf<Int?>(null) }
+        DeleteSheet(
+            title = stringResource(R.string.schedule_delete_title),
+            body = stringResource(R.string.schedule_delete_body),
+            confirm = stringResource(R.string.schedule_delete),
+            canConfirm = true,
+            error = errorRes?.let { stringResource(it) },
+            busy = deleting,
+            onConfirm = {
+                if (deleting) return@DeleteSheet
+                deleting = true
+                errorRes = null
                 onDeleteSchedule(task.id) { result ->
+                    deleting = false
                     when (result) {
-                        true -> {
-                            onResult(null)
-                            deletingId = null
-                        }
+                        true -> deletingId = null
                         false -> {
                             Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
-                            onResult(null)
                             deletingId = null
                         }
-                        null -> onResult(R.string.schedule_delete_failed)
+                        null -> errorRes = R.string.schedule_delete_failed
                     }
                 }
             },
@@ -438,6 +332,131 @@ private fun formatScheduleTargetLabel(context: Context, target: ScheduleTargetDi
     ScheduleTargetDisplay.None -> context.getString(R.string.schedule_target_none)
     is ScheduleTargetDisplay.ProjectName -> context.getString(R.string.schedule_target_project, target.name)
     ScheduleTargetDisplay.Unavailable -> context.getString(R.string.schedule_target_unavailable)
+}
+
+/** How many of the checkable phone setup steps are still missing. */
+internal fun phoneStepsLeft(done: Int, total: Int = SETUP_STEP_COUNT): Int = (total - done).coerceIn(0, total)
+
+/** The small line under a scheduled task: when it runs next, or why it does not. */
+internal sealed interface ScheduleMeta {
+    data class Next(val atMillis: Long) : ScheduleMeta
+    data object RunsOnce : ScheduleMeta
+
+    /** Switched off by the user. */
+    data object Paused : ScheduleMeta
+
+    /** Switched on but waiting for the Alarms & reminders permission. */
+    data object PausedForPermission : ScheduleMeta
+
+    /** Switched on and allowed, but not armed yet. */
+    data object Rearming : ScheduleMeta
+
+    data object Unknown : ScheduleMeta
+}
+
+internal fun scheduleMeta(task: ScheduledTask, canScheduleExactAlarms: Boolean): ScheduleMeta = when {
+    !task.enabled -> ScheduleMeta.Paused
+    task.isPaused(canScheduleExactAlarms) ->
+        if (canScheduleExactAlarms) ScheduleMeta.Rearming else ScheduleMeta.PausedForPermission
+    task.schedule is TaskSchedule.Once -> ScheduleMeta.RunsOnce
+    else -> task.nextFireAtMillis?.let(ScheduleMeta::Next) ?: ScheduleMeta.Unknown
+}
+
+/** A paused task is shown dimmed. */
+internal fun ScheduleMeta.dimmed(): Boolean = this == ScheduleMeta.Paused || this == ScheduleMeta.PausedForPermission
+
+@Composable
+private fun scheduleWhenText(schedule: TaskSchedule): String {
+    val context = LocalContext.current
+    return when (schedule) {
+        is TaskSchedule.Once -> stringResource(
+            R.string.schedule_when_once,
+            Formatters.formatDateTime(context, schedule.triggerAtMillis, schedule.zoneId),
+        )
+        is TaskSchedule.Daily -> stringResource(
+            R.string.schedule_when_daily, Formatters.formatTime(context, schedule.hour, schedule.minute),
+        )
+        is TaskSchedule.Weekly -> stringResource(
+            R.string.schedule_when_weekly,
+            ScheduleDayOfWeek.entries.filter { it in schedule.days }.joinToString(", ") { context.getString(dayShortLabelRes(it)) },
+            Formatters.formatTime(context, schedule.hour, schedule.minute),
+        )
+    }
+}
+
+@Composable
+private fun ScheduleMeta.text(zoneId: String): String? = when (this) {
+    is ScheduleMeta.Next -> stringResource(
+        R.string.schedule_meta_next, Formatters.formatDateTime(LocalContext.current, atMillis, zoneId),
+    )
+    ScheduleMeta.RunsOnce -> stringResource(R.string.schedule_meta_runs_once)
+    ScheduleMeta.Paused -> stringResource(R.string.schedule_meta_paused)
+    ScheduleMeta.PausedForPermission -> stringResource(R.string.schedule_paused_badge)
+    ScheduleMeta.Rearming -> stringResource(R.string.schedule_rearming_badge)
+    ScheduleMeta.Unknown -> null
+}
+
+private val TaskSchedule.zone: String
+    get() = when (this) {
+        is TaskSchedule.Once -> zoneId
+        is TaskSchedule.Daily -> zoneId
+        is TaskSchedule.Weekly -> zoneId
+    }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ScheduledTaskRow(
+    task: ScheduledTask,
+    targetLabel: String?,
+    canScheduleExactAlarms: Boolean,
+    toggling: Boolean,
+    onOpen: () -> Unit,
+    onActions: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    val meta = scheduleMeta(task, canScheduleExactAlarms)
+    val metaText = listOfNotNull(meta.text(task.schedule.zone), targetLabel).joinToString(" · ")
+    Column {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onLongClickLabel = stringResource(R.string.schedule_more_actions, task.prompt),
+                    onClick = onOpen,
+                    onLongClick = onActions,
+                )
+                .padding(vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        task.prompt,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = if (meta.dimmed()) colors.text3 else colors.text,
+                    )
+                    Text(scheduleWhenText(task.schedule), style = LumynoidTheme.mono, color = colors.text2)
+                }
+                LumynoidSwitch(
+                    checked = task.enabled,
+                    onCheckedChange = onToggle,
+                    enabled = !toggling,
+                    contentDescription = stringResource(R.string.schedule_toggle_cd, task.prompt),
+                )
+            }
+            if (metaText.isNotEmpty()) {
+                Text(
+                    metaText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                    color = colors.text3,
+                )
+            }
+        }
+        HorizontalDivider(color = colors.border)
+    }
 }
 
 private enum class ScheduleKind { ONCE, DAILY, WEEKLY }
@@ -496,34 +515,266 @@ internal fun dayShortLabelRes(day: ScheduleDayOfWeek): Int = when (day) {
     ScheduleDayOfWeek.SUNDAY -> R.string.schedule_day_sun
 }
 
+/**
+ * The full-screen form for a new task ([task] null) or an edit. An edit keeps its project: the row is read-only.
+ * Back and the close button leave the form, never the Schedules screen; both wait while a save runs.
+ */
 @Composable
-private fun ScheduleKindChips(
-    selectedKind: ScheduleKind,
-    enabled: Boolean,
-    onSelect: (ScheduleKind) -> Unit,
+private fun ScheduleFormScreen(
+    task: ScheduledTask?,
+    projects: List<Project>,
+    onSave: (prompt: String, schedule: TaskSchedule, projectId: String?, onResult: (FormOutcome) -> Unit) -> Unit,
+    onClose: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val context = LocalContext.current
+    val colors = LumynoidTheme.colors
+    val key = task?.id ?: NEW_TASK
+    val systemZone = remember { ZoneId.systemDefault() }
+    val initial = remember(key) { initialFormValues(task, systemZone) }
+    val activeProjects = remember(projects) { activeScheduleProjects(projects) }
+    val projectsById = remember(projects) { projects.associateBy { it.id } }
+
+    var selectedKind by rememberSaveable(key) { mutableStateOf(initial.kind) }
+    var prompt by rememberSaveable(key) { mutableStateOf(task?.prompt.orEmpty()) }
+    var selectedProjectId by rememberSaveable(key) { mutableStateOf<String?>(null) }
+    var triggerAtMillis by rememberSaveable(key) { mutableLongStateOf(initial.triggerAtMillis) }
+    var recurringHour by rememberSaveable(key) { mutableIntStateOf(initial.hour) }
+    var recurringMinute by rememberSaveable(key) { mutableIntStateOf(initial.minute) }
+    var weeklyDayMask by rememberSaveable(key) { mutableIntStateOf(initial.dayMask) }
+    var saving by remember(key) { mutableStateOf(false) }
+    var error by remember(key) { mutableStateOf<ScheduleFormError?>(null) }
+    var pickingProject by remember(key) { mutableStateOf(false) }
+
+    if (task == null) {
+        LaunchedEffect(activeProjects) {
+            if (selectedProjectId != null && activeProjects.none { it.id == selectedProjectId }) selectedProjectId = null
+        }
+    }
+
+    val zoneId = ZoneId.systemDefault().id
+    BackHandler { if (!saving) onClose() }
+
+    fun clearInputError() {
+        if (error == ScheduleFormError.INVALID_INPUT) error = null
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().navigationBarsPadding().imePadding(),
     ) {
-        FilterChip(
-            selected = selectedKind == ScheduleKind.ONCE,
-            onClick = { onSelect(ScheduleKind.ONCE) },
-            enabled = enabled,
-            label = { Text(stringResource(R.string.schedule_kind_once)) },
+        Column(Modifier.padding(horizontal = 20.dp)) {
+            Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                LumynoidIconButton(
+                    R.drawable.ic_lucide_x, stringResource(R.string.conversation_cancel), onClose,
+                    modifier = Modifier.offset(x = (-11).dp), iconSize = 22.dp, enabled = !saving,
+                )
+            }
+            Text(
+                stringResource(if (task == null) R.string.schedule_new_title else R.string.schedule_edit_title),
+                Modifier.padding(top = 8.dp, bottom = 16.dp),
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.text,
+            )
+        }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            OnboardingField(
+                label = stringResource(R.string.schedule_prompt_label),
+                value = prompt,
+                onValueChange = { prompt = it; clearInputError() },
+                placeholder = stringResource(R.string.schedule_prompt_hint),
+                enabled = !saving,
+                minLines = 3,
+                maxLines = 6,
+                shape = LumynoidShapes.card,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FormLabel(stringResource(R.string.schedule_repeat_label))
+                LumynoidSegmented(
+                    options = ScheduleKind.entries,
+                    selected = selectedKind,
+                    label = { stringResource(it.labelRes()) },
+                    onSelect = { selectedKind = it; clearInputError() },
+                    enabled = !saving,
+                )
+            }
+            ScheduleTimingFields(
+                selectedKind = selectedKind,
+                triggerAtMillis = triggerAtMillis,
+                recurringHour = recurringHour,
+                recurringMinute = recurringMinute,
+                weeklyDayMask = weeklyDayMask,
+                zoneId = zoneId,
+                enabled = !saving,
+                onTriggerChange = { triggerAtMillis = it; clearInputError() },
+                onTimeChange = { hour, minute ->
+                    recurringHour = hour
+                    recurringMinute = minute
+                    clearInputError()
+                },
+                onToggleDay = { day ->
+                    weeklyDayMask = weeklyDayMask xor dayMaskOf(day)
+                    clearInputError()
+                },
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FormLabel(stringResource(R.string.schedule_project_label))
+                if (task == null) {
+                    val name = selectedProjectId?.let { id -> activeProjects.firstOrNull { it.id == id }?.name }
+                    ProjectRow(name ?: stringResource(R.string.schedule_target_none), enabled = !saving) { pickingProject = true }
+                } else {
+                    val target = resolveScheduleTarget(task.projectId, projectsById)
+                    ProjectRow(
+                        when (target) {
+                            is ScheduleTargetDisplay.ProjectName -> target.name
+                            else -> formatScheduleTargetLabel(context, target)
+                        },
+                        enabled = false,
+                        onClick = null,
+                    )
+                    Text(stringResource(R.string.schedule_edit_target_note), style = MaterialTheme.typography.bodySmall, color = colors.text3)
+                }
+            }
+            if (error != null) {
+                Text(
+                    stringResource(
+                        if (error == ScheduleFormError.PROJECT_UNAVAILABLE) R.string.schedule_project_unavailable
+                        else invalidInputMessageRes(selectedKind),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                InfoLine(R.drawable.ic_lucide_message_square, stringResource(R.string.schedule_info_conversation))
+                InfoLine(R.drawable.ic_lucide_bell, stringResource(R.string.schedule_info_notification))
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        PrimaryButton(
+            text = stringResource(R.string.schedule_save),
+            onClick = {
+                if (saving) return@PrimaryButton
+                saving = true
+                error = null
+                val schedule = buildTaskSchedule(
+                    kind = selectedKind,
+                    triggerAtMillis = triggerAtMillis,
+                    hour = recurringHour,
+                    minute = recurringMinute,
+                    weeklyDayMask = weeklyDayMask,
+                    zoneId = zoneId,
+                )
+                onSave(prompt, schedule, selectedProjectId) { outcome ->
+                    saving = false
+                    when (outcome) {
+                        FormOutcome.CLOSE -> onClose()
+                        FormOutcome.INVALID_INPUT -> error = ScheduleFormError.INVALID_INPUT
+                        FormOutcome.PROJECT_UNAVAILABLE -> error = ScheduleFormError.PROJECT_UNAVAILABLE
+                        FormOutcome.KEEP_OPEN -> Unit
+                    }
+                }
+            },
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp).height(52.dp),
         )
-        FilterChip(
-            selected = selectedKind == ScheduleKind.DAILY,
-            onClick = { onSelect(ScheduleKind.DAILY) },
-            enabled = enabled,
-            label = { Text(stringResource(R.string.schedule_kind_daily)) },
+    }
+
+    if (pickingProject) {
+        LumynoidBottomSheet(onDismiss = { pickingProject = false }) {
+            Column(Modifier.padding(bottom = 16.dp)) {
+                GroupLabel(stringResource(R.string.schedule_project_label), Modifier.padding(vertical = 8.dp))
+                ProjectChoice(stringResource(R.string.schedule_target_none), selected = selectedProjectId == null) {
+                    selectedProjectId = null
+                    if (error == ScheduleFormError.PROJECT_UNAVAILABLE) error = null
+                    pickingProject = false
+                }
+                for (project in activeProjects) {
+                    ProjectChoice(project.name, selected = selectedProjectId == project.id) {
+                        selectedProjectId = project.id
+                        if (error == ScheduleFormError.PROJECT_UNAVAILABLE) error = null
+                        pickingProject = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class FormValues(val kind: ScheduleKind, val triggerAtMillis: Long, val hour: Int, val minute: Int, val dayMask: Int)
+
+private fun initialFormValues(task: ScheduledTask?, zone: ZoneId): FormValues {
+    val fallbackMillis = defaultOnceTriggerMillis(System.currentTimeMillis(), zone)
+    val schedule = task?.schedule
+    val onceMillis = (schedule as? TaskSchedule.Once)?.triggerAtMillis ?: fallbackMillis
+    val onceDateTime = Instant.ofEpochMilli(onceMillis).atZone(zone)
+    return when (schedule) {
+        null, is TaskSchedule.Once -> FormValues(
+            ScheduleKind.ONCE, onceMillis, onceDateTime.hour, onceDateTime.minute,
+            dayMaskOf(onceDateTime.dayOfWeek.toScheduleDayOfWeek()),
         )
-        FilterChip(
-            selected = selectedKind == ScheduleKind.WEEKLY,
-            onClick = { onSelect(ScheduleKind.WEEKLY) },
-            enabled = enabled,
-            label = { Text(stringResource(R.string.schedule_kind_weekly)) },
+        is TaskSchedule.Daily -> FormValues(
+            ScheduleKind.DAILY, onceMillis, schedule.hour, schedule.minute,
+            dayMaskOf(onceDateTime.dayOfWeek.toScheduleDayOfWeek()),
         )
+        is TaskSchedule.Weekly -> FormValues(
+            ScheduleKind.WEEKLY, onceMillis, schedule.hour, schedule.minute, daysMaskOf(schedule.days),
+        )
+    }
+}
+
+private fun ScheduleKind.labelRes(): Int = when (this) {
+    ScheduleKind.ONCE -> R.string.schedule_kind_once
+    ScheduleKind.DAILY -> R.string.schedule_kind_daily
+    ScheduleKind.WEEKLY -> R.string.schedule_kind_weekly
+}
+
+@Composable
+private fun FormLabel(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = LumynoidTheme.colors.text2)
+}
+
+/** The project of the task: a bordered row that opens the project sheet, or plain text on an edit. */
+@Composable
+private fun ProjectRow(name: String, enabled: Boolean, onClick: (() -> Unit)?) {
+    val colors = LumynoidTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(LumynoidShapes.card)
+            .border(1.dp, colors.borderStrong, LumynoidShapes.card)
+            .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        LucideIcon(R.drawable.ic_lucide_folder, contentDescription = null, size = 18.dp, tint = colors.text)
+        Text(
+            name, Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            color = if (onClick != null && enabled) colors.text else colors.text2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (onClick != null) {
+            LucideIcon(R.drawable.ic_lucide_chevron_right, contentDescription = null, size = 18.dp, tint = colors.text3)
+        }
+    }
+}
+
+@Composable
+private fun ProjectChoice(name: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.RadioButton, onClick = onClick).padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        LucideIcon(R.drawable.ic_lucide_folder, contentDescription = null, size = 20.dp, tint = colors.text)
+        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = colors.text, maxLines = 2)
+        if (selected) LucideIcon(R.drawable.ic_lucide_check, contentDescription = stringResource(R.string.schedule_selected), size = 18.dp, tint = colors.signal)
     }
 }
 
@@ -586,470 +837,83 @@ private fun ScheduleTimingFields(
         ).show()
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         when (selectedKind) {
             ScheduleKind.ONCE -> {
-                Text(
-                    stringResource(
-                        R.string.schedule_run_at,
-                        Formatters.formatDateTime(context, triggerAtMillis, zoneId),
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = ::pickDate, enabled = enabled) {
-                        Text(stringResource(R.string.schedule_pick_date))
-                    }
-                    OutlinedButton(onClick = ::pickTime, enabled = enabled) {
-                        Text(stringResource(R.string.schedule_pick_time))
-                    }
+                val date = remember(selectedDateTime) {
+                    selectedDateTime.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.getDefault()))
                 }
-            }
-            ScheduleKind.DAILY -> {
-                Text(
-                    stringResource(
-                        R.string.schedule_daily_at,
-                        Formatters.formatTime(context, recurringHour, recurringMinute),
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
+                PickerField(
+                    label = stringResource(R.string.schedule_date_label),
+                    icon = R.drawable.ic_lucide_calendar_clock,
+                    value = date,
+                    onClick = ::pickDate,
+                    enabled = enabled,
                 )
-                OutlinedButton(onClick = ::pickTime, enabled = enabled) {
-                    Text(stringResource(R.string.schedule_pick_time))
-                }
+                PickerField(
+                    label = stringResource(R.string.schedule_at_label),
+                    icon = R.drawable.ic_lucide_clock,
+                    value = Formatters.formatTime(context, selectedDateTime.hour, selectedDateTime.minute),
+                    onClick = ::pickTime,
+                    trailingText = zoneId,
+                    enabled = enabled,
+                )
             }
+            ScheduleKind.DAILY -> PickerField(
+                label = stringResource(R.string.schedule_at_label),
+                icon = R.drawable.ic_lucide_clock,
+                value = Formatters.formatTime(context, recurringHour, recurringMinute),
+                onClick = ::pickTime,
+                trailingText = zoneId,
+                enabled = enabled,
+            )
             ScheduleKind.WEEKLY -> {
-                Text(
-                    stringResource(
-                        R.string.schedule_weekly_at,
-                        Formatters.formatTime(context, recurringHour, recurringMinute),
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                OutlinedButton(onClick = ::pickTime, enabled = enabled) {
-                    Text(stringResource(R.string.schedule_pick_time))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FormLabel(stringResource(R.string.schedule_days_label))
+                    WeekdayCircles(weeklyDayMask, enabled, onToggleDay)
                 }
-                Text(
-                    stringResource(R.string.schedule_days_label),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                PickerField(
+                    label = stringResource(R.string.schedule_at_label),
+                    icon = R.drawable.ic_lucide_clock,
+                    value = Formatters.formatTime(context, recurringHour, recurringMinute),
+                    onClick = ::pickTime,
+                    trailingText = zoneId,
+                    enabled = enabled,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            }
+        }
+    }
+}
+
+/** Seven day circles, 40 dp at most: signal fill when chosen, a border otherwise. They shrink to fit a narrow phone. */
+@Composable
+private fun WeekdayCircles(mask: Int, enabled: Boolean, onToggle: (ScheduleDayOfWeek) -> Unit) {
+    val colors = LumynoidTheme.colors
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 6.dp
+        val size = min(40.dp, (maxWidth - gap * 6) / 7)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            for (day in ScheduleDayOfWeek.entries) {
+                val selected = (mask and dayMaskOf(day)) != 0
+                Box(
+                    Modifier
+                        .size(size)
+                        .clip(CircleShape)
+                        .background(if (selected) colors.signal else colors.bg)
+                        .then(if (selected) Modifier else Modifier.border(1.dp, colors.borderStrong, CircleShape))
+                        .toggleable(value = selected, enabled = enabled, role = Role.Checkbox) { onToggle(day) },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    for (day in ScheduleDayOfWeek.entries) {
-                        val selected = (weeklyDayMask and dayMaskOf(day)) != 0
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onToggleDay(day) },
-                            enabled = enabled,
-                            label = { Text(stringResource(dayShortLabelRes(day))) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExactAlarmPermissionCard(onOpenSettings: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                stringResource(R.string.schedule_exact_alarm_needed_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Text(
-                stringResource(R.string.schedule_exact_alarm_needed_body),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Button(onClick = onOpenSettings) {
-                Text(stringResource(R.string.schedule_open_exact_alarm_settings))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ScheduledTaskRow(
-    task: ScheduledTask,
-    targetLabel: String,
-    canScheduleExactAlarms: Boolean,
-    toggling: Boolean,
-    onOpen: () -> Unit,
-    onOpenExactAlarmSettings: () -> Unit,
-    onToggle: (Boolean) -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val context = LocalContext.current
-    var menu by remember { mutableStateOf(false) }
-    val paused = task.isPaused(canScheduleExactAlarms)
-    val subtitle = when (val schedule = task.schedule) {
-        is TaskSchedule.Once -> {
-            val next = task.nextFireAtMillis?.takeIf { task.enabled && !paused }
-            when {
-                paused -> {
-                    val formatted = Formatters.formatDateTime(context, schedule.triggerAtMillis, schedule.zoneId)
-                    stringResource(R.string.schedule_status_once_paused, formatted)
-                }
-                task.enabled -> {
-                    val formatted = Formatters.formatDateTime(context, next ?: schedule.triggerAtMillis, schedule.zoneId)
-                    stringResource(R.string.schedule_status_scheduled, formatted)
-                }
-                else -> {
-                    val formatted = Formatters.formatDateTime(context, schedule.triggerAtMillis, schedule.zoneId)
-                    stringResource(R.string.schedule_status_disabled, formatted)
-                }
-            }
-        }
-        is TaskSchedule.Daily -> {
-            val time = Formatters.formatTime(context, schedule.hour, schedule.minute)
-            val next = task.nextFireAtMillis?.takeIf { task.enabled && !paused }
-            when {
-                !task.enabled -> stringResource(R.string.schedule_status_daily_disabled, time)
-                paused -> stringResource(R.string.schedule_status_daily_paused, time)
-                next != null -> {
-                    val nextFormatted = Formatters.formatDateTime(context, next, schedule.zoneId)
-                    stringResource(R.string.schedule_status_daily_next, time, nextFormatted)
-                }
-                else -> stringResource(R.string.schedule_status_daily, time)
-            }
-        }
-        is TaskSchedule.Weekly -> {
-            val time = Formatters.formatTime(context, schedule.hour, schedule.minute)
-            val daysLabel = ScheduleDayOfWeek.entries
-                .filter { it in schedule.days }
-                .joinToString(", ") { day -> context.getString(dayShortLabelRes(day)) }
-            val next = task.nextFireAtMillis?.takeIf { task.enabled && !paused }
-            when {
-                !task.enabled -> stringResource(R.string.schedule_status_weekly_disabled, daysLabel, time)
-                paused -> stringResource(R.string.schedule_status_weekly_paused, daysLabel, time)
-                next != null -> {
-                    val nextFormatted = Formatters.formatDateTime(context, next, schedule.zoneId)
-                    stringResource(R.string.schedule_status_weekly_next, daysLabel, time, nextFormatted)
-                }
-                else -> stringResource(R.string.schedule_status_weekly, daysLabel, time)
-            }
-        }
-    }
-    val moreActionsCd = stringResource(R.string.schedule_more_actions, task.prompt)
-    val toggleCd = stringResource(R.string.schedule_toggle_cd, task.prompt)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                task.prompt,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                targetLabel,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (paused) {
-                if (!canScheduleExactAlarms) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.schedule_paused_badge),
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        TextButton(onClick = onOpenExactAlarmSettings) {
-                            Text(stringResource(R.string.schedule_open_settings_short))
-                        }
-                    }
-                } else {
                     Text(
-                        stringResource(R.string.schedule_rearming_badge),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        stringResource(dayShortLabelRes(day)),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                        color = if (selected) colors.onSignal else colors.text,
+                        maxLines = 1,
                     )
                 }
             }
         }
-        Switch(
-            checked = task.enabled,
-            onCheckedChange = onToggle,
-            enabled = !toggling,
-            modifier = Modifier.semantics { contentDescription = toggleCd },
-        )
-        Box {
-            TextButton(
-                onClick = { menu = true },
-                modifier = Modifier.semantics { contentDescription = moreActionsCd },
-            ) {
-                Text(stringResource(R.string.conversations_more))
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.schedule_edit)) },
-                    onClick = { menu = false; onEdit() },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.schedule_delete)) },
-                    onClick = { menu = false; onDelete() },
-                )
-            }
-        }
     }
-}
-
-@Composable
-private fun EditScheduleDialog(
-    task: ScheduledTask,
-    targetLabel: String,
-    onSave: (prompt: String, schedule: TaskSchedule, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val context = LocalContext.current
-    val systemZone = remember { ZoneId.systemDefault() }
-    val fallbackOnceMillis = remember(task.id) { defaultOnceTriggerMillis(System.currentTimeMillis(), systemZone) }
-    val fallbackDateTime = remember(fallbackOnceMillis, systemZone) {
-        Instant.ofEpochMilli(fallbackOnceMillis).atZone(systemZone)
-    }
-    val initialSchedule = task.schedule
-    val initialKind = when (initialSchedule) {
-        is TaskSchedule.Once -> ScheduleKind.ONCE
-        is TaskSchedule.Daily -> ScheduleKind.DAILY
-        is TaskSchedule.Weekly -> ScheduleKind.WEEKLY
-    }
-    val initialOnceDateTime = remember(task.id) {
-        if (initialSchedule is TaskSchedule.Once) {
-            Instant.ofEpochMilli(initialSchedule.triggerAtMillis).atZone(systemZone)
-        } else {
-            fallbackDateTime
-        }
-    }
-
-    var selectedKind by remember(task.id) { mutableStateOf(initialKind) }
-    var prompt by remember(task.id) { mutableStateOf(task.prompt) }
-    var triggerAtMillis by remember(task.id) {
-        mutableLongStateOf(
-            if (initialSchedule is TaskSchedule.Once) initialSchedule.triggerAtMillis else fallbackOnceMillis,
-        )
-    }
-    var recurringHour by remember(task.id) {
-        mutableIntStateOf(
-            when (initialSchedule) {
-                is TaskSchedule.Once -> initialOnceDateTime.hour
-                is TaskSchedule.Daily -> initialSchedule.hour
-                is TaskSchedule.Weekly -> initialSchedule.hour
-            },
-        )
-    }
-    var recurringMinute by remember(task.id) {
-        mutableIntStateOf(
-            when (initialSchedule) {
-                is TaskSchedule.Once -> initialOnceDateTime.minute
-                is TaskSchedule.Daily -> initialSchedule.minute
-                is TaskSchedule.Weekly -> initialSchedule.minute
-            },
-        )
-    }
-    var weeklyDayMask by remember(task.id) {
-        mutableIntStateOf(
-            when (initialSchedule) {
-                is TaskSchedule.Weekly -> daysMaskOf(initialSchedule.days)
-                else -> dayMaskOf(initialOnceDateTime.dayOfWeek.toScheduleDayOfWeek())
-            },
-        )
-    }
-    var saving by remember(task.id) { mutableStateOf(false) }
-    var error by remember(task.id) { mutableStateOf<ScheduleFormError?>(null) }
-
-    val zoneId = ZoneId.systemDefault().id
-
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text(stringResource(R.string.schedule_edit_title)) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        targetLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Text(
-                        stringResource(R.string.schedule_edit_target_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                ScheduleKindChips(
-                    selectedKind = selectedKind,
-                    enabled = !saving,
-                    onSelect = {
-                        selectedKind = it
-                        if (error == ScheduleFormError.INVALID_INPUT) error = null
-                    },
-                )
-
-                OutlinedTextField(
-                    value = prompt,
-                    onValueChange = {
-                        prompt = it
-                        if (error == ScheduleFormError.INVALID_INPUT) error = null
-                    },
-                    label = { Text(stringResource(R.string.schedule_prompt_label)) },
-                    placeholder = { Text(stringResource(R.string.schedule_prompt_hint)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 2,
-                    maxLines = 4,
-                    enabled = !saving,
-                )
-
-                ScheduleTimingFields(
-                    selectedKind = selectedKind,
-                    triggerAtMillis = triggerAtMillis,
-                    recurringHour = recurringHour,
-                    recurringMinute = recurringMinute,
-                    weeklyDayMask = weeklyDayMask,
-                    zoneId = zoneId,
-                    enabled = !saving,
-                    onTriggerChange = {
-                        triggerAtMillis = it
-                        if (error == ScheduleFormError.INVALID_INPUT) error = null
-                    },
-                    onTimeChange = { hour, minute ->
-                        recurringHour = hour
-                        recurringMinute = minute
-                        if (error == ScheduleFormError.INVALID_INPUT) error = null
-                    },
-                    onToggleDay = { day ->
-                        weeklyDayMask = weeklyDayMask xor dayMaskOf(day)
-                        if (error == ScheduleFormError.INVALID_INPUT) error = null
-                    },
-                )
-
-                if (error == ScheduleFormError.INVALID_INPUT) {
-                    Text(
-                        stringResource(invalidInputMessageRes(selectedKind)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (saving) return@Button
-                    saving = true
-                    error = null
-                    val updatedSchedule = buildTaskSchedule(
-                        kind = selectedKind,
-                        triggerAtMillis = triggerAtMillis,
-                        hour = recurringHour,
-                        minute = recurringMinute,
-                        weeklyDayMask = weeklyDayMask,
-                        zoneId = zoneId,
-                    )
-                    onSave(prompt, updatedSchedule) { result ->
-                        saving = false
-                        when (result) {
-                            is ScheduleUpdateResult.Updated -> onDismiss()
-                            ScheduleUpdateResult.InvalidInput -> error = ScheduleFormError.INVALID_INPUT
-                            ScheduleUpdateResult.NotFound -> {
-                                Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
-                                onDismiss()
-                            }
-                            null -> Unit
-                        }
-                    }
-                },
-                enabled = !saving,
-            ) {
-                Text(stringResource(R.string.schedule_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) {
-                Text(stringResource(R.string.conversation_cancel))
-            }
-        },
-    )
-}
-
-@Composable
-private fun DeleteScheduleDialog(
-    onConfirm: (onResult: (errorRes: Int?) -> Unit) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var deleting by remember { mutableStateOf(false) }
-    var errorRes by remember { mutableStateOf<Int?>(null) }
-    AlertDialog(
-        onDismissRequest = { if (!deleting) onDismiss() },
-        title = { Text(stringResource(R.string.schedule_delete_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.schedule_delete_body))
-                errorRes?.let { res ->
-                    Text(
-                        stringResource(res),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (deleting) return@Button
-                    deleting = true
-                    errorRes = null
-                    onConfirm { failureRes ->
-                        deleting = false
-                        errorRes = failureRes
-                    }
-                },
-                enabled = !deleting,
-            ) {
-                Text(stringResource(R.string.schedule_delete))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !deleting) {
-                Text(stringResource(R.string.conversation_cancel))
-            }
-        },
-    )
 }
 
 internal fun defaultOnceTriggerMillis(nowMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()): Long {

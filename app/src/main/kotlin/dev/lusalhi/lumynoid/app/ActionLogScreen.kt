@@ -2,6 +2,8 @@ package dev.lusalhi.lumynoid.app
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,29 +16,39 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 /**
@@ -52,6 +64,7 @@ internal fun ActionLogScreen(
     onBack: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
 ) {
+    val colors = LumynoidTheme.colors
     val rows = remember(events) { actionLogRows(events) }
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
@@ -65,27 +78,25 @@ internal fun ActionLogScreen(
         return
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.action_log_title), style = MaterialTheme.typography.titleLarge)
-                Text(
-                    title.ifBlank { stringResource(R.string.conversation_untitled) },
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            TextButton(onClick = onBack) { Text(stringResource(R.string.action_log_back)) }
-        }
+    val actionCount = rows.count { it is ActionLogRow.Action }
+    val zone = remember { ZoneId.systemDefault() }
+    Column(Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().navigationBarsPadding()) {
+        LumynoidScreenHeader(
+            title = stringResource(R.string.action_log_title),
+            backDescription = stringResource(R.string.action_log_back),
+            onBack = onBack,
+            subtitle = stringResource(
+                R.string.action_log_subtitle,
+                title.ifBlank { stringResource(R.string.conversation_untitled) },
+                pluralStringResource(R.plurals.action_log_count, actionCount, actionCount),
+            ),
+        )
         if (rows.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     stringResource(R.string.action_log_empty),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = colors.text2,
                     modifier = Modifier.padding(24.dp),
                 )
             }
@@ -93,12 +104,11 @@ internal fun ActionLogScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
             ) {
                 items(rows, key = { it.key }) { row ->
                     when (row) {
-                        is ActionLogRow.Action -> ActionEntry(row) { selectedKey = row.key }
+                        is ActionLogRow.Action -> ActionEntry(row, zone) { selectedKey = row.key }
                         is ActionLogRow.Notice -> NoticeRow(row.event)
                     }
                 }
@@ -107,46 +117,86 @@ internal fun ActionLogScreen(
     }
 }
 
+/** The row's clock time ("14:06") in [zone]; null when the record carries no time. */
+internal fun actionTimeLabel(at: Long, zone: ZoneId): String? =
+    if (at <= 0L) null else Instant.ofEpochMilli(at).atZone(zone).format(ACTION_TIME)
+
+private val ACTION_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
 @Composable
-private fun ActionEntry(row: ActionLogRow.Action, onOpen: () -> Unit) {
+private fun ActionEntry(row: ActionLogRow.Action, zone: ZoneId, onOpen: () -> Unit) {
+    val colors = LumynoidTheme.colors
     val status = row.status()
     val context = LocalContext.current
     val scheduleSummary = scheduleCardSummary(context, row.call.description)
     val target = scheduleSummary?.let(::scheduleEntrySummary) ?: actionTarget(row.call, row.outcome)
-    Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(toolTitle(row.call.description)), style = MaterialTheme.typography.titleMedium)
-            if (target != null) Text(target, style = MaterialTheme.typography.bodySmall)
-            Text(stringResource(status.labelRes()), style = MaterialTheme.typography.labelLarge, color = status.color())
+    val exit = row.outcome?.exitCode?.let { stringResource(R.string.tool_exit_short, it) }
+    val detail = listOfNotNull(target, exit).joinToString(" · ")
+    val failed = status == ActionStatus.FAILED
+    Column {
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).padding(vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                actionTimeLabel(row.at, zone).orEmpty(),
+                Modifier.width(44.dp).padding(top = 2.dp),
+                style = LumynoidTheme.mono,
+                color = colors.text3,
+            )
+            LucideIcon(
+                toolIcon(row.call.description.key), contentDescription = null, size = 18.dp,
+                tint = if (failed) colors.error else colors.text, modifier = Modifier.padding(top = 2.dp),
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    stringResource(toolTitle(row.call.description)),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = if (failed) colors.error else colors.text,
+                )
+                if (detail.isNotEmpty()) {
+                    Text(detail, style = LumynoidTheme.mono, color = colors.text3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (row.approvalResolution == ApprovalResolution.APPROVED) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LucideIcon(R.drawable.ic_lucide_check, contentDescription = null, size = 12.dp, tint = colors.signalText)
+                        Text(stringResource(R.string.action_log_allowed), style = SmallStatus, color = colors.signalText)
+                    }
+                }
+                if (status != ActionStatus.SUCCEEDED) {
+                    Text(stringResource(status.labelRes()), style = SmallStatus, color = status.color())
+                }
+            }
+            LucideIcon(
+                R.drawable.ic_lucide_chevron_right, contentDescription = null, size = 18.dp, tint = colors.text3,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
+        HorizontalDivider(color = colors.border)
     }
 }
 
+private val SmallStatus: TextStyle
+    @Composable get() = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp)
+
 @Composable
 private fun NoticeRow(event: TaskEvent) {
-    val modifier = Modifier.padding(horizontal = 4.dp)
-    when (event) {
-        is TaskEvent.TaskFailed -> Text(
-            stringResource(event.reason.messageRes()),
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = modifier,
-        )
-        is TaskEvent.TaskCancelled -> Text(stringResource(R.string.task_cancelled), style = MaterialTheme.typography.bodySmall, modifier = modifier)
-        is TaskEvent.TaskFinished -> Text(stringResource(R.string.action_notice_finished), style = MaterialTheme.typography.bodySmall, modifier = modifier)
-        is TaskEvent.ToolCallRejected -> Text(
-            stringResource(R.string.action_notice_rejected, event.callNumber),
-            style = MaterialTheme.typography.bodySmall,
-            modifier = modifier,
-        )
-        is TaskEvent.LlmRetry -> Text(
-            stringResource(R.string.action_notice_retry, event.callNumber),
-            style = MaterialTheme.typography.bodySmall,
-            modifier = modifier,
-        )
-        is TaskEvent.Unknown -> Text(stringResource(R.string.action_notice_unknown), style = MaterialTheme.typography.bodySmall, modifier = modifier)
-        else -> Unit
+    val colors = LumynoidTheme.colors
+    val text = when (event) {
+        is TaskEvent.TaskFailed -> stringResource(event.reason.messageRes())
+        is TaskEvent.TaskCancelled -> stringResource(R.string.task_cancelled)
+        is TaskEvent.TaskFinished -> stringResource(R.string.action_notice_finished)
+        is TaskEvent.ToolCallRejected -> stringResource(R.string.action_notice_rejected, event.callNumber)
+        is TaskEvent.LlmRetry -> stringResource(R.string.action_notice_retry, event.callNumber)
+        is TaskEvent.Unknown -> stringResource(R.string.action_notice_unknown)
+        else -> return
     }
+    Text(
+        text,
+        Modifier.padding(vertical = 10.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (event is TaskEvent.TaskFailed) colors.error else colors.text3,
+    )
 }
 
 /** One stored result in full: fields first, then the exact output in bounded lazy chunks. */
@@ -157,52 +207,45 @@ private fun ActionDetail(
     onBack: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
 ) {
+    val colors = LumynoidTheme.colors
     val outcome = row.outcome
     val status = row.status()
     val chunks = remember(outcome?.output) { outputChunks(outcome?.output.orEmpty()) }
     val artifacts = remember(row, conversationId) { row.artifactIdentities(conversationId) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack) { Text(stringResource(R.string.action_log_back)) }
-            Text(
-                stringResource(toolTitle(row.call.description)),
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
+    Column(Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().navigationBarsPadding()) {
+        LumynoidScreenHeader(
+            title = stringResource(toolTitle(row.call.description)),
+            backDescription = stringResource(R.string.action_log_back),
+            onBack = onBack,
+        )
         if (chunks.size > 1) {
             // Large stored output would otherwise take many swipes to reach its end.
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TextButton(onClick = { scope.launch { listState.scrollToItem(0) } }) {
-                    Text(stringResource(R.string.action_jump_top))
-                }
-                TextButton(onClick = { scope.launch { listState.scrollToItem(chunks.size + 2) } }) {
-                    Text(stringResource(R.string.action_jump_end))
-                }
+                SmallPill(stringResource(R.string.action_jump_top), { scope.launch { listState.scrollToItem(0) } })
+                SmallPill(stringResource(R.string.action_jump_end), { scope.launch { listState.scrollToItem(chunks.size + 2) } })
             }
         }
         SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 item(key = "fields") {
                     val context = LocalContext.current
                     val scheduleSummary = scheduleCardSummary(context, row.call.description)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(stringResource(status.labelRes()), style = MaterialTheme.typography.labelLarge, color = status.color())
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            stringResource(status.labelRes()),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (status == ActionStatus.SUCCEEDED) colors.signalText else status.color(),
+                        )
                         if (scheduleSummary != null) {
                             ScheduleSummaryBlock(scheduleSummary, selectablePrompt = false)
                             CallFields(row.call.description, exclude = scheduleSummary.excludedCallFieldKeys())
@@ -215,7 +258,7 @@ private fun ActionDetail(
                             ToolField(R.string.action_field_approval, stringResource(label))
                         }
                         if (outcome == null) {
-                            Text(stringResource(R.string.tool_no_result), style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.tool_no_result), style = MaterialTheme.typography.bodySmall, color = colors.text3)
                         } else {
                             OutcomeFields(outcome)
                             for (artifact in artifacts) PreviewCard(artifact, onOpenArtifact)
@@ -224,11 +267,12 @@ private fun ActionDetail(
                 }
                 if (outcome != null && outcome.output.isNotEmpty()) {
                     item(key = "output-header") {
-                        Column {
-                            Text(stringResource(R.string.tool_field_output), style = MaterialTheme.typography.labelMedium)
+                        Column(Modifier.padding(top = 12.dp)) {
+                            Text(stringResource(R.string.tool_field_output), style = MaterialTheme.typography.labelMedium, color = colors.text2)
                             Text(
                                 stringResource(R.string.action_output_size, outcome.output.length),
                                 style = MaterialTheme.typography.bodySmall,
+                                color = colors.text3,
                             )
                         }
                     }
@@ -237,8 +281,8 @@ private fun ActionDetail(
                     items(chunks.size, key = { "output-$it" }) { index ->
                         Text(
                             chunks[index],
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = LumynoidTheme.monoFamily,
+                            style = LumynoidTheme.mono,
+                            color = colors.text,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -277,11 +321,11 @@ internal fun ActionStatus.labelRes(): Int = when (this) {
 
 @Composable
 private fun ActionStatus.color() = when (this) {
-    ActionStatus.SUCCEEDED -> MaterialTheme.colorScheme.primary
+    ActionStatus.SUCCEEDED -> LumynoidTheme.colors.signalText
     ActionStatus.FAILED, ActionStatus.DENIED_PREFLIGHT, ActionStatus.DENIED_EXECUTION,
     ActionStatus.APPROVAL_DENIED, ActionStatus.APPROVAL_EXPIRED, ActionStatus.APPROVAL_CANCELLED,
     ActionStatus.INTERRUPTED, ActionStatus.CANCELLED, ActionStatus.NOT_RUN_BATCH,
     ActionStatus.NO_RESULT,
-    -> MaterialTheme.colorScheme.error
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
+    -> LumynoidTheme.colors.error
+    else -> LumynoidTheme.colors.text3
 }

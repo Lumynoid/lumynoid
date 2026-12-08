@@ -112,6 +112,8 @@ internal sealed interface ActionLogRow {
         val approvalId: String? = null,
         val approvalResolution: ApprovalResolution? = null,
         val taskEnd: TaskEvent? = null,
+        /** When the call was recorded (epoch milliseconds): its request, else the first record that names it. */
+        val at: Long = 0,
     ) : ActionLogRow {
         /** A stored result speaks first; missing evidence never becomes success. */
         fun status(): ActionStatus = when {
@@ -203,6 +205,7 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                             key = "${event.id}:${call.call.id}",
                             call = call,
                             denial = denial,
+                            at = event.at,
                         ),
                     )
                 }
@@ -221,6 +224,7 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                             call = TaskEvent.RequestedToolCall(ToolCall(event.callId, "", "{}"), UiText("")),
                             outcome = event.outcome,
                             resultEventId = event.id,
+                            at = event.at,
                         ),
                     )
                 }
@@ -244,6 +248,7 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                             key = "${event.id}:$callId",
                             call = event.approval.call,
                             approvalId = event.approval.id,
+                            at = event.at,
                         ),
                     )
                 }

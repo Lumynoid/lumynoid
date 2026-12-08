@@ -2,30 +2,19 @@ package dev.lusalhi.lumynoid.app
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 /** What the Settings rows show. Every value is one the app already computes. */
@@ -121,45 +110,5 @@ private fun SettingsGroup(label: Int, content: @Composable () -> Unit) {
     Column(Modifier.padding(bottom = 8.dp)) {
         GroupLabel(stringResource(label), Modifier.padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 4.dp))
         content()
-    }
-}
-
-/** One settings row. A null [onClick] makes it plain information without a chevron. */
-@Composable
-private fun SettingsRow(
-    @DrawableRes icon: Int,
-    title: String,
-    detail: String,
-    onClick: (() -> Unit)?,
-    value: String? = null,
-    valueMono: Boolean = false,
-    valueColor: Color = LumynoidTheme.colors.text,
-) {
-    val colors = LumynoidTheme.colors
-    Column {
-        Row(
-            Modifier.fillMaxWidth()
-                .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            LucideIcon(icon, contentDescription = null, size = 18.dp, tint = colors.text)
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = colors.text)
-                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.text3)
-            }
-            if (value != null) {
-                Text(
-                    value,
-                    style = if (valueMono) LumynoidTheme.mono.copy(color = valueColor) else MaterialTheme.typography.labelLarge,
-                    color = valueColor,
-                )
-            }
-            if (onClick != null) {
-                LucideIcon(R.drawable.ic_lucide_chevron_right, contentDescription = null, size = 16.dp, tint = colors.text3)
-            }
-        }
-        HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)
     }
 }

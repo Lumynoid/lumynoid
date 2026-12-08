@@ -25,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
@@ -34,21 +33,18 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -630,17 +626,7 @@ private fun OnboardingModelChoices(form: ProviderFormState, onLoad: () -> Unit, 
 }
 
 @Composable
-private fun ToolsChip() {
-    val colors = LumynoidTheme.colors
-    Row(
-        Modifier.border(1.dp, colors.borderStrong, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        LucideIcon(R.drawable.ic_lucide_wrench, contentDescription = null, size = 11.dp, tint = colors.text2)
-        Text(stringResource(R.string.onboarding_tools_chip), style = MaterialTheme.typography.labelSmall, color = colors.text2)
-    }
-}
+private fun ToolsChip() = TagChip(stringResource(R.string.onboarding_tools_chip), R.drawable.ic_lucide_wrench)
 
 @Composable
 private fun TestStatusCard(test: TestState) {
@@ -675,65 +661,4 @@ private fun TestStatusCard(test: TestState) {
             )
         }
     }
-}
-
-/** A 48 dp field with the label above it: 1 dp strong border, 1.5 dp signal border while focused. */
-@Composable
-private fun OnboardingField(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String? = null,
-    mono: Boolean = false,
-    errorText: String? = null,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    val colors = LumynoidTheme.colors
-    var focused by remember { mutableStateOf(false) }
-    val style = (if (mono) LumynoidTheme.mono.copy(fontSize = 14.sp) else MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp))
-        .copy(color = colors.text)
-    // The label and error live inside the text field's decoration, so TalkBack reads them with the field's own value.
-    // The trailing button keeps its own focus.
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
-        singleLine = true,
-        textStyle = style,
-        cursorBrush = SolidColor(colors.signal),
-        visualTransformation = visualTransformation,
-        keyboardOptions = keyboardOptions,
-        decorationBox = { inner ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(label, style = MaterialTheme.typography.labelMedium, color = colors.text2)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .border(
-                            width = if (focused && errorText == null) 1.5.dp else 1.dp,
-                            color = when {
-                                errorText != null -> colors.error
-                                focused -> colors.signal
-                                else -> colors.borderStrong
-                            },
-                            shape = LumynoidShapes.field,
-                        )
-                        .padding(start = 14.dp, end = if (trailing != null) 2.dp else 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (value.isEmpty() && placeholder != null) {
-                            Text(placeholder, style = style.copy(color = colors.text3), maxLines = 1)
-                        }
-                        inner()
-                    }
-                    trailing?.invoke()
-                }
-                if (errorText != null) Text(errorText, style = MaterialTheme.typography.labelSmall, color = colors.error)
-            }
-        },
-    )
 }

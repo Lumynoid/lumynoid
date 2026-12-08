@@ -2,28 +2,47 @@ package dev.lusalhi.lumynoid.app
 
 import android.os.SystemClock
 import android.text.format.DateUtils
+import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.llm.ProviderBlock
+import dev.lusalhi.lumynoid.llm.ProviderQuota
 import dev.lusalhi.lumynoid.llm.RateLimitUnit
 import dev.lusalhi.lumynoid.llm.RouterState
 import kotlinx.coroutines.delay
 import java.text.NumberFormat
 import java.util.Locale
 
+/** The provider's routing status line ("Ready", "Rate limited until …"); a rejected key shows in the error colour. */
 @Composable
-internal fun ProviderAvailability(providerId: String, router: RouterState) {
+internal fun ProviderStatus(providerId: String, router: RouterState, style: TextStyle) {
     val quota = router.quota[providerId]
     val chatBlock = router.blocks[providerId]
     val checkBlock = quota?.checkBlock
@@ -50,44 +69,71 @@ internal fun ProviderAvailability(providerId: String, router: RouterState) {
         else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
         stringResource(status, DateUtils.formatDateTime(context, endsAt, flags))
     }
+    val colors = LumynoidTheme.colors
     Text(
         text,
-        color = if (block == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-        style = MaterialTheme.typography.bodySmall,
+        style = style,
+        color = if (block?.reason == ProviderSwitchReason.AUTH_FAILED) colors.error else style.color.takeOrElse { colors.text2 },
     )
-    if (quota == null) return
-
-    val locale = LocalConfiguration.current.locales[0]
-    quota.credits?.let { credits ->
-        val format = remember(locale) { creditFormat(locale) }
-        ProviderQuotaLine(R.string.provider_quota_credits, credits.remaining, credits.limit, format)
-    }
-    if (quota.rateLimits.isNotEmpty()) {
-        val format = remember(locale) { NumberFormat.getIntegerInstance(locale) }
-        for (limit in quota.rateLimits) {
-            val label = when (limit.unit) {
-                RateLimitUnit.REQUESTS -> R.string.provider_quota_requests
-                RateLimitUnit.TOKENS -> R.string.provider_quota_tokens
-                RateLimitUnit.INPUT_TOKENS -> R.string.provider_quota_input_tokens
-                RateLimitUnit.OUTPUT_TOKENS -> R.string.provider_quota_output_tokens
-            }
-            ProviderQuotaLine(label, limit.remaining, limit.limit, format)
-        }
-    }
 }
 
-@Composable
-private fun ProviderQuotaLine(labelRes: Int, remaining: Number?, limit: Number?, format: NumberFormat) {
-    val label = stringResource(labelRes)
-    val text = when {
-        remaining != null && limit != null -> stringResource(
-            R.string.provider_quota_remaining_and_limit, label, format.format(remaining), format.format(limit),
-        )
-        remaining != null -> stringResource(R.string.provider_quota_remaining, label, format.format(remaining))
-        limit != null -> stringResource(R.string.provider_quota_limit, label, format.format(limit))
-        else -> return
+/** The one quota amount the active provider card shows. Null amounts were not reported. */
+internal data class QuotaPick(@StringRes val label: Int, val remaining: Number?, val limit: Number?, val credits: Boolean)
+
+/**
+ * The active card's quota, in the order the app always listed them: credits first, then the first rate limit that
+ * reports an amount. Null when nothing was reported.
+ */
+internal fun activeQuota(quota: ProviderQuota?): QuotaPick? {
+    if (quota == null) return null
+    quota.credits?.takeIf { it.remaining != null || it.limit != null }?.let {
+        return QuotaPick(R.string.provider_quota_credits, it.remaining, it.limit, credits = true)
     }
-    Text(text, style = MaterialTheme.typography.bodySmall)
+    val limit = quota.rateLimits.firstOrNull { it.remaining != null || it.limit != null } ?: return null
+    val label = when (limit.unit) {
+        RateLimitUnit.REQUESTS -> R.string.provider_quota_requests
+        RateLimitUnit.TOKENS -> R.string.provider_quota_tokens
+        RateLimitUnit.INPUT_TOKENS -> R.string.provider_quota_input_tokens
+        RateLimitUnit.OUTPUT_TOKENS -> R.string.provider_quota_output_tokens
+    }
+    return QuotaPick(label, limit.remaining, limit.limit, credits = false)
+}
+
+/** How full the bar is: the remaining share of the limit, when both are known and the limit is positive. */
+internal fun QuotaPick.fraction(): Float? {
+    val left = remaining?.toDouble() ?: return null
+    val total = limit?.toDouble()?.takeIf { it > 0 } ?: return null
+    return (left / total).coerceIn(0.0, 1.0).toFloat()
+}
+
+/** "Requests" on the left and "34 / 50" in mono on the right, then a 4 dp bar when both amounts are known. */
+@Composable
+internal fun QuotaRow(pick: QuotaPick) {
+    val colors = LumynoidTheme.colors
+    val locale = LocalConfiguration.current.locales[0]
+    val format = remember(locale, pick.credits) {
+        if (pick.credits) creditFormat(locale) else NumberFormat.getIntegerInstance(locale)
+    }
+    val value = when {
+        pick.remaining != null && pick.limit != null ->
+            stringResource(R.string.provider_quota_value, format.format(pick.remaining), format.format(pick.limit))
+        pick.remaining != null -> stringResource(R.string.provider_quota_remaining_only, format.format(pick.remaining))
+        else -> stringResource(R.string.provider_quota_limit_only, format.format(pick.limit))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(pick.label), Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium, color = colors.text2,
+            )
+            Text(value, style = LumynoidTheme.mono.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = colors.text)
+        }
+        pick.fraction()?.let { fraction ->
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(colors.fillStrong)) {
+                Box(Modifier.fillMaxWidth(fraction).height(4.dp).clip(CircleShape).background(colors.signal))
+            }
+        }
+    }
 }
 
 internal fun providerStatusRes(block: ProviderBlock?): Int = when (block?.reason) {

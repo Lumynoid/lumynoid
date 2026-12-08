@@ -34,14 +34,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -627,83 +626,6 @@ internal fun timeText(label: TimeLabel): String = when (label) {
     TimeLabel.Yesterday -> stringResource(R.string.conversation_time_yesterday)
     is TimeLabel.Weekday -> label.day.getDisplayName(TextStyle.SHORT, Locale.getDefault())
     is TimeLabel.Date -> DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()).format(label.date)
-}
-
-/** The long-press sheet of a row: Rename and Delete. A project has no rename. */
-@Composable
-private fun ActionsSheet(
-    onDismiss: () -> Unit,
-    deleteLabel: String,
-    deleteEnabled: Boolean,
-    deleteHint: String?,
-    onRename: (() -> Unit)?,
-    onDelete: () -> Unit,
-) {
-    val colors = LumynoidTheme.colors
-    LumynoidBottomSheet(onDismiss) {
-        Column(Modifier.padding(bottom = 16.dp)) {
-            if (onRename != null) {
-                SheetAction(R.drawable.ic_lucide_pencil, stringResource(R.string.conversation_rename), null, colors.text, true, onRename)
-            }
-            SheetAction(R.drawable.ic_lucide_trash_2, deleteLabel, deleteHint, colors.error, deleteEnabled, onDelete)
-        }
-    }
-}
-
-@Composable
-private fun SheetAction(
-    icon: Int,
-    text: String,
-    hint: String?,
-    color: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LumynoidTheme.colors
-    val tint = if (enabled) color else colors.text3
-    Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        LucideIcon(icon, contentDescription = null, size = 20.dp, tint = tint)
-        Column {
-            Text(text, style = MaterialTheme.typography.titleMedium, color = tint)
-            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.text3)
-        }
-    }
-}
-
-/** The shared confirmation sheet for deleting a chat or a project. */
-@Composable
-private fun DeleteSheet(
-    title: String,
-    body: String,
-    confirm: String,
-    canConfirm: Boolean,
-    blockedHint: String? = null,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = LumynoidTheme.colors
-    LumynoidBottomSheet(onDismiss) {
-        Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LucideIcon(R.drawable.ic_lucide_trash_2, contentDescription = null, size = 22.dp, tint = colors.error)
-                Text(
-                    title, Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
-                    color = colors.text,
-                )
-            }
-            Text(body, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = colors.text2)
-            if (blockedHint != null) Text(blockedHint, style = MaterialTheme.typography.bodySmall, color = colors.text3)
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SecondaryButton(stringResource(R.string.conversation_cancel), onDismiss, Modifier.weight(1f))
-                DangerButton(confirm, onConfirm, Modifier.weight(1f), enabled = canConfirm)
-            }
-        }
-    }
 }
 
 /** Rename, delete and the long-press sheet for chat rows, shared by the Conversations and Project screens. */

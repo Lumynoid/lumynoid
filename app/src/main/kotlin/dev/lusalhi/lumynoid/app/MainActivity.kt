@@ -269,6 +269,9 @@ internal fun Screens(
             projects = state.projects,
             canScheduleExactAlarms = state.canScheduleExactAlarms,
             providerConfigured = state.providerConfigured,
+            setupStepsDone = setupStepsDone(
+                state.notificationsGranted, state.canScheduleExactAlarms, state.ignoringBatteryOptimizations,
+            ),
             onOpenProvider = viewModel::openProvider,
             onOpenReliabilityGuide = viewModel::openScheduleOnboarding,
             onCreateSchedule = viewModel::createSchedule,

@@ -3,7 +3,6 @@ package dev.lusalhi.lumynoid.app
 import android.os.SystemClock
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,27 +29,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -553,22 +549,6 @@ private fun FailureBlock(
 }
 
 @Composable
-private fun SmallPill(text: String, onClick: () -> Unit, enabled: Boolean = true) {
-    val colors = LumynoidTheme.colors
-    OutlinedButton(
-        onClick = onClick,
-        modifier = Modifier.height(38.dp),
-        enabled = enabled,
-        shape = CircleShape,
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.text, disabledContentColor = colors.text3),
-        border = BorderStroke(1.dp, colors.borderStrong),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-    ) {
-        Text(text, style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp))
-    }
-}
-
-@Composable
 private fun UserBubble(text: String) {
     val colors = LumynoidTheme.colors
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -647,21 +627,25 @@ fun CrashBanner(onShare: () -> Unit, onDismiss: () -> Unit, modifier: Modifier =
 /** Shown in place of an empty list or chat while no provider is set up: what to do, and the button that does it. */
 @Composable
 fun SetupPrompt(@StringRes message: Int, onOpenProvider: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(message), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
-        Button(onClick = onOpenProvider) { Text(stringResource(R.string.chat_open_provider)) }
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(
+            stringResource(message),
+            style = MaterialTheme.typography.bodyMedium,
+            color = LumynoidTheme.colors.text2,
+            textAlign = TextAlign.Center,
+        )
+        PrimaryButton(stringResource(R.string.chat_open_provider), onOpenProvider)
     }
 }
 
-/** A one-line reminder with the setup button, for screens that already show content. */
+/** A bordered reminder card for screens that already show content; tapping it opens the provider setup. */
 @Composable
 fun SetupBanner(onOpenProvider: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(stringResource(R.string.chat_needs_provider), Modifier.weight(1f))
-        Button(onClick = onOpenProvider) { Text(stringResource(R.string.chat_open_provider)) }
-    }
+    BannerCard(
+        icon = R.drawable.ic_lucide_triangle_alert,
+        title = stringResource(R.string.chat_needs_provider),
+        body = stringResource(R.string.chat_open_provider),
+        onClick = onOpenProvider,
+        modifier = modifier,
+    )
 }

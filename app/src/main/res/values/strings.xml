@@ -170,17 +170,14 @@
     <string name="provider_call_limit_invalid">Enter a positive whole number.</string>
     <string name="provider_call_limit_save_failed">Could not save the limit. Try again.</string>
     <string name="provider_save_call_limit">Save call limit</string>
-    <string name="provider_backups">Backup providers</string>
     <string name="provider_backups_help">When the primary provider hits a limit or rejects its key, chat tries these providers in order. The primary is not retried as a backup.</string>
     <string name="provider_backups_off">No backups enabled.</string>
     <string name="provider_backups_save_failed">Could not save backups. Try again.</string>
-    <string name="provider_backup_rank">%1$d. %2$s</string>
     <string name="provider_backup_enable">Enable backup and choose model</string>
     <string name="provider_backup_change_model">Change model</string>
     <string name="provider_backup_disable">Disable backup</string>
     <string name="provider_backup_move_earlier">Move earlier</string>
     <string name="provider_backup_move_later">Move later</string>
-    <string name="provider_active">Used for chat · %1$s</string>
     <string name="provider_status_ready">Ready</string>
     <string name="provider_status_cooldown">Rate limited until %1$s</string>
     <string name="provider_status_quota_exhausted">Quota exhausted</string>
@@ -190,10 +187,16 @@
     <string name="provider_quota_tokens">Tokens</string>
     <string name="provider_quota_input_tokens">Input tokens</string>
     <string name="provider_quota_output_tokens">Output tokens</string>
-    <string name="provider_quota_remaining_and_limit">%1$s: %2$s remaining of %3$s</string>
-    <string name="provider_quota_remaining">%1$s: %2$s remaining</string>
-    <string name="provider_quota_limit">%1$s: %2$s limit</string>
     <string name="provider_use">Use for chat</string>
+    <string name="provider_group_active">Used for chat</string>
+    <string name="provider_group_backups">When it hits a limit</string>
+    <string name="provider_group_unused">Not used</string>
+    <string name="provider_list_footer">Tap a provider to edit it. Touch and hold it to use it for chat or set it up as a backup.</string>
+    <string name="provider_more_actions">More actions for %1$s</string>
+    <string name="provider_model_chat_only">Chat only</string>
+    <string name="provider_quota_value">%1$s / %2$s</string>
+    <string name="provider_quota_remaining_only">%1$s left</string>
+    <string name="provider_quota_limit_only">Limit %1$s</string>
     <string name="provider_edit">Edit</string>
     <string name="provider_add">Add provider</string>
     <string name="provider_add_title">Add provider</string>
@@ -395,6 +398,12 @@
 
     <string name="action_log_title">Action log</string>
     <string name="action_log_back">Back</string>
+    <string name="action_log_subtitle">%1$s · %2$s</string>
+    <plurals name="action_log_count">
+        <item quantity="one">%d action</item>
+        <item quantity="other">%d actions</item>
+    </plurals>
+    <string name="action_log_allowed">You allowed it</string>
     <string name="action_log_empty">No actions recorded in this conversation yet.</string>
     <string name="action_notice_finished">Task finished.</string>
     <string name="action_notice_rejected">The provider returned an invalid tool call; it was discarded. (AI call %1$d)</string>
@@ -419,6 +428,11 @@
     <string name="preview_open_row">Offline preview · %1$s</string>
     <string name="preview_open_action">Open</string>
     <string name="preview_close">Close</string>
+    <string name="preview_title">Preview</string>
+    <string name="preview_scripts_off">Scripts are off. Turn on for this preview only.</string>
+    <string name="preview_scripts_on">Scripts are on for this preview only.</string>
+    <string name="preview_unavailable_title">Can’t open this file here</string>
+    <string name="preview_back">Go back</string>
     <string name="preview_copy_file">Copy file</string>
     <string name="preview_enable_js">Enable JavaScript</string>
     <string name="preview_disable_js">Disable JavaScript</string>
@@ -430,15 +444,11 @@
     <string name="action_jump_top">Back to top</string>
 
     <string name="schedules_title">Scheduled tasks</string>
-    <string name="schedule_create_section">Schedule a task</string>
     <string name="schedule_kind_once">Once</string>
     <string name="schedule_kind_daily">Daily</string>
     <string name="schedule_kind_weekly">Weekly</string>
     <string name="schedule_prompt_label">Task</string>
     <string name="schedule_prompt_hint">What should Lumynoid do?</string>
-    <string name="schedule_run_at">Runs at: %1$s</string>
-    <string name="schedule_daily_at">Every day at: %1$s</string>
-    <string name="schedule_weekly_at">Weekly at: %1$s</string>
     <string name="schedule_days_label">Repeat on</string>
     <string name="schedule_day_mon">Mon</string>
     <string name="schedule_day_tue">Tue</string>
@@ -447,8 +457,6 @@
     <string name="schedule_day_fri">Fri</string>
     <string name="schedule_day_sat">Sat</string>
     <string name="schedule_day_sun">Sun</string>
-    <string name="schedule_pick_date">Pick date</string>
-    <string name="schedule_pick_time">Pick time</string>
     <string name="schedule_project_label">Project</string>
     <string name="schedule_target_none">No project</string>
     <string name="schedule_target_project">Project: %1$s</string>
@@ -472,27 +480,14 @@
     <string name="schedule_delete_failed">Could not delete the scheduled task. Try again.</string>
     <string name="schedule_not_found">This scheduled task no longer exists.</string>
     <string name="schedule_reenable_past_once">That time has passed. Edit the schedule to choose a future date and time.</string>
-    <string name="schedule_exact_alarm_needed_title">Exact alarm permission required</string>
-    <string name="schedule_exact_alarm_needed_body">Allow Alarms &amp; reminders so Lumynoid can run scheduled tasks on time while the app is closed. Until allowed, enabled schedules stay paused and will arm automatically once granted.</string>
     <string name="schedule_open_exact_alarm_settings">Open exact alarm settings</string>
     <string name="schedule_settings_unavailable">Could not open exact alarm settings on this device.</string>
     <string name="schedule_saved_paused">Saved as paused until Alarms &amp; reminders permission is allowed.</string>
     <string name="schedule_paused_badge">Paused · Exact alarm needed</string>
     <string name="schedule_rearming_badge">Scheduling…</string>
-    <string name="schedule_open_settings_short">Settings</string>
-    <string name="schedule_reliability_action">Background reliability</string>
     <string name="schedules_empty">No scheduled tasks yet.</string>
-    <string name="schedule_status_scheduled">Once · Next: %1$s</string>
-    <string name="schedule_status_once_paused">Once · Paused · %1$s</string>
-    <string name="schedule_status_disabled">Once · Disabled · %1$s</string>
     <string name="schedule_status_daily">Daily · %1$s</string>
-    <string name="schedule_status_daily_next">Daily · %1$s · Next: %2$s</string>
-    <string name="schedule_status_daily_paused">Daily · %1$s · Paused</string>
-    <string name="schedule_status_daily_disabled">Daily · %1$s · Disabled</string>
     <string name="schedule_status_weekly">Weekly (%1$s) · %2$s</string>
-    <string name="schedule_status_weekly_next">Weekly (%1$s) · %2$s · Next: %3$s</string>
-    <string name="schedule_status_weekly_paused">Weekly (%1$s) · %2$s · Paused</string>
-    <string name="schedule_status_weekly_disabled">Weekly (%1$s) · %2$s · Disabled</string>
 
     <string name="schedule_onboarding_title">Keep scheduled tasks on time</string>
     <string name="schedule_onboarding_intro">Android and some phone makers delay or stop scheduled tasks in the background. Review these settings so Lumynoid can run schedules reliably while the app is closed.</string>
@@ -507,23 +502,58 @@
     <string name="schedule_onboarding_autostart_title">Autostart &amp; background guide · %1$s</string>
     <string name="schedule_onboarding_autostart_action">Open background settings</string>
     <string name="schedule_onboarding_done">Done</string>
-    <string name="schedule_status_allowed">Allowed</string>
-    <string name="schedule_status_needed">Action needed</string>
-    <string name="schedule_status_battery_unrestricted">Unrestricted</string>
-    <string name="schedule_status_battery_restricted">Restricted</string>
     <string name="schedule_battery_settings_unavailable">Could not open battery optimization settings on this device.</string>
     <string name="schedule_autostart_settings_unavailable">Could not open background settings on this device.</string>
     <string name="schedule_notification_settings_unavailable">Could not open notification settings on this device.</string>
+    <string-array name="schedule_autostart_steps_xiaomi">
+        <item>Open Settings → Apps → Manage apps → Lumynoid</item>
+        <item>Turn on Autostart (or Background autostart)</item>
+        <item>Set Battery saver to No restrictions</item>
+    </string-array>
+    <string-array name="schedule_autostart_steps_samsung">
+        <item>Open Settings → Apps → Lumynoid → Battery and select Unrestricted</item>
+        <item>In Settings → Battery → Background usage limits, make sure Lumynoid is not in Sleeping or Deep sleeping apps</item>
+        <item>Add it to Never auto sleeping apps if available</item>
+    </string-array>
+    <string-array name="schedule_autostart_steps_oppo_family">
+        <item>Open Settings → Apps → App management → Lumynoid → Battery usage</item>
+        <item>Enable Allow foreground activity, Allow background activity, and Allow auto launch</item>
+    </string-array>
+    <string-array name="schedule_autostart_steps_vivo">
+        <item>Open Settings → Apps → Lumynoid → Battery and select Unrestricted</item>
+        <item>Enable Autostart under Background power consumption or iManager → App manager → Autostart manager</item>
+    </string-array>
+    <string-array name="schedule_autostart_steps_generic">
+        <item>Open Settings → Apps → Lumynoid → Battery</item>
+        <item>Select Unrestricted (or Not optimized)</item>
+        <item>Allow background activity or autostart if your device has a separate battery manager</item>
+    </string-array>
+    <string name="schedule_new_task">New task</string>
+    <string name="schedule_new_title">New scheduled task</string>
+    <string name="schedule_repeat_label">Repeat</string>
+    <string name="schedule_date_label">Date</string>
+    <string name="schedule_at_label">At</string>
+    <string name="schedule_info_conversation">Each run is added to this task’s own conversation</string>
+    <string name="schedule_info_notification">You get a notification with the result</string>
+    <string name="schedule_selected">Selected</string>
+    <string name="schedule_when_once">Once · %1$s</string>
+    <string name="schedule_when_daily">Every day · %1$s</string>
+    <string name="schedule_when_weekly">Every %1$s · %2$s</string>
+    <string name="schedule_meta_next">Next: %1$s</string>
+    <string name="schedule_meta_runs_once">Runs once</string>
+    <string name="schedule_meta_paused">Paused</string>
+    <string name="schedule_setup_banner_title">Tasks may run late on this phone</string>
+    <plurals name="schedule_setup_steps_left">
+        <item quantity="one">%1$d of %2$d phone setup steps left</item>
+        <item quantity="other">%1$d of %2$d phone setup steps left</item>
+    </plurals>
+    <string name="schedule_onboarding_phone">Steps for your %1$s</string>
+    <string name="schedule_onboarding_progress">%1$d / %2$d</string>
     <string name="schedule_autostart_brand_xiaomi">Xiaomi / Redmi / POCO</string>
     <string name="schedule_autostart_brand_samsung">Samsung</string>
     <string name="schedule_autostart_brand_oppo_family">Oppo / Realme / OnePlus</string>
     <string name="schedule_autostart_brand_vivo">Vivo / iQOO</string>
     <string name="schedule_autostart_brand_generic">Other devices</string>
-    <string name="schedule_autostart_guide_xiaomi">Open Settings → Apps → Manage apps → Lumynoid, turn on Autostart (or Background autostart), and set Battery saver to No restrictions.</string>
-    <string name="schedule_autostart_guide_samsung">Open Settings → Apps → Lumynoid → Battery and select Unrestricted. In Settings → Battery → Background usage limits, make sure Lumynoid is not in Sleeping or Deep sleeping apps (add it to Never auto sleeping apps if available).</string>
-    <string name="schedule_autostart_guide_oppo_family">Open Settings → Apps → App management → Lumynoid → Battery usage, and enable Allow foreground activity, Allow background activity, and Allow auto launch.</string>
-    <string name="schedule_autostart_guide_vivo">Open Settings → Apps → Lumynoid → Battery and select Unrestricted, then enable Autostart under Background power consumption or iManager → App manager → Autostart manager.</string>
-    <string name="schedule_autostart_guide_generic">Open Settings → Apps → Lumynoid → Battery and select Unrestricted (or Not optimized), and allow background activity or autostart if your device has a separate battery manager.</string>
 
     <string name="notification_channel_task_result">Scheduled task results</string>
     <string name="notification_task_result_title">Scheduled task finished</string>

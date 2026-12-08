@@ -9,26 +9,31 @@ import android.system.OsConstants
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -47,20 +52,19 @@ class ArtifactHtmlActivity : ComponentActivity() {
         var published by mutableStateOf<PublishedArtifact?>(null)
         setContent {
             LumynoidTheme {
-                Surface(Modifier.fillMaxSize()) {
+                Surface(Modifier.fillMaxSize(), color = LumynoidTheme.colors.bg, contentColor = LumynoidTheme.colors.text) {
                     val file = published
                     if (file != null && networkDenied) {
                         HtmlFilePreview(file.artifact, file.workspace, ::finish)
                     } else {
                         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                            PreviewHeader(file?.artifact?.path.orEmpty(), ::finish)
-                            HorizontalDivider()
-                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                when {
-                                    loading -> CircularProgressIndicator()
-                                    file == null -> PreviewMessage(R.string.preview_unavailable)
-                                    else -> PreviewMessage(R.string.preview_sandbox_unavailable)
+                            PreviewTopBar(file?.artifact?.path.orEmpty(), ::finish)
+                            when {
+                                loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = LumynoidTheme.colors.signal)
                                 }
+                                file == null -> PreviewUnavailable(R.string.preview_unavailable, ::finish, Modifier.weight(1f))
+                                else -> PreviewUnavailable(R.string.preview_sandbox_unavailable, ::finish, Modifier.weight(1f))
                             }
                         }
                     }
@@ -113,19 +117,17 @@ private fun socketDenied(family: Int): Boolean {
 
 @Composable
 private fun HtmlFilePreview(file: ArtifactIdentity, workspace: WorkspacePreview, onClose: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    // Scripts stay off until turned on, and only for this preview.
     var javascript by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        PreviewHeader(file.path, onClose)
-        TextButton(onClick = { javascript = !javascript }, modifier = Modifier.padding(horizontal = 8.dp)) {
-            Text(stringResource(if (javascript) R.string.preview_disable_js else R.string.preview_enable_js))
-        }
-        HorizontalDivider()
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            key(javascript) {
-                var unavailable by remember { mutableStateOf(false) }
-                if (unavailable) {
-                    PreviewMessage(R.string.preview_unavailable)
-                } else {
+        PreviewTopBar(file.path, onClose)
+        key(javascript) {
+            var unavailable by remember { mutableStateOf(false) }
+            if (unavailable) {
+                PreviewUnavailable(R.string.preview_unavailable, onClose, Modifier.weight(1f))
+            } else {
+                PreviewContentCard(Modifier.weight(1f)) {
                     AndroidView(
                         factory = { context ->
                             createOfflinePreviewWebView(context, file.path, javascript, workspace::read) { unavailable = true }
@@ -136,6 +138,35 @@ private fun HtmlFilePreview(file: ArtifactIdentity, workspace: WorkspacePreview,
                     )
                 }
             }
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .clip(LumynoidShapes.card)
+                .background(colors.fill)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            LucideIcon(R.drawable.ic_lucide_shield_check, contentDescription = null, size = 18.dp, tint = colors.text)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.preview_open),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                    color = colors.text,
+                )
+                Text(
+                    stringResource(if (javascript) R.string.preview_scripts_on else R.string.preview_scripts_off),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.text2,
+                )
+            }
+            LumynoidSwitch(
+                checked = javascript,
+                onCheckedChange = { javascript = it },
+                contentDescription = stringResource(if (javascript) R.string.preview_disable_js else R.string.preview_enable_js),
+            )
         }
     }
 }
