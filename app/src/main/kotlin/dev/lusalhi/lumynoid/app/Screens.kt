@@ -28,16 +28,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
@@ -431,21 +425,23 @@ private fun ChatMenu(
         LumynoidIconButton(
             R.drawable.ic_lucide_ellipsis_vertical, stringResource(R.string.chat_more), { expanded = true }, iconSize = 20.dp,
         )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.chat_menu_new)) },
+        LumynoidMenu(expanded = expanded, onDismiss = { expanded = false }) {
+            LumynoidMenuItem(
+                stringResource(R.string.chat_menu_new),
                 onClick = {
                     expanded = false
                     onNewConversation()
                 },
+                icon = R.drawable.ic_lucide_plus,
             )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.action_log_title)) },
-                enabled = actionLogEnabled,
+            LumynoidMenuItem(
+                stringResource(R.string.action_log_title),
                 onClick = {
                     expanded = false
                     onOpenActionLog()
                 },
+                icon = R.drawable.ic_lucide_clock,
+                enabled = actionLogEnabled,
             )
         }
     }
@@ -601,25 +597,29 @@ internal fun ProviderSwitchReason.messageRes(): Int = when (this) {
 /** Offers the saved crash report. Shown above every screen, so a crash during first-run setup can be shared too. */
 @Composable
 fun CrashBanner(onShare: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
-    Card(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    val colors = LumynoidTheme.colors
+    Column(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .background(colors.errorSoft, LumynoidShapes.card)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text(
-                stringResource(R.string.crash_banner_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Text(
-                stringResource(R.string.crash_banner_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.crash_dismiss)) }
-                TextButton(onClick = onShare) { Text(stringResource(R.string.crash_share)) }
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LucideIcon(R.drawable.ic_lucide_triangle_alert, contentDescription = null, size = 18.dp, tint = colors.error)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.crash_banner_title),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.text,
+                )
+                Text(stringResource(R.string.crash_banner_body), style = MaterialTheme.typography.bodySmall, color = colors.text2)
             }
+        }
+        Row(Modifier.padding(start = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallPill(stringResource(R.string.crash_share), onShare)
+            SmallPill(stringResource(R.string.crash_dismiss), onDismiss)
         }
     }
 }

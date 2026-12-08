@@ -32,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
@@ -475,9 +474,10 @@ private fun EnterKeyScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
             if (showsSaveAnyway(form)) {
-                TextButton(onClick = onSaveAnyway, enabled = !form.busy, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.provider_save_anyway), color = if (form.busy) colors.text3 else colors.text)
-                }
+                TextAction(
+                    stringResource(R.string.provider_save_anyway), onSaveAnyway, Modifier.fillMaxWidth(),
+                    color = if (form.busy) colors.text3 else colors.text, enabled = !form.busy,
+                )
             }
         },
     ) {
@@ -584,13 +584,11 @@ private fun ModelField(
 private fun OnboardingModelChoices(form: ProviderFormState, onLoad: () -> Unit, onPick: (String) -> Unit) {
     val colors = LumynoidTheme.colors
     when (val models = form.models) {
-        ModelsState.Idle -> TextButton(onClick = onLoad) {
-            Text(stringResource(R.string.provider_load_models), color = colors.signalText)
-        }
+        ModelsState.Idle -> TextAction(stringResource(R.string.provider_load_models), onLoad, color = colors.signalText)
         is ModelsState.Loading -> CircularProgressIndicator(Modifier.size(24.dp), color = colors.signal)
         is ModelsState.Unavailable -> Column {
             Text(stringResource(R.string.provider_models_unavailable), style = MaterialTheme.typography.bodySmall, color = colors.text3)
-            TextButton(onClick = onLoad) { Text(stringResource(R.string.provider_load_models_again), color = colors.signalText) }
+            TextAction(stringResource(R.string.provider_load_models_again), onLoad, color = colors.signalText)
         }
         is ModelsState.Loaded -> {
             val query = form.model.trim()

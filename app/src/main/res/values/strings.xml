@@ -73,6 +73,7 @@
     <string name="projects_empty">No projects yet.</string>
     <string name="project_new">New Project</string>
     <string name="project_untitled">Untitled Project</string>
+    <string name="project_new_help">Chats in a project share its files, packages and instructions. Each chat keeps its own history and action log.</string>
     <string name="project_name">Project name</string>
     <string name="project_create">Create</string>
     <string name="project_create_failed">Could not create the project.</string>

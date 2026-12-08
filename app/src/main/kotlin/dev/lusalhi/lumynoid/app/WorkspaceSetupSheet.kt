@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.ApprovalDecision
@@ -105,16 +102,12 @@ internal fun WorkspaceSetupSheet(
                     onClick = { onDecision(ApprovalDecision.APPROVE) },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 )
-                TextButton(
+                TextAction(
+                    stringResource(R.string.setup_sheet_not_now),
                     onClick = { onDecision(ApprovalDecision.DENY) },
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.text),
-                ) {
-                    Text(
-                        stringResource(R.string.setup_sheet_not_now),
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                    )
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.text,
+                )
             }
         }
     }

@@ -73,6 +73,17 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 
 private val ButtonHeight = 48.dp
 private val ButtonPadding = PaddingValues(horizontal = 20.dp)
@@ -326,6 +337,8 @@ internal fun LumynoidScreenHeader(
     modifier: Modifier = Modifier,
     /** A 14 sp text-2 line under the title. */
     subtitle: String? = null,
+    /** False greys the back arrow out, for a screen that is busy saving. */
+    backEnabled: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
@@ -334,7 +347,7 @@ internal fun LumynoidScreenHeader(
             if (onBack != null) {
                 LumynoidIconButton(
                     R.drawable.ic_lucide_arrow_left, backDescription, onBack,
-                    modifier = Modifier.offset(x = (-11).dp), iconSize = 22.dp,
+                    modifier = Modifier.offset(x = (-11).dp), iconSize = 22.dp, enabled = backEnabled,
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -533,6 +546,7 @@ internal fun OnboardingField(
     shape: Shape = LumynoidShapes.field,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LumynoidTheme.colors
     var focused by remember { mutableStateOf(false) }
@@ -544,7 +558,7 @@ internal fun OnboardingField(
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+        modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
         enabled = enabled,
         singleLine = singleLine,
         minLines = if (singleLine) 1 else minLines,
@@ -790,5 +804,178 @@ internal fun TagChip(text: String, @DrawableRes icon: Int? = null, modifier: Mod
     ) {
         if (icon != null) LucideIcon(icon, contentDescription = null, size = 11.dp, tint = colors.text2)
         Text(text, style = MaterialTheme.typography.labelSmall, color = colors.text2)
+    }
+}
+
+/** Transparent room around the menu card inside its popup window, so the window does not clip the shadow. */
+private val MenuShadowSide = 12.dp
+private val MenuShadowTop = 4.dp
+private val MenuShadowBottom = 24.dp
+
+/**
+ * The floating menu: a 272 dp card in the page colour with a 1 dp border and a soft shadow, at the end edge right under
+ * its anchor. Put it in a [Box] with the button that opens it, and fill it with [LumynoidMenuItem]s. The popup takes
+ * focus, so Back and a tap outside call [onDismiss].
+ */
+@Composable
+internal fun LumynoidMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!expanded) return
+    val colors = LumynoidTheme.colors
+    val density = LocalDensity.current
+    val position = remember(density) {
+        with(density) {
+            MenuPosition(side = MenuShadowSide.roundToPx(), top = MenuShadowTop.roundToPx(), bottom = MenuShadowBottom.roundToPx())
+        }
+    }
+    Popup(popupPositionProvider = position, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
+        Box(Modifier.padding(start = MenuShadowSide, end = MenuShadowSide, top = MenuShadowTop, bottom = MenuShadowBottom)) {
+            Column(
+                Modifier
+                    .width(272.dp)
+                    .shadow(16.dp, LumynoidShapes.card, ambientColor = MenuShadow, spotColor = MenuShadow)
+                    .background(colors.bg, LumynoidShapes.card)
+                    .border(1.dp, colors.border, LumynoidShapes.card)
+                    .clip(LumynoidShapes.card)
+                    .padding(vertical = 6.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+private val MenuShadow = Color(0x38000000)
+
+/** Places the card's end edge on the anchor's end edge and its top on the anchor's bottom, flipping up when it would not fit. */
+private class MenuPosition(val side: Int, val top: Int, val bottom: Int) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val rawX = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.right - popupContentSize.width + side
+        else anchorBounds.left - side
+        val minX = -side
+        val maxX = windowSize.width - popupContentSize.width + side
+        val x = if (maxX < minX) minX else rawX.coerceIn(minX, maxX)
+        val below = anchorBounds.bottom - top
+        val y = if (below + popupContentSize.height - bottom <= windowSize.height) below
+        else (anchorBounds.top - popupContentSize.height + bottom).coerceAtLeast(-top)
+        return IntOffset(x, y)
+    }
+}
+
+/**
+ * One row of a [LumynoidMenu]: 15 dp icon and 15 sp text, 42 dp tall. A disabled row turns text-3 and shows
+ * [disabledReason] under it. [divider] draws a border line above the row and gives it 10 dp of room above and below.
+ * Close the menu in [onClick] before acting.
+ */
+@Composable
+internal fun LumynoidMenuItem(
+    text: String,
+    onClick: () -> Unit,
+    @DrawableRes icon: Int? = null,
+    enabled: Boolean = true,
+    disabledReason: String? = null,
+    divider: Boolean = false,
+) {
+    val colors = LumynoidTheme.colors
+    val tint = if (enabled) colors.text else colors.text3
+    val reason = disabledReason?.takeIf { !enabled }
+    val sectioned = divider || reason != null
+    if (divider) HorizontalDivider(thickness = 1.dp, color = colors.border)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(
+                if (sectioned) Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                else Modifier.height(42.dp).padding(horizontal = 14.dp),
+            ),
+        verticalArrangement = if (sectioned) Arrangement.spacedBy(4.dp) else Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (icon != null) LucideIcon(icon, contentDescription = null, size = 15.dp, tint = tint)
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (reason != null) {
+            Text(
+                reason,
+                Modifier.padding(start = if (icon != null) 25.dp else 0.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.text2,
+            )
+        }
+    }
+}
+
+/**
+ * The sheet that asks for a name: icon and title, an optional [helper], the name field with the keyboard up, then
+ * Cancel and [confirm]. Confirm stays disabled while the name is blank.
+ */
+@Composable
+internal fun NameSheet(
+    @DrawableRes icon: Int,
+    title: String,
+    helper: String?,
+    label: String,
+    confirm: String,
+    initial: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    var name by remember { mutableStateOf(initial) }
+    LumynoidBottomSheet(onDismiss) {
+        val focus = remember { FocusRequester() }
+        // Runs after the sheet's own content is composed, so the requester is attached.
+        LaunchedEffect(focus) { focus.requestFocus() }
+        Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LucideIcon(icon, contentDescription = null, size = 20.dp, tint = colors.text)
+                Text(
+                    title, Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
+                    color = colors.text,
+                )
+            }
+            if (helper != null) Text(helper, style = MaterialTheme.typography.bodyMedium, color = colors.text2)
+            OnboardingField(label = label, value = name, onValueChange = { name = it }, modifier = Modifier.focusRequester(focus))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(stringResource(R.string.conversation_cancel), onDismiss, Modifier.weight(1f))
+                PrimaryButton(confirm, { onConfirm(name) }, Modifier.weight(1f), enabled = name.isNotBlank())
+            }
+        }
+    }
+}
+
+/** A text-only action: Geist 15 sp medium in [color], 46 dp tall. [enabled] only gates the tap; pass the colour to show it. */
+@Composable
+internal fun TextAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = LumynoidTheme.colors.text,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier
+            .height(46.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

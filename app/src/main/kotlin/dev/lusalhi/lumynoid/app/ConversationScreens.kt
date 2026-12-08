@@ -25,15 +25,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
@@ -253,11 +248,13 @@ internal fun ConversationsScreen(
         )
     }
     if (creating) {
-        NameDialog(
+        NameSheet(
+            icon = R.drawable.ic_lucide_folder_plus,
+            title = stringResource(R.string.project_new),
+            helper = stringResource(R.string.project_new_help),
+            label = stringResource(R.string.project_name),
+            confirm = stringResource(R.string.project_create),
             initial = "",
-            title = R.string.project_new,
-            label = R.string.project_name,
-            confirm = R.string.project_create,
             onConfirm = { onCreateProject(it); creating = false },
             onDismiss = { creating = false },
         )
@@ -337,26 +334,20 @@ private fun ProjectPage(
                         stringResource(R.string.project_more_actions, project.name),
                         { menu = true },
                     )
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.project_edit_instructions)) },
+                    LumynoidMenu(expanded = menu, onDismiss = { menu = false }) {
+                        LumynoidMenuItem(
+                            stringResource(R.string.project_edit_instructions),
                             onClick = { menu = false; onEditInstructions() },
+                            icon = R.drawable.ic_lucide_scroll_text,
                         )
                         val canDelete = canDeleteProject(project.id, pendingProjects, deletingProjectIds)
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(stringResource(R.string.project_delete))
-                                    if (!canDelete) {
-                                        Text(
-                                            stringResource(R.string.project_delete_busy),
-                                            style = MaterialTheme.typography.bodySmall, color = colors.text3,
-                                        )
-                                    }
-                                }
-                            },
-                            enabled = canDelete,
+                        LumynoidMenuItem(
+                            stringResource(R.string.project_delete),
                             onClick = { menu = false; deleting = true },
+                            icon = R.drawable.ic_lucide_trash_2,
+                            enabled = canDelete,
+                            disabledReason = stringResource(R.string.project_delete_busy),
+                            divider = true,
                         )
                     }
                 }
@@ -660,11 +651,13 @@ private fun ConversationDialogs(
         )
     }
     renaming?.let { c ->
-        NameDialog(
+        NameSheet(
+            icon = R.drawable.ic_lucide_pencil,
+            title = stringResource(R.string.conversation_rename_title),
+            helper = null,
+            label = stringResource(R.string.conversation_name),
+            confirm = stringResource(R.string.conversation_save),
             initial = c.title,
-            title = R.string.conversation_rename_title,
-            label = R.string.conversation_name,
-            confirm = R.string.conversation_save,
             onConfirm = { onRename(c.id, it); onRenaming(null) },
             onDismiss = { onRenaming(null) },
         )
@@ -686,36 +679,6 @@ private fun ConversationDialogs(
             onDismiss = { onDeletingId(null) },
         )
     }
-}
-
-@Composable
-private fun NameDialog(
-    initial: String,
-    title: Int,
-    label: Int,
-    confirm: Int,
-    onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var name by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(title)) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(label)) },
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            Button(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) {
-                Text(stringResource(confirm))
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.conversation_cancel)) } },
-    )
 }
 
 /** The full-screen instructions editor. Save stays disabled over the limit; the editor stays open when saving fails. */

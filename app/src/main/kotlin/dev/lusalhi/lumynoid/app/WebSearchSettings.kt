@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app
 
 import android.content.SharedPreferences
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,15 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -134,6 +129,7 @@ internal class WebSearchSettings(private val preferences: SharedPreferences, pri
 
 @Composable
 internal fun WebSearchSettingsScreen(settings: WebSearchSettings, onBack: () -> Unit) {
+    val colors = LumynoidTheme.colors
     val initial = remember(settings) { settings.config() }
     var primary by rememberSaveable { mutableStateOf(initial.primary) }
     var searxEnabled by rememberSaveable { mutableStateOf(initial.searxEnabled) }
@@ -146,83 +142,94 @@ internal fun WebSearchSettingsScreen(settings: WebSearchSettings, onBack: () -> 
     val scope = rememberCoroutineScope()
     BackHandler { if (!saving) onBack() }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Column(Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        LumynoidScreenHeader(
+            title = stringResource(R.string.web_search_settings_title),
+            backDescription = stringResource(R.string.action_log_back),
+            onBack = onBack,
+            backEnabled = !saving,
+        )
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                stringResource(R.string.web_search_settings_title),
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.titleLarge,
+                stringResource(R.string.web_search_settings_intro),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.text2,
             )
-            TextButton(onClick = onBack, enabled = !saving) { Text(stringResource(R.string.action_log_back)) }
-        }
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(stringResource(R.string.web_search_settings_intro))
             PrimarySearchSelector(primary, enabled = !saving) { primary = it }
             SearchToggle(stringResource(R.string.web_search_searx_enable), searxEnabled, !saving) {
                 searxEnabled = it
                 error = null
             }
             val invalidEndpoint = error == WebSearchSettings.SaveResult.INVALID_ENDPOINT
-            OutlinedTextField(
-                value = searxEndpoint,
-                onValueChange = {
-                    searxEndpoint = it
-                    error = null
-                },
-                label = { Text(stringResource(R.string.web_search_searx_endpoint)) },
-                supportingText = {
-                    Text(stringResource(if (invalidEndpoint) R.string.web_search_searx_invalid else R.string.web_search_searx_hint))
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                isError = invalidEndpoint,
-                enabled = !saving,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            FieldWithHint(if (invalidEndpoint) null else stringResource(R.string.web_search_searx_hint)) {
+                OnboardingField(
+                    label = stringResource(R.string.web_search_searx_endpoint),
+                    value = searxEndpoint,
+                    onValueChange = {
+                        searxEndpoint = it
+                        error = null
+                    },
+                    errorText = if (invalidEndpoint) stringResource(R.string.web_search_searx_invalid) else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    enabled = !saving,
+                )
+            }
             SearchToggle(stringResource(R.string.web_search_brave_enable), braveEnabled, !saving) { braveEnabled = it }
             val invalidKey = error == WebSearchSettings.SaveResult.INVALID_KEY
-            OutlinedTextField(
-                value = braveKey,
-                onValueChange = {
-                    braveKey = it
-                    if (invalidKey) error = null
-                },
-                label = { Text(stringResource(R.string.web_search_brave_key)) },
-                supportingText = {
-                    Text(stringResource(if (invalidKey) R.string.web_search_brave_key_invalid else R.string.web_search_brave_key_hint))
-                },
-                isError = invalidKey,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                enabled = !saving,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (error == WebSearchSettings.SaveResult.FAILED) {
-                Text(stringResource(R.string.web_search_settings_save_failed), color = MaterialTheme.colorScheme.error)
+            FieldWithHint(if (invalidKey) null else stringResource(R.string.web_search_brave_key_hint)) {
+                OnboardingField(
+                    label = stringResource(R.string.web_search_brave_key),
+                    value = braveKey,
+                    onValueChange = {
+                        braveKey = it
+                        if (invalidKey) error = null
+                    },
+                    errorText = if (invalidKey) stringResource(R.string.web_search_brave_key_invalid) else null,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    enabled = !saving,
+                )
             }
-            Button(enabled = !saving, onClick = {
-                saving = true
-                val config = WebSearchConfig(searxEnabled, searxEndpoint, braveEnabled, primary)
-                val replacement = braveKey
-                scope.launch {
-                    val result = settings.save(config, replacement)
-                    saving = false
-                    if (result == WebSearchSettings.SaveResult.SAVED) {
-                        braveKey = ""
-                        onBack()
-                    } else {
-                        error = result
+            if (error == WebSearchSettings.SaveResult.FAILED) {
+                Text(
+                    stringResource(R.string.web_search_settings_save_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
+            PrimaryButton(
+                stringResource(R.string.web_search_settings_save),
+                enabled = !saving,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    saving = true
+                    val config = WebSearchConfig(searxEnabled, searxEndpoint, braveEnabled, primary)
+                    val replacement = braveKey
+                    scope.launch {
+                        val result = settings.save(config, replacement)
+                        saving = false
+                        if (result == WebSearchSettings.SaveResult.SAVED) {
+                            braveKey = ""
+                            onBack()
+                        } else {
+                            error = result
+                        }
                     }
-                }
-            }) { Text(stringResource(R.string.web_search_settings_save)) }
+                },
+            )
         }
+    }
+}
+
+/** A field with its 13 sp text-3 hint under it; a null [hint] leaves the line out, for when the field shows an error. */
+@Composable
+private fun FieldWithHint(hint: String?, field: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        field()
+        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = LumynoidTheme.colors.text3)
     }
 }
 
@@ -233,14 +240,17 @@ private fun PrimarySearchSelector(
     onSelect: (WebSearchChoice) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Text(stringResource(R.string.web_search_primary), style = MaterialTheme.typography.titleSmall)
     Box {
-        OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-            Text(choice.label)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        PickerField(
+            label = stringResource(R.string.web_search_primary),
+            icon = R.drawable.ic_lucide_globe,
+            value = choice.label,
+            onClick = { expanded = true },
+            enabled = enabled,
+        )
+        LumynoidMenu(expanded = expanded, onDismiss = { expanded = false }) {
             for (option in WebSearchChoice.entries) {
-                DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                LumynoidMenuItem(option.label, onClick = {
                     expanded = false
                     onSelect(option)
                 })
@@ -251,12 +261,20 @@ private fun PrimarySearchSelector(
 
 @Composable
 private fun SearchToggle(label: String, checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val colors = LumynoidTheme.colors
     Row(
         Modifier.fillMaxWidth().toggleable(checked, enabled, Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        Text(
+            label, Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (enabled) colors.text else colors.text3,
+        )
+        // The row carries the toggle semantics; the pill only draws it.
+        Box(Modifier.clearAndSetSemantics {}) {
+            LumynoidSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        }
     }
 }
