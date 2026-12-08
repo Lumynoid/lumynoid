@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,9 +43,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -61,13 +64,14 @@ import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderPreset
 import dev.lusalhi.lumynoid.core.ProviderPresets
 
-/** The three first-run screens, in order. */
-internal enum class OnboardingStep { WELCOME, CHOOSE, KEY }
+/** The four first-run screens, in order: Welcome, then the three numbered steps. */
+internal enum class OnboardingStep { WELCOME, THEME, CHOOSE, KEY }
 
 /** The step Back returns to; null on the first screen, where Back leaves the app. */
 internal fun OnboardingStep.previous(): OnboardingStep? = when (this) {
     OnboardingStep.WELCOME -> null
-    OnboardingStep.CHOOSE -> OnboardingStep.WELCOME
+    OnboardingStep.THEME -> OnboardingStep.WELCOME
+    OnboardingStep.CHOOSE -> OnboardingStep.THEME
     OnboardingStep.KEY -> OnboardingStep.CHOOSE
 }
 
@@ -105,8 +109,8 @@ internal fun presetDescriptionRes(presetId: String): Int? = when (presetId) {
 }
 
 /**
- * First run only: welcome, choose a provider, enter the key. It drives the existing [ProvidersViewModel] form,
- * connection test and save, so it ends the same way the old single form did.
+ * First run only: welcome, choose a look, choose a provider, enter the key. It drives the existing
+ * [ProvidersViewModel] form, connection test and save, so it ends the same way the old single form did.
  */
 @Composable
 internal fun FirstRunFlow(
@@ -116,17 +120,24 @@ internal fun FirstRunFlow(
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
 ) {
-    val form = state.form ?: return
+    // Before the early return, so the step is restored even if the form is briefly missing after a recreate.
     var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
+    val form = state.form ?: return
     val locked = backLocked(form)
     // While locked the handler still consumes Back, so it neither changes step nor leaves the app.
     BackHandler(enabled = step.previous() != null) { if (!locked) step.previous()?.let { step = it } }
 
     when (step) {
-        OnboardingStep.WELCOME -> WelcomeScreen(themeMode, onThemeMode, onStart = { step = OnboardingStep.CHOOSE })
+        OnboardingStep.WELCOME -> WelcomeScreen(onStart = { step = OnboardingStep.THEME })
+        OnboardingStep.THEME -> ThemeStepScreen(
+            themeMode = themeMode,
+            onThemeMode = onThemeMode,
+            onBack = { step = OnboardingStep.WELCOME },
+            onContinue = { step = OnboardingStep.CHOOSE },
+        )
         OnboardingStep.CHOOSE -> ChooseProviderScreen(
             form = form,
-            onBack = { step = OnboardingStep.WELCOME },
+            onBack = { step = OnboardingStep.THEME },
             onPick = { preset ->
                 // Choosing resets the model list and the test, so an unchanged choice must not call it.
                 if (preset.id != form.presetId) {
@@ -221,22 +232,14 @@ private val SupportingStyle: TextStyle
 
 // ---- Welcome ------------------------------------------------------------------------------------------------
 
-/** The first screen. The theme control above Get started applies at once and adds no step. */
+/** The first screen. Internal so a test can check that it offers no theme choice. */
 @Composable
-internal fun WelcomeScreen(themeMode: ThemeMode, onThemeMode: (ThemeMode) -> Unit, onStart: () -> Unit) {
+internal fun WelcomeScreen(onStart: () -> Unit) {
     val colors = LumynoidTheme.colors
     OnboardingFrame(
         step = null,
         onBack = null,
         bottom = {
-            LumynoidSegmented(
-                options = ThemeMode.entries,
-                selected = themeMode,
-                label = { stringResource(it.labelRes()) },
-                onSelect = onThemeMode,
-                role = Role.RadioButton,
-                modifier = Modifier.padding(bottom = 4.dp),
-            )
             PrimaryButton(
                 text = stringResource(R.string.onboarding_welcome_action),
                 onClick = onStart,
@@ -339,6 +342,122 @@ private fun HeroAction(@DrawableRes icon: Int, @StringRes label: Int, @StringRes
     }
 }
 
+// ---- Choose a look ------------------------------------------------------------------------------------------
+
+/**
+ * Step 1: System, Light and Dark as three cards in one radio group. A tap applies the mode at once, the same way
+ * Settings does; Continue goes on to the provider list.
+ */
+@Composable
+internal fun ThemeStepScreen(
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
+    onBack: () -> Unit,
+    onContinue: () -> Unit,
+) {
+    OnboardingFrame(
+        step = 1,
+        onBack = onBack,
+        bottom = {
+            PrimaryButton(
+                text = stringResource(R.string.onboarding_continue),
+                onClick = onContinue,
+                trailingIcon = R.drawable.ic_lucide_arrow_right,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            )
+        },
+    ) {
+        ScreenTitle(stringResource(R.string.onboarding_theme_title), stringResource(R.string.onboarding_theme_body))
+        Spacer(Modifier.height(24.dp))
+        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (mode in ThemeMode.entries) {
+                ThemeCard(mode, selected = mode == themeMode, onClick = { onThemeMode(mode) })
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+/** One option: the mode's preview tile, its name (System adds a detail line) and a check when it is the active one. */
+@Composable
+private fun ThemeCard(mode: ThemeMode, selected: Boolean, onClick: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) colors.fill else colors.bg)
+            .border(1.dp, if (selected) colors.borderStrong else colors.border, shape)
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ThemePreviewTile(mode)
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(mode.labelRes()), style = MaterialTheme.typography.titleMedium, color = colors.text)
+            if (mode == ThemeMode.SYSTEM) {
+                Text(stringResource(R.string.onboarding_theme_system_detail), style = MaterialTheme.typography.bodySmall, color = colors.text3)
+            }
+        }
+        if (selected) {
+            Box(Modifier.size(20.dp).clip(CircleShape).background(colors.signal), contentAlignment = Alignment.Center) {
+                LucideIcon(R.drawable.ic_lucide_check, contentDescription = null, size = 13.dp, tint = colors.onSignal)
+            }
+        } else {
+            Box(Modifier.size(20.dp).clip(CircleShape).border(1.5.dp, colors.borderStrong, CircleShape))
+        }
+    }
+}
+
+/**
+ * A tiny chat drawn in the mode's own tokens, whatever the current theme; System is split, Light left and Dark
+ * right. It is decoration, so screen readers skip it.
+ */
+@Composable
+private fun ThemePreviewTile(mode: ThemeMode) {
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        Modifier
+            .size(width = 64.dp, height = 48.dp)
+            .clearAndSetSemantics {}
+            .clip(shape)
+            .border(1.dp, LumynoidTheme.colors.border, shape),
+    ) {
+        when (mode) {
+            ThemeMode.LIGHT -> MiniChat(LumynoidColors.Light)
+            ThemeMode.DARK -> MiniChat(LumynoidColors.Dark)
+            ThemeMode.SYSTEM -> {
+                MiniChat(LumynoidColors.Light)
+                MiniChat(
+                    LumynoidColors.Dark,
+                    Modifier.drawWithContent { clipRect(left = size.width / 2) { this@drawWithContent.drawContent() } },
+                )
+            }
+        }
+    }
+}
+
+/** A user bubble, then the agent's pink done dot with a line of text, as bars. Reads only [palette]. */
+@Composable
+private fun MiniChat(palette: LumynoidColors, modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxSize().background(palette.bg).padding(7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            Modifier.align(Alignment.End).size(width = 30.dp, height = 10.dp).clip(RoundedCornerShape(5.dp))
+                .background(palette.fillStrong),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(palette.signal))
+            Box(Modifier.size(width = 24.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(palette.text3))
+        }
+        Box(Modifier.size(width = 34.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(palette.borderStrong))
+    }
+}
+
 // ---- Choose provider ----------------------------------------------------------------------------------------
 
 @Composable
@@ -352,7 +471,7 @@ private fun ChooseProviderScreen(
     val colors = LumynoidTheme.colors
     val selected = ProviderPresets.byId(form.presetId)
     OnboardingFrame(
-        step = 1,
+        step = 2,
         onBack = onBack,
         bottom = {
             PrimaryButton(
@@ -473,7 +592,7 @@ private fun EnterKeyScreen(
         if (form.test != TestState.Idle) scroll.animateScrollTo(scroll.maxValue)
     }
     OnboardingFrame(
-        step = 2,
+        step = 3,
         onBack = onBack,
         backEnabled = backEnabled,
         scrollState = scroll,

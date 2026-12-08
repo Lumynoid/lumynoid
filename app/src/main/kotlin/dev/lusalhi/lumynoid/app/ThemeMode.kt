@@ -14,7 +14,7 @@ import java.io.File
 /** The app-wide theme choice. SYSTEM follows the phone's dark-theme setting, live. */
 internal enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
-/** The option's name, as Settings and Welcome show it. */
+/** The option's name, as Settings and the first-run look step show it. */
 @StringRes
 internal fun ThemeMode.labelRes(): Int = when (this) {
     ThemeMode.SYSTEM -> R.string.theme_mode_system
@@ -80,7 +80,7 @@ internal class ThemeModeStore(private val file: File) {
 }
 
 /**
- * The main process's view of the choice, so Settings and Welcome always show the same value. On API 31+ the system
+ * The main process's view of the choice, so Settings and the first-run look step always show the same value. On API 31+ the system
  * keeps the app's night mode itself: it covers every process and the starting window, and relaunches activities
  * whose night mode changes. Before API 31 the activities carry it in their own configuration ([themeOverrideFor]).
  */

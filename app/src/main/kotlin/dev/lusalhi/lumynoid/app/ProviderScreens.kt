@@ -72,7 +72,7 @@ internal fun ProvidersRoute(
     onLeave: () -> Unit,
     /** The first provider is connected and saved: chat starts in a new conversation. */
     onFirstRunDone: () -> Unit,
-    /** The app theme, chosen on the first-run Welcome screen as well as in Settings. */
+    /** The app theme, chosen on the first-run look step as well as in Settings. */
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
 ) {

@@ -10,9 +10,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnboardingTest {
-    @Test fun backWalksKeyToChooseToWelcomeThenLeaves() {
+    @Test fun backWalksKeyToChooseToLookToWelcomeThenLeaves() {
         assertEquals(OnboardingStep.CHOOSE, OnboardingStep.KEY.previous())
-        assertEquals(OnboardingStep.WELCOME, OnboardingStep.CHOOSE.previous())
+        assertEquals(OnboardingStep.THEME, OnboardingStep.CHOOSE.previous())
+        assertEquals(OnboardingStep.WELCOME, OnboardingStep.THEME.previous())
         assertNull(OnboardingStep.WELCOME.previous())
     }
 

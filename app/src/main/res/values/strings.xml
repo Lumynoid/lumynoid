@@ -241,7 +241,7 @@
     <string name="provider_missing_api_key">Enter your API key.</string>
     <string name="provider_missing_model">Enter a model name.</string>
 
-    <string name="onboarding_step">Step %1$d of 2</string>
+    <string name="onboarding_step">Step %1$d of 3</string>
     <string name="onboarding_hero_user">Build a tip calculator page, then summarize Bandung’s weather every morning at 7.</string>
     <string name="onboarding_hero_done">Built the page and set the schedule</string>
     <string name="onboarding_hero_file_label">Created a file</string>
@@ -253,6 +253,9 @@
     <string name="onboarding_welcome_body">Chat, build things and run daily tasks with the AI key you already have. No account, no Lumynoid server in between.</string>
     <string name="onboarding_welcome_action">Add your AI key</string>
     <string name="onboarding_welcome_caption">Free and open source · Apache-2.0</string>
+    <string name="onboarding_theme_title">Choose a look</string>
+    <string name="onboarding_theme_body">Pick how Lumynoid looks. You can change it later in Settings.</string>
+    <string name="onboarding_theme_system_detail">Follows your phone</string>
     <string name="onboarding_choose_title">Which AI service do you use?</string>
     <string name="onboarding_choose_body">Pick the one you have a key for. You can add more later.</string>
     <string name="onboarding_preset_openrouter">Many models, some free</string>

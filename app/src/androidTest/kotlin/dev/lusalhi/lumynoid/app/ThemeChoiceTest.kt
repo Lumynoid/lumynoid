@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,39 +99,50 @@ class ThemeChoiceTest {
     }
 
     @Test
-    fun welcomeOffersTheThreeModesAsOneGroupWithSystemSelected() {
-        val host = instrumentation.startActivitySync(
-            Intent(app, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        ) as ComponentActivity
-        opened += host
-        instrumentation.runOnMainSync {
-            host.setContent {
-                LumynoidTheme {
-                    // A local value: tapping a segment here must not change the app's real setting.
-                    var mode by remember { mutableStateOf(app.graph.themeMode.mode.value) }
-                    WelcomeScreen(mode, { mode = it }, onStart = {})
-                }
-            }
+    fun lookStepOffersTheThreeModesAsOneGroupWithSystemSelected() {
+        mount {
+            // A local value: tapping a card here must not change the app's real setting.
+            var mode by remember { mutableStateOf(app.graph.themeMode.mode.value) }
+            ThemeStepScreen(mode, { mode = it }, onBack = {}, onContinue = {})
         }
+        await(app.getString(R.string.onboarding_theme_title))
+        await(app.getString(R.string.onboarding_step, 1))
+        await(app.getString(R.string.onboarding_theme_system_detail))
         val labels = ThemeMode.entries.map { app.getString(it.labelRes()) }
-        val segments = labels.map { option(await(it)) }
-        for ((index, segment) in segments.withIndex()) {
-            assertEquals(labels[index], index == 0, segment.isChecked)
-            assertTrue(labels[index], segment.hasChild("android.widget.RadioButton"))
+        val cards = labels.map { option(await(it)) }
+        for ((index, card) in cards.withIndex()) {
+            assertEquals(labels[index], index == 0, card.isChecked)
+            assertTrue(labels[index], card.hasChild("android.widget.RadioButton"))
         }
-        // One group of three, so TalkBack reads each segment as an option of it.
-        val group = checkNotNull(segments[0].parent)
-        assertEquals(segments.map { it.parent }.toSet().size, 1)
-        val info = checkNotNull(group.collectionInfo) { "The segments are not one selectable group" }
+        // One group of three, so TalkBack reads each card as an option of it.
+        val group = checkNotNull(cards[0].parent)
+        assertEquals(1, cards.map { it.parent }.toSet().size)
+        val info = checkNotNull(group.collectionInfo) { "The cards are not one selectable group" }
         assertEquals(3, maxOf(info.rowCount, info.columnCount))
-        await(app.getString(R.string.onboarding_welcome_action))
+        await(app.getString(R.string.onboarding_continue))
 
-        assertTrue(segments[2].performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        assertTrue(cards[2].performAction(AccessibilityNodeInfo.ACTION_CLICK))
         val deadline = SystemClock.uptimeMillis() + 5_000
         while (!option(await(labels[2])).isChecked && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100)
         assertTrue(option(await(labels[2])).isChecked)
         assertFalse(option(await(labels[0])).isChecked)
         assertEquals(ThemeMode.SYSTEM, ThemeModeStore(app).read())
+    }
+
+    @Test
+    fun welcomeNoLongerOffersTheTheme() {
+        mount { WelcomeScreen(onStart = {}) }
+        // Wait for the screen itself first, so the absence below is not just an empty first frame.
+        await(app.getString(R.string.onboarding_welcome_action))
+        for (mode in ThemeMode.entries) assertEquals(0, count(app.getString(mode.labelRes())))
+    }
+
+    private fun mount(content: @Composable () -> Unit) {
+        val host = instrumentation.startActivitySync(
+            Intent(app, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as ComponentActivity
+        opened += host
+        instrumentation.runOnMainSync { host.setContent { LumynoidTheme { content() } } }
     }
 
     private fun resetToSystem() {
