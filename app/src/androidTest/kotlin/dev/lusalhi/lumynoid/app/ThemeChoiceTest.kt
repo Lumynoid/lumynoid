@@ -5,6 +5,7 @@ import android.app.UiModeManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
@@ -34,6 +35,8 @@ class ThemeChoiceTest {
     private val app = instrumentation.targetContext.applicationContext as LumynoidApp
     private val automation = instrumentation.uiAutomation
     private val opened = mutableListOf<Activity>()
+    /** The phone's night setting before a test forced it ("yes", "no", "auto"...); null when untouched. */
+    private var phoneNight: String? = null
 
     @Before
     fun startOnSystem() = resetToSystem()
@@ -45,6 +48,7 @@ class ThemeChoiceTest {
             opened.forEach(Activity::finish)
         }
         resetToSystem()
+        phoneNight?.let { shell("cmd uimode night $it") }
         instrumentation.waitForIdleSync()
     }
 
@@ -60,10 +64,14 @@ class ThemeChoiceTest {
                     apiKey = "local-fixture", model = "theme-fixture", makeActive = true,
                 )))
             }
+            // A light phone, so picking Dark must relaunch the activity into night mode.
+            phoneNight = shell("cmd uimode night").substringAfter("Night mode:").trim().ifEmpty { "auto" }
+            shell("cmd uimode night no")
             val activity = instrumentation.startActivitySync(
                 Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             ) as MainActivity
             opened += activity
+            awaitResumedNight(false)
             lateinit var model: ChatViewModel
             instrumentation.runOnMainSync { model = ViewModelProvider(activity)[ChatViewModel::class.java] }
             withTimeout(12_000) { model.state.first { it.screen == Screen.CHAT } }
@@ -132,6 +140,11 @@ class ThemeChoiceTest {
         }
         assertEquals(ThemeMode.SYSTEM, ThemeModeStore(app).read())
     }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use {
+            it.readBytes().decodeToString()
+        }
 
     private fun resumed(): Collection<Activity> =
         ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).toList()
