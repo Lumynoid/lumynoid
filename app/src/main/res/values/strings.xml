@@ -47,6 +47,11 @@
     <string name="settings_off">Off</string>
     <string name="settings_battery">Battery and autostart</string>
     <string name="settings_battery_detail">%1$d of %2$d steps done</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_appearance_detail">Follows your system theme</string>
+    <string name="theme_mode_system">System</string>
+    <string name="theme_mode_light">Light</string>
+    <string name="theme_mode_dark">Dark</string>
     <string name="settings_about">About Lumynoid</string>
     <string name="settings_about_version">Version %1$s</string>
 

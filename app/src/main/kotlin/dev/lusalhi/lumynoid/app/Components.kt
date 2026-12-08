@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.max
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -674,7 +675,10 @@ internal fun LumynoidSwitch(
     }
 }
 
-/** A segmented control: a fill track with the selected option on a raised page-colour segment. */
+/**
+ * A segmented control: a fill track with the selected option on a raised page-colour segment. The track is one
+ * selectable group; [role] is Tab for a view switch, RadioButton for a setting with one value out of several.
+ */
 @Composable
 internal fun <T> LumynoidSegmented(
     options: List<T>,
@@ -683,10 +687,11 @@ internal fun <T> LumynoidSegmented(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    role: Role = Role.Tab,
 ) {
     val colors = LumynoidTheme.colors
     Row(
-        modifier.fillMaxWidth().height(44.dp).background(colors.fill, LumynoidShapes.field).padding(3.dp),
+        modifier.fillMaxWidth().height(44.dp).background(colors.fill, LumynoidShapes.field).padding(3.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         for (option in options) {
@@ -698,7 +703,7 @@ internal fun <T> LumynoidSegmented(
                     .then(if (isSelected) Modifier.shadow(1.dp, RoundedCornerShape(10.dp)) else Modifier)
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (isSelected) colors.bg else Color.Transparent)
-                    .selectable(selected = isSelected, enabled = enabled, role = Role.Tab) { onSelect(option) },
+                    .selectable(selected = isSelected, enabled = enabled, role = role) { onSelect(option) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

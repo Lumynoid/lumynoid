@@ -40,18 +40,31 @@ class MainActivity : ComponentActivity() {
     private val viewModel: ChatViewModel by viewModels()
     private val providers: ProvidersViewModel by viewModels()
     private val webSearchSettings get() = (application as LumynoidApp).graph.webSearchSettings
+    private val themeMode get() = (application as LumynoidApp).graph.themeMode
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        themeOverrideFor(newBase)?.let(::applyOverrideConfiguration)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Both are one-shot (they clear their target), so a theme recreate does not reopen a card.
         viewModel.openApprovalNotification()
         viewModel.openResultNotification()
         setContent {
             LumynoidTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Root(viewModel, providers, webSearchSettings)
+                    val mode by themeMode.mode.collectAsState()
+                    Root(viewModel, providers, webSearchSettings, mode, ::chooseThemeMode)
                 }
             }
         }
+    }
+
+    /** API 31+ the system relaunches the activity when its night mode changes; before that it is recreated here. */
+    private fun chooseThemeMode(mode: ThemeMode) {
+        if (themeMode.choose(mode)) recreate()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -81,7 +94,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel, webSearchSettings: WebSearchSettings) {
+private fun Root(
+    viewModel: ChatViewModel,
+    providers: ProvidersViewModel,
+    webSearchSettings: WebSearchSettings,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
+) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -152,7 +171,7 @@ private fun Root(viewModel: ChatViewModel, providers: ProvidersViewModel, webSea
             Modifier.weight(1f).fillMaxWidth()
                 .then(if (report != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
         ) {
-            Screens(state, viewModel, providers, webSearchSettings)
+            Screens(state, viewModel, providers, webSearchSettings, themeMode, onThemeMode)
         }
     }
 
@@ -173,6 +192,8 @@ internal fun Screens(
     viewModel: ChatViewModel,
     providers: ProvidersViewModel,
     webSearchSettings: WebSearchSettings,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
 ) {
     val context = LocalContext.current
     // Kept here, above the screen switch, so leaving the chat and coming back does not offer the same setup sheet again.
@@ -188,6 +209,8 @@ internal fun Screens(
                 canLeave = state.providerConfigured,
                 onLeave = viewModel::closeProvider,
                 onFirstRunDone = viewModel::providerReady,
+                themeMode = themeMode,
+                onThemeMode = onThemeMode,
             )
         }
         Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS -> {
@@ -316,6 +339,7 @@ internal fun Screens(
                 setupStepsDone = setupStepsDone(
                     state.notificationsGranted, state.canScheduleExactAlarms, state.ignoringBatteryOptimizations,
                 ),
+                themeMode = themeMode,
             ),
             onBack = viewModel::closeSettings,
             onProviders = viewModel::openProvider,
@@ -325,6 +349,7 @@ internal fun Screens(
             onTaskLimit = viewModel::openProvider,
             onNotifications = { openNotificationSettings(context) },
             onBattery = viewModel::openScheduleOnboarding,
+            onThemeMode = onThemeMode,
         )
         Screen.SKILLS -> {
             val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

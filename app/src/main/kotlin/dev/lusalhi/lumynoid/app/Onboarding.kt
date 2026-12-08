@@ -113,6 +113,8 @@ internal fun FirstRunFlow(
     state: ProvidersState,
     viewModel: ProvidersViewModel,
     onFirstRunDone: () -> Unit,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
 ) {
     val form = state.form ?: return
     var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
@@ -121,7 +123,7 @@ internal fun FirstRunFlow(
     BackHandler(enabled = step.previous() != null) { if (!locked) step.previous()?.let { step = it } }
 
     when (step) {
-        OnboardingStep.WELCOME -> WelcomeScreen(onStart = { step = OnboardingStep.CHOOSE })
+        OnboardingStep.WELCOME -> WelcomeScreen(themeMode, onThemeMode, onStart = { step = OnboardingStep.CHOOSE })
         OnboardingStep.CHOOSE -> ChooseProviderScreen(
             form = form,
             onBack = { step = OnboardingStep.WELCOME },
@@ -219,13 +221,22 @@ private val SupportingStyle: TextStyle
 
 // ---- Welcome ------------------------------------------------------------------------------------------------
 
+/** The first screen. The theme control above Get started applies at once and adds no step. */
 @Composable
-private fun WelcomeScreen(onStart: () -> Unit) {
+internal fun WelcomeScreen(themeMode: ThemeMode, onThemeMode: (ThemeMode) -> Unit, onStart: () -> Unit) {
     val colors = LumynoidTheme.colors
     OnboardingFrame(
         step = null,
         onBack = null,
         bottom = {
+            LumynoidSegmented(
+                options = ThemeMode.entries,
+                selected = themeMode,
+                label = { stringResource(it.labelRes()) },
+                onSelect = onThemeMode,
+                role = Role.RadioButton,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
             PrimaryButton(
                 text = stringResource(R.string.onboarding_welcome_action),
                 onClick = onStart,

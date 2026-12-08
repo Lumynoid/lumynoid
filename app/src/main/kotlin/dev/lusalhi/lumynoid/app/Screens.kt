@@ -6,7 +6,6 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -337,7 +336,7 @@ private fun Composer(
     onStop: () -> Unit,
 ) {
     val colors = LumynoidTheme.colors
-    val dark = isSystemInDarkTheme()
+    val dark = LumynoidTheme.isDark
     val shape = LumynoidShapes.composer
     val hint = stringResource(R.string.chat_input_hint)
     val stopLabel = stringResource(R.string.chat_stop)

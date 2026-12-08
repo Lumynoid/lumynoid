@@ -45,6 +45,12 @@ import kotlinx.coroutines.withContext
 
 /** Only this nonexported, internet-denied process renders untrusted HTML. */
 class ArtifactHtmlActivity : ComponentActivity() {
+    // Reads the saved choice from disk, so this process follows a change made in the main one.
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        themeOverrideFor(newBase)?.let(::applyOverrideConfiguration)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         var loading by mutableStateOf(true)

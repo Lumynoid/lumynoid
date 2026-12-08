@@ -78,6 +78,7 @@ class AppGraph(private val application: Application) {
         )
     }
 
+    internal val themeMode = ThemeModeSetting(application)
     internal val cliSkills by lazy { AndroidCliSkillRuntime(application) }
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -313,6 +314,7 @@ class LumynoidApp : Application() {
         }
         // First, before the lazy graph: a crash while the graph builds must still be recorded (AD-25).
         CrashHandler.install(this)
+        if (getProcessName() == packageName) syncApplicationNightMode(this)
     }
 
     val graph: AppGraph by lazy { AppGraph(this) }

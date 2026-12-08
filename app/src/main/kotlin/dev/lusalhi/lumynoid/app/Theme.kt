@@ -1,6 +1,6 @@
 package dev.lusalhi.lumynoid.app
 
-import androidx.compose.foundation.isSystemInDarkTheme
+import android.content.res.Configuration
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -14,6 +14,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -200,12 +201,20 @@ private val LumynoidMonoStyle = TextStyle(
 
 internal val LocalLumynoidColors = staticCompositionLocalOf { LumynoidColors.Light }
 
+internal val LocalLumynoidDark = staticCompositionLocalOf { false }
+
 /** Access to the design tokens that Material 3 has no role for, plus the mono "data" style. */
 internal object LumynoidTheme {
     val colors: LumynoidColors
         @Composable
         @ReadOnlyComposable
         get() = LocalLumynoidColors.current
+
+    /** Whether the dark tokens are in use. Read this rather than the system flag, so the user's theme choice wins. */
+    val isDark: Boolean
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalLumynoidDark.current
 
     /** Geist Mono 13/18 regular, for paths, commands and other data. */
     val mono: TextStyle get() = LumynoidMonoStyle
@@ -214,12 +223,15 @@ internal object LumynoidTheme {
     val monoFamily: FontFamily get() = GeistMono
 }
 
-/** Fixed light and dark themes that follow the system setting; wallpaper colours are never used. */
+/**
+ * Fixed light and dark themes; wallpaper colours are never used. The mode comes from the activity's resolved
+ * configuration, which carries the user's [ThemeMode] choice (System follows the phone).
+ */
 @Composable
 internal fun LumynoidTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+    val dark = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     val tokens = if (dark) LumynoidColors.Dark else LumynoidColors.Light
-    CompositionLocalProvider(LocalLumynoidColors provides tokens) {
+    CompositionLocalProvider(LocalLumynoidColors provides tokens, LocalLumynoidDark provides dark) {
         MaterialTheme(
             colorScheme = lumynoidColorScheme(dark),
             typography = lumynoidTypography,
