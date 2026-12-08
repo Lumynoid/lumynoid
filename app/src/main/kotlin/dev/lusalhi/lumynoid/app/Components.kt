@@ -74,6 +74,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
@@ -558,7 +561,8 @@ internal fun OnboardingField(
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+        modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+            .then(if (errorText != null) Modifier.semantics { error(errorText) } else Modifier),
         enabled = enabled,
         singleLine = singleLine,
         minLines = if (singleLine) 1 else minLines,
@@ -832,7 +836,20 @@ internal fun LumynoidMenu(
         }
     }
     Popup(popupPositionProvider = position, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
-        Box(Modifier.padding(start = MenuShadowSide, end = MenuShadowSide, top = MenuShadowTop, bottom = MenuShadowBottom)) {
+        // A tap on the transparent shadow room is outside the card, so it dismisses like any outside tap.
+        Box(
+            Modifier
+                .pointerInput(onDismiss) {
+                    val side = MenuShadowSide.toPx()
+                    val top = MenuShadowTop.toPx()
+                    val bottom = MenuShadowBottom.toPx()
+                    detectTapGestures(onTap = { at ->
+                        val onCard = at.x in side..(size.width - side) && at.y in top..(size.height - bottom)
+                        if (!onCard) onDismiss()
+                    })
+                }
+                .padding(start = MenuShadowSide, end = MenuShadowSide, top = MenuShadowTop, bottom = MenuShadowBottom),
+        ) {
             Column(
                 Modifier
                     .width(272.dp)
@@ -840,6 +857,7 @@ internal fun LumynoidMenu(
                     .background(colors.bg, LumynoidShapes.card)
                     .border(1.dp, colors.border, LumynoidShapes.card)
                     .clip(LumynoidShapes.card)
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 6.dp),
                 content = content,
             )

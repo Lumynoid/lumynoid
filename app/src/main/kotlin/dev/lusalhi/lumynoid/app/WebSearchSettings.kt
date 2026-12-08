@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -272,8 +273,8 @@ private fun SearchToggle(label: String, checked: Boolean, enabled: Boolean, onCh
             style = MaterialTheme.typography.bodyLarge,
             color = if (enabled) colors.text else colors.text3,
         )
-        // The row carries the toggle semantics; the pill only draws it.
-        Box(Modifier.clearAndSetSemantics {}) {
+        // The row carries the toggle semantics and focus; the pill only draws it.
+        Box(Modifier.clearAndSetSemantics {}.focusProperties { canFocus = false }) {
             LumynoidSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
         }
     }
