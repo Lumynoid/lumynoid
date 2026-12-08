@@ -676,8 +676,11 @@ internal val APPROVAL_SUMMARY_FIELDS =
         "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
 internal val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
     setOf("skillSourceDocument", "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
-/** Package cards show what is installed, from where, into which environment and project on the card face; the digest is a detail. */
-internal val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment", "project")
+/**
+ * Package cards show what is installed, from where and into which environment on the card face; the digest is a detail. The
+ * environment is shared by every project (AD-28), so there is no project field.
+ */
+internal val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment")
 /** A program run shows everything it will do on the card face: program, each argument, stdin, working folder and time limit. */
 internal val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

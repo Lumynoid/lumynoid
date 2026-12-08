@@ -202,6 +202,23 @@ class AppGraph(private val application: Application) {
         }
     }
 
+    /**
+     * Removes the per-project package roots of a version before the shared package environment; plans and workspaces stay.
+     * A failure is logged and retried at the next start.
+     */
+    internal fun removeLegacyPackageRoots() {
+        if (Application.getProcessName() != application.packageName) return
+        agentScope.launch {
+            try {
+                UserlandRuntime.removeLegacyPackageRoots(application)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("LegacyPackageRootCleanup", "Cleanup paused; will retry when the app starts again", e)
+            }
+        }
+    }
+
     internal fun reconcileSchedulesInBackground(
         updateSystemZone: Boolean = false,
         overrideZoneId: String? = null,

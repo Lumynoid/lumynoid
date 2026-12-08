@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
         val graph = (application as LumynoidApp).graph
         graph.adoptLegacyWorkspaces()
         graph.removeLegacyRootfs()
+        graph.removeLegacyPackageRoots()
         graph.reconcileSchedulesInBackground()
         viewModel.connectAgent()
     }

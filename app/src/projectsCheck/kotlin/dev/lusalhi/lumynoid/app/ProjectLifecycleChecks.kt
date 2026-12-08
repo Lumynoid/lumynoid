@@ -403,6 +403,8 @@ internal suspend fun checkProjectDeletion(context: Context) = coroutineScope {
         },
     )
     var interruptedCleanup: Job? = null
+    // The Linux package environment every project shares (AD-28); only this marker is added and removed, the owner's packages stay.
+    val sharedPackages = File(context.filesDir, "package-env/shared-$nonce.marker")
     try {
         val data = first.data
         first.awaitIdle("runner recovery before project-deletion checks")
@@ -419,6 +421,10 @@ internal suspend fun checkProjectDeletion(context: Context) = coroutineScope {
         val sharedRuntime = File(context.filesDir, "userland/shared-$nonce.marker").apply {
             parentFile!!.mkdirs()
             writeText("shared runtime $nonce")
+        }
+        sharedPackages.apply {
+            parentFile!!.mkdirs()
+            writeText("shared packages $nonce")
         }
         val legacy = File(context.filesDir, "workspaces/legacy-$nonce/notes.txt").apply {
             parentFile!!.mkdirs()
@@ -481,6 +487,7 @@ internal suspend fun checkProjectDeletion(context: Context) = coroutineScope {
         expect(data.projects.observeAll().first().single { it.id == doomed.id }.deleting, "marker survives interruption")
         expect(first.workspaceDir(doomed.workspaceId).exists(), "workspace survives interruption")
         expectEquals("shared runtime $nonce", sharedRuntime.readText(), "shared runtime untouched by interruption")
+        expectEquals("shared packages $nonce", sharedPackages.readText(), "shared package environment untouched by interruption")
         expectEquals("legacy $nonce", legacy.readText(), "legacy workspace untouched by interruption")
         first.close()
 
@@ -527,6 +534,7 @@ internal suspend fun checkProjectDeletion(context: Context) = coroutineScope {
             expectEquals(survivorContent, File(second.workspaceDir(survivor.workspaceId), "index.html").readText(), "survivor workspace kept")
             expect(second.installsDir(survivor.workspaceId).isDirectory, "survivor installs kept")
             expectEquals("shared runtime $nonce", sharedRuntime.readText(), "shared runtime kept")
+            expectEquals("shared packages $nonce", sharedPackages.readText(), "shared package environment kept")
             expectEquals("legacy $nonce", legacy.readText(), "legacy workspace kept")
             expectEquals(listOf(survivor.id), reopened.projects.observeAll().first().map { it.id }, "only the survivor project remains")
             expectEquals(setOf(b1.id, plain.id), reopened.conversations.observeAll().first().map { it.id }.toSet(), "survivor and plain chats remain")
@@ -551,5 +559,6 @@ internal suspend fun checkProjectDeletion(context: Context) = coroutineScope {
     } finally {
         withContext(NonCancellable) { interruptedCleanup?.cancelAndJoin() }
         first.close()
+        sharedPackages.delete()
     }
 }

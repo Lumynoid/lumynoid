@@ -30,7 +30,6 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.util.concurrent.ConcurrentHashMap
 
 /** How the glibc (Debian stable arm64) rootfs is launched: apt and dpkg need fake root, /proc and an sbin PATH. */
 internal object GlibcGuest {
@@ -317,22 +316,28 @@ internal fun dpkgMismatch(before: Map<String, DpkgEntry>, plan: PackagePlan, aft
 }
 
 /**
- * Package tools for project chats. 9.2 resolves a request into a plan; 9.3 installs exactly that plan into the project's own
- * copy of the glibc rootfs (`root`), through a staging copy that replaces `root` by a single rename. Tool instances are
- * built per task so that [assess] and [describe], which see only arguments, are bound to the task's project.
+ * Package tools for project chats (AD-28). There is one package environment for the whole app: `root` in [environmentDirectory],
+ * a copy of the glibc base rootfs made at the first install, with its `root.old`, `.stage-*` and apt state beside it. A plan
+ * resolves a request against it; an install applies exactly that plan through a staging copy that replaces `root` by a single
+ * rename. Plans stay per workspace in [planStorage]. Tool instances are built per task so that [assess] and [describe], which
+ * see only arguments, are bound to the task's project and workspace.
  */
 internal class PackagePlans(
-    private val storage: Path,
+    /** `package-plans`: one folder per workspace holding only its pending `plan.json`. */
+    private val planStorage: Path,
+    /** `package-env`: the shared package environment. */
+    private val environmentDirectory: Path,
     private val environment: GlibcEnvironment,
     private val guest: AptGuest,
     private val redact: (String) -> String = { it },
-    /** Starts programs from a project's `root` for [PackageRunTool]; null leaves the run tool out. */
+    /** Starts programs from the shared `root` for [PackageRunTool]; null leaves the run tool out. */
     private val runGuest: PackageRunGuest? = null,
     /** The project's workspace files, for validating the run tool's working folder. */
     private val files: CodingWorkspace? = null,
 ) {
-    private val locks = ConcurrentHashMap<String, Mutex>()
-    private val workspaces = CodingWorkspace(storage)
+    /** Guards everything that reads or changes the shared environment: plan, install, run and [installedRoot]. */
+    private val lock = Mutex()
+    private val workspaces = CodingWorkspace(planStorage)
 
     /**
      * Empty outside project chats: plain chats never see package tools. [allowRun] is false for scheduled tasks, which
@@ -350,54 +355,61 @@ internal class PackagePlans(
     }
 
     /**
-     * The project's installed root for 9.4 (guest execution), or null when it has none. Runs under the workspace lock, so it
-     * waits for an install in progress and first repairs an interrupted rename.
+     * The shared installed root, or null when nothing is installed yet. Runs under the environment lock, so it waits for an
+     * install in progress and first repairs an interrupted rename.
      */
-    suspend fun installedRoot(workspaceId: String): Path? = lock(workspaceId).withLock {
-        withContext(Dispatchers.IO) {
-            val directory = workspaces.existingDirectory(workspaceId) ?: return@withContext null
-            recover(directory)
-            directory.resolve(ROOT_DIR).takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) && readMarker(it) != null }
-        }
-    }
+    suspend fun installedRoot(): Path? = withInstalledRoot { it }
 
     /**
-     * Runs [block] with the project's installed root (null when it has none) while holding the workspace lock that installs
-     * and plans also take, so a program never runs in a root that is being swapped and an install waits for the program.
-     * An interrupted swap is repaired first.
+     * Runs [block] with the shared installed root (null when nothing is installed) while holding the environment lock that
+     * installs and plans also take, so a program never runs in a root that is being swapped and an install waits for the
+     * program. An interrupted swap is repaired first.
      */
-    suspend fun <T> withInstalledRoot(workspaceId: String, block: suspend (Path?) -> T): T = lock(workspaceId).withLock {
+    suspend fun <T> withInstalledRoot(block: suspend (Path?) -> T): T = lock.withLock {
         val root = withContext(Dispatchers.IO) {
-            val directory = workspaces.existingDirectory(workspaceId) ?: return@withContext null
+            val directory = existingEnvironmentDirectory() ?: return@withContext null
             recover(directory)
             directory.resolve(ROOT_DIR).takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) && readMarker(it) != null }
         }
         block(root)
     }
 
-    private fun lock(workspaceId: String) = locks.computeIfAbsent(workspaceId) { Mutex() }
-
     private fun failure(message: String) = ToolOutcome(message, succeeded = false)
 
     private fun tail(output: String) = redact(output).trim().takeLast(1_200)
 
-    // --- target environment: the project's own root when it has one, otherwise the shared base rootfs
+    // --- target environment: the shared root once something is installed, otherwise the base rootfs
 
     /** The rootfs a plan is made against and an install copies from, plus the environment it descends from. */
     private class Target(val rootfs: Path, val environmentVersion: String, val environmentSha256: String)
 
-    /** The project root as it is right now, read-only: `root`, or `root.old` while a rename was interrupted. */
-    private fun projectRootOf(directory: Path?): Path? {
+    /**
+     * The shared environment directory, created on first use. It must be a real directory, never a link, and its real path
+     * is what the guest gets as its root: link2symlink records absolute host paths, so every caller must use this one form.
+     */
+    private fun environmentDirectory(): Path {
+        if (!Files.exists(environmentDirectory, NOFOLLOW_LINKS)) Files.createDirectories(environmentDirectory)
+        return existingEnvironmentDirectory() ?: throw IOException("Invalid package environment directory")
+    }
+
+    /** The same checks as [environmentDirectory] without creating anything; null when it is absent or invalid. */
+    private fun existingEnvironmentDirectory(): Path? {
+        if (!Files.isDirectory(environmentDirectory, NOFOLLOW_LINKS)) return null
+        return environmentDirectory.toRealPath().takeIf { ':' !in it.toString() }
+    }
+
+    /** The shared root as it is right now, read-only: `root`, or `root.old` while a rename was interrupted. */
+    private fun environmentRootOf(directory: Path?): Path? {
         if (directory == null) return null
         return listOf(ROOT_DIR, ROOT_OLD_DIR).map(directory::resolve).firstOrNull { Files.isDirectory(it, NOFOLLOW_LINKS) }
     }
 
     /** Null when there is no usable environment. Never creates or repairs anything. */
-    private fun targetOf(directory: Path?): Target? {
-        val projectRoot = projectRootOf(directory)
-        if (projectRoot != null) {
-            val (version, sha256) = readMarker(projectRoot) ?: return null
-            return Target(projectRoot, version, sha256)
+    private fun targetOf(directory: Path? = existingEnvironmentDirectory()): Target? {
+        val sharedRoot = environmentRootOf(directory)
+        if (sharedRoot != null) {
+            val (version, sha256) = readMarker(sharedRoot) ?: return null
+            return Target(sharedRoot, version, sha256)
         }
         val base = environment.installer.locate() ?: return null
         return Target(base, environment.spec.version, environment.spec.sha256)
@@ -419,7 +431,7 @@ internal class PackagePlans(
     }
 
     /**
-     * Repairs what a crash or kill can leave behind; only call under the workspace lock. A lone `root.old` is the last good
+     * Repairs what a crash or kill can leave behind; only call under the environment lock. A lone `root.old` is the last good
      * environment of an interrupted swap and comes back; a `root.old` next to `root` is a finished swap's leftover.
      */
     private fun recover(directory: Path) {
@@ -430,9 +442,9 @@ internal class PackagePlans(
         if (Files.exists(root, NOFOLLOW_LINKS)) forceDeleteTree(old) else Files.move(old, root, ATOMIC_MOVE)
     }
 
-    /** Creates the per-project apt state, bound over the guest's apt directories, with an empty archive cache. */
+    /** Creates the shared apt state, bound over the guest's apt directories, with an empty archive cache. */
     private fun prepareApt(directory: Path): Map<String, String> {
-        val apt = ensureDirectory(directory, "apt")
+        val apt = ensureDirectory(directory, APT_DIR)
         val lists = ensureDirectory(apt, "lists")
         ensureDirectory(lists, "partial")
         val cache = ensureDirectory(apt, "cache")
@@ -470,8 +482,9 @@ internal class PackagePlans(
         override val name = "shell_package_plan"
         override val requiresWorkspace = true
         override val description =
-            "Resolve Debian arm64 (glibc) packages and their dependencies into a plan for this project, after the owner approves " +
-                "contacting the Debian repository. Nothing is downloaded or installed. Then call shell_package_install with the plan digest."
+            "Resolve Debian arm64 (glibc) packages and their dependencies into a plan against the package environment that all " +
+                "projects share, after the owner approves contacting the Debian repository. Nothing is downloaded or installed. " +
+                "Then call shell_package_install with the plan digest."
         override val inputSchema = strictObjectSchema(buildJsonObject {
             put("packages", buildJsonObject {
                 put("type", "array")
@@ -487,7 +500,7 @@ internal class PackagePlans(
         override fun assess(args: JsonObject) = if (names(args) == null) RiskAssessment.DENIED else RiskAssessment.EGRESS
 
         override fun describe(args: JsonObject): UiText {
-            val target = targetOf(workspaces.existingDirectory(workspaceId))
+            val target = targetOf()
             return UiText(
                 "package_plan", mapOf(
                     "packages" to JsonPrimitive(names(args).orEmpty().joinToString(", ")),
@@ -495,35 +508,35 @@ internal class PackagePlans(
                     "environment" to JsonPrimitive(
                         environmentText(target?.environmentVersion ?: environment.spec.version, target?.environmentSha256 ?: environment.spec.sha256),
                     ),
-                    "project" to JsonPrimitive(projectId),
                 ),
             )
         }
 
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
             val requested = names(args) ?: return failure("Invalid package request.")
-            return lock(workspaceId).withLock {
+            return lock.withLock {
                 withContext(Dispatchers.IO) {
                     try {
                         plan(context, requested)
                     } catch (_: UserlandSetupRequired) {
                         failure(SETUP_REQUIRED)
                     } catch (_: IOException) {
-                        failure("Could not prepare the package state for this project.")
+                        failure("Could not prepare the package state.")
                     }
                 }
             }
         }
 
         private suspend fun plan(context: ToolContext, requested: List<String>): ToolOutcome {
-            val existing = workspaces.existingDirectory(workspaceId)
-            if (targetOf(existing) == null) return failure(if (projectRootOf(existing) != null) ENVIRONMENT_DAMAGED else SETUP_REQUIRED)
-            val directory = workspaces.directory(workspaceId)
+            val existing = existingEnvironmentDirectory()
+            if (targetOf(existing) == null) return failure(if (environmentRootOf(existing) != null) ENVIRONMENT_DAMAGED else SETUP_REQUIRED)
+            val directory = environmentDirectory()
             recover(directory)
             val target = targetOf(directory) ?: return failure(ENVIRONMENT_DAMAGED)
             val status = readStatus(target.rootfs) ?: return failure(ENVIRONMENT_DAMAGED)
-            // A new request supersedes the previous plan, even if this one fails.
-            Files.deleteIfExists(directory.resolve(PLAN_FILE))
+            // A new request supersedes this workspace's previous plan, even if this one fails. Other workspaces keep theirs.
+            val planDirectory = workspaces.directory(workspaceId)
+            Files.deleteIfExists(planDirectory.resolve(PLAN_FILE))
             val binds = prepareApt(directory)
 
             val update = guest.run(
@@ -557,14 +570,13 @@ internal class PackagePlans(
             } catch (_: IllegalArgumentException) {
                 return failure("The resolved plan is not valid. No plan was saved.")
             }
-            write(directory.resolve(PLAN_FILE), plan.toJson())
+            write(planDirectory.resolve(PLAN_FILE), plan.toJson())
             return ToolOutcome(summary(plan, target, resolved.alreadyInstalled), target = plan.digest, succeeded = true)
         }
 
         private fun summary(plan: PackagePlan, target: Target, already: List<String>) = buildString {
             append("Package plan ").append(plan.digest).append('\n')
             append("Environment: ").append(environmentText(target.environmentVersion, target.environmentSha256)).append('\n')
-            append("Project: ").append(plan.projectId).append('\n')
             append("Source: ").append(plan.source).append('\n')
             append("Requested:\n").append(requestedLines(plan)).append('\n')
             append("Dependencies:\n").append(dependencyLines(plan)).append('\n')
@@ -582,8 +594,8 @@ internal class PackagePlans(
         override val requiresWorkspace = true
         override val description =
             "Ask the owner to approve a saved package plan by its digest, then download exactly those packages, verify them, and " +
-                "install them in this project's own Linux environment. Other projects are not affected. Fails without changing " +
-                "the project if anything differs from the plan."
+                "install them in the Linux package environment that all projects share, so every project can run them. Fails " +
+                "without changing the environment if anything differs from the plan or the installed packages changed since it was made."
         override val inputSchema = strictObjectSchema(buildJsonObject {
             put("plan", buildJsonObject {
                 put("type", "string")
@@ -591,11 +603,15 @@ internal class PackagePlans(
             })
         })
 
-        override fun assess(args: JsonObject) = if (currentPlan(args) == null) RiskAssessment.DENIED else RiskAssessment.PERSISTENT
+        /**
+         * Depends only on the stored plan's identity, never on the live environment: an install from another project while
+         * this card waits must not void the approval, so that [execute] can refuse the plan with [STALE_PLAN] instead.
+         */
+        override fun assess(args: JsonObject) = if (storedPlan(args) == null) RiskAssessment.DENIED else RiskAssessment.PERSISTENT
 
-        /** Reads the stored plan on every call, so a changed plan, project or environment changes the card and voids the approval. */
+        /** Reads the stored plan on every call, so a changed plan changes the card and voids the approval. Every field comes from the plan. */
         override fun describe(args: JsonObject): UiText {
-            val plan = currentPlan(args)
+            val plan = storedPlan(args)
                 ?: return UiText("package_install", mapOf("plan" to JsonPrimitive(digestArg(args).orEmpty())))
             return UiText(
                 "package_install", mapOf(
@@ -604,23 +620,21 @@ internal class PackagePlans(
                     "dependencies" to JsonPrimitive(dependencyLines(plan)),
                     "source" to JsonPrimitive(plan.source),
                     "environment" to JsonPrimitive(environmentText(plan.environmentVersion, plan.environmentSha256)),
-                    "project" to JsonPrimitive(plan.projectId),
                     "sizeBytes" to JsonPrimitive(plan.downloadBytes),
                 ),
             )
         }
 
-        override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome = lock(workspaceId).withLock {
+        override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome = lock.withLock {
             withContext(Dispatchers.IO) {
-                val stale = "The plan is missing or no longer valid for this project's current packages. Request a new plan."
-                currentPlan(args) ?: return@withContext failure(stale)
+                currentPlan(args) ?: return@withContext failure(STALE_PLAN)
                 try {
-                    val directory = workspaces.directory(workspaceId)
+                    val directory = environmentDirectory()
                     recover(directory)
-                    val plan = currentPlan(args) ?: return@withContext failure(stale)
+                    val plan = currentPlan(args) ?: return@withContext failure(STALE_PLAN)
                     install(plan, directory, context)
                 } catch (e: IOException) {
-                    failure("Installation could not be completed: ${tail(e.message.orEmpty())}. The project's packages are unchanged.")
+                    failure("Installation could not be completed: ${tail(e.message.orEmpty())}. The installed packages are unchanged.")
                 }
             }
         }
@@ -631,15 +645,21 @@ internal class PackagePlans(
             return value.content.takeIf { value.isString && PlannedPackage.SHA256.matches(it) }
         }
 
-        /**
-         * The stored plan when it is exactly the approved digest, this task's project and workspace, and the environment and
-         * installed-package state it was made against.
-         */
-        private fun currentPlan(args: JsonObject): PackagePlan? {
+        /** The stored plan when it is exactly the approved digest for this task's project and workspace. */
+        private fun storedPlan(args: JsonObject): PackagePlan? {
             val digest = digestArg(args) ?: return null
             val plan = loadPlan(workspaceId) ?: return null
             if (plan.digest != digest || plan.projectId != projectId || plan.workspaceId != workspaceId) return null
-            val target = targetOf(workspaces.existingDirectory(workspaceId)) ?: return null
+            return plan
+        }
+
+        /**
+         * [storedPlan] when the environment and installed-package state are still the ones it was made against. An install
+         * from any project changes that state, so it makes every other pending plan stale. Call only under the lock.
+         */
+        private fun currentPlan(args: JsonObject): PackagePlan? {
+            val plan = storedPlan(args) ?: return null
+            val target = targetOf() ?: return null
             if (plan.environmentVersion != target.environmentVersion || plan.environmentSha256 != target.environmentSha256) return null
             val status = readStatus(target.rootfs) ?: return null
             if (plan.stateSha256 != sha256Hex(status)) return null
@@ -653,12 +673,12 @@ internal class PackagePlans(
                 copyRootfsTree(source.rootfs, stage)
                 val staged = readStatus(stage) ?: throw InstallFailure("The copied environment has no dpkg status.")
                 if (sha256Hex(staged) != plan.stateSha256) {
-                    throw InstallFailure("The project's packages changed while the environment was copied. Request a new plan.")
+                    throw InstallFailure("The installed packages changed while the environment was copied. Request a new plan.")
                 }
-                val before = parseDpkgStatus(staged) ?: throw InstallFailure("The installed package list of this project could not be read.")
+                val before = parseDpkgStatus(staged) ?: throw InstallFailure("The installed package list could not be read.")
 
                 val binds = prepareApt(directory)
-                val archives = directory.resolve("apt/cache/archives")
+                val archives = directory.resolve("$APT_DIR/cache/archives")
                 val pins = plan.packages.map { "${it.name}=${it.version}" }
                 // Apt lists are removed after every attempt, so a retry fetches (signed) metadata again before it downloads.
                 if (!hasLists(directory)) runApt(context, stage, binds, listOf("update", "--error-on=any"), UPDATE_TIMEOUT_MILLIS, "Fetching package metadata")
@@ -687,20 +707,20 @@ internal class PackagePlans(
                 withContext(NonCancellable) { commit(directory, stage) }
                 return ToolOutcome(
                     buildString {
-                        append("Installed ").append(plan.packages.size).append(" package(s) in project ").append(plan.projectId)
-                        append(" (plan ").append(plan.digest).append("). The dpkg result matches the plan.\n")
+                        append("Installed ").append(plan.packages.size).append(" package(s) in the shared package environment")
+                        append(" (plan ").append(plan.digest).append("). The dpkg result matches the plan, and every project can run them.\n")
                         plan.packages.forEach { append(it.name).append(' ').append(it.version).append('\n') }
                     }.trim(),
                     target = plan.digest, succeeded = true,
                 )
             } catch (e: InstallFailure) {
-                return failure("${e.message} The project's packages are unchanged.")
+                return failure("${e.message} The installed packages are unchanged.")
             } finally {
                 // Best effort: a failure here must not hide the real result (a committed install is not "unchanged").
                 // Leftovers are removed by `recover` and `prepareApt`.
                 withContext(NonCancellable + Dispatchers.IO) {
                     runCatching { forceDeleteTree(stage) }
-                    runCatching { forceDeleteTree(directory.resolve("apt")) }
+                    runCatching { forceDeleteTree(directory.resolve(APT_DIR)) }
                 }
             }
         }
@@ -712,7 +732,7 @@ internal class PackagePlans(
             }
         }
 
-        private fun hasLists(directory: Path): Boolean = Files.list(directory.resolve("apt/lists")).use { entries ->
+        private fun hasLists(directory: Path): Boolean = Files.list(directory.resolve("$APT_DIR/lists")).use { entries ->
             entries.anyMatch { it.fileName.toString().let { name -> name != "partial" && name != "lock" } }
         }
 
@@ -740,7 +760,7 @@ internal class PackagePlans(
             if (missing.isNotEmpty()) throw InstallFailure("The planned package ${expected.getValue(missing.sorted().first()).name} was not downloaded.")
         }
 
-        /** Makes the staged environment the project's `root`; the old one stays restorable until the new one is in place. */
+        /** Makes the staged environment the shared `root`; the old one stays restorable until the new one is in place. */
         private fun commit(directory: Path, stage: Path) {
             val root = directory.resolve(ROOT_DIR)
             val old = directory.resolve(ROOT_OLD_DIR)
@@ -806,12 +826,15 @@ internal class PackagePlans(
         const val MAX_PLAN_PACKAGES = 400
         const val PLAN_FILE = "plan.json"
 
-        /** The project's own copy of the glibc rootfs, and the previous one while it is being replaced. */
+        /** The shared copy of the glibc rootfs, and the previous one while it is being replaced. */
         const val ROOT_DIR = "root"
         const val ROOT_OLD_DIR = "root.old"
         const val STAGE_PREFIX = ".stage-"
 
-        /** Inside a project root: `<environment version> <environment sha256>` of the base rootfs it descends from. */
+        /** Apt lists and download cache, bound over the guest's apt directories while planning and installing. */
+        const val APT_DIR = "apt"
+
+        /** Inside the shared root: `<environment version> <environment sha256>` of the base rootfs it descends from. */
         const val ROOT_MARKER = ".lumynoid-package-root"
         private const val PLAN_FILE_LIMIT = 1L shl 20
         private const val STATUS_LIMIT = 64L shl 20
@@ -820,14 +843,17 @@ internal class PackagePlans(
         private const val DOWNLOAD_TIMEOUT_MILLIS = 30 * 60_000L
         private const val INSTALL_TIMEOUT_MILLIS = 30 * 60_000L
 
-        /** Keeps apt's auto-installed marks in the per-project cache bind, not in the root a plan is made against. */
+        /** Keeps apt's auto-installed marks in the apt cache bind, not in the root a plan is made against. */
         val APT_STATE_OPTIONS = listOf("-o", "Dir::State::extended_states=/var/cache/apt/extended_states")
 
         val PACKAGE_NAME = Regex("[a-z0-9][a-z0-9+.\\-]{1,62}")
         const val SETUP_REQUIRED =
             "The Linux glibc package environment is not set up. Call shell_glibc_setup, then request the plan again. Nothing was contacted."
         const val ENVIRONMENT_DAMAGED =
-            "The package environment of this project is damaged or incomplete. Nothing was contacted or changed."
+            "The package environment is damaged or incomplete. Nothing was contacted or changed."
+        const val STALE_PLAN =
+            "The plan is missing or no longer matches the installed packages; they may have changed since it was made, for " +
+                "example by an install from another project. Request a new plan. Nothing was downloaded or changed."
 
         /** The repositories the rootfs trusts (Signed-By the Debian archive keyring). Plans may only point here. */
         val SOURCES = listOf("http://deb.debian.org/debian", "http://deb.debian.org/debian-security")

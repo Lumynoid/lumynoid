@@ -276,7 +276,7 @@ class NodeRuntimeTest {
     }
 
     @Test
-    fun aProjectRootCopiedFromTheBaseRootfsHasNoNodeAndTheSameSize() {
+    fun theSharedPackageRootCopiedFromTheBaseRootfsHasNoNodeAndTheSameSize() {
         val debian = Files.createDirectories(base.resolve("userland-glibc/debian-trixie-minbase-20261121-r1"))
         Files.createDirectories(debian.resolve("usr/bin"))
         Files.write(debian.resolve("usr/bin/cat"), "cat".encodeToByteArray())
@@ -290,7 +290,7 @@ class NodeRuntimeTest {
             assertEquals(path, 0L, Files.list(debian.resolve(path)).use { it.count() })
         }
 
-        val root = Files.createDirectories(base.resolve("package-plans/workspace/root"))
+        val root = Files.createDirectories(base.resolve("package-env/root"))
         runBlocking { copyRootfsTree(debian, root) }
         fun entries(directory: Path) = Files.walk(directory).use { stream ->
             stream.toList().associate { directory.relativize(it).toString() to if (Files.isRegularFile(it, NOFOLLOW_LINKS)) Files.size(it) else -1L }

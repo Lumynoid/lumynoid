@@ -33,7 +33,7 @@ import java.nio.file.attribute.PosixFilePermissions
 class PackageRunTest {
     @get:Rule val files = TemporaryFolder()
 
-    private class Call(val argv: List<String>, val cwd: String, val root: Path, val timeoutMillis: Long)
+    private class Call(val argv: List<String>, val cwd: String, val root: Path, val timeoutMillis: Long, val workspaceId: String?)
 
     private val spec = RootfsSpec(
         "debian-trixie-minbase-20261121-r1",
@@ -47,24 +47,26 @@ class PackageRunTest {
 
     private val storage: Path get() = files.root.toPath().resolve("package-plans")
     private val workspaces: Path get() = files.root.toPath().resolve("workspaces")
-    private val projectDirectory: Path get() = storage.resolve("workspace-a")
-    private val root: Path get() = projectDirectory.resolve("root")
+    /** The one shared package environment (AD-28). */
+    private val environmentDirectory: Path get() = files.root.toPath().resolve("package-env")
+    private val root: Path get() = environmentDirectory.resolve("root")
     private val workspaceFiles: Path get() = workspaces.resolve("workspace-a")
 
     private fun plans(withRun: Boolean = true): PackagePlans = PackagePlans(
         storage,
+        environmentDirectory,
         GlibcEnvironment(RootfsInstaller(files.root.toPath().resolve("userland-glibc"), spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
         { _, _, _, _, _ -> error("apt must not run") },
         { redact(it) },
-        if (withRun) PackageRunGuest { _, argv, cwd, root, timeout ->
-            val call = Call(argv, cwd, root, timeout)
+        if (withRun) PackageRunGuest { context, argv, cwd, root, timeout ->
+            val call = Call(argv, cwd, root, timeout, context.workspaceId)
             calls += call
             handler(call)
         } else null,
         CodingWorkspace(workspaces),
     )
 
-    /** The project has its own root with the marker 9.3 writes, and the workspace files folder exists. */
+    /** The shared environment has a root with the marker an install writes, and the workspace files folder exists. */
     private fun installRoot() {
         Files.createDirectories(root.resolve("tmp"))
         Files.write(root.resolve(PackagePlans.ROOT_MARKER), "${spec.version} ${spec.sha256}\n".encodeToByteArray())
@@ -74,7 +76,10 @@ class PackageRunTest {
     private fun context(project: String? = "project-a", workspace: String? = "workspace-a") =
         ToolContext("task", "conversation", workspace, project)
 
-    private fun tool(plans: PackagePlans): Tool = plans.tools(context()).single { it.name == "shell_package_run" }
+    private fun contextB() = context(project = "project-b", workspace = "workspace-b")
+
+    private fun tool(plans: PackagePlans, context: ToolContext = context()): Tool =
+        plans.tools(context).single { it.name == "shell_package_run" }
 
     private fun args(
         program: String = "python3",
@@ -101,7 +106,7 @@ class PackageRunTest {
     // --- success and failure results
 
     @Test
-    fun runsTheProgramFromTheProjectRootInTheWorkspaceAndReturnsOutputAndExitCode() {
+    fun runsTheProgramFromTheSharedRootInTheWorkspaceAndReturnsOutputAndExitCode() {
         installRoot()
         handler = { ProcessResult.Exited(0, "hello\n") }
         val outcome = run(plans(), args(program = "python3", args = listOf("job.py", "--n", "3"), timeout = 30))
@@ -116,6 +121,25 @@ class PackageRunTest {
         assertEquals("/workspace", call.cwd)
         assertEquals(root, call.root)
         assertEquals(30_000L, call.timeoutMillis)
+        assertEquals("workspace-a", call.workspaceId)
+    }
+
+    @Test
+    fun anotherProjectRunsFromTheSameSharedRootWithItsOwnWorkspace() {
+        installRoot()
+        Files.createDirectories(workspaces.resolve("workspace-b/src"))
+        val plans = plans()
+        assertEquals(true, runBlocking { tool(plans).execute(args(), context()) }.succeeded)
+        val outcome = runBlocking { tool(plans, contextB()).execute(args(cwd = "src"), contextB()) }
+        assertEquals(outcome.output, true, outcome.succeeded)
+        assertEquals(listOf(root, root), calls.map { it.root })
+        // `/workspace` stays the task's own project: the guest binds the workspace of the calling task.
+        assertEquals(listOf("workspace-a", "workspace-b"), calls.map { it.workspaceId })
+        assertEquals("/workspace/src", calls.last().cwd)
+        // The working folder is checked against the calling project's workspace, not another one.
+        assertEquals(false, runBlocking { tool(plans).execute(args(cwd = "src"), context()) }.succeeded)
+        assertEquals(2, calls.size)
+        assertFalse(Files.exists(storage))
     }
 
     @Test
@@ -211,11 +235,13 @@ class PackageRunTest {
     // --- no root
 
     @Test
-    fun aProjectWithoutAnInstalledRootStartsNothing() {
+    fun withNoPackagesInstalledYetNothingStarts() {
         val outcome = run(plans(), args())
         assertEquals(false, outcome.succeeded)
-        assertTrue(outcome.output, "shell_package_plan" in outcome.output)
+        assertEquals(PackageRunTool.NO_ROOT, outcome.output)
+        assertTrue(outcome.output, outcome.output.startsWith("No packages are installed yet") && "shell_package_plan" in outcome.output)
         assertTrue(calls.isEmpty())
+        assertFalse(Files.exists(environmentDirectory))
         // No fallback to the shared base rootfs: even an installed base is not used.
         Files.createDirectories(files.root.toPath().resolve("userland-glibc").resolve(spec.version))
         assertEquals(false, run(plans(), args()).succeeded)
@@ -246,11 +272,11 @@ class PackageRunTest {
     @Test
     fun anInterruptedSwapIsRepairedBeforeTheProgramRuns() {
         installRoot()
-        Files.move(root, projectDirectory.resolve("root.old"))
+        Files.move(root, environmentDirectory.resolve("root.old"))
         val outcome = run(plans(), args())
         assertEquals(true, outcome.succeeded)
         assertEquals(root, calls.single().root)
-        assertFalse(Files.exists(projectDirectory.resolve("root.old")))
+        assertFalse(Files.exists(environmentDirectory.resolve("root.old")))
     }
 
     // --- time limit and Stop
@@ -296,27 +322,28 @@ class PackageRunTest {
 
         handler = { ProcessResult.Exited(0, "after stop\n") }
         assertEquals("[exit code 0]\nafter stop\n", run(plans, args()).output)
-        assertEquals(true, runBlocking { withTimeout(5_000) { plans.withInstalledRoot("workspace-a") { it != null } } })
+        assertEquals(true, runBlocking { withTimeout(5_000) { plans.withInstalledRoot { it != null } } })
     }
 
-    // --- one lock with installation
+    // --- one environment lock with installation, across projects
 
     @Test
-    fun aRunWaitsForTheWorkspaceLockAndAnInstallWaitsForTheRun() {
+    fun aRunWaitsForTheEnvironmentLockAndAnInstallWaitsForTheRun() {
         installRoot()
+        Files.createDirectories(workspaces.resolve("workspace-b"))
         val plans = plans()
         runBlocking {
-            // An install (or plan) holding the workspace lock: the run does not start until it lets go.
+            // An install (or plan) from any project holding the environment lock: a run in another project waits until it lets go.
             val release = CompletableDeferred<Unit>()
             val holding = CompletableDeferred<Unit>()
             val installer = launch(Dispatchers.Default) {
-                plans.withInstalledRoot("workspace-a") {
+                plans.withInstalledRoot {
                     holding.complete(Unit)
                     release.await()
                 }
             }
             holding.await()
-            val running = launch(Dispatchers.Default) { tool(plans).execute(args(), context()) }
+            val running = launch(Dispatchers.Default) { tool(plans, contextB()).execute(args(), contextB()) }
             delay(150)
             assertTrue(calls.isEmpty())
             release.complete(Unit)
@@ -335,7 +362,7 @@ class PackageRunTest {
             val longRun = launch(Dispatchers.Default) { tool(plans).execute(args(), context()) }
             started.await()
             var entered = false
-            val waiting = launch(Dispatchers.Default) { plans.withInstalledRoot("workspace-a") { entered = true } }
+            val waiting = launch(Dispatchers.Default) { plans.withInstalledRoot { entered = true } }
             delay(150)
             assertFalse(entered)
             finish.complete(Unit)
@@ -472,6 +499,7 @@ class PackageRunTest {
         assertEquals(stdin, card.args.getValue("stdin").content)
         assertEquals("/workspace/src", card.args.getValue("directory").content)
         assertEquals("45", card.args.getValue("timeout").content)
+        // The run card keeps its project: /workspace is still the project's own.
         assertEquals("project-a", card.args.getValue("project").content)
 
         val plain = tool(plans()).describe(args(args = null))

@@ -176,6 +176,46 @@ private const val LEGACY_ROOTFS_DIRECTORY = "userland"
  */
 internal fun removeLegacyRootfs(files: Path) = forceDeleteTree(files.resolve(LEGACY_ROOTFS_DIRECTORY))
 
+/** Where versions before 9.9 kept one package root per workspace; it now holds only each workspace's pending plan. */
+internal const val LEGACY_PACKAGE_PLANS_DIRECTORY = "package-plans"
+
+/**
+ * Deletes what versions before 9.9 kept beside each workspace's plan in `files/package-plans/<id>/`: its own package root
+ * (`root`, `root.old`, `.stage-*`) and apt state (`apt`). Plans and everything outside `package-plans` stay, and nothing is
+ * moved or copied into the shared environment. Links are deleted, never followed. A missing folder is a no-op, so it is safe
+ * to run at every start; a failure throws after the other folders were tried, and the next start finishes it.
+ */
+internal fun removeLegacyPackageRoots(files: Path) {
+    val plans = files.resolve(LEGACY_PACKAGE_PLANS_DIRECTORY)
+    if (!Files.exists(plans, NOFOLLOW_LINKS)) return
+    if (!Files.isDirectory(plans, NOFOLLOW_LINKS)) throw IOException("The package plan folder is not a directory")
+    var failure: IOException? = null
+    fun record(e: IOException) {
+        if (failure == null) failure = e else failure!!.addSuppressed(e)
+    }
+    for (workspace in entriesOf(plans)) {
+        if (!Files.isDirectory(workspace, NOFOLLOW_LINKS)) continue
+        val entries = try {
+            entriesOf(workspace)
+        } catch (e: IOException) {
+            record(e)
+            continue
+        }
+        for (entry in entries) {
+            val name = entry.fileName.toString()
+            if (name != PackagePlans.ROOT_DIR && name != PackagePlans.ROOT_OLD_DIR && name != PackagePlans.APT_DIR &&
+                !name.startsWith(PackagePlans.STAGE_PREFIX)
+            ) continue
+            try {
+                forceDeleteTree(entry)
+            } catch (e: IOException) {
+                record(e)
+            }
+        }
+    }
+    failure?.let { throw it }
+}
+
 internal fun deleteTree(root: Path) {
     if (!Files.exists(root, NOFOLLOW_LINKS)) return
     Files.walk(root).use { paths ->

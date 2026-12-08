@@ -633,8 +633,11 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val workspaces = files.resolve("workspaces")
         val installs = files.resolve("coding-installs")
         val packages = files.resolve("package-plans")
+        // The shared package environment (AD-28) may hold the owner's real packages: only one marker file is added and removed.
+        val environment = files.resolve("package-env")
         val id = "offline-delete-check"
-        val absentRoots = listOf(workspaces, installs, packages).filter { Files.notExists(it, NOFOLLOW_LINKS) }
+        val absentRoots = listOf(workspaces, installs, packages, environment).filter { Files.notExists(it, NOFOLLOW_LINKS) }
+        val sharedMarker = environment.resolve("$id.marker")
         try {
             // Absent roots are never created, including for invalid IDs.
             UserlandRuntime.deleteWorkspace(target, id)
@@ -650,7 +653,8 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             Files.createSymbolicLink(workspace.resolve("escape"), files)
             val install = Files.createDirectories(installs.resolve(id).resolve("pinned"))
             Files.write(install.resolve("index.js"), "offline-install".toByteArray())
-            // A package root holds a rootfs copy; a directory without owner access must not stop the delete.
+            // A plan folder from an older version may still hold its own rootfs copy until the startup cleanup runs; a
+            // directory without owner access must not stop the delete.
             val locked = Files.createDirectories(packages.resolve(id).resolve("root/usr/lib/locked"))
             Files.write(locked.resolve("libx.so"), "so".toByteArray())
             Files.write(packages.resolve(id).resolve("plan.json"), "plan".toByteArray())
@@ -659,6 +663,8 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             Files.write(peer.resolve("keep.txt"), "peer".toByteArray())
             val peerPackages = Files.createDirectories(packages.resolve("peer-offline").resolve("root"))
             Files.write(peerPackages.resolve("keep.txt"), "peer-root".toByteArray())
+            Files.createDirectories(environment)
+            Files.write(sharedMarker, "shared-packages".toByteArray())
 
             UserlandRuntime.deleteWorkspace(target, id)
             assertTrue(Files.notExists(workspace, NOFOLLOW_LINKS))
@@ -666,6 +672,8 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             assertTrue(Files.notExists(packages.resolve(id), NOFOLLOW_LINKS))
             assertEquals("peer", peer.resolve("keep.txt").toFile().readText())
             assertEquals("peer-root", peerPackages.resolve("keep.txt").toFile().readText())
+            // Deleting a project never touches the package environment every project shares.
+            assertEquals("shared-packages", sharedMarker.toFile().readText())
             assertTrue(Files.isDirectory(files, NOFOLLOW_LINKS))
             UserlandRuntime.deleteWorkspace(target, id) // Idempotent.
         } finally {
@@ -674,6 +682,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             deleteWorkspaceTree(packages, id)
             deleteWorkspaceTree(workspaces, "peer-offline")
             deleteWorkspaceTree(packages, "peer-offline")
+            Files.deleteIfExists(sharedMarker)
             absentRoots.forEach { runCatching { Files.delete(it) } }
         }
     }

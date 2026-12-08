@@ -304,8 +304,8 @@
     <string name="tool_runtime_probe">Inspect the Linux runtime</string>
     <string name="tool_glibc_setup">Download and set up the Linux package environment</string>
     <string name="tool_package_plan">Contact the Debian repository to plan packages</string>
-    <string name="tool_package_install">Install packages in this project</string>
-    <string name="tool_package_run">Run a program from this project’s packages</string>
+    <string name="tool_package_install">Install packages for all projects</string>
+    <string name="tool_package_run">Run a program from the installed packages</string>
     <string name="tool_schedule_create">Create a scheduled task</string>
     <string name="tool_schedule_list">List scheduled tasks</string>
     <string name="tool_schedule_update">Update a scheduled task</string>

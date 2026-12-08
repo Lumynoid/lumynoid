@@ -54,12 +54,12 @@ class UserlandRuntime internal constructor(
     )
     private val codingTools = CodingTools(codingWorkspace, codingRuntime)
 
-    /** Package request tools for project chats. */
+    /** Package tools for project chats, all on the one shared package environment (AD-28). */
     private val packagePlans = PackagePlans(
-        packageRoot(workspaceRoot), glibc,
+        packageRoot(workspaceRoot), packageEnvironment(workspaceRoot), glibc,
         { context, argv, binds, root, timeoutMillis -> startGlibcGuest(context, argv, binds, root).await(timeoutMillis) },
         ::redactHostPaths,
-        // The project's installed root with the active workspace at /workspace; only a bounded part of the output is kept.
+        // The shared installed root with the task's workspace at /workspace; only a bounded part of the output is kept.
         { context, argv, cwd, root, timeoutMillis ->
             val workspace = codingWorkspace.directory(checkNotNull(context.workspaceId)).toString()
             startGlibcGuest(context, argv, mapOf(workspace to "/workspace"), root, cwd)
@@ -97,7 +97,7 @@ class UserlandRuntime internal constructor(
     /**
      * Built-in operation guest (Epic 2): the shared base rootfs, the pinned Node tree at [NodeRuntime.GUEST_ROOT] and the
      * listed binds only. HOME and TMPDIR point at an empty per-session folder, so neither node nor npm writes to the base
-     * rootfs, which every project's package root is copied from. Throws [UserlandSetupRequired] until the base rootfs and
+     * rootfs, which the shared package environment is copied from. Throws [UserlandSetupRequired] until the base rootfs and
      * Node are both installed.
      */
     internal fun startBuiltInGuest(
@@ -132,8 +132,8 @@ class UserlandRuntime internal constructor(
     )
 
     /**
-     * Guest on the glibc (Debian) rootfs with only the listed binds; the project workspace is not mounted. [root] is a
-     * project's own copy of that rootfs (or its staging copy); null uses the shared base rootfs. [cwd] is a guest path.
+     * Guest on the glibc (Debian) rootfs with only the listed binds; the project workspace is not mounted. [root] is the
+     * shared package environment's copy of that rootfs (or its staging copy); null uses the base rootfs. [cwd] is a guest path.
      */
     internal fun startGlibcGuest(
         context: ToolContext,
@@ -196,7 +196,10 @@ class UserlandRuntime internal constructor(
     internal fun redactHostPaths(text: String): String {
         return redactRoots(
             text,
-            listOfNotNull(nativeLibraries, workspaceRoot, scratchRoot, glibc.installer.locate(), node.locate(), packageRoot(workspaceRoot)),
+            listOfNotNull(
+                nativeLibraries, workspaceRoot, scratchRoot, glibc.installer.locate(), node.locate(),
+                packageRoot(workspaceRoot), packageEnvironment(workspaceRoot),
+            ),
         )
     }
 
@@ -299,12 +302,22 @@ class UserlandRuntime internal constructor(
 
         private fun installRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling("coding-installs")
 
-        /** Per-workspace package plans, approvals and apt state, keyed by workspace ID like the other roots. */
-        private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling("package-plans")
+        /** Per-workspace package plans, keyed by workspace ID like the other roots. Never holds a package root since 9.9. */
+        private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(LEGACY_PACKAGE_PLANS_DIRECTORY)
+
+        /** The one package environment every project uses (AD-28). Deleting a project never touches it. */
+        private fun packageEnvironment(workspaceRoot: Path): Path = workspaceRoot.resolveSibling("package-env")
 
         /** Deletes the retired pre-Debian rootfs folder left by an older version; a failure is retried at the next start. */
         suspend fun removeLegacyRootfs(context: Context) =
             withContext(Dispatchers.IO) { removeLegacyRootfs(context.filesDir.toPath()) }
+
+        /**
+         * Deletes the per-project package roots and apt state an older version kept under `package-plans/<id>/`; plans stay.
+         * Nothing is moved into the shared environment. A failure is retried at the next start.
+         */
+        suspend fun removeLegacyPackageRoots(context: Context) =
+            withContext(Dispatchers.IO) { removeLegacyPackageRoots(context.filesDir.toPath()) }
 
         /** Read-only upgrade probe. Null means the chat cannot safely be classified yet. */
         suspend fun legacyWorkspaceHasData(context: Context, id: String): Boolean? =
@@ -321,7 +334,10 @@ class UserlandRuntime internal constructor(
             }
         }
 
-        /** Removes one idle workspace and its bundled-package install without starting the runtime. */
+        /**
+         * Removes one idle workspace, its bundled-package install and its package plan without starting the runtime. The shared
+         * package environment is kept: other projects use it.
+         */
         suspend fun deleteWorkspace(context: Context, id: String) = deleteWorkspace(workspaceRoot(context), id)
 
         internal suspend fun deleteWorkspace(workspaces: Path, id: String) = withContext(Dispatchers.IO) {

@@ -20,7 +20,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /**
- * Runs one program in the glibc guest whose root is [root] (the project's own installed environment), with the active
+ * Runs one program in the glibc guest whose root is [root] (the shared installed package environment), with the active
  * workspace at /workspace and [cwd] as the working folder. Cancelling the caller stops the whole process tree.
  */
 internal fun interface PackageRunGuest {
@@ -28,9 +28,9 @@ internal fun interface PackageRunGuest {
 }
 
 /**
- * `shell_package_run`: one program from the project's installed packages. The model supplies a program, separate arguments,
- * optional stdin, a working folder and a time limit; none of it is ever parsed as a shell command line by the app. Every call
- * needs its own approval card that shows all of it.
+ * `shell_package_run`: one program from the installed packages that every project shares (AD-28), with this task's project
+ * workspace at /workspace. The model supplies a program, separate arguments, optional stdin, a working folder and a time limit;
+ * none of it is ever parsed as a shell command line by the app. Every call needs its own approval card that shows all of it.
  */
 internal class PackageRunTool(
     private val workspaceId: String,
@@ -43,7 +43,7 @@ internal class PackageRunTool(
     override val name = "shell_package_run"
     override val requiresWorkspace = true
     override val description =
-        "Run one program from this project's installed packages (see shell_package_install), with the project workspace at " +
+        "Run one program from the installed Linux packages, which all projects share (see shell_package_install), with this project's workspace at " +
             "/workspace. Give the program as a name or path, each argument as a separate array item, optional stdin text and an " +
             "optional working folder inside the workspace. Text is never parsed as a shell command line, and inline shell " +
             "commands (sh -c) are refused: write a script file to the workspace and run it instead. Every call needs the owner's " +
@@ -158,7 +158,7 @@ internal class PackageRunTool(
     override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
         val request = parse(args) ?: return failure("Invalid package run request.")
         refusal(request)?.let { return failure(it) }
-        return plans.withInstalledRoot(workspaceId) { root ->
+        return plans.withInstalledRoot { root ->
             if (root == null) return@withInstalledRoot failure(NO_ROOT)
             withContext(Dispatchers.IO) {
                 try {
@@ -176,7 +176,7 @@ internal class PackageRunTool(
     private suspend fun run(request: Request, root: Path, context: ToolContext): ToolOutcome {
         directoryProblem(request)?.let { return failure(it) }
         val tmp = root.resolve("tmp")
-        if (!Files.isDirectory(tmp, NOFOLLOW_LINKS)) return failure("The project's package environment has no /tmp. Nothing was started.")
+        if (!Files.isDirectory(tmp, NOFOLLOW_LINKS)) return failure("The package environment has no /tmp. Nothing was started.")
         var stdinFile: Path? = null
         try {
             val argv = if (request.stdin.isEmpty()) {
@@ -216,7 +216,7 @@ internal class PackageRunTool(
             // A program run directly that PRoot cannot find or start exits with 1 and "proot error: '<name>' not found" (or "is not
             // executable"); behind the stdin wrapper the shell returns 127 or 126. A program can return these itself, so "may".
             val note = if (result.code != 0 && (result.code == 126 || result.code == 127 || LAUNCH_FAILURE.containsMatchIn(output))) {
-                "[exit ${result.code}: the program may not exist or may not be executable in this project's packages. " +
+                "[exit ${result.code}: the program may not exist or may not be executable in the installed packages. " +
                     "Install it with shell_package_plan and shell_package_install.]"
             } else {
                 null
@@ -250,7 +250,7 @@ internal class PackageRunTool(
         val OUTPUT_LIMIT = OutputLimit(32 * 1024, 16 * 1024)
 
         const val NO_ROOT =
-            "This project has no installed packages yet. Use shell_package_plan and shell_package_install first. Nothing was started."
+            "No packages are installed yet. Use shell_package_plan and shell_package_install first. Nothing was started."
 
         /** PRoot's own messages when it cannot find or start the first program (`which` in path.c, `launch_process`). */
         private val LAUNCH_FAILURE = Regex("error: '[^']*' (?:not found \\(root = |is not executable|is not a regular file)|fatal error: see `")
