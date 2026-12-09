@@ -5,6 +5,7 @@ import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -297,7 +298,7 @@ internal class PackagePlans(
     /** The project's workspace files, for validating the run tool's working folder. */
     private val files: CodingWorkspace? = null,
     /** Free bytes on the volume holding a path; a removal first checks that its staging copy fits. */
-    private val usableSpace: (Path) -> Long = { Files.getFileStore(it).usableSpace },
+    private val usableSpace: (Path) -> Long = ::freeSpaceOf,
 ) {
     /** Guards everything that reads or changes the shared environment: plans, install, removal, run and [installedRoot]. */
     private val lock = Mutex()
@@ -838,6 +839,12 @@ internal class PackagePlans(
                     remove(plan, directory, context)
                 } catch (e: IOException) {
                     failure("The removal could not be completed: ${tail(e.message.orEmpty())}. The installed packages are unchanged.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RuntimeException) {
+                    // Nothing throws after the swap, so an unexpected error still means `root` is untouched. Report it instead
+                    // of ending the task without a result.
+                    failure("The removal could not be completed (${e.javaClass.simpleName}: ${tail(e.message.orEmpty())}). The installed packages are unchanged.")
                 }
             }
         }
@@ -1073,6 +1080,12 @@ internal class PackagePlans(
 
         /** The repositories the rootfs trusts (Signed-By the Debian archive keyring). Plans may only point here. */
         val SOURCES = listOf("http://deb.debian.org/debian", "http://deb.debian.org/debian-security")
+
+        /**
+         * Free bytes for the app on the volume holding [path]. `File.getUsableSpace` uses statvfs, which every Android version
+         * supports; NIO's `FileStore` needs mount-table lookups that Android does not provide.
+         */
+        fun freeSpaceOf(path: Path): Long = path.toFile().usableSpace
 
         /** The file name apt stores a download under: the version's epoch colon is percent-encoded. */
         fun archiveName(p: PlannedPackage) = "${p.name}_${p.version.replace(":", "%3a")}_${p.architecture}.deb"

@@ -54,6 +54,7 @@ class PackagePlansTest {
     private var installHandler: Handler = { root, pins -> installAll(root, pins) }
     private var purgeHandler: Handler = { root, names -> purgeAll(root, names) }
     private var freeBytes = Long.MAX_VALUE
+    private var spaceFailure: RuntimeException? = null
 
     private val storage: Path get() = files.root.toPath().resolve("package-plans")
     private val workspaceA: Path get() = storage.resolve("workspace-a")
@@ -168,7 +169,7 @@ class PackagePlansTest {
                 else -> error("Unexpected apt command $argv")
             }
         },
-        usableSpace = { freeBytes },
+        usableSpace = { spaceFailure?.let { throw it }; freeBytes },
     )
 
     private fun context(project: String? = "project-a", workspace: String? = "workspace-a") =
@@ -1333,6 +1334,27 @@ class PackagePlansTest {
         // With room again, the same approved plan still applies.
         freeBytes = Long.MAX_VALUE
         assertEquals(true, remove(plans, digest).succeeded)
+    }
+
+    @Test
+    fun anUnexpectedErrorBeforeTheSwapIsReportedAndChangesNothing() {
+        sharedEnvironment(jqStanzas, requested = listOf("jq"))
+        val plans = plans()
+        val digest = removalPlanned(plans, "jq")
+        val before = snapshot(sharedRoot)
+        spaceFailure = UnsupportedOperationException("no file store")
+        val outcome = remove(plans, digest)
+        assertEquals(false, outcome.succeeded)
+        assertTrue(outcome.output, "UnsupportedOperationException" in outcome.output && "The installed packages are unchanged." in outcome.output)
+        assertTrue(dpkgCalls().isEmpty())
+        assertEquals(before, snapshot(sharedRoot))
+        spaceFailure = null
+        assertEquals(true, remove(plans, digest).succeeded)
+    }
+
+    @Test
+    fun theRealFreeSpaceProbeReadsTheVolume() {
+        assertTrue(PackagePlans.freeSpaceOf(files.root.toPath()) > 0)
     }
 
     @Test
