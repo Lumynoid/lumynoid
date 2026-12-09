@@ -87,9 +87,9 @@ status when known. An offline fixture does not replace this live check.
 
 ## Coding in chat
 
-On arm64, coding chat can create and read workspace files, install the bundled npm package offline, and run the built-in JSON formatter. Activity cards show each operation and its result.
+On arm64, coding chat can create, read and replace workspace files, install Debian arm64 Linux packages after approval, and run their programs on workspace files. The app bundles no packages or language runtime for coding work: install what the task needs, such as `nodejs` or `python3`, from chat. Activity cards show each operation and its result.
 
-Open **Conversations → Projects → New Project**. Chats in the same project share files and installed packages, but not history or logs. **New Chat** outside Projects still answers without coding tools. The in-place upgrade from signed `v0.3.1` to signed `v0.4.1` passed on a physical handset. For that upgrade, install the new signed APK over `v0.3.1` without clearing app data. Chats with workspace files or installed packages become separate projects; other chats stay ordinary.
+Open **Conversations → Projects → New Project**. Chats in the same project share files and instructions, but not history or logs. Linux packages are installed once and shared by all projects. **New Chat** outside Projects still answers without coding tools. The in-place upgrade from signed `v0.3.1` to signed `v0.4.1` passed on a physical handset. For that upgrade, install the new signed APK over `v0.3.1` without clearing app data. Chats with workspace files become separate projects; other chats stay ordinary. From the release with story 9.11 on, a chat that only had the old bundled npm package installed stays ordinary, and the first start after updating deletes the old Node runtime and npm installs.
 
 Open **Instructions** on a project to set or clear shared instructions (up to 2,000 Unicode characters). Running tasks keep the instructions they started with, including after approval or retry. Changes apply when the next task starts. Ordinary chats do not use project instructions.
 
@@ -113,7 +113,7 @@ The first Linux runtime download and each file replacement require approval in c
 
 Open **Log** in chat to see tool targets, approvals and the full stored output, including after relaunch. A tool's own capture limit still applies.
 
-To delete a chat, open **More actions → Delete** in its conversation list and confirm. Delete is unavailable while the chat has work that is being submitted, queued, running, or waiting for approval. Deleting a project chat removes only that chat's messages, action log and stored outputs. Other chats and the project's files and installed packages stay available.
+To delete a chat, open **More actions → Delete** in its conversation list and confirm. Delete is unavailable while the chat has work that is being submitted, queued, running, or waiting for approval. Deleting a project chat removes only that chat's messages, action log and stored outputs. Other chats and the project's files stay available, and so do the Linux packages all projects share.
 
 To delete an entire project, open **Conversations → Projects → More actions → Delete project** and confirm. Finish or stop any pending work in that project first. If deletion is interrupted, choose **Resume deletion** on the project row. While deletion is unfinished, the project cannot receive new chats or tasks or open new previews. Other projects, provider settings, and the shared Linux runtime stay available.
 
@@ -130,10 +130,10 @@ For a macOS app build, install GNU Make as `gmake`.
 ./gradlew :app:assembleRelease        # unsigned arm64-v8a APK unless the release key env vars are set
 ```
 
-The arm64 instrumentation suite exercises the runtime installer, TaskRunner process cleanup, workspace file operations and deletion, overwrite approval, and the bundled offline npm and JSON formatter flow. It runs on the Debian rootfs and the pinned Node tarball, which the APK never bundles: stage them first with `./gradlew :userland:stageGlibcFixture :userland:stageNodeFixture` (they land in `userland/build/userland/glibc-test-assets` and `node-test-assets` and are packaged by `assembleDebugAndroidTest`).
-`stageGlibcFixture` builds the rootfs with `tools/userland/build-debian-rootfs.sh`, which needs `mmdebstrap`, passwordless sudo, curl and, off arm64, `qemu-user-static`. `stageNodeFixture` downloads the official Node tarball and checks its pinned size and SHA-256.
+The arm64 instrumentation suite exercises the runtime installer, the workspace listing, TaskRunner process cleanup, workspace file operations and deletion, and overwrite approval. It runs on the Debian rootfs, which the APK never bundles: stage it first with `./gradlew :userland:stageGlibcFixture` (it lands in `userland/build/userland/glibc-test-assets` and is packaged by `assembleDebugAndroidTest`).
+`stageGlibcFixture` builds the rootfs with `tools/userland/build-debian-rootfs.sh`, which needs `mmdebstrap`, passwordless sudo, curl and, off arm64, `qemu-user-static`.
 
-The built-in operations (`shell_runtime_probe`, `shell_npm_install`, the JSON formatter) run on that Debian rootfs with Node 22.23.5 from the official `nodejs.org` tarball (glibc arm64, pinned in `userland/src/main/assets/lumynoid-userland-node.properties`). Its bundled npm is 10.9.9, so `versions` reports `v22.23.5` and `10.9.9`. `shell_runtime_setup` downloads what is missing (the release's Debian rootfs and the Node tarball) after one approval; Node lives in its own app folder and is bound into the guest, so it is never copied into a project's package root. An update from a version that shipped the earlier musl rootfs deletes that retired `files/userland` folder at the next start.
+`shell_runtime_probe` (`list_workspace`) runs on that Debian rootfs with the project workspace at `/workspace`. `shell_runtime_setup` downloads the release's Debian rootfs after one approval. The app bundles no Node, npm or built-in script (AD-28); the skill runtime of Epic 6 is separate. At the next start, an update deletes what older versions left: the earlier musl rootfs (`files/userland`), the pinned Node download (`files/userland-node`) and the per-project npm installs (`files/coding-installs`). Workspaces stay.
 
 Run the same instrumentation APK on a connected arm64 device. Use an API 37 handset for the device check and the arm64 emulator for the separate emulator check.
 

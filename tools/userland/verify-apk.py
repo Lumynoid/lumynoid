@@ -148,23 +148,27 @@ def check_skill_runtime(apk, jni_directory):
 
 def check_runtime_downloads(apk):
     names = apk.namelist()
-    if any(name.startswith("assets/lumynoid-rootfs-") or name.startswith("assets/node-v") for name in names):
+    if any(name.startswith("assets/lumynoid-rootfs-") for name in names):
         raise ValueError("The production APK includes a downloadable runtime archive")
     if any(name.endswith(".fixture") for name in names):
         raise ValueError("The production APK includes a test fixture")
     if "assets/lumynoid-userland.properties" in names:
         raise ValueError("The production APK still carries the retired rootfs metadata")
-    # The release publishes the Debian rootfs itself; Node is downloaded from nodejs.org at the pinned digest.
+    # The app bundles no packages or language runtime for coding work (AD-28); the skill runtime is checked separately.
+    retired = [
+        name for name in names
+        if name == "assets/lumynoid-userland-node.properties"
+        or name.startswith("assets/coding/")
+        or (name.startswith("assets/") and any(part.startswith("node-v") for part in name.split("/")[1:]))
+    ]
+    if retired:
+        raise ValueError(f"The production APK still bundles the retired Node runtime or coding package: {retired}")
+    # The release publishes the Debian rootfs itself.
     assets = Path(__file__).resolve().parents[2] / "userland/src/main/assets"
-    for name in ("lumynoid-userland-glibc.properties", "lumynoid-userland-node.properties"):
-        if apk.read(f"assets/{name}") != (assets / name).read_bytes():
-            raise ValueError(f"APK runtime metadata differs from source: {name}")
-    node = dict(
-        line.split("=", 1) for line in (assets / "lumynoid-userland-node.properties").read_text().splitlines() if line
-    )
-    if node["url"] != f"https://nodejs.org/dist/v{node['version']}/{node['asset']}":
-        raise ValueError("The pinned Node download is not the official nodejs.org tarball")
-    print("Runtime metadata: Debian rootfs and Node pins match the source; no archive is bundled")
+    name = "lumynoid-userland-glibc.properties"
+    if apk.read(f"assets/{name}") != (assets / name).read_bytes():
+        raise ValueError(f"APK runtime metadata differs from source: {name}")
+    print("Runtime metadata: the Debian rootfs pin matches the source; no archive, Node pin or coding package is bundled")
 
 
 def main():

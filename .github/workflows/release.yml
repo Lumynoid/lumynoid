@@ -86,7 +86,7 @@ jobs:
         run: ./gradlew :core:test :llm:test :data:testDebugUnitTest :app:testDebugUnitTest :userland:testDebugUnitTest
 
       # The Debian glibc rootfs (Epic 9) is the one runtime environment, a release asset, never bundled in the APK.
-      # Node for the built-in operations is downloaded from nodejs.org by the app and is not a release asset.
+      # The app bundles and downloads no Node for coding work (AD-28); users install Linux packages from chat.
       # build-debian-rootfs.sh fails if the archive differs from the digest in lumynoid-userland-glibc.properties.
       - name: Build and stage the pinned glibc rootfs
         run: ./gradlew :userland:buildGlibcRootfs

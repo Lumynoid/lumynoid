@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.Collections
@@ -39,10 +38,10 @@ import java.util.UUID
  * it builds its own production graph over the launcher's isolated fixture context, exercises real
  * Room storage, the real TaskRunner and the real coding tools with deterministic fixture responses,
  * and returns on success or throws an AssertionError naming the first failed observation. No check
- * opens a network connection; the packaged Debian rootfs and Node archives are served by the fixture HTTP engine.
+ * opens a network connection; the packaged Debian rootfs archive is served by the fixture HTTP engine.
  */
 
-/** 8.1 — two chats share one project's file and bundled package, with separate logs and history. */
+/** 8.1 — two chats share one project's file, with separate logs and history. */
 internal suspend fun checkSharedProject(context: Context) {
     val nonce = UUID.randomUUID().toString().take(8)
     val source = """{"n":9007199254740993,"s":"halo, 世界 $nonce","x":[true,null]}"""
@@ -51,8 +50,8 @@ internal suspend fun checkSharedProject(context: Context) {
     val answerB = "B complete $nonce"
     val answerPlain = "plain response $nonce"
     val inputSetup = "setup runtime $nonce"
-    val inputA = "share write install $nonce"
-    val inputB = "share read edit format $nonce"
+    val inputA = "share write $nonce"
+    val inputB = "share read edit $nonce"
     val inputOther = "other project read $nonce"
     val inputPlainDenied = "plain tool denied $nonce"
     val inputPlainReply = "plain reply $nonce"
@@ -61,12 +60,11 @@ internal suspend fun checkSharedProject(context: Context) {
         mapOf(
             inputSetup to listOf(
                 fixtureCall("shell_runtime_setup"),
-                fixtureCall("shell_runtime_probe", "operation" to "versions"),
+                fixtureCall("shell_runtime_probe", "operation" to "list_workspace"),
                 FixtureStep.Reply("runtime ready $nonce"),
             ),
             inputA to listOf(
                 fixtureCall("shell_create_file", "path" to "data.json", "content" to source),
-                fixtureCall("shell_npm_install", "package" to "@lumynoid/json-tools"),
                 FixtureStep.Reply(answerA),
             ),
             inputB to listOf(
@@ -75,7 +73,6 @@ internal suspend fun checkSharedProject(context: Context) {
                     "shell_replace_file", "path" to "data.json", "content" to updated,
                     "expectedSha256" to sha256Hex(source.encodeToByteArray()),
                 ),
-                fixtureCall("shell_run_script", "script" to "format_json", "input" to "data.json", "output" to "formatted.json"),
                 FixtureStep.Reply(answerB),
             ),
             inputOther to listOf(
@@ -109,29 +106,26 @@ internal suspend fun checkSharedProject(context: Context) {
         fixture.expectFinished(chatSetup.id, setupTask, "runtime setup task")
         val setupResults = fixture.results(chatSetup.id, setupTask)
         expectEquals(2, setupResults.size, "runtime setup tool results")
-        expect(setupResults[0].succeeded == true, "rootfs and Node installed from packaged fixtures")
-        expectEquals(0, setupResults[1].exitCode, "node/npm probe exit code")
+        expect(setupResults[0].succeeded == true, "Debian base rootfs installed from the packaged fixture")
+        expectEquals(0, setupResults[1].exitCode, "workspace listing exit code")
         expect(
-            setupResults[1].output.lineSequence().toList().containsAll(listOf("v22.23.5", "10.9.9")),
-            "node/npm probe reports the pinned versions",
+            setupResults[1].output.lineSequence().toList().containsAll(listOf(".", "..")),
+            "the probe lists the project workspace",
         )
 
-        // A writes the file and installs the bundled package.
+        // A writes the file.
         val taskA = runner.submit(TaskRequest(Origin.User, chatA.id, inputA))
         fixture.expectFinished(chatA.id, taskA, "writer task")
         val resultsA = fixture.results(chatA.id, taskA)
-        expectEquals(2, resultsA.size, "writer tool results")
+        expectEquals(1, resultsA.size, "writer tool results")
         expect(
             resultsA[0].succeeded == true && resultsA[0].artifacts == listOf(ToolArtifact("data.json", "text/plain")),
             "A creates data.json",
         )
-        expectEquals(0, resultsA[1].exitCode, "A npm install exit code")
-        expect(resultsA[1].succeeded == true, "A installs the bundled package")
         val workspace = fixture.workspaceDir(project.workspaceId)
         expectEquals(source, File(workspace, "data.json").readText(), "shared file on disk after A")
-        expect(fixture.installsDir(project.workspaceId).isDirectory, "shared package install directory exists")
 
-        // B reads, edits (with approval) and formats the same file and package.
+        // B reads and edits (with approval) the same file.
         val taskB = runner.submit(TaskRequest(Origin.User, chatB.id, inputB))
         val approvalB = fixture.awaitApproval(chatB.id, taskB, "overwrite approval")
         expectEquals(RiskAssessment.DESTRUCTIVE, approvalB.approval.risk, "overwrite risk assessment")
@@ -139,21 +133,12 @@ internal suspend fun checkSharedProject(context: Context) {
         expect(runner.resolve(approvalB.approval.id, ApprovalDecision.APPROVE), "approve overwrite")
         fixture.expectFinished(chatB.id, taskB, "editor task")
         val resultsB = fixture.results(chatB.id, taskB)
-        expectEquals(3, resultsB.size, "editor tool results")
+        expectEquals(2, resultsB.size, "editor tool results")
         val read = expectNotNull(parseToolArguments(resultsB[0].output), "B read output parses as JSON")
         expectEquals(source, read["content"]?.jsonPrimitive?.content, "B reads A's bytes")
         expectEquals(sha256Hex(source.encodeToByteArray()), read["sha256"]?.jsonPrimitive?.content, "B read SHA-256")
         expect(resultsB[1].succeeded == true, "B replace succeeded")
-        expectEquals(0, resultsB[2].exitCode, "formatter exit code")
-        expect(
-            resultsB[2].succeeded == true && resultsB[2].artifacts == listOf(ToolArtifact("formatted.json", "application/json")),
-            "B formats through the shared package",
-        )
         expectEquals(updated, File(workspace, "data.json").readText(), "B edit on disk")
-        val formatted = File(workspace, "formatted.json").readText()
-        expect(formatted != updated, "formatter changed whitespace")
-        expectEquals(Json.parseToJsonElement(updated), Json.parseToJsonElement(formatted), "formatter preserved JSON tokens")
-        expectEquals(1, fixture.installsDir(project.workspaceId).listFiles()?.size, "one shared package install per project")
 
         // Separate logs and request history for the two chats.
         val historyA = data.events.history(chatA.id)
@@ -208,7 +193,6 @@ internal suspend fun checkSharedProject(context: Context) {
             expectEquals(historyA, reopened.data.events.history(chatA.id), "writer log survives reopening")
             expectEquals(historyB, reopened.data.events.history(chatB.id), "editor log survives reopening")
             expectEquals(updated, File(reopened.workspaceDir(project.workspaceId), "data.json").readText(), "shared edit survives reopening")
-            expectEquals(1, reopened.installsDir(project.workspaceId).listFiles()?.size, "shared package install survives reopening")
         } finally {
             reopened.close()
         }
@@ -343,9 +327,9 @@ internal suspend fun checkConversationDeletion(context: Context) {
         val seedTask = runner.submit(TaskRequest(Origin.User, busy.id, inputSeed))
         fixture.expectFinished(busy.id, seedTask, "seed shared file task")
         expectEquals(shared, File(fixture.workspaceDir(project.workspaceId), "shared.txt").readText(), "shared file on disk")
-        val installMarker = File(fixture.installsDir(project.workspaceId), "fixture-package/marker")
-        checkNotNull(installMarker.parentFile).mkdirs()
-        installMarker.writeText(nonce)
+        val planMarker = File(fixture.planDir(project.workspaceId), "plan.json")
+        checkNotNull(planMarker.parentFile).mkdirs()
+        planMarker.writeText(nonce)
 
         // Unfinished work denies both chat and project deletion without marking anything.
         val busyTask = runner.submit(TaskRequest(Origin.User, busy.id, inputBusy))
@@ -368,7 +352,7 @@ internal suspend fun checkConversationDeletion(context: Context) {
         expect(data.conversations.observeAll().first().any { it.id == busy.id }, "surviving member kept")
         expect(data.projects.observeAll().first().any { it.id == project.id }, "project kept after chat deletion")
         expectEquals(shared, File(fixture.workspaceDir(project.workspaceId), "shared.txt").readText(), "project data survives chat deletion")
-        expectEquals(nonce, installMarker.readText(), "project package storage survives chat deletion")
+        expectEquals(nonce, planMarker.readText(), "project package plan survives chat deletion")
 
         // The surviving member can still use the project's data through the real tools.
         val readTask = runner.submit(TaskRequest(Origin.User, busy.id, inputRead))
@@ -530,9 +514,9 @@ internal suspend fun checkProjectDeletion(context: Context) = coroutineScope {
             expect(reopened.events.history(a1.id).isEmpty() && reopened.events.history(a2.id).isEmpty(), "doomed logs removed")
             expect(!second.blobDir(a1.id).exists() && !second.blobDir(a2.id).exists(), "doomed blobs removed")
             expect(!second.workspaceDir(doomed.workspaceId).exists(), "doomed workspace removed")
-            expect(!second.installsDir(doomed.workspaceId).exists(), "doomed installs removed")
+            expect(!second.planDir(doomed.workspaceId).exists(), "doomed package plan removed")
             expectEquals(survivorContent, File(second.workspaceDir(survivor.workspaceId), "index.html").readText(), "survivor workspace kept")
-            expect(second.installsDir(survivor.workspaceId).isDirectory, "survivor installs kept")
+            expect(second.planDir(survivor.workspaceId).isDirectory, "survivor package plan kept")
             expectEquals("shared runtime $nonce", sharedRuntime.readText(), "shared runtime kept")
             expectEquals("shared packages $nonce", sharedPackages.readText(), "shared package environment kept")
             expectEquals("legacy $nonce", legacy.readText(), "legacy workspace kept")

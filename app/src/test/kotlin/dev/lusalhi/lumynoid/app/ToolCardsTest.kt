@@ -321,6 +321,40 @@ class ToolCardsTest {
         assertEquals(112.dp, callFieldScrollHeight("alsoRemoved", JsonPrimitive("libjq1 1.7.1-6")))
     }
 
+    /** 9.11 removed shell_npm_install and shell_run_script; chats from before keep their rows, titles and fields. */
+    @Test
+    fun oldNpmAndScriptRowsFromHistoryStillRenderWithTheirTitlesAndFields() {
+        val install = TaskEvent.RequestedToolCall(
+            ToolCall("npm", "shell_npm_install", """{"package":"@lumynoid/json-tools"}"""),
+            UiText("shell_npm_install", mapOf("package" to JsonPrimitive("@lumynoid/json-tools"))),
+        )
+        val format = TaskEvent.RequestedToolCall(
+            ToolCall("fmt", "shell_run_script", """{"script":"format_json","input":"in.json","output":"out.json"}"""),
+            UiText(
+                "shell_run_script",
+                mapOf("script" to JsonPrimitive("format_json"), "input" to JsonPrimitive("in.json"), "output" to JsonPrimitive("out.json")),
+            ),
+        )
+        val stored = listOf(
+            TaskEvent.ToolCallRequested("requested", "old", 1L, "", listOf(install, format)),
+            TaskEvent.ToolResult("installed", "old", 2L, "npm", ToolOutcome("added 1 package", exitCode = 0, succeeded = true)),
+            TaskEvent.ToolResult("formatted", "old", 3L, "fmt", ToolOutcome("Formatter failed.", exitCode = 1, succeeded = false)),
+        ).map { TaskEventJson.decode(TaskEventJson.encode(it)) }
+
+        val rows = chatRows(stored).filterIsInstance<ChatRow.Activity>()
+        assertEquals(listOf("shell_npm_install", "shell_run_script"), rows.map { it.call.call.name })
+        assertEquals(listOf(true, false), rows.map { it.outcome?.succeeded })
+        assertEquals(R.string.tool_npm_install, toolTitle(rows[0].call.description))
+        assertEquals(R.string.tool_run_script, toolTitle(rows[1].call.description))
+        assertEquals(R.drawable.ic_lucide_package, toolIcon("shell_npm_install"))
+        assertEquals(R.drawable.ic_lucide_square_terminal, toolIcon("shell_run_script"))
+        for (key in rows.flatMap { it.call.description.args.keys }) assertNotEquals(key, 0, fieldLabel(key))
+        assertEquals(R.string.tool_field_input, fieldLabel("input"))
+        assertEquals(R.string.tool_field_script, fieldLabel("script"))
+        assertEquals("@lumynoid/json-tools", actionTarget(rows[0].call, null))
+        assertEquals("in.json", actionTarget(rows[1].call, null))
+    }
+
     @Test
     fun packageRunCardHasATitleAndLabelsForEveryField() {
         assertEquals(R.string.tool_package_run, toolTitle(UiText("package_run")))

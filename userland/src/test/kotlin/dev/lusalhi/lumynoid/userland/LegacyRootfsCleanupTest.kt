@@ -35,10 +35,9 @@ class LegacyRootfsCleanupTest {
     private fun keep() {
         write("userland-glibc/debian-trixie-minbase-20261121-r1/usr/bin/cat")
         write("userland-glibc/debian-trixie-minbase-20261121-r1/.lumynoid-rootfs-sha256")
-        write("userland-node/22.23.5/bin/node")
         write("workspaces/workspace/notes.txt")
-        write("coding-installs/workspace/digest/index.js")
-        write("package-plans/workspace/root/usr/bin/python3")
+        write("package-env/root/usr/bin/jq")
+        write("package-plans/workspace/plan.json")
         write("userland-keep.txt")
     }
 

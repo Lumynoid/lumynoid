@@ -219,6 +219,23 @@ class AppGraph(private val application: Application) {
         }
     }
 
+    /**
+     * Removes the pinned Node download and the per-project npm installs of a version that bundled them; workspaces stay.
+     * A failure is logged and retried at the next start.
+     */
+    internal fun removeLegacyNodeAndInstalls() {
+        if (Application.getProcessName() != application.packageName) return
+        agentScope.launch {
+            try {
+                UserlandRuntime.removeLegacyNodeAndInstalls(application)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("LegacyNodeCleanup", "Cleanup paused; will retry when the app starts again", e)
+            }
+        }
+    }
+
     internal fun reconcileSchedulesInBackground(
         updateSystemZone: Boolean = false,
         overrideZoneId: String? = null,

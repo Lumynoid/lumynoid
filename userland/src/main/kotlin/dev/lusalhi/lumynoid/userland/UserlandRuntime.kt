@@ -1,7 +1,6 @@
 package dev.lusalhi.lumynoid.userland
 
 import android.content.Context
-import android.content.res.AssetManager
 import android.os.Build
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
@@ -29,7 +28,6 @@ import java.nio.file.Path
 import java.nio.file.Paths
 
 enum class RuntimeOperation(internal val wireName: String, internal val argv: List<String>, internal val cwd: String) {
-    VERSIONS("versions", listOf("/bin/sh", "-c", "${NodeRuntime.NODE} --version && ${NodeRuntime.NODE} ${NodeRuntime.NPM_CLI} --version"), "/"),
     LIST_WORKSPACE("list_workspace", listOf("/bin/ls", "-1a", "/workspace"), "/workspace"),
 }
 
@@ -37,22 +35,17 @@ internal class UserlandSetupRequired : IOException("Linux runtime setup is requi
 
 /**
  * App-owned operations for the Linux runtime. Commands and mounts are selected in code. Every guest runs on the shared Debian
- * glibc base rootfs ([glibc]); the built-in operations add the pinned Node tree ([node]) as an explicit bind.
+ * glibc base rootfs ([glibc]) or on the shared package environment copied from it; the app bundles no packages (AD-28).
  */
 class UserlandRuntime internal constructor(
     private val nativeLibraries: Path,
     private val workspaceRoot: Path,
     private val scratchRoot: Path,
     private val glibc: GlibcEnvironment,
-    private val node: NodeRuntime,
     private val processes: UserlandProcesses,
-    private val assets: AssetManager,
 ) : ToolProvider, ToolSessionRelease {
     private val codingWorkspace = CodingWorkspace(workspaceRoot)
-    private val codingRuntime = CodingRuntime(
-        this, codingWorkspace, assets, installRoot(workspaceRoot), scratchRoot,
-    )
-    private val codingTools = CodingTools(codingWorkspace, codingRuntime)
+    private val codingTools = CodingTools(codingWorkspace)
 
     /** Package tools for project chats, all on the one shared package environment (AD-28). */
     private val packagePlans = PackagePlans(
@@ -80,9 +73,7 @@ class UserlandRuntime internal constructor(
         currentCoroutineContext().ensureActive()
         val session = try {
             val workspace = codingWorkspace.directory(checkNotNull(context.workspaceId)).toString()
-            // Only the listing needs the project files; the version probe sees nothing but the base rootfs and Node.
-            val binds = if (operation == RuntimeOperation.LIST_WORKSPACE) mapOf(workspace to "/workspace") else emptyMap()
-            startBuiltInGuest(context, operation.argv, operation.cwd, binds, emptyMap())
+            startGlibcGuest(context, operation.argv, mapOf(workspace to "/workspace"), cwd = operation.cwd)
         } catch (e: UserlandSetupRequired) {
             return@withContext ToolOutcome(e.message.orEmpty(), target = operation.wireName, succeeded = false)
         }
@@ -92,26 +83,6 @@ class UserlandRuntime internal constructor(
                 redactHostPaths(result.output), target = operation.wireName, exitCode = result.code, succeeded = result.code == 0,
             )
         }
-    }
-
-    /**
-     * Built-in operation guest (Epic 2): the shared base rootfs, the pinned Node tree at [NodeRuntime.GUEST_ROOT] and the
-     * listed binds only. HOME and TMPDIR point at an empty per-session folder, so neither node nor npm writes to the base
-     * rootfs, which the shared package environment is copied from. Throws [UserlandSetupRequired] until the base rootfs and
-     * Node are both installed.
-     */
-    internal fun startBuiltInGuest(
-        context: ToolContext,
-        argv: List<String>,
-        cwd: String,
-        binds: Map<String, String>,
-        environment: Map<String, String>,
-    ): UserlandProcesses.Session {
-        val nodeRoot = node.locate() ?: throw UserlandSetupRequired()
-        return launchGuest(
-            context, argv, cwd, NodeRuntime.guestBinds(nodeRoot, binds), NodeRuntime.guestEnvironment(environment),
-            GlibcGuest.PROOT_OPTIONS, privateHome = true,
-        )
     }
 
     /**
@@ -133,7 +104,8 @@ class UserlandRuntime internal constructor(
 
     /**
      * Guest on the glibc (Debian) rootfs with only the listed binds; the project workspace is not mounted. [root] is the
-     * shared package environment's copy of that rootfs (or its staging copy); null uses the base rootfs. [cwd] is a guest path.
+     * shared package environment's copy of that rootfs (or its staging copy); null uses the base rootfs, and throws
+     * [UserlandSetupRequired] until it is installed. [cwd] is a guest path.
      */
     internal fun startGlibcGuest(
         context: ToolContext,
@@ -153,7 +125,6 @@ class UserlandRuntime internal constructor(
         environment: Map<String, String>,
         prootOptions: List<String> = emptyList(),
         root: Path? = null,
-        privateHome: Boolean = false,
     ): UserlandProcesses.Session {
         require(binds.keys.none { ':' in it }) { "Invalid guest bind path" }
         // An explicit root never falls back to the shared base rootfs.
@@ -161,26 +132,22 @@ class UserlandRuntime internal constructor(
             if (!Files.isDirectory(root, NOFOLLOW_LINKS)) throw IOException("The package environment is missing")
             root
         } else {
-            glibc.installer.locate()?.also { if (privateHome) NodeRuntime.prepareBindPoints(it) } ?: throw UserlandSetupRequired()
+            glibc.installer.locate() ?: throw UserlandSetupRequired()
         }
         val scratch = Files.createTempDirectory(Files.createDirectories(scratchRoot), "proot-")
         try {
-            // Deleted with the scratch folder when the guest exits.
-            val home = if (privateHome) mapOf(Files.createDirectory(scratch.resolve("home")).toString() to NodeRuntime.GUEST_HOME) else emptyMap()
             return processes.start(
                 context.taskId,
                 listOf(
                     nativeLibraries.resolve("libproot.so").toString(),
                     "--kill-on-exit", "-r", installed.toString(),
-                ) + prootOptions + (binds + home).flatMap { (host, guest) -> listOf("-b", "$host:$guest") } +
+                ) + prootOptions + binds.flatMap { (host, guest) -> listOf("-b", "$host:$guest") } +
                     listOf("-b", "/dev/null:/dev/null", "-w", cwd) + argv,
                 scratch,
                 mapOf(
                     "PATH" to "/usr/bin:/bin",
                     "HOME" to "/tmp",
                     "LANG" to "C",
-                    "NPM_CONFIG_USERCONFIG" to "/dev/null",
-                    "NPM_CONFIG_GLOBALCONFIG" to "/etc/npmrc",
                     "PROOT_LOADER" to nativeLibraries.resolve("libproot_loader.so").toString(),
                     "PROOT_TMP_DIR" to scratch.toString(),
                 ) + environment,
@@ -197,7 +164,7 @@ class UserlandRuntime internal constructor(
         return redactRoots(
             text,
             listOfNotNull(
-                nativeLibraries, workspaceRoot, scratchRoot, glibc.installer.locate(), node.locate(),
+                nativeLibraries, workspaceRoot, scratchRoot, glibc.installer.locate(),
                 packageRoot(workspaceRoot), packageEnvironment(workspaceRoot),
             ),
         )
@@ -206,41 +173,30 @@ class UserlandRuntime internal constructor(
     private val setupTool = object : Tool {
         override val name = "shell_runtime_setup"
         override val requiresWorkspace = true
-        override val description = "Install the pinned Linux runtime (Debian base and Node) with user approval. Use only when setup is required."
+        override val description = "Install the pinned Debian base Linux runtime with user approval. Use only when setup is required."
         override val inputSchema = strictObjectSchema(JsonObject(emptyMap()))
 
         override fun assess(args: JsonObject) = if (args.isEmpty()) RiskAssessment.EGRESS else RiskAssessment.DENIED
 
-        /** What the approval covers: the downloads still missing, or both when nothing is missing. */
-        private fun pending(): List<Pair<RootfsInstaller, String>> {
-            val parts = listOf(glibc.installer to glibc.releaseUrl, node.installer to node.sourceUrl)
-            return parts.filter { (installer, _) -> installer.locate() == null }.ifEmpty { parts }
-        }
-
-        override fun describe(args: JsonObject) = pending().let { parts ->
-            UiText(
-                "runtime_setup", mapOf(
-                    "version" to JsonPrimitive(parts.joinToString(", ") { (installer, _) -> installer.spec.version }),
-                    "source" to JsonPrimitive(parts.joinToString("\n") { (_, url) -> url }),
-                    "sizeBytes" to JsonPrimitive(parts.sumOf { (installer, _) -> installer.spec.size }),
-                ),
-            )
-        }
+        override fun describe(args: JsonObject) = UiText(
+            "runtime_setup", mapOf(
+                "version" to JsonPrimitive(glibc.spec.version),
+                "source" to JsonPrimitive(glibc.releaseUrl),
+                "sizeBytes" to JsonPrimitive(glibc.spec.size),
+            ),
+        )
 
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
             require(args.isEmpty())
-            val installed = listOf(glibc.installer, node.installer).map { installer ->
-                installer.install(context.taskId)
-                installer.spec.version
-            }
-            return ToolOutcome("Installed ${installed.joinToString(", ")}.", target = installed.first(), succeeded = true)
+            glibc.installer.install(context.taskId)
+            return ToolOutcome("Installed ${glibc.spec.version}.", target = glibc.spec.version, succeeded = true)
         }
     }
 
     private val probeTool = object : Tool {
         override val name = "shell_runtime_probe"
         override val requiresWorkspace = true
-        override val description = "Report installed Node and npm versions or list files in the active workspace."
+        override val description = "List the files in the active workspace."
         override val inputSchema = strictObjectSchema(buildJsonObject {
             put("operation", buildJsonObject {
                 put("type", "string")
@@ -278,29 +234,20 @@ class UserlandRuntime internal constructor(
             check(RELEASE_TAG.matches(releaseTag)) { "Invalid runtime release tag" }
             val glibcSpec = RootfsSpec.load(context.assets, RootfsSpec.GLIBC_PROPERTIES)
             val glibcUrl = "https://github.com/lusalhi/lumynoid/releases/download/$releaseTag/${glibcSpec.asset}"
-            val (nodeSpec, nodeUrl) = NodeRuntime.load(context.assets)
             val processes = UserlandProcesses(supervisor)
             val files = context.filesDir.toPath()
-            // One installer per directory: each clears abandoned `.install-*` stages in the directory it owns.
+            // The installer clears abandoned `.install-*` stages in the directory it owns.
             val glibcInstaller = RootfsInstaller(files.resolve("userland-glibc"), glibcSpec, ReleaseRootfsSource(http, glibcUrl), processes)
-            val nodeInstaller = RootfsInstaller(
-                files.resolve("userland-node"), nodeSpec, ReleaseRootfsSource(http, nodeUrl), processes,
-                singleTopFolder = true, extractTimeoutMillis = 180_000,
-            )
             return UserlandRuntime(
                 nativeLibraries,
                 workspaceRoot(context),
                 context.cacheDir.toPath().resolve("userland"),
                 GlibcEnvironment(glibcInstaller, glibcUrl),
-                NodeRuntime(nodeInstaller, nodeUrl),
                 processes,
-                context.assets,
             )
         }
 
         internal fun workspaceRoot(context: Context): Path = context.filesDir.toPath().resolve("workspaces")
-
-        private fun installRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling("coding-installs")
 
         /** Per-workspace package plans, keyed by workspace ID like the other roots. Never holds a package root since 9.9. */
         private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(LEGACY_PACKAGE_PLANS_DIRECTORY)
@@ -319,30 +266,37 @@ class UserlandRuntime internal constructor(
         suspend fun removeLegacyPackageRoots(context: Context) =
             withContext(Dispatchers.IO) { removeLegacyPackageRoots(context.filesDir.toPath()) }
 
-        /** Read-only upgrade probe. Null means the chat cannot safely be classified yet. */
+        /**
+         * Deletes the pinned Node download and the per-project npm installs an older version kept; workspaces stay. A failure
+         * is retried at the next start.
+         */
+        suspend fun removeLegacyNodeAndInstalls(context: Context) =
+            withContext(Dispatchers.IO) { removeLegacyNodeAndInstalls(context.filesDir.toPath()) }
+
+        /**
+         * Read-only upgrade probe: only `workspaces/<id>` decides whether a legacy chat becomes a project. Null means the chat
+         * cannot safely be classified yet.
+         */
         suspend fun legacyWorkspaceHasData(context: Context, id: String): Boolean? =
             withContext(Dispatchers.IO) { legacyWorkspaceHasData(workspaceRoot(context), id) }
 
         internal fun legacyWorkspaceHasData(workspaces: Path, id: String): Boolean? {
             if (!CodingWorkspace.isValidId(id)) return null
             return try {
-                val files = legacyRootHasData(workspaces, id)
-                val installs = legacyRootHasData(installRoot(workspaces), id, CodingRuntime.INSTALL_STAGE_PREFIX)
-                files || installs
+                legacyRootHasData(workspaces, id)
             } catch (_: IOException) {
                 null
             }
         }
 
         /**
-         * Removes one idle workspace, its bundled-package install and its package plan without starting the runtime. The shared
-         * package environment is kept: other projects use it.
+         * Removes one idle workspace and its package plan without starting the runtime. The shared package environment is
+         * kept: other projects use it.
          */
         suspend fun deleteWorkspace(context: Context, id: String) = deleteWorkspace(workspaceRoot(context), id)
 
         internal suspend fun deleteWorkspace(workspaces: Path, id: String) = withContext(Dispatchers.IO) {
             deleteWorkspaceTree(workspaces, id)
-            deleteWorkspaceTree(installRoot(workspaces), id)
             deleteWorkspaceTree(packageRoot(workspaces), id)
         }
     }

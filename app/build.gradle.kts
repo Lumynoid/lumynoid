@@ -106,9 +106,8 @@ abstract class StageProjectsCheckAssets : Sync() {
 }
 
 val stageProjectsCheckAssets = tasks.register<StageProjectsCheckAssets>("stageProjectsCheckAssets") {
-    dependsOn(":userland:stageGlibcFixture", ":userland:stageNodeFixture")
+    dependsOn(":userland:stageGlibcFixture")
     from(project(":userland").layout.buildDirectory.dir("userland/glibc-test-assets"))
-    from(project(":userland").layout.buildDirectory.dir("userland/node-test-assets"))
     from(rootProject.file("data/schemas/dev.lusalhi.lumynoid.data.LumynoidDatabase/4.json")) {
         rename { "legacy-schema-v4.json" }
     }

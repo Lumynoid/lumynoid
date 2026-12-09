@@ -1,7 +1,3 @@
-import java.net.URI
-import java.security.MessageDigest
-import java.util.Properties
-
 plugins {
     alias(libs.plugins.android.library)
 }
@@ -47,9 +43,8 @@ val buildSkillRuntime = tasks.register<BuildSkillRuntime>("buildSkillRuntime") {
     commandLine("bash", skillTools.file("build-runtime.sh").asFile, skillRuntimeOutput.get().asFile, sdk.get().asFile)
 }
 
-// The Debian rootfs and the pinned Node tarball are staged on demand as device-test fixtures (the launcher, the instrumentation
-// suite and the projects check). Library tests and CI do not depend on them: the rootfs needs mmdebstrap, sudo and
-// snapshot.debian.org, and Node comes from nodejs.org.
+// The Debian rootfs is staged on demand as a device-test fixture (the launcher, the instrumentation suite and the projects
+// check). Library tests and CI do not depend on it: the rootfs needs mmdebstrap, sudo and snapshot.debian.org.
 val glibcRootfsOutput = layout.buildDirectory.dir("userland/rootfs-glibc")
 val glibcTestAssets = layout.buildDirectory.dir("userland/glibc-test-assets")
 
@@ -72,50 +67,8 @@ val stageGlibcFixture = tasks.register<Sync>("stageGlibcFixture") {
     into(glibcTestAssets)
 }
 
-abstract class StageNodeFixture : DefaultTask() {
-    @get:InputFile
-    abstract val metadata: RegularFileProperty
-
-    @get:OutputDirectory
-    abstract val output: DirectoryProperty
-
-    @TaskAction
-    fun stage() {
-        val values = Properties().also { properties -> metadata.get().asFile.inputStream().use(properties::load) }
-        val asset = values.getProperty("asset")
-        val target = output.get().asFile.also { it.mkdirs() }.resolve("$asset.fixture")
-        val partial = target.resolveSibling("${target.name}.part")
-        val digest = MessageDigest.getInstance("SHA-256")
-        URI(values.getProperty("url")).toURL().openStream().use { input ->
-            partial.outputStream().use { out ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    digest.update(buffer, 0, count)
-                    out.write(buffer, 0, count)
-                }
-            }
-        }
-        val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
-        if (partial.length() != values.getProperty("size").toLong() || sha256 != values.getProperty("sha256")) {
-            partial.delete()
-            throw GradleException("The Node archive does not match the pinned size and SHA-256")
-        }
-        // AAPT unpacks assets ending in .gz; the suffix keeps the original bytes for digest verification.
-        if (!partial.renameTo(target)) throw GradleException("Could not stage the Node fixture")
-    }
-}
-
-val nodeTestAssets = layout.buildDirectory.dir("userland/node-test-assets")
-
-val stageNodeFixture = tasks.register<StageNodeFixture>("stageNodeFixture") {
-    metadata.set(layout.projectDirectory.file("src/main/assets/lumynoid-userland-node.properties"))
-    output.set(nodeTestAssets)
-}
-
-// The fixtures are staged on demand, so the test APK does not depend on them; when both run, they run first.
-tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach { mustRunAfter(stageGlibcFixture, stageNodeFixture) }
+// The fixture is staged on demand, so the test APK does not depend on it; when both run, it runs first.
+tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach { mustRunAfter(stageGlibcFixture) }
 
 android {
     namespace = "dev.lusalhi.lumynoid.userland"
@@ -143,7 +96,6 @@ android {
     }
 
     sourceSets["androidTest"].assets.srcDir(glibcTestAssets.get().asFile)
-    sourceSets["androidTest"].assets.srcDir(nodeTestAssets.get().asFile)
     sourceSets["androidTest"].kotlin.directories += "src/checks/kotlin"
 }
 

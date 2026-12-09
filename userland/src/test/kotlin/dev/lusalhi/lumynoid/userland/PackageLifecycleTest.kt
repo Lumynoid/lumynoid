@@ -74,7 +74,8 @@ class PackageLifecycleTest {
 
     /**
      * A project's workspace files and its pending plan. With [legacy], the plan folder also holds what a version before 9.9
-     * left there (its own root, a backup, a stage, apt state and an npm install), with directories the guest left locked.
+     * left there (its own root, a backup, a stage and apt state, plus a pre-9.11 npm install), with directories the guest
+     * left locked.
      */
     private fun project(workspace: String, legacy: Boolean = false) {
         val directory = Files.createDirectories(storage.resolve(workspace))
@@ -205,7 +206,8 @@ class PackageLifecycleTest {
 
         assertFalse(Files.exists(storage.resolve("workspace-a"), NOFOLLOW_LINKS))
         assertFalse(Files.exists(workspaces.resolve("workspace-a"), NOFOLLOW_LINKS))
-        assertFalse(Files.exists(installs.resolve("workspace-a"), NOFOLLOW_LINKS))
+        // Since 9.11 a project delete never touches the old npm installs; the startup cleanup removes them all.
+        assertEquals("install", Files.readString(installs.resolve("workspace-a/pinned/index.js")))
         assertEquals(outsideBefore, snapshot(outside))
         assertEquals(before, listOf(storage.resolve("workspace-b"), workspaces.resolve("workspace-b"), environment).map(::snapshot))
         // B still runs from the shared root.
@@ -235,7 +237,7 @@ class PackageLifecycleTest {
         Files.delete(blocker)
         delete("workspace-a")
         assertFalse(Files.exists(storage.resolve("workspace-a"), NOFOLLOW_LINKS))
-        assertFalse(Files.exists(installs.resolve("workspace-a"), NOFOLLOW_LINKS))
+        assertTrue(Files.isDirectory(installs.resolve("workspace-a"), NOFOLLOW_LINKS))
         assertEquals(kept, listOf(storage.resolve("workspace-b"), environment).map(::snapshot))
         assertBRuns()
 

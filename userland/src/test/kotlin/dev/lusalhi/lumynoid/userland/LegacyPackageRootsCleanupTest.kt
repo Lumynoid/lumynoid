@@ -51,7 +51,6 @@ class LegacyPackageRootsCleanupTest {
         write("package-env/root/.lumynoid-package-root")
         write("package-env/apt/lists/Packages")
         write("userland-glibc/debian-trixie-minbase-20261121-r1/usr/bin/cat")
-        write("coding-installs/workspace-a/digest/index.js")
         write("root/top-level-root-is-not-touched.txt")
     }
 

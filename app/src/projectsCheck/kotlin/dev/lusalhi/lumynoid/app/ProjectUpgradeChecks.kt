@@ -142,7 +142,8 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
     val draft = workspaces.resolve("d-untitled/draft.txt")
 
     // Original on-disk state left by Epic 2: a file chat, a package-only chat, an empty chat, an
-    // untitled file chat. Adoption must classify these without copying or moving anything.
+    // untitled file chat. Adoption must classify these without copying or moving anything. Since 9.11
+    // only workspaces/<id> counts, so the package-only chat stays plain like the empty one.
     notes.parentFile!!.mkdirs(); notes.writeText("saved notes")
     packageModule.parentFile!!.mkdirs(); packageModule.writeText("saved package")
     workspaces.resolve("c-empty").mkdirs()
@@ -216,7 +217,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 expectEqual(null, reader.data.conversations.workspace("a-file"), "pending file chat scope")
                 expectEqual(null, resolvePublishedArtifact(reader.data, context, "a-file", originalPreview.id, 0), "pending preview scope")
                 expectEqual(null, reader.data.conversations.workspace("d-untitled"), "interrupted chat scope")
-                expectEqual(ConversationWorkspace.Project("b-package", "b-package"), reader.data.conversations.workspace("b-package"), "package chat scope")
+                expectEqual(ConversationWorkspace.Plain, reader.data.conversations.workspace("b-package"), "package-only chat scope")
                 expectEqual(ConversationWorkspace.Plain, reader.data.conversations.workspace("c-empty"), "empty chat scope")
                 expect(!reader.data.conversations.delete("a-file")) { "A pending chat must not be deletable" }
                 val blocked = runCatching {
@@ -248,7 +249,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
 
                 val adopted = reopened.data.projects.observeAll().first()
                 expectEqual(
-                    mapOf("a-file" to "Old title", "b-package" to "Old title", "d-untitled" to UNTITLED),
+                    mapOf("a-file" to "Old title", "d-untitled" to UNTITLED),
                     adopted.associate { it.workspaceId to it.name },
                     "adopted project names",
                 )
@@ -258,6 +259,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                     expectEqual(ConversationWorkspace.Project(project.workspaceId, project.id), reopened.data.conversations.workspace(project.workspaceId), "adopted scope")
                 }
                 expectEqual(null, membership.getValue("c-empty"), "empty chat stays plain")
+                expectEqual(null, membership.getValue("b-package"), "package-only chat stays plain")
                 expectEqual(ConversationWorkspace.Plain, reopened.data.conversations.workspace("c-empty"), "empty chat scope after resume")
                 expect(membership.containsKey(fresh.id)) { "The fresh chat must survive adoption" }
                 expectEqual(ConversationWorkspace.Plain, reopened.data.conversations.workspace(fresh.id), "fresh chat scope after resume")
@@ -277,7 +279,8 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 expectEqual("saved notes", preview?.let { it.workspace.read(it.artifact.path)?.decodeToString() }, "original v4 preview after adoption")
                 expectEqual(originalBlobs, treeSnapshot(files.resolve("event-blobs")), "blob tree unchanged (no copies)")
 
-                // Original files survive in place; the package-only chat gained no workspace copy.
+                // Original files survive in place (the old install is left to the startup cleanup); the
+                // package-only chat gained no workspace.
                 expectEqual("saved notes", notes.readText(), "file chat notes")
                 expectEqual("saved package", packageModule.readText(), "package module")
                 expectEqual("saved draft", draft.readText(), "untitled draft")

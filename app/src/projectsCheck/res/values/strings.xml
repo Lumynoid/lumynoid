@@ -10,7 +10,7 @@
     <string name="projects_check_passed">Lulus</string>
     <string name="projects_check_failed">Gagal</string>
     <string name="projects_check_manual">Perlu uji manual</string>
-    <string name="projects_check_shared">8.1 · File dan paket lintas chat</string>
+    <string name="projects_check_shared">8.1 · File lintas chat</string>
     <string name="projects_check_upgrade">8.2 · Migrasi data Epic 2</string>
     <string name="projects_check_preview">8.3 · Pratinjau offline dan batas akses</string>
     <string name="projects_check_instructions">8.4 · Instruksi saat persetujuan</string>

@@ -75,9 +75,10 @@ gh secret set RELEASE_KEY_PASSWORD --env release     # same as the store passwor
    Room schemas on main's line) and runs the gates and tests. Approve the `release` environment when the `build` job waits.
 5. The workflow signs, checks the certificate against the committed fingerprint, and publishes a pre-release for `v0.*`
    with `lumynoid-<versionName>.apk`, the Debian glibc rootfs (step 6), native source archives, provenance, and `SHA256SUMS`.
-   `tools/userland/verify-apk.py` checks that the APK bundles no runtime archive and that its Debian and Node pins match the source.
+   `tools/userland/verify-apk.py` checks that the APK bundles no runtime archive, no Node pin and no coding package, and that
+   its Debian pin matches the source.
 6. The same release carries the Debian glibc rootfs, the one Linux environment of the app (Epic 9 packages and the Epic 2
-   built-in operations, story 9.8), which the APK never bundles:
+   workspace listing, story 9.8), which the APK never bundles:
    `lumynoid-rootfs-debian-trixie-minbase-<snapshot>-r<n>-arm64.tar.gz`, built by `./gradlew :userland:buildGlibcRootfs`
    (needs `mmdebstrap` and `snapshot.debian.org`; `verify` installs the former). The build fails unless the archive
    matches the size and SHA-256 in `userland/src/main/assets/lumynoid-userland-glibc.properties`, and the `build` job checks
@@ -86,12 +87,9 @@ gh secret set RELEASE_KEY_PASSWORD --env release     # same as the store passwor
    without this asset breaks package planning. Current asset: `lumynoid-rootfs-debian-trixie-minbase-20261121-r1-arm64.tar.gz`,
    31,598,273 bytes, SHA-256 `9abe69af1d07826ba8c6b9c9dcd6e380eaf7926891b37117f10026778faf1407` (spike 9.1).
    This release path has not been run yet; the first tag after Story 9.2 exercises it.
-   Node 22.23.5 is not a release asset: `shell_runtime_setup` downloads it, in one approval with the rootfs when that is missing, from the official
-   `https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-arm64.tar.gz` (56,713,682 bytes, SHA-256
-   `8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3`, pinned in
-   `userland/src/main/assets/lumynoid-userland-node.properties`), with no mirror. Its bundled npm is 10.9.9
-   (owner decision 2026-12-07; the former musl rootfs shipped 11.6.4). Bumping Node means editing that file with the new
-   size and digest. The former musl rootfs is no longer built, bundled or released, and an update removes it from the device.
+   The app downloads no Node and bundles no packages for coding work (story 9.11, AD-28); users install what they need
+   as Linux packages from chat. The former musl rootfs, the pinned Node download and the old per-project npm installs are
+   no longer built, bundled or released, and an update removes them from the device.
 
 Run the tag checks locally before tagging: `python3 .github/scripts/check_release.py tag --tag v0.1.0 --main origin/main`
 (after creating the tag), and `python3 .github/scripts/check_release.py --self-test`.
@@ -108,16 +106,16 @@ step 3, and confirm the SHA-256 equals the README fingerprint. Repeat for the se
 Use a physical arm64 handset running Epic 2's signed `v0.3.1`. Under separate disposable chats, create
 `upgrade-note.txt` and `upgrade-preview.html` with a visible script marker, install `@lumynoid/json-tools`
 without writing any files, and send an ordinary chat message without using tools. Record the chat names,
-original log entries, and selected provider and model (not the API key). Install the signed Projects APK
+original log entries, and selected provider and model (not the API key). Install the current signed APK
 over `v0.3.1` without uninstalling or clearing data. The first two chats must become distinct projects;
-the ordinary chat stays plain. In the package-only chat, write a fresh JSON file and format it with
-the existing package without reinstalling. With the handset offline, reopen both old files from
+the package-only chat and the ordinary chat stay plain (since 9.11 only workspace files make a project).
+The old npm install row still shows in that chat's log. With the handset offline, reopen both old files from
 their original log events. The HTML script marker must appear only after selecting **Enable JavaScript**.
 Reconnect, then confirm the provider and model are unchanged and plain chat answers without re-entering credentials.
 
-1. Create a disposable project. In chat A, write `tracer.json`, install `@lumynoid/json-tools`, and
-   send a unique chat-only marker. In chat B, read, edit and format `tracer.json` without reinstalling.
-   Relaunch and confirm that both chats see the same files, package and project instructions but not
+1. Create a disposable project. In chat A, write `tracer.json` and send a unique chat-only marker. In
+   chat B, read and edit `tracer.json`.
+   Relaunch and confirm that both chats see the same files and project instructions but not
    each other's history or log. Try the same file from a second project and a plain chat: neither may
    see its contents or open its preview, and plain chat must still answer.
 2. Set a distinctive project instruction, then ask chat B to overwrite `tracer.json`. While the
@@ -126,7 +124,7 @@ Reconnect, then confirm the provider and model are unchanged and plain chat answ
    follow the original instruction, and a new turn should follow the updated one. A controlled
    provider capture, if used, must omit other chats' messages from both requests.
 3. Delete chat A after confirmation. Verify its history and log are gone, and chat B can still use
-   the file and package. Confirm deletion of the disposable project and force-stop Lumynoid during
+   the file. Confirm deletion of the disposable project and force-stop Lumynoid during
    cleanup without clearing its data. On relaunch, look for **Resume deletion**; the marked project
    must not accept new work or previews. Resume and verify it is gone while the second project,
    provider and shared runtime still work. If cleanup finishes before the force-stop or deletion

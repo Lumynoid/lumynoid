@@ -8,8 +8,8 @@ import org.junit.Test
 
 class UserlandInstrumentedTest {
     @Test
-    fun approvalDenialThenInstallAndBuiltInOperations() =
-        runCheck(UserlandChecks::approvalDenialThenInstallAndBuiltInOperations)
+    fun approvalDenialThenInstallAndWorkspaceListing() =
+        runCheck(UserlandChecks::approvalDenialThenInstallAndWorkspaceListing)
 
     @Test
     fun alteredArchiveAndCancelledTransferLeaveNoInstallAndCanRetry() =
@@ -34,10 +34,6 @@ class UserlandInstrumentedTest {
     @Test
     fun codingReplaceRequiresCurrentApproval() =
         runCheck(UserlandChecks::codingReplaceRequiresCurrentApproval)
-
-    @Test
-    fun codingNpmAndFormatterUseOnlyBundledAssets() =
-        runCheck(UserlandChecks::codingNpmAndFormatterUseOnlyBundledAssets)
 
     @Test
     fun codingPublishesHtmlMediaTypes() =

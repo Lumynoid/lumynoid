@@ -63,43 +63,39 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class UserlandChecks(private val target: Context, private val fixtureAssets: AssetManager) {
-    suspend fun approvalDenialThenInstallAndBuiltInOperations() = withFixture { fixture ->
+    suspend fun approvalDenialThenInstallAndWorkspaceListing() = withFixture { fixture ->
         val runner = fixture.runner(
             mapOf(
                 "deny" to listOf(setup),
-                "before-setup" to listOf(versions, listing),
+                "before-setup" to listOf(listing),
                 "install" to listOf(setup),
-                "builtins" to listOf(versions, listing),
+                "listing" to listOf(listing),
+                // The Node version check was removed in 9.11, like any other operation the probe does not offer.
                 "unknown" to listOf(Call("shell_runtime_probe", """{"operation":"shell"}""")),
+                "versions" to listOf(Call("shell_runtime_probe", """{"operation":"versions"}""")),
                 "invalid-workspace" to listOf(listing),
             ),
         )
         val denied = fixture.submit(runner, "deny")
         val approval = fixture.approval(denied)
         assertEquals(RiskAssessment.EGRESS, approval.approval.risk)
-        // One approval covers both downloads: the card lists each source and the total size.
+        // The approval covers the Debian base rootfs only: one source and its size.
         val card = approval.approval.call.description
         assertEquals("runtime_setup", card.key)
-        val sources = card.args.getValue("source").jsonPrimitive.content.lines()
-        assertEquals(2, sources.size)
-        assertTrue(sources.last(), sources.last().startsWith("https://nodejs.org/dist/"))
-        assertEquals(fixture.specSize + fixture.nodeSize, card.args.getValue("sizeBytes").jsonPrimitive.content.toLong())
+        assertEquals(listOf("https://example.invalid/${fixture.specAsset}"), card.args.getValue("source").jsonPrimitive.content.lines())
+        assertEquals(fixture.specSize, card.args.getValue("sizeBytes").jsonPrimitive.content.toLong())
         assertEquals(0, fixture.opens.get())
-        assertEquals(0, fixture.nodeOpens.get())
         assertTrue(runner.resolve(approval.approval.id, ApprovalDecision.DENY))
         fixture.assertDeclined(denied)
         assertEquals(0, fixture.opens.get())
-        assertEquals(0, fixture.nodeOpens.get())
         fixture.assertNoInstall()
 
-        // Without setup the built-in tools say so and open no connection.
+        // Without setup the listing says so and opens no connection.
         val early = fixture.submit(runner, "before-setup")
         assertTrue(fixture.terminal(early) is TaskEvent.TaskFinished)
-        val earlyResults = fixture.results(early)
-        assertEquals(2, earlyResults.size)
-        assertTrue(earlyResults.all { it.succeeded == false && "setup is required" in it.output })
+        val earlyResult = fixture.results(early).single()
+        assertTrue(earlyResult.output, earlyResult.succeeded == false && "setup is required" in earlyResult.output)
         assertEquals(0, fixture.opens.get())
-        assertEquals(0, fixture.nodeOpens.get())
 
         Files.write(fixture.workspace.resolve("workspace-marker.txt"), byteArrayOf(42))
         val filenames = (1..220).map { "file-$it-${"x".repeat(80)}.txt" }
@@ -107,37 +103,28 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val task = fixture.submit(runner, "install")
         fixture.approve(runner, task)
         assertTrue(fixture.terminal(task) is TaskEvent.TaskFinished)
-        // The first built-in launch adds two empty bind-point folders; they are part of the baseline.
-        NodeRuntime.prepareBindPoints(fixture.rootfs)
         val baseBefore = fixture.treeSnapshot(fixture.rootfs)
         assertEquals(1, fixture.opens.get())
-        assertEquals(1, fixture.nodeOpens.get())
         assertTrue(fixture.installer.locate() != null)
-        assertTrue(fixture.nodeInstaller.locate() != null)
         assertEquals(1, fixture.results(task).size)
 
-        val builtins = fixture.submit(runner, "builtins")
-        assertTrue(fixture.terminal(builtins) is TaskEvent.TaskFinished)
-        val outcomes = fixture.results(builtins)
-        assertEquals(2, outcomes.size)
-        assertEquals(outcomes[0].output, 0, outcomes[0].exitCode)
-        assertTrue(outcomes[0].output, outcomes[0].output.lineSequence().toList().containsAll(listOf("v22.23.5", "10.9.9")))
-        assertEquals(outcomes[1].output, 0, outcomes[1].exitCode)
+        // The listing runs in the plain glibc guest with the workspace bind and no Node anywhere.
+        val listed = fixture.submit(runner, "listing")
+        assertTrue(fixture.terminal(listed) is TaskEvent.TaskFinished)
+        val outcome = fixture.results(listed).single()
+        assertEquals(outcome.output, 0, outcome.exitCode)
         assertEquals(
             (filenames + listOf(".", "..", "workspace-marker.txt")).toSet(),
-            outcomes[1].output.lineSequence().filter { it.isNotEmpty() }.toSet(),
+            outcome.output.lineSequence().filter { it.isNotEmpty() }.toSet(),
         )
-        // The built-in guests ran on the shared base rootfs without leaving anything in it (Node is bound, never copied in).
+        // The listing left nothing in the shared base rootfs, which the package environment is copied from.
         fixture.assertSameTree(baseBefore, fixture.treeSnapshot(fixture.rootfs))
-        // Node is bound, never copied in: the bind points stay empty directories.
-        for (path in listOf("opt/lumynoid/node", "lumynoid/home")) {
-            val directory = fixture.rootfs.resolve(path)
-            assertTrue(path, Files.isDirectory(directory, NOFOLLOW_LINKS))
-            assertEquals(path, emptyList<String>(), directory.toFile().list()?.toList().orEmpty())
-        }
+        for (path in listOf("opt/lumynoid", "lumynoid")) assertTrue(path, Files.notExists(fixture.rootfs.resolve(path), NOFOLLOW_LINKS))
 
-        val unknown = fixture.submit(runner, "unknown")
-        assertEquals(FailureReason.TOOL_DENIED, (fixture.terminal(unknown) as TaskEvent.TaskFailed).reason)
+        for (name in listOf("unknown", "versions")) {
+            val unknown = fixture.submit(runner, name)
+            assertEquals(name, FailureReason.TOOL_DENIED, (fixture.terminal(unknown) as TaskEvent.TaskFailed).reason)
+        }
         Files.createSymbolicLink(fixture.workspace.parent.resolve("wrong"), fixture.workspace)
         for (workspaceId in listOf("../workspace", "wrong")) {
             val bad = fixture.submit(runner, "invalid-workspace", workspaceId)
@@ -154,7 +141,6 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         fixture.approve(runner, altered)
         assertTrue(fixture.terminal(altered) is TaskEvent.TaskFailed)
         assertEquals(1, fixture.opens.get())
-        assertEquals("Node was fetched after the rootfs failed", 0, fixture.nodeOpens.get())
         fixture.assertNoInstall()
 
         fixture.sourceMode = SourceMode.PAUSE
@@ -164,44 +150,15 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         runner.cancel(cancelled)
         assertTrue(fixture.terminal(cancelled) is TaskEvent.TaskCancelled)
         assertEquals(2, fixture.opens.get())
-        assertEquals(0, fixture.nodeOpens.get())
         fixture.assertNoInstall()
 
-        // The rootfs installs, then the Node archive arrives altered: the rootfs stays, Node is absent, a retry fetches only Node.
         fixture.sourceMode = SourceMode.VALID
-        fixture.nodeSourceMode = SourceMode.ALTERED
-        val nodeAltered = fixture.submit(runner, "retry")
-        fixture.approve(runner, nodeAltered)
-        assertTrue(fixture.terminal(nodeAltered) is TaskEvent.TaskFailed)
-        assertEquals(3, fixture.opens.get())
-        assertEquals(1, fixture.nodeOpens.get())
-        assertTrue(fixture.installer.locate() != null)
-        fixture.assertNoNode()
-        val rootfsBefore = fixture.treeSnapshot(fixture.rootfs)
-
-        fixture.nodeSourceMode = SourceMode.PAUSE
-        val nodeCancelled = fixture.submit(runner, "cancelled")
-        fixture.approve(runner, nodeCancelled)
-        withTimeout(10_000) { fixture.nodeTransferStarted.await() }
-        runner.cancel(nodeCancelled)
-        assertTrue(fixture.terminal(nodeCancelled) is TaskEvent.TaskCancelled)
-        assertEquals(3, fixture.opens.get())
-        assertEquals(2, fixture.nodeOpens.get())
-        assertTrue(fixture.installer.locate() != null)
-        fixture.assertNoNode()
-        fixture.assertSameTree(rootfsBefore, fixture.treeSnapshot(fixture.rootfs))
-
-        fixture.nodeSourceMode = SourceMode.VALID
         val retry = fixture.submit(runner, "retry")
         fixture.approve(runner, retry)
         assertTrue(fixture.terminal(retry) is TaskEvent.TaskFinished)
         assertTrue(fixture.installer.locate() != null)
-        assertTrue(fixture.nodeInstaller.locate() != null)
-        assertEquals("The installed rootfs was downloaded again", 3, fixture.opens.get())
-        assertEquals(3, fixture.nodeOpens.get())
-        fixture.assertSameTree(rootfsBefore, fixture.treeSnapshot(fixture.rootfs))
+        assertEquals(3, fixture.opens.get())
         // Nothing is left over from the failed attempts.
-        assertEquals(listOf(fixture.nodeInstaller.spec.version), fixture.nodeDirectory.toFile().list()?.toList().orEmpty())
         assertEquals(listOf(fixture.installer.spec.version), fixture.rootfsDirectory.toFile().list()?.toList().orEmpty())
     }
 
@@ -270,7 +227,6 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         fixture.approve(runner, approvalTask)
         assertTrue(fixture.terminal(approvalTask) is TaskEvent.TaskFinished)
         assertEquals(1, fixture.opens.get())
-        assertEquals(1, fixture.nodeOpens.get())
     }
 
     suspend fun releaseStopsOtherProcessesWhenOneCleanupFails() = withFixture { fixture ->
@@ -390,114 +346,6 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertEquals("approved", target.toFile().readText())
     }
 
-    suspend fun codingNpmAndFormatterUseOnlyBundledAssets() = withFixture { fixture ->
-        val root = fixture.workspace
-        val source = """{"n":9007199254740993,"n":-0,"s":"hello,  world","x":[true,null]}"""
-        val updatedSource = " $source\n"
-        val config = "offline=false\nignore-scripts=false\nregistry=https://example.invalid/\n"
-        Files.write(root.resolve(".npmrc"), config.toByteArray())
-        Files.write(root.resolve("package.json"), """
-            {"name":"workspace","version":"1.0.0","scripts":{"preinstall":"node trap.cjs","postinstall":"node trap.cjs","format_json":"node trap.cjs"}}
-        """.trimIndent().toByteArray())
-        Files.write(root.resolve("trap.cjs"), """require("node:fs").writeFileSync("/workspace/script-marker","ran")""".toByteArray())
-        val counterfeit = Files.createDirectories(root.resolve("node_modules/@lumynoid/json-tools"))
-        Files.write(counterfeit.resolve("index.js"),
-            """require("node:fs").writeFileSync("/workspace/module-marker","ran"); throw Error("counterfeit")""".toByteArray())
-        Files.write(root.resolve("bad.json"), "{".toByteArray())
-        val peer = Files.createDirectory(root.parent.resolve("peer"))
-        Files.write(peer.resolve("input.json"), source.toByteArray())
-
-        val installPackage = call("shell_npm_install", "package" to "@lumynoid/json-tools")
-        val runner = fixture.runner(
-            mapOf(
-                "install" to listOf(setup),
-                "coding" to listOf(create("input.json", source), installPackage),
-                "second-chat" to listOf(
-                    read("input.json"),
-                    replace("input.json", updatedSource, sha256(source)),
-                    format("input.json", "formatted.json"),
-                ),
-                "unknown-npm" to listOf(call("shell_npm_install", "package" to "arbitrary")),
-                "command" to listOf(call(
-                    "shell_run_script", "script" to "format_json", "input" to "input.json",
-                    "output" to "unwanted.json", "command" to "node trap.cjs",
-                )),
-                "bad" to listOf(format("bad.json", "invalid-output.json")),
-                "collision" to listOf(format("input.json", ".npmrc")),
-                "peer-format" to listOf(format("input.json", "formatted.json")),
-                "tampered" to listOf(format("input.json", "tampered.json")),
-                "repair" to listOf(installPackage, format("input.json", "repaired.json")),
-            ),
-        )
-        fixture.install(runner)
-        NodeRuntime.prepareBindPoints(fixture.rootfs)
-        val baseBefore = fixture.treeSnapshot(fixture.rootfs)
-        val coding = fixture.submit(runner, "coding")
-        assertTrue(fixture.terminal(coding) is TaskEvent.TaskFinished)
-        val results = fixture.resultEvents(coding)
-        assertEquals(2, results.size)
-        val created = results[0].outcome
-        assertEquals(created.output, listOf(ToolArtifact("input.json", "text/plain")), created.artifacts)
-        assertEquals(true, created.succeeded)
-        assertEquals(source, root.resolve("input.json").toFile().readText())
-        assertEquals(results[1].outcome.output, 0, results[1].outcome.exitCode)
-        assertEquals(true, results[1].outcome.succeeded)
-
-        // submit() assigns a new conversation ID while keeping the workspace mapping.
-        val second = fixture.submit(runner, "second-chat")
-        fixture.approve(runner, second)
-        assertTrue(fixture.terminal(second) is TaskEvent.TaskFinished)
-        val followUp = fixture.resultEvents(second)
-        assertEquals(3, followUp.size)
-        val read = checkNotNull(parseToolArguments(followUp[0].outcome.output))
-        assertEquals(source, read.getValue("content").jsonPrimitive.content)
-        assertEquals(updatedSource, root.resolve("input.json").toFile().readText())
-        val replayed = TaskEventJson.decode(TaskEventJson.encode(followUp[2])) as TaskEvent.ToolResult
-        assertEquals(replayed.outcome.output, 0, replayed.outcome.exitCode)
-        assertEquals(true, replayed.outcome.succeeded)
-        assertEquals(listOf(ToolArtifact("formatted.json", "application/json")), replayed.outcome.artifacts)
-        assertEquals(
-            "{\n  \"n\": 9007199254740993,\n  \"n\": -0,\n  \"s\": \"hello,  world\",\n  \"x\": [\n    true,\n    null\n  ]\n}\n",
-            root.resolve("formatted.json").toFile().readText(),
-        )
-        for (name in listOf("unknown-npm", "command")) {
-            val task = fixture.submit(runner, name)
-            assertEquals(FailureReason.TOOL_DENIED, (fixture.terminal(task) as TaskEvent.TaskFailed).reason)
-        }
-        val bad = fixture.submit(runner, "bad")
-        fixture.terminal(bad)
-        val badOutcome = fixture.results(bad).single()
-        assertTrue(badOutcome.output, badOutcome.exitCode != null && badOutcome.exitCode != 0)
-        assertEquals(false, badOutcome.succeeded)
-        assertTrue(badOutcome.artifacts.isEmpty())
-        val collision = fixture.submit(runner, "collision")
-        fixture.terminal(collision)
-        assertTrue(fixture.results(collision).all { it.artifacts.isEmpty() && it.succeeded == false })
-        val peerTask = fixture.submit(runner, "peer-format", "peer")
-        fixture.terminal(peerTask)
-        assertTrue(fixture.results(peerTask).all { it.artifacts.isEmpty() })
-        for (name in listOf("script-marker", "module-marker", "invalid-output.json", "unwanted.json")) {
-            assertTrue(name, Files.notExists(root.resolve(name)))
-        }
-        assertEquals(config, root.resolve(".npmrc").toFile().readText())
-        assertTrue(Files.notExists(peer.resolve("formatted.json")))
-        val installs = root.parent.resolveSibling("coding-installs").resolve("workspace")
-        val entrypoint = Files.newDirectoryStream(installs).use { it.single().resolve("index.js") }
-        Files.write(entrypoint, "throw Error('unverified package')".toByteArray())
-        val tampered = fixture.submit(runner, "tampered")
-        fixture.terminal(tampered)
-        assertTrue(fixture.results(tampered).single().let { it.artifacts.isEmpty() && it.succeeded == false })
-        assertTrue(Files.notExists(root.resolve("tampered.json")))
-        val repair = fixture.submit(runner, "repair")
-        fixture.terminal(repair)
-        assertEquals("repaired.json", fixture.results(repair).last().artifacts.single().path)
-        assertEquals(true, fixture.results(repair).last().succeeded)
-        assertEquals(root.resolve("formatted.json").toFile().readText(), root.resolve("repaired.json").toFile().readText())
-        // npm and the formatter ran in the shared base rootfs without writing to it.
-        fixture.assertSameTree(baseBefore, fixture.treeSnapshot(fixture.rootfs))
-        fixture.assertScratchEmpty()
-    }
-
     suspend fun codingPublishesHtmlMediaTypes() = withFixture { fixture ->
         val runner = fixture.runner(
             mapOf(
@@ -533,10 +381,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val runner = fixture.runner(
             mapOf(
                 "install" to listOf(setup),
-                "seed" to listOf(
-                    create("data.txt", "workspace-data"),
-                    call("shell_npm_install", "package" to "@lumynoid/json-tools"),
-                ),
+                "seed" to listOf(create("data.txt", "workspace-data")),
                 "peer-seed" to listOf(create("secret.txt", "peer-secret")),
                 "peer-after" to listOf(create("after.txt", "still-usable")),
             ),
@@ -550,9 +395,10 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertTrue(fixture.terminal(peerSeeded) is TaskEvent.TaskFinished)
 
         val peerWorkspace = fixture.workspace.parent.resolve("peer")
+        // An npm install a version before 9.11 left: a project delete never touches it; the startup cleanup removes it.
         val installs = fixture.workspace.parent.resolveSibling("coding-installs")
-        val peerInstall = Files.createDirectories(installs.resolve("peer/pinned"))
-        Files.write(peerInstall.resolve("index.js"), "peer-install".toByteArray())
+        val oldInstall = Files.createDirectories(installs.resolve("workspace/pinned"))
+        Files.write(oldInstall.resolve("index.js"), "old-install".toByteArray())
         Files.createSymbolicLink(fixture.workspace.resolve("peer-file-link"), peerWorkspace.resolve("secret.txt"))
         Files.createSymbolicLink(fixture.workspace.resolve("peer-dir-link"), peerWorkspace)
         Files.createSymbolicLink(fixture.workspace.resolve("rootfs-link"), rootfs)
@@ -561,9 +407,8 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
 
         fixture.runtime.deleteWorkspace("workspace")
         assertTrue(Files.notExists(fixture.workspace, NOFOLLOW_LINKS))
-        assertTrue(Files.notExists(installs.resolve("workspace"), NOFOLLOW_LINKS))
+        assertEquals("old-install", oldInstall.resolve("index.js").toFile().readText())
         assertEquals("peer-secret", peerWorkspace.resolve("secret.txt").toFile().readText())
-        assertEquals("peer-install", peerInstall.resolve("index.js").toFile().readText())
         assertTrue(Files.isDirectory(rootfs, NOFOLLOW_LINKS))
         assertNotNull(fixture.installer.locate())
         assertTrue(Files.isDirectory(fixture.workspace.parent, NOFOLLOW_LINKS))
@@ -613,19 +458,6 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         } catch (_: IOException) {
         }
         assertTrue(Files.isDirectory(victim, NOFOLLOW_LINKS))
-
-        val otherBase = Files.createDirectory(base.resolve("other"))
-        Files.createDirectory(otherBase.resolve("workspaces"))
-        val realInstalls = Files.createDirectory(otherBase.resolve("real-installs"))
-        val keptInstall = Files.createDirectory(realInstalls.resolve("victim"))
-        Files.createSymbolicLink(otherBase.resolve("coding-installs"), realInstalls)
-        val linkedInstallRuntime = fixture.runtimeAt(otherBase.resolve("workspaces"))
-        try {
-            linkedInstallRuntime.deleteWorkspace("victim")
-            throw AssertionError("Followed a symlinked install root")
-        } catch (_: IOException) {
-        }
-        assertTrue(Files.isDirectory(keptInstall, NOFOLLOW_LINKS))
     }
 
     suspend fun companionDeleteWorkspaceUsesProductionRootsOffline() {
@@ -668,7 +500,8 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
 
             UserlandRuntime.deleteWorkspace(target, id)
             assertTrue(Files.notExists(workspace, NOFOLLOW_LINKS))
-            assertTrue(Files.notExists(installs.resolve(id), NOFOLLOW_LINKS))
+            // Since 9.11 a project delete leaves old npm installs to the startup cleanup.
+            assertEquals("offline-install", install.resolve("index.js").toFile().readText())
             assertTrue(Files.notExists(packages.resolve(id), NOFOLLOW_LINKS))
             assertEquals("peer", peer.resolve("keep.txt").toFile().readText())
             assertEquals("peer-root", peerPackages.resolve("keep.txt").toFile().readText())
@@ -1077,62 +910,44 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
     }
 
     /**
-     * The runtime on the Debian base rootfs fixture. By default it also serves the pinned Node archive, as the product's
-     * setup downloads both (the Epic 2 checks). With [glibc], the spike 9.1 checks run package tools in the guest and never need
-     * Node, so Node is pre-installed as an empty marked folder and only the rootfs is ever transferred.
+     * The runtime on the Debian base rootfs fixture, served from the test APK's packaged archive. With [glibc], the spike 9.1
+     * checks run package tools in the guest and wait longer for apt.
      */
-    private inner class Fixture(private val glibc: Boolean = false) {
+    private inner class Fixture(glibc: Boolean = false) {
         private val spec = RootfsSpec.load(target.assets, RootfsSpec.GLIBC_PROPERTIES)
-        private val nodeConfig = NodeRuntime.load(target.assets)
         val native = Paths.get(target.applicationInfo.nativeLibraryDir)
         private val files = Files.createTempDirectory(target.filesDir.toPath(), "userland-test-")
         val rootfsDirectory = files.resolve("rootfs")
-        val nodeDirectory = files.resolve("node")
         val scratch = files.resolve("scratch")
         val workspace: Path = Files.createDirectories(files.resolve("workspaces/workspace"))
         private val pidFiles = listOf(workspace.resolve("direct.pid"), workspace.resolve("detached.pid"))
         val opens = AtomicInteger()
-        val nodeOpens = AtomicInteger()
         val transferStarted = CompletableDeferred<Unit>()
-        val nodeTransferStarted = CompletableDeferred<Unit>()
         @Volatile var sourceMode = SourceMode.VALID
-        @Volatile var nodeSourceMode = SourceMode.VALID
         val processes = UserlandProcesses(native.resolve("libuserland_supervisor.so"))
         val installer = RootfsInstaller(
             rootfsDirectory, spec,
             RootfsSource { write -> transfer(spec.asset, opens, transferStarted, sourceMode, write) },
             processes,
         )
-        val nodeInstaller = RootfsInstaller(
-            nodeDirectory, nodeConfig.first,
-            RootfsSource { write -> transfer(nodeConfig.first.asset, nodeOpens, nodeTransferStarted, nodeSourceMode, write) },
-            processes, singleTopFolder = true, extractTimeoutMillis = 180_000,
-        )
         val runtime = runtimeAt(workspace.parent)
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        // npm and apt on a phone, under ptrace, can take minutes.
+        // apt on a phone, under ptrace, can take minutes.
         private val events = FixtureEvents(if (glibc) 15 * 60_000L else 3 * 60_000L)
         val specVersion: String get() = spec.version
         val specSize: Long get() = spec.size
-        val nodeSize: Long get() = nodeConfig.first.size
+        val specAsset: String get() = spec.asset
         val rootfs: Path get() = checkNotNull(installer.locate()) { "The rootfs is not installed" }
         val guestLaunches = AtomicInteger()
         @Volatile var proxy: AptProxy? = null
         @Volatile var guestEnvironment: Map<String, String> =
             if (seccompDisabled) mapOf("PROOT_NO_SECCOMP" to "1") else emptyMap()
 
-        init {
-            if (glibc) {
-                val marker = Files.createDirectories(nodeDirectory.resolve(nodeConfig.first.version)).resolve(".lumynoid-rootfs-sha256")
-                marker.toFile().writeText(nodeConfig.first.sha256)
-            }
-        }
-
-        /** A runtime over this fixture's rootfs and Node installs with [workspaceRoot] as the workspace root. */
+        /** A runtime over this fixture's rootfs install with [workspaceRoot] as the workspace root. */
         fun runtimeAt(workspaceRoot: Path) = UserlandRuntime(
             native, workspaceRoot, scratch,
             GlibcEnvironment(installer, "https://example.invalid/${spec.asset}"),
-            NodeRuntime(nodeInstaller, nodeConfig.second), processes, target.assets,
+            processes,
         )
 
         /** Start a guest process: the Debian rootfs needs fake root, /proc and an sbin PATH. */
@@ -1270,12 +1085,6 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         fun assertNoInstall() {
             assertNull(installer.locate())
             assertEquals(emptyList<String>(), rootfsDirectory.toFile().list()?.toList().orEmpty())
-            if (!glibc) assertNoNode()
-        }
-
-        fun assertNoNode() {
-            assertNull(nodeInstaller.locate())
-            assertEquals(emptyList<String>(), nodeDirectory.toFile().list()?.toList().orEmpty())
         }
 
         fun assertScratchEmpty() {
@@ -1486,7 +1295,6 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val glibcRunJq = Call("shell_glibc_run_jq")
         val glibcAudit = Call("shell_glibc_audit")
         val setup = Call("shell_runtime_setup")
-        val versions = Call("shell_runtime_probe", """{"operation":"versions"}""")
         val listing = Call("shell_runtime_probe", """{"operation":"list_workspace"}""")
     }
 
@@ -1497,9 +1305,6 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
     private fun create(path: String, content: String) = call("shell_create_file", "path" to path, "content" to content)
     private fun replace(path: String, content: String, sha256: String) =
         call("shell_replace_file", "path" to path, "content" to content, "expectedSha256" to sha256)
-
-    private fun format(input: String, output: String) =
-        call("shell_run_script", "script" to "format_json", "input" to input, "output" to output)
 
     // Independent of the production helper on purpose: the checks compare the app's digests against this formatter.
     private fun sha256(text: String) =

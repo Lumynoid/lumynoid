@@ -92,11 +92,11 @@ class ProjectDeletionTest {
                 withTimeout(12_000) { graph.data.projects.observeAll().first { rows -> rows.none { it.id == target.project.id } } }
                 await(other.project.name)
                 assertFalse(target.files.exists())
-                assertFalse(target.packages.exists())
+                assertFalse(target.plan.exists())
                 assertFalse(target.blobs.exists())
                 assertTrue(graph.data.events.observe(target.artifact.conversationId).first().isEmpty())
                 assertEquals(other.project.name, other.files.resolve("index.html").readText())
-                assertEquals("installed fixture", other.packages.resolve("fixture").readText())
+                assertEquals("plan fixture", other.plan.resolve("plan.json").readText())
                 assertTrue(other.blobs.isDirectory)
                 assertNotNull(graph.previewArtifact(other.artifact.conversationId, other.artifact.resultEventId, 0))
                 assertEquals("shared runtime storage", shared.readText())
@@ -115,7 +115,7 @@ class ProjectDeletionTest {
         val project: Project,
         val artifact: ArtifactIdentity,
         val files: File,
-        val packages: File,
+        val plan: File,
         val blobs: File,
     )
 
@@ -127,9 +127,10 @@ class ProjectDeletionTest {
             mkdirs()
             resolve("index.html").writeText(name)
         }
-        val packages = app.filesDir.resolve("coding-installs/${project.workspaceId}").apply {
+        // The project's pending package plan goes with it; the shared package environment does not (AD-28).
+        val plan = app.filesDir.resolve("package-plans/${project.workspaceId}").apply {
             mkdirs()
-            resolve("fixture").writeText("installed fixture")
+            resolve("plan.json").writeText("plan fixture")
         }
         val encodedChat = Base64.getUrlEncoder().withoutPadding().encodeToString(chat.id.encodeToByteArray())
         val blobs = app.filesDir.resolve("event-blobs/$encodedChat").apply {
@@ -144,7 +145,7 @@ class ProjectDeletionTest {
             "Published", artifacts = listOf(ToolArtifact(artifact.path, artifact.mediaType)), succeeded = true,
         )))
         data.events.append(chat.id, TaskEvent.TaskFinished(UUID.randomUUID().toString(), taskId, at + 1))
-        return Fixture(project, artifact, workspace, packages, blobs)
+        return Fixture(project, artifact, workspace, plan, blobs)
     }
 
     private suspend fun openConversations(chatId: String? = null): Pair<MainActivity, ChatViewModel> {

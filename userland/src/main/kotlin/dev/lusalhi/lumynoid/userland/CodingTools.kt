@@ -25,10 +25,7 @@ import java.io.IOException
 import java.nio.charset.CharacterCodingException
 import java.nio.file.Path
 
-internal class CodingTools(
-    private val workspace: CodingWorkspace,
-    private val runtime: CodingRuntime,
-) {
+internal class CodingTools(private val workspace: CodingWorkspace) {
     private val lock = Mutex()
     private val registered = Operation.entries.map(::CodingTool)
 
@@ -45,9 +42,6 @@ internal class CodingTools(
             RiskAssessment.LOCAL_WRITE, "path", "content"),
         REPLACE("shell_replace_file", "Replace a workspace file with approval and its current SHA-256.",
             RiskAssessment.DESTRUCTIVE, "path", "content", "expectedSha256"),
-        INSTALL("shell_npm_install", "Install the bundled npm package offline.", RiskAssessment.LOCAL_WRITE, "package"),
-        FORMAT("shell_run_script", "Format workspace JSON into a new file using the built-in script.",
-            RiskAssessment.LOCAL_WRITE, "script", "input", "output"),
     }
 
     private inner class CodingTool(private val operation: Operation) : Tool {
@@ -59,7 +53,6 @@ internal class CodingTools(
             put("properties", buildJsonObject {
                 for (key in operation.keys) put(key, buildJsonObject {
                     put("type", "string")
-                    fixedValue(key)?.let { put("enum", JsonArray(listOf(JsonPrimitive(it)))) }
                     if (key == "content") put("maxLength", CODING_FILE_LIMIT)
                 })
             })
@@ -90,8 +83,6 @@ internal class CodingTools(
                         Operation.READ -> read(context, args.text("path"))
                         Operation.CREATE -> write(context, args.text("path"), args.text("content"), null)
                         Operation.REPLACE -> write(context, args.text("path"), args.text("content"), args.text("expectedSha256"))
-                        Operation.INSTALL -> runtime.install(context)
-                        Operation.FORMAT -> format(context, args.text("input"), args.text("output"))
                     }
                 } catch (e: CodingReject) {
                     ToolOutcome(e.message.orEmpty(), succeeded = false)
@@ -138,36 +129,6 @@ internal class CodingTools(
         return ToolOutcome("$status $path.", target = path, artifacts = listOf(ToolArtifact(path, mediaType(path))), succeeded = true)
     }
 
-    private suspend fun format(context: ToolContext, input: String, output: String): ToolOutcome {
-        val source = inWorkspace(context) { directory, _ ->
-            workspace.readBounded(workspace.regularFile(directory, components(input))).also(::decodeUtf8)
-        }
-        val result = runtime.format(context, source)
-        val bytes = result.bytes ?: return result.outcome.copy(target = output)
-        val failure = try {
-            if (bytes.size > CODING_FILE_LIMIT) throw CodingReject("Formatted output exceeds the size limit.")
-            decodeUtf8(bytes)
-            val parts = components(output)
-            inWorkspace(context) { directory, job ->
-                val parent = workspace.parentDirectory(directory, parts, create = true)
-                workspace.publishNew(parent, parts.last(), bytes, job::ensureActive)
-            }
-            null
-        } catch (e: CodingReject) {
-            e.message
-        } catch (_: IOException) {
-            "Could not publish the formatted file."
-        }
-        val status = failure ?: "Formatted $output."
-        val report = result.outcome.output
-        return result.outcome.copy(
-            output = if (report.isEmpty()) status else "$report\n$status",
-            target = output,
-            artifacts = if (failure == null) listOf(ToolArtifact(output, "application/json")) else emptyList(),
-            succeeded = failure == null,
-        )
-    }
-
     private suspend inline fun <T> inWorkspace(context: ToolContext, action: (Path, Job) -> T): T = lock.withLock {
         val job = currentCoroutineContext().job
         job.ensureActive()
@@ -184,17 +145,11 @@ internal class CodingTools(
         fun mediaType(path: String): String =
             if (path.endsWith(".html", ignoreCase = true) || path.endsWith(".htm", ignoreCase = true)) "text/html" else "text/plain"
 
-        fun fixedValue(key: String): String? = when (key) {
-            "package" -> CodingRuntime.PACKAGE_ID
-            "script" -> CodingRuntime.SCRIPT_ID
-            else -> null
-        }
-
         fun valid(key: String, value: String): Boolean = when (key) {
-            "path", "input", "output" -> CodingWorkspace.pathComponents(value) != null
+            "path" -> CodingWorkspace.pathComponents(value) != null
             "content" -> value.length <= CODING_FILE_LIMIT
             "expectedSha256" -> SHA256.matches(value)
-            else -> value == fixedValue(key)
+            else -> false
         }
 
         fun decodeUtf8(bytes: ByteArray): String = try {

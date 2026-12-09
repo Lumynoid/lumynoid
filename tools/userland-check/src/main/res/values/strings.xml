@@ -4,9 +4,9 @@
     <string name="device">%1$s · Android API %2$d · %3$s</string>
     <string name="device_system">Android %1$s · patch %2$s · kernel %3$s · halaman %4$d KiB\nBuild %5$s</string>
     <string name="device_apk">%1$s\nAPK sha256 %2$s</string>
-    <string name="description">Uji PRoot dan tool coding langsung di HP. Tes glibc mengunduh paket Debian dari internet (puluhan MB per tes, lewat Wi-Fi); tes lain berjalan offline dari arsip rootfs Debian dan Node yang dibawa APK uji. Tidak ada tes yang memakai data aplikasi Lumynoid.</string>
+    <string name="description">Uji PRoot dan tool coding langsung di HP. Tes glibc mengunduh paket Debian dari internet (puluhan MB per tes, lewat Wi-Fi); tes lain berjalan offline dari arsip rootfs Debian yang dibawa APK uji. Tidak ada tes yang memakai data aplikasi Lumynoid.</string>
     <string name="run_checks">Jalankan tes 9.1 (glibc)</string>
-    <string name="run_all">Jalankan semua tes (termasuk operasi bawaan Epic 2)</string>
+    <string name="run_all">Jalankan semua tes (termasuk runtime dan tool file Epic 2)</string>
     <string name="copy_report">Salin laporan</string>
     <string name="report_copied">Laporan disalin. Tempel ke chat.</string>
     <string name="ready">Siap menjalankan %1$d tes. Pakai Wi-Fi dan biarkan layar menyala.</string>
@@ -15,14 +15,13 @@
     <string name="passed">LULUS · %1$s</string>
     <string name="passed_notes">LULUS · %1$s\n%2$s</string>
     <string name="failed">GAGAL · %1$s\n%2$s</string>
-    <string name="check_install">Persetujuan, instalasi Debian + Node, dan versi Node/npm</string>
+    <string name="check_install">Persetujuan, instalasi rootfs Debian, dan daftar file workspace</string>
     <string name="check_corruption">Checksum salah dan unduhan yang dibatalkan</string>
     <string name="check_exit">Proses anak berhenti saat selesai, gagal, atau timeout</string>
     <string name="check_cancel">Proses anak berhenti saat dibatalkan atau menunggu persetujuan</string>
     <string name="check_cleanup">Sesi lain tetap ditutup jika cleanup gagal</string>
     <string name="check_workspace">Operasi file tetap di workspace aktif</string>
     <string name="check_replace">Penimpaan file butuh persetujuan yang masih berlaku</string>
-    <string name="check_coding">Paket npm offline dan formatter JSON bawaan</string>
     <string name="check_glibc_exec">glibc: persetujuan rootfs Debian, loader ld-linux, dan executable dinamis</string>
     <string name="check_glibc_denied">glibc: Batal tidak membuka koneksi dan tidak mengubah apa pun</string>
     <string name="check_glibc_install">glibc: apt memasang jq beserta dependensi, executable dinamis menulis ke workspace</string>

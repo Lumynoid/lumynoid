@@ -88,7 +88,8 @@ class LegacyWorkspaceAdoptionTest {
                 conversations(first).adoptLegacyWorkspaces("Untitled Project") { id ->
                     when (id) {
                         "a-file" -> null // First root inspection failed.
-                        "b-package" -> module.isFile
+                        // Since 9.11 only workspaces/<id> counts: a chat that only had an npm install is plain.
+                        "b-package" -> File(files.root, "workspaces/b-package").exists()
                         "c-empty" -> false
                         "d-untitled" -> { paused.complete(Unit); awaitCancellation() }
                         else -> error("Unexpected adoption candidate")
@@ -102,7 +103,7 @@ class LegacyWorkspaceAdoptionTest {
                 val readerEvents = RoomEventRepository(reader.dao(), blobs)
                 assertNull(readerChats.workspace("a-file")) // Independent reader used by preview.
                 assertNull(readerChats.workspace("d-untitled"))
-                assertEquals(ConversationWorkspace.Project("b-package", "b-package"), readerChats.workspace("b-package"))
+                assertEquals(ConversationWorkspace.Plain, readerChats.workspace("b-package"))
                 assertEquals(ConversationWorkspace.Plain, readerChats.workspace("c-empty"))
                 assertFalse(readerChats.delete("a-file"))
                 val runner = TaskRunner(LlmPort { error("Pending chat reached provider") }, readerEvents, backgroundScope,
@@ -134,7 +135,7 @@ class LegacyWorkspaceAdoptionTest {
             }
             val adopted = projects(reopened, chats).observeAll().first()
             assertEquals(
-                mapOf("a-file" to "Old title", "b-package" to "Old title", "d-untitled" to "Untitled Project"),
+                mapOf("a-file" to "Old title", "d-untitled" to "Untitled Project"),
                 adopted.associate { it.workspaceId to it.name },
             )
             val membership = chats.observeAll().first().associate { it.id to it.projectId }
@@ -143,6 +144,7 @@ class LegacyWorkspaceAdoptionTest {
                 assertEquals(ConversationWorkspace.Project(project.workspaceId, project.id), chats.workspace(project.workspaceId))
             }
             assertNull(membership.getValue("c-empty"))
+            assertNull(membership.getValue("b-package"))
             chats.adoptLegacyWorkspaces("Other title") { error("Adoption ran after completion: $it") }
             assertEquals(envelope, reopened.dao().event("a-file", "e1")?.payload)
             assertEquals(event, RoomEventRepository(reopened.dao(), blobs).event("a-file", "e1"))

@@ -413,10 +413,6 @@ class PersistenceTest {
             Files.createDirectories(toPath().parent)
             writeText("project notes")
         }
-        val packageFile = File(folder.root, "coding-installs/${project.workspaceId}/module.js").apply {
-            Files.createDirectories(toPath().parent)
-            writeText("packaged module")
-        }
         val linuxPackageFile = File(folder.root, "package-plans/${project.workspaceId}/root/usr/bin/tool").apply {
             Files.createDirectories(toPath().parent)
             writeText("linux package")
@@ -476,7 +472,6 @@ class PersistenceTest {
                 projectPort(second.dao()).observeAll().first().single(),
             )
             assertEquals("project notes", sharedFile.readText())
-            assertEquals("packaged module", packageFile.readText())
             assertEquals("linux package", linuxPackageFile.readText())
         } finally {
             second.close()

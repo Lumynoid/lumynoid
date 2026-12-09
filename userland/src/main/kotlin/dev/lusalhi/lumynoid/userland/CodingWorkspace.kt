@@ -130,20 +130,13 @@ internal class CodingWorkspace(private val root: Path) {
 }
 
 /** Absence is distinct from an unreadable or invalid root. Never follow links or create a path. */
-internal fun legacyRootHasData(root: Path, id: String, ignoredDirectoryPrefix: String? = null): Boolean {
+internal fun legacyRootHasData(root: Path, id: String): Boolean {
     if (!directoryExists(root)) return false
     val directory = root.resolve(id)
     if (!directoryExists(directory)) return false
 
     var found = false
     Files.walkFileTree(directory, object : SimpleFileVisitor<Path>() {
-        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult =
-            if (ignoredDirectoryPrefix != null && dir.parent == directory && dir.fileName.toString().startsWith(ignoredDirectoryPrefix)) {
-                FileVisitResult.SKIP_SUBTREE
-            } else {
-                FileVisitResult.CONTINUE
-            }
-
         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
             found = true
             return FileVisitResult.TERMINATE

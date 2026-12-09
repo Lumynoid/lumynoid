@@ -76,24 +76,21 @@ internal fun interface RootfsExtractor {
 
 /**
  * Downloads, verifies and publishes one pinned archive under [directory]/<version>. The archive is checked for size and SHA-256
- * before anything is unpacked, and the unpacked tree replaces the install by a single rename. With [singleTopFolder] the archive
- * (an upstream tarball) must hold exactly one top-level directory, whose contents become the install; the unpack itself uses
- * only plain `tar -xzf`, which every Android toybox supports. [extractTimeoutMillis] bounds the unpack.
+ * before anything is unpacked, and the unpacked tree replaces the install by a single rename. The unpack itself uses only plain
+ * `tar -xzf`, which every Android toybox supports.
  */
 internal class RootfsInstaller(
     private val directory: Path,
     val spec: RootfsSpec,
     private val source: RootfsSource,
     private val processes: UserlandProcesses,
-    private val singleTopFolder: Boolean = false,
-    private val extractTimeoutMillis: Long = 60_000,
     private val extractor: RootfsExtractor = RootfsExtractor { taskId, archive, into, workDirectory ->
         val result = processes.run(
             taskId,
             listOf("/system/bin/toybox", "tar", "-xzf", archive.toString(), "-C", into.toString()),
             workDirectory,
             emptyMap(),
-            timeoutMillis = extractTimeoutMillis,
+            timeoutMillis = 60_000,
         )
         if (result !is ProcessResult.Exited || result.code != 0) throw IOException("Rootfs extraction failed: $result")
     },
@@ -118,19 +115,8 @@ internal class RootfsInstaller(
                 try {
                     val archive = stage.resolve(spec.asset)
                     download(archive)
-                    val candidate = stage.resolve("rootfs")
-                    if (singleTopFolder) {
-                        val unpacked = Files.createDirectory(stage.resolve("unpacked"))
-                        extractor.extract(taskId, archive, unpacked, stage)
-                        val top = Files.newDirectoryStream(unpacked).use { it.toList() }.singleOrNull()
-                        if (top == null || !Files.isDirectory(top, NOFOLLOW_LINKS)) {
-                            throw IOException("Rootfs archive does not hold exactly one top-level folder")
-                        }
-                        Files.move(top, candidate, ATOMIC_MOVE)
-                    } else {
-                        Files.createDirectory(candidate)
-                        extractor.extract(taskId, archive, candidate, stage)
-                    }
+                    val candidate = Files.createDirectory(stage.resolve("rootfs"))
+                    extractor.extract(taskId, archive, candidate, stage)
                     candidate.resolve(marker.fileName).toFile().writeText(spec.sha256)
                     currentCoroutineContext().ensureActive()
                     deleteTree(installed)
@@ -211,6 +197,26 @@ internal fun removeLegacyPackageRoots(files: Path) {
             } catch (e: IOException) {
                 record(e)
             }
+        }
+    }
+    failure?.let { throw it }
+}
+
+/** Where versions before 9.11 kept the pinned Node download and each workspace's bundled npm install. */
+internal val LEGACY_NODE_DIRECTORIES = listOf("userland-node", "coding-installs")
+
+/**
+ * Deletes the pinned Node download (`files/userland-node`) and the per-workspace npm installs (`files/coding-installs`) of a
+ * version before 9.11, and nothing else: workspaces, the package environment, plans and skill data stay. Links are deleted,
+ * never followed, and a missing folder is a no-op. A failure throws after both folders were tried; the next start finishes it.
+ */
+internal fun removeLegacyNodeAndInstalls(files: Path) {
+    var failure: IOException? = null
+    for (name in LEGACY_NODE_DIRECTORIES) {
+        try {
+            forceDeleteTree(files.resolve(name))
+        } catch (e: IOException) {
+            if (failure == null) failure = e else failure.addSuppressed(e)
         }
     }
     failure?.let { throw it }

@@ -78,7 +78,7 @@
     <string name="projects_empty">No projects yet.</string>
     <string name="project_new">New Project</string>
     <string name="project_untitled">Untitled Project</string>
-    <string name="project_new_help">Chats in a project share its files, packages and instructions. Each chat keeps its own history and action log.</string>
+    <string name="project_new_help">Chats in a project share its files and instructions. Each chat keeps its own history and action log. Linux packages are shared by all projects.</string>
     <string name="project_name">Project name</string>
     <string name="project_create">Create</string>
     <string name="project_create_failed">Could not create the project.</string>
@@ -91,7 +91,7 @@
     <string name="project_instructions_save_failed">Could not save the instructions. Try again.</string>
     <string name="project_delete">Delete project</string>
     <string name="project_delete_title">Delete “%1$s”?</string>
-    <string name="project_delete_body">This permanently removes the project’s scheduled tasks, conversations, their messages and action logs, its instructions, workspace files, and installed packages. Other projects, your AI providers, and the shared Linux runtime are kept.</string>
+    <string name="project_delete_body">This permanently removes the project’s scheduled tasks, conversations, their messages and action logs, its instructions, and workspace files. Other projects, your AI providers, and the shared Linux runtime are kept. Linux packages installed from chat are also kept and shared by all projects.</string>
     <string name="project_delete_resume">Resume deletion</string>
     <string name="project_deleting_status">Deletion unfinished</string>
     <string name="project_delete_busy">This project isn’t ready to delete. Wait for its running tasks to finish or reopen the app, then try again.</string>
@@ -298,6 +298,7 @@
     <string name="tool_read_file">Read a project file</string>
     <string name="tool_create_file">Create a project file</string>
     <string name="tool_replace_file">Replace a project file</string>
+    <!-- History only: titles of tools removed in 9.11 that old chats still show. -->
     <string name="tool_npm_install">Install the bundled npm package</string>
     <string name="tool_run_script">Run the built-in JSON formatter</string>
     <string name="tool_runtime_setup">Download and set up the Linux runtime</string>
@@ -324,15 +325,18 @@
     <string name="setup_sheet_download">Download %1$s</string>
     <string name="setup_sheet_download_plain">Download</string>
     <string name="setup_sheet_not_now">Not now</string>
+    <!-- History only: shown on old shell_run_script rows. -->
     <string name="tool_no_artifact">No output file was published.</string>
     <string name="tool_show_details">Show details</string>
     <string name="tool_hide_details">Hide details</string>
     <string name="tool_output_preview">Only the beginning of this output is shown.</string>
     <string name="tool_field_value">%1$s: %2$s</string>
     <string name="tool_field_path">File path</string>
+    <!-- History only: an argument of shell_run_script (removed in 9.11). -->
     <string name="tool_field_input">Input file</string>
     <string name="tool_field_destination">Output file</string>
     <string name="tool_field_package">Package</string>
+    <!-- History only: an argument of shell_run_script (removed in 9.11). -->
     <string name="tool_field_script">Script</string>
     <string name="tool_field_operation">Operation</string>
     <string name="tool_field_expected_hash">Current file SHA-256</string>

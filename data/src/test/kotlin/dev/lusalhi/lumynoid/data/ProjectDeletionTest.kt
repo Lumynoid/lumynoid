@@ -85,14 +85,14 @@ class ProjectDeletionTest {
         File(blobRoot, Base64.getUrlEncoder().withoutPadding().encodeToString(conversationId.encodeToByteArray()))
 
     private fun workspaceTree(workspaceId: String) =
-        listOf(File(folder.root, "workspaces/$workspaceId"), File(folder.root, "coding-installs/$workspaceId"))
+        listOf(File(folder.root, "workspaces/$workspaceId"), File(folder.root, "package-plans/$workspaceId"))
 
     private fun seedWorkspace(workspaceId: String) {
         File(folder.root, "workspaces/$workspaceId/notes.txt").apply { parentFile.mkdirs(); writeText("notes of $workspaceId") }
-        File(folder.root, "coding-installs/$workspaceId/module.js").apply { parentFile.mkdirs(); writeText("package of $workspaceId") }
+        File(folder.root, "package-plans/$workspaceId/plan.json").apply { parentFile.mkdirs(); writeText("plan of $workspaceId") }
     }
 
-    /** Deterministic stand-in for userland: removes only the workspace and its installed packages. */
+    /** Deterministic stand-in for userland: removes only the workspace and its package plan. */
     private fun removeWorkspace(workspaceId: String) {
         workspaceTree(workspaceId).forEach { it.deleteRecursively() }
     }

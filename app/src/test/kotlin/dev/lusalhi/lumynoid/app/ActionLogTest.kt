@@ -277,6 +277,7 @@ class ActionLogTest {
     fun entryTargetFallsBackAcrossToolSubjects() {
         assertEquals("recorded.txt", actionTarget(call("a"), ToolOutcome("o", target = "recorded.txt")))
         assertEquals("src.json", actionTarget(call("a", args = mapOf("path" to "src.json")), null))
+        // shell_run_script and shell_npm_install were removed in 9.11; their old rows still name a target.
         assertEquals("in.json", actionTarget(call("a", "shell_run_script", mapOf("input" to "in.json", "output" to "out.json")), null))
         assertEquals("out.json", actionTarget(call("a", "shell_run_script", mapOf("output" to "out.json")), null))
         assertEquals("left-pad", actionTarget(call("a", "shell_npm_install", mapOf("package" to "left-pad")), null))

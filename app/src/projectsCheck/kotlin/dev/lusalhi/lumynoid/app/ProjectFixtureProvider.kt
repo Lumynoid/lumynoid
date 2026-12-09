@@ -154,22 +154,18 @@ internal class ScriptedLlm(private val script: Map<String, List<FixtureStep>>) :
 }
 
 /**
- * Offline stand-in for the runtime downloads: serves exactly the two URLs [UserlandRuntime.create] derives (the Debian base
- * rootfs from the release of the installed version tag, and the pinned Node tarball from nodejs.org), each from its packaged
- * `${asset}.fixture` bytes. Any other request is refused, so no check can reach the network.
+ * Offline stand-in for the runtime download: serves exactly the URL [UserlandRuntime.create] derives (the Debian base rootfs
+ * from the release of the installed version tag) from its packaged `${asset}.fixture` bytes. Any other request is refused, so
+ * no check can reach the network.
  */
 internal fun fixtureHttpClient(context: Context): HttpClient {
     fun load(name: String) = Properties().also { properties -> context.assets.open(name).use(properties::load) }
     val rootfs = load("lumynoid-userland-glibc.properties")
-    val node = load("lumynoid-userland-node.properties")
     val tag = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     val rootfsAsset = expectNotNull(rootfs.getProperty("asset"), "rootfs spec asset name in lumynoid-userland-glibc.properties")
     val served = mapOf(
         "https://github.com/lusalhi/lumynoid/releases/download/$tag/$rootfsAsset" to
             (rootfsAsset to expectNotNull(rootfs.getProperty("size"), "rootfs spec size")),
-        expectNotNull(node.getProperty("url"), "node spec url") to
-            (expectNotNull(node.getProperty("asset"), "node spec asset name") to
-                expectNotNull(node.getProperty("size"), "node spec size")),
     )
     return HttpClient(MockEngine) {
         engine {
@@ -226,7 +222,8 @@ internal class ProjectFixture(
     }
 
     fun workspaceDir(workspaceId: String): File = File(context.filesDir, "workspaces/$workspaceId")
-    fun installsDir(workspaceId: String): File = File(context.filesDir, "coding-installs/$workspaceId")
+    /** The project's pending package plan folder; it goes with the project, unlike the shared package environment. */
+    fun planDir(workspaceId: String): File = File(context.filesDir, "package-plans/$workspaceId")
     fun blobDir(conversationId: String): File = File(
         context.filesDir,
         "event-blobs/" + Base64.getUrlEncoder().withoutPadding().encodeToString(conversationId.encodeToByteArray()),
@@ -314,15 +311,15 @@ internal class ProjectFixture(
     }
 }
 
-/** Seeds one workspace and its installed-package tree, as the instrumented deletion test does. */
+/** Seeds one workspace and its package plan, as the instrumented deletion test does. */
 internal fun seedWorkspaceTree(fixture: ProjectFixture, workspaceId: String, pageContent: String) {
     fixture.workspaceDir(workspaceId).apply {
         mkdirs()
         resolve("index.html").writeText(pageContent)
     }
-    fixture.installsDir(workspaceId).apply {
+    fixture.planDir(workspaceId).apply {
         mkdirs()
-        resolve("fixture").writeText("installed fixture")
+        resolve("plan.json").writeText("plan fixture")
     }
 }
 

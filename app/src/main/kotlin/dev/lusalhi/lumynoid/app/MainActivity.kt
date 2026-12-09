@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
         graph.adoptLegacyWorkspaces()
         graph.removeLegacyRootfs()
         graph.removeLegacyPackageRoots()
+        graph.removeLegacyNodeAndInstalls()
         graph.reconcileSchedulesInBackground()
         viewModel.connectAgent()
     }

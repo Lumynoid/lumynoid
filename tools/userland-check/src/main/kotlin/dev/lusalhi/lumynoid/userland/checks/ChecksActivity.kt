@@ -194,14 +194,13 @@ private const val TAG = "LumynoidChecks"
 private const val OLD_FIXTURE = "dev.lusalhi.lumynoid.userland.test"
 // A check may return findings (String) that the report shows beside its result.
 private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Any?>> = listOf(
-    R.string.check_install to UserlandChecks::approvalDenialThenInstallAndBuiltInOperations,
+    R.string.check_install to UserlandChecks::approvalDenialThenInstallAndWorkspaceListing,
     R.string.check_corruption to UserlandChecks::alteredArchiveAndCancelledTransferLeaveNoInstallAndCanRetry,
     R.string.check_exit to UserlandChecks::normalExitFailureAndDeadlineReapDescendantsBeforeNextTask,
     R.string.check_cancel to UserlandChecks::cancellationAndApprovalReleaseAnActiveTreeBeforeNextTask,
     R.string.check_cleanup to UserlandChecks::releaseStopsOtherProcessesWhenOneCleanupFails,
     R.string.check_workspace to UserlandChecks::codingFilesStayInTheActiveWorkspace,
     R.string.check_replace to UserlandChecks::codingReplaceRequiresCurrentApproval,
-    R.string.check_coding to UserlandChecks::codingNpmAndFormatterUseOnlyBundledAssets,
     R.string.check_glibc_exec to UserlandChecks::glibcRootfsAfterApprovalRunsADynamicExecutable,
     R.string.check_glibc_denied to UserlandChecks::glibcDeniedPackageInstallOpensNoConnectionAndChangesNothing,
     R.string.check_glibc_install to UserlandChecks::glibcApprovedPackageInstallsAndDynamicExecutableRuns,
@@ -209,7 +208,7 @@ private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Any?>> = listOf(
     R.string.check_glibc_stop to UserlandChecks::glibcStopAndTimeoutReapDescendantsAndLeaveNoPartialInstall,
 )
 
-// The spike 9.1 checks only: one tap on a phone, without the Epic 2 built-in operation checks.
+// The spike 9.1 checks only: one tap on a phone, without the Epic 2 runtime and file-tool checks.
 private val GLIBC_LABELS = setOf(
     R.string.check_glibc_exec, R.string.check_glibc_denied, R.string.check_glibc_install,
     R.string.check_glibc_tampered, R.string.check_glibc_stop,
