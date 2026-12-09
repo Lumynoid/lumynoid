@@ -208,6 +208,7 @@ private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Any?>> = listOf(
     R.string.check_glibc_tampered to UserlandChecks::glibcTamperedPackageFailsCleanAndRetrySucceeds,
     R.string.check_glibc_stop to UserlandChecks::glibcStopAndTimeoutReapDescendantsAndLeaveNoPartialInstall,
     R.string.check_shared_packages to UserlandChecks::sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved,
+    R.string.check_language_packages to UserlandChecks::languagePackagesStayInTheirWorkspaceOrAreSharedUntilRemoved,
 )
 
 // The spike 9.1 checks only: one tap on a phone, without the Epic 2 runtime and file-tool checks.

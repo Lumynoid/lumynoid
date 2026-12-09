@@ -214,6 +214,31 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
         is WorkspaceScope.ChatScratch -> chats.existingDirectory(scope.conversationId)?.let { existingChild(it, CHAT_PLANS) }
     }
 
+    /**
+     * The workspace prefix pip or npm installs into (`.lumynoid/pip` or `.lumynoid/npm` in the scope's workspace, AD-28),
+     * created on first use. A program can change the workspace, so every component must be a real folder, never a link.
+     */
+    fun prefix(scope: WorkspaceScope, ecosystem: Ecosystem): Path {
+        require(ecosystem != Ecosystem.DEB) { "Debian packages have no workspace prefix" }
+        return realChild(realChild(files(scope), PREFIX_ROOT), ecosystem.wire)
+    }
+
+    /** [prefix] when it exists as real folders; null otherwise. Never creates anything. */
+    fun existingPrefix(scope: WorkspaceScope, ecosystem: Ecosystem): Path? {
+        if (ecosystem == Ecosystem.DEB) return null
+        return existingFiles(scope)?.let { existingChild(it, PREFIX_ROOT) }?.let { existingChild(it, ecosystem.wire) }
+    }
+
+    private fun realChild(parent: Path, name: String): Path {
+        val directory = parent.resolve(name)
+        try {
+            Files.createDirectory(directory)
+        } catch (_: FileAlreadyExistsException) {
+            if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw IOException("The workspace's $PREFIX_ROOT/$name is not a folder")
+        }
+        return directory
+    }
+
     private fun child(parent: Path, name: String): Path {
         val directory = parent.resolve(name)
         try {
@@ -231,6 +256,9 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
         /** Inside a chat's tree: the folder bound at /workspace, and the never-bound package plan folder. */
         const val CHAT_FILES = "workspace"
         const val CHAT_PLANS = "plans"
+
+        /** Inside a workspace: the app-made folder holding the pip and npm prefixes. */
+        const val PREFIX_ROOT = ".lumynoid"
 
         /** True when the scope's IDs can name a folder; a project scope also needs its project for plans and runs. */
         fun isValid(scope: WorkspaceScope?, needProject: Boolean = false): Boolean = when (scope) {

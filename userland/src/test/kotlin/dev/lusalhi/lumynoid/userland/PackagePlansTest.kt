@@ -373,6 +373,8 @@ class PackagePlansTest {
         assertEquals(RiskAssessment.EGRESS, plan.assess(args))
         val card = plan.describe(args)
         assertEquals("package_plan", card.key)
+        // 6.18 left the Debian card's fields as they were in 6.17.
+        assertEquals(setOf("packages", "source", "environment"), card.args.keys)
         assertEquals("jq, python3", card.args.getValue("packages").content)
         // The environment is shared by every project, so the card names no project.
         assertFalse("project" in card.args)
@@ -435,7 +437,12 @@ class PackagePlansTest {
         val plans = plans()
         plan(plans)
         val stored = PackagePlan.fromJson(Files.readAllBytes(workspaceA.resolve("plan.json")).decodeToString())
-        assertEquals(shaOf(Files.readAllBytes(base.resolve("var/lib/dpkg/status"))), stored.stateSha256)
+        // Since 6.18 the state is one digest over dpkg's status and the global pip and npm records (none here).
+        assertEquals(environmentStateOf(base), stored.stateSha256)
+        assertEquals(Ecosystem.DEB, stored.ecosystem)
+        val status = base.resolve("var/lib/dpkg/status")
+        Files.write(status, Files.readAllBytes(status) + "\n".encodeToByteArray())
+        assertNotEquals(environmentStateOf(base), stored.stateSha256)
     }
 
     @Test
@@ -579,7 +586,7 @@ class PackagePlansTest {
         val other = planned(plans, "jq", context = contextB())
         assertEquals(sharedRoot, calls.last().root)
         val stored = PackagePlan.fromJson(Files.readAllBytes(workspaceB.resolve("plan.json")).decodeToString())
-        assertEquals(shaOf(Files.readAllBytes(sharedRoot.resolve("var/lib/dpkg/status"))), stored.stateSha256)
+        assertEquals(environmentStateOf(sharedRoot), stored.stateSha256)
         assertEquals(setOf("plan.json"), names(workspaceB))
 
         // B's install keeps A's packages: one environment, one copy of the base rootfs.
@@ -777,7 +784,7 @@ class PackagePlansTest {
         assertEquals(root, planCalls.last().root)
         assertEquals(root, aptCalls("update").last().root)
         val stored = PackagePlan.fromJson(Files.readAllBytes(workspaceA.resolve("plan.json")).decodeToString())
-        assertEquals(shaOf(Files.readAllBytes(root.resolve("var/lib/dpkg/status"))), stored.stateSha256)
+        assertEquals(environmentStateOf(root), stored.stateSha256)
         assertEquals(spec.sha256, stored.environmentSha256)
 
         val outcome = installPlan(plans, second)
@@ -1107,7 +1114,8 @@ class PackagePlansTest {
         Files.write(file, "{".encodeToByteArray())
         assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
         assertEquals("package_install", install.describe(planArgs(digest)).key)
-        Files.write(file, original.replace("\"format\":3", "\"format\":2").encodeToByteArray())
+        // A format-3 plan from 6.17 is refused: plan again.
+        Files.write(file, original.replace("\"format\":4", "\"format\":3").encodeToByteArray())
         assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
         Files.delete(file)
         assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
@@ -1251,6 +1259,7 @@ class PackagePlansTest {
         val planTool = tool(plans, "shell_package_remove_plan")
         assertEquals(RiskAssessment.READ_ONLY, planTool.assess(packagesArgs("jq")))
         assertEquals("package_remove_plan", planTool.describe(packagesArgs("jq")).key)
+        assertEquals(setOf("packages"), planTool.describe(packagesArgs("jq")).args.keys)
         assertEquals("jq", planTool.describe(packagesArgs("jq")).args.getValue("packages").content)
 
         val outcome = removePlan(plans, "jq")

@@ -37,7 +37,7 @@ class PackageRunTest {
 
     private class Call(
         val argv: List<String>, val cwd: String, val root: Path, val timeoutMillis: Long, val workspaceId: String?,
-        val binds: Map<String, String>,
+        val binds: Map<String, String>, val environment: Map<String, String> = emptyMap(),
     )
 
     private val spec = RootfsSpec(
@@ -65,8 +65,8 @@ class PackageRunTest {
         GlibcEnvironment(RootfsInstaller(files.root.toPath().resolve("userland-glibc"), spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
         { _, _, _, _, _ -> error("apt must not run") },
         { redact(it) },
-        if (withRun) PackageRunGuest { context, argv, cwd, root, binds, timeout ->
-            val call = Call(argv, cwd, root, timeout, context.workspaceId, binds)
+        if (withRun) PackageRunGuest { context, argv, cwd, root, binds, environment, timeout ->
+            val call = Call(argv, cwd, root, timeout, context.workspaceId, binds, environment)
             calls += call
             handler(call)
         } else null,

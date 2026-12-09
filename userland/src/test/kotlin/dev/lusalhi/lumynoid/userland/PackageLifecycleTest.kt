@@ -58,7 +58,7 @@ class PackageLifecycleTest {
         ),
         { _, _, _, _, _ -> error("apt must not run") },
         { it },
-        PackageRunGuest { context, argv, _, root, _, _ ->
+        PackageRunGuest { context, argv, _, root, _, _, _ ->
             calls += Call(argv, root, context.workspaceId)
             ProcessResult.Exited(0, "ran\n")
         },

@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.userland
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -86,10 +87,17 @@ private fun dependencyClauses(field: String): List<List<String>> = field.split('
         .takeIf { it.isNotEmpty() }
 }
 
-internal data class RemovedPackage(val name: String, val version: String) {
+/** A package a removal purges. For npm, [name] is its lockfile path without the leading `node_modules/`. */
+internal data class RemovedPackage(val name: String, val version: String, val ecosystem: Ecosystem = Ecosystem.DEB) {
     init {
-        require(PackagePlans.PACKAGE_NAME.matches(name)) { "Invalid package name" }
-        require(PlannedPackage.VERSION.matches(version)) { "Invalid package version" }
+        when (ecosystem) {
+            Ecosystem.DEB -> {
+                require(PackagePlans.PACKAGE_NAME.matches(name)) { "Invalid package name" }
+                require(PlannedPackage.VERSION.matches(version)) { "Invalid package version" }
+            }
+            Ecosystem.PIP -> require(LanguageNames.PIP_NORMALIZED.matches(name) && LanguageNames.PIP_VERSION.matches(version)) { "Invalid pip package" }
+            Ecosystem.NPM -> require(LanguageNames.NPM_PATH.matches(name) && LanguageNames.NPM_VERSION.matches(version)) { "Invalid npm package" }
+        }
     }
 
     override fun toString() = "$name $version"
@@ -98,43 +106,53 @@ internal data class RemovedPackage(val name: String, val version: String) {
 /**
  * A removal the owner approves: the requested packages and everything removed with them, bound to the environment state
  * the set was computed from. The same set is saved, shown on the card and purged. The digest covers all of it, and its
- * prefix differs from [PackagePlan]'s, so an install digest never names a removal.
+ * prefix differs from [PackagePlan]'s, so an install digest never names a removal. A pip or npm removal always removes from
+ * `/usr/local` in the shared environment: workspace packages go with their project or chat.
  */
 internal class RemovalPlan(
     /** The project, or the plain chat, whose task made the plan; only a task of the same scope may remove with it. */
     val scope: WorkspaceScope,
     val environmentVersion: String,
     val environmentSha256: String,
-    /** SHA-256 of the shared root's `var/lib/dpkg/status` when the set was computed. */
+    /** The shared root's combined state ([environmentStateOf]) when the set was computed. */
     val stateSha256: String,
     requested: List<RemovedPackage>,
     alsoRemoved: List<RemovedPackage>,
-    /** Sum of `Installed-Size` × 1024 over the whole set: an estimate. */
+    /** Sum of `Installed-Size` × 1024 (Debian) or of the installed file sizes (pip, npm) over the whole set: an estimate. */
     val freedBytes: Long,
+    val ecosystem: Ecosystem = Ecosystem.DEB,
+    /** Debian only: `pip:<name> <version>` and `npm:<name> <version>` lines of global packages that lose `python3` or `nodejs`. */
+    interpreterOrphans: List<String> = emptyList(),
 ) {
     val requested: List<RemovedPackage> = requested.sortedBy { it.name }
     val alsoRemoved: List<RemovedPackage> = alsoRemoved.sortedBy { it.name }
+    val interpreterOrphans: List<String> = interpreterOrphans.sorted()
 
     init {
         require(WorkspaceDirectories.isValid(scope, needProject = true)) { "Invalid plan identity" }
         require(PlannedPackage.SHA256.matches(environmentSha256) && PackagePlan.ENVIRONMENT_VERSION.matches(environmentVersion)) { "Invalid environment" }
         require(PlannedPackage.SHA256.matches(stateSha256)) { "Invalid environment state" }
         require(this.requested.isNotEmpty() && this.requested.size <= PackagePlans.MAX_REQUEST)
-        require(this.requested.size + this.alsoRemoved.size <= PackagePlans.MAX_PLAN_PACKAGES)
+        require(this.requested.size + this.alsoRemoved.size <= maxOf(PackagePlans.MAX_PLAN_PACKAGES, NpmLock.MAX_ENTRIES))
+        require((this.requested + this.alsoRemoved).all { it.ecosystem == ecosystem }) { "Mixed ecosystems" }
         require(names.toSet().size == names.size) { "Duplicate package" }
         require(freedBytes >= 0) { "Invalid size" }
+        require(ecosystem == Ecosystem.DEB || this.interpreterOrphans.isEmpty()) { "Only a Debian removal orphans an interpreter's packages" }
+        require(this.interpreterOrphans.all { ORPHAN_LINE.matches(it) }) { "Invalid orphan line" }
     }
 
-    /** Every package the removal purges, sorted. */
+    /** Every package the removal purges, sorted (npm: lockfile paths without the leading `node_modules/`). */
     val names: List<String> get() = (requested + alsoRemoved).map { it.name }.sorted()
 
     private val canonical: String = buildString {
-        append("lumynoid-package-remove-plan-v2\n")
+        append("lumynoid-package-remove-plan-v3\n")
+        append("ecosystem=").append(ecosystem.wire).append('\n')
         append("environment=").append(environmentVersion).append(' ').append(environmentSha256).append('\n')
         append("state=").append(stateSha256).append('\n')
         append(planScopeLines(scope))
         for (p in this@RemovalPlan.requested) append("requested=").append(p.name).append(' ').append(p.version).append('\n')
         for (p in this@RemovalPlan.alsoRemoved) append("also=").append(p.name).append(' ').append(p.version).append('\n')
+        for (line in this@RemovalPlan.interpreterOrphans) append("orphan=").append(line).append('\n')
         append("freed=").append(freedBytes).append('\n')
     }
 
@@ -149,18 +167,24 @@ internal class RemovalPlan(
     fun toJson(): String = buildJsonObject {
         put("format", FORMAT)
         put("digest", digest)
+        put("ecosystem", ecosystem.wire)
         put("scope", planScopeJson(scope))
         put("environmentVersion", environmentVersion)
         put("environmentSha256", environmentSha256)
         put("stateSha256", stateSha256)
         put("requested", packagesJson(requested))
         put("alsoRemoved", packagesJson(alsoRemoved))
+        put("interpreterOrphans", buildJsonArray { interpreterOrphans.forEach { add(JsonPrimitive(it)) } })
         put("freedBytes", freedBytes)
     }.toString()
 
     companion object {
-        /** 2 since 6.17: the scope replaced the project and workspace IDs. A format-1 file is refused: plan again. */
-        private const val FORMAT = 2
+        /**
+         * 3 since 6.18: the ecosystem, pip and npm packages, and the global packages a Debian removal leaves without their
+         * interpreter. Format 2 (6.17) and older files are refused: plan again.
+         */
+        private const val FORMAT = 3
+        private val ORPHAN_LINE = Regex("(?:pip|npm):\\S+ \\S+")
 
         private fun packagesJson(packages: List<RemovedPackage>) = buildJsonArray {
             for (p in packages) add(buildJsonObject {
@@ -169,23 +193,26 @@ internal class RemovalPlan(
             })
         }
 
-        private fun packagesOf(array: JsonArray) = array.map {
+        private fun packagesOf(array: JsonArray, ecosystem: Ecosystem) = array.map {
             val p = it.jsonObject
-            RemovedPackage(p.getValue("name").jsonPrimitive.content, p.getValue("version").jsonPrimitive.content)
+            RemovedPackage(p.getValue("name").jsonPrimitive.content, p.getValue("version").jsonPrimitive.content, ecosystem)
         }
 
         /** Parses a stored removal plan and recomputes its digest; any malformed or altered file throws. */
         fun fromJson(text: String): RemovalPlan {
             val root = Json.parseToJsonElement(text).jsonObject
             require(root.getValue("format").jsonPrimitive.long == FORMAT.toLong()) { "Unsupported plan format" }
+            val ecosystem = requireNotNull(Ecosystem.of(root.getValue("ecosystem").jsonPrimitive.content)) { "Unknown ecosystem" }
             val plan = RemovalPlan(
                 planScopeOf(root.getValue("scope").jsonObject),
                 root.getValue("environmentVersion").jsonPrimitive.content,
                 root.getValue("environmentSha256").jsonPrimitive.content,
                 root.getValue("stateSha256").jsonPrimitive.content,
-                packagesOf(root.getValue("requested").jsonArray),
-                packagesOf(root.getValue("alsoRemoved").jsonArray),
+                packagesOf(root.getValue("requested").jsonArray, ecosystem),
+                packagesOf(root.getValue("alsoRemoved").jsonArray, ecosystem),
                 root.getValue("freedBytes").jsonPrimitive.long,
+                ecosystem,
+                root.getValue("interpreterOrphans").jsonArray.map { it.jsonPrimitive.content },
             )
             require(root.getValue("digest").jsonPrimitive.content == plan.digest) { "Plan digest mismatch" }
             return plan

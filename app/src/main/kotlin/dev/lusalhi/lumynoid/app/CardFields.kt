@@ -38,6 +38,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_INSTALL_WORKSPACE
+import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_PLAN_REGISTRY
+import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_CHAT
+import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_GLOBAL
+import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_PROJECT
 import dev.lusalhi.lumynoid.userland.RUN_CARD_CHAT_WORKSPACE
 import kotlinx.serialization.json.JsonPrimitive
 import java.net.URI
@@ -66,7 +71,8 @@ internal data class ApprovalFieldSplit(val face: List<String>, val details: List
 internal fun approvalSummaryKeys(description: UiText, scheduleSummary: ScheduleCardSummary?): Set<String> = when {
     scheduleSummary != null -> scheduleSummary.excludedCallFieldKeys()
     description.key == "skill_install" || description.key == "skill_account_pair" -> SKILL_GRANT_SUMMARY_FIELDS
-    description.key == "package_plan" || description.key == "package_install" -> PACKAGE_SUMMARY_FIELDS
+    description.key == "package_plan" || description.key == "package_install" ||
+        description.key == PACKAGE_CARD_PLAN_REGISTRY || description.key == PACKAGE_CARD_INSTALL_WORKSPACE -> PACKAGE_SUMMARY_FIELDS
     description.key == "package_run" -> PACKAGE_RUN_SUMMARY_FIELDS
     description.key == "package_remove" -> PACKAGE_REMOVE_SUMMARY_FIELDS
     else -> APPROVAL_SUMMARY_FIELDS
@@ -92,6 +98,12 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
         stringResource(R.string.tool_skill_total_bytes, Formatter.formatFileSize(LocalContext.current, bytes), bytes)
     } ?: value.content
     "workspace" -> if (value.content == RUN_CARD_CHAT_WORKSPACE) stringResource(R.string.tool_workspace_this_chat) else value.content
+    "location" -> when (value.content) {
+        PACKAGE_LOCATION_GLOBAL -> stringResource(R.string.tool_location_global)
+        PACKAGE_LOCATION_PROJECT -> stringResource(R.string.tool_location_project)
+        PACKAGE_LOCATION_CHAT -> stringResource(R.string.tool_workspace_this_chat)
+        else -> value.content
+    }
     "source" -> when (value.content) {
         SkillArtifact.BUNDLED_SOURCE -> stringResource(R.string.tool_skill_source_bundled)
         SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.tool_skill_source_local)
@@ -104,7 +116,7 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
 internal fun callFieldScrollHeight(key: String, value: JsonPrimitive): Dp? = when {
     key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> 240.dp
     key == "source" && value.content.startsWith("https://") -> 112.dp
-    key == "packages" || key == "dependencies" || key == "alsoRemoved" -> 112.dp
+    key == "packages" || key == "dependencies" || key == "alsoRemoved" || key == "interpreterOrphans" -> 112.dp
     key == "arguments" || key == "stdin" || key == "skillFiles" -> 160.dp
     else -> null
 }

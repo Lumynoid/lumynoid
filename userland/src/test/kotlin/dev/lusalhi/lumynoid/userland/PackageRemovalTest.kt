@@ -252,8 +252,8 @@ class PackageRemovalTest {
         for (tampered in listOf(
             base.toJson().replace("\"freedBytes\":10", "\"freedBytes\":9"), base.toJson().replace("libjq1", "libjq2"),
             chatPlan.toJson().replace("\"conversationId\":\"w\"", "\"conversationId\":\"x\""),
-            // A removal plan from before 6.17 (format 1) is refused: plan again.
-            base.toJson().replace("\"format\":2", "\"format\":1"),
+            // A removal plan from 6.17 (format 2) is refused: plan again.
+            base.toJson().replace("\"format\":3", "\"format\":2"),
         )) {
             try {
                 RemovalPlan.fromJson(tampered)

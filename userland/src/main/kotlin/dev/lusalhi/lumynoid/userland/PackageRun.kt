@@ -28,9 +28,10 @@ import java.nio.file.Path
 const val RUN_CARD_CHAT_WORKSPACE = "chat"
 
 /**
- * Runs one program in the glibc guest whose root is [root] (the shared installed package environment), with [binds] (host
- * path to guest path: the task's workspace at /workspace and, when skills are installed, their working copy at /skills) and
- * [cwd] as the working folder. Cancelling the caller stops the whole process tree.
+ * Runs one program in the glibc guest whose root is [root] (the shared installed package environment or its staging copy),
+ * with [binds] (host path to guest path: the task's workspace at /workspace and, when skills are installed, their working copy
+ * at /skills), [cwd] as the working folder and [environment] over the guest's base environment. Cancelling the caller stops the
+ * whole process tree.
  */
 internal fun interface PackageRunGuest {
     suspend fun run(
@@ -39,6 +40,7 @@ internal fun interface PackageRunGuest {
         cwd: String,
         root: Path,
         binds: Map<String, String>,
+        environment: Map<String, String>,
         timeoutMillis: Long,
     ): ProcessResult
 }
@@ -214,7 +216,7 @@ internal class PackageRunTool(
                 put(directories.files(scope).toString(), WORKSPACE_GUEST)
                 skills?.let { put(it.prepare(context.taskId).toString(), SKILLS_GUEST) }
             }
-            val result = guest.run(context, argv, guestDirectory(request), root, binds, request.timeoutSeconds * 1_000L)
+            val result = guest.run(context, argv, guestDirectory(request), root, binds, runEnvironment(root), request.timeoutSeconds * 1_000L)
             return map(request, result)
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { stdinFile?.let { runCatching { Files.deleteIfExists(it) } } }
@@ -266,9 +268,27 @@ internal class PackageRunTool(
         const val DEFAULT_TIMEOUT_SECONDS = 120
         private const val PROGRAM_LIMIT = 255
         private const val CWD_LIMIT = 1024
-        private const val WORKSPACE_GUEST = "/workspace"
         const val SKILLS_GUEST = "/skills"
         private const val STDIN_PREFIX = ".lumynoid-stdin-"
+
+        /**
+         * What every run sees over the guest's base environment (AD-28): the workspace's pip and npm prefixes first, then the
+         * shared environment's `/usr/local`, in PATH, PYTHONPATH and NODE_PATH, so a package in both places is taken from the
+         * workspace. A bare `pip install` or `npm install -g` from a run goes to the workspace prefix. `PIP_BREAK_SYSTEM_PACKAGES`
+         * is never set.
+         */
+        fun runEnvironment(root: Path): Map<String, String> = mapOf(
+            "PATH" to listOf(
+                "$PIP_PREFIX_GUEST/bin", "$NPM_PREFIX_GUEST/node_modules/.bin", "$NPM_PREFIX_GUEST/bin",
+                GlibcGuest.ENVIRONMENT.getValue("PATH"),
+            ).joinToString(":"),
+            "PYTHONPATH" to (listOf(PIP_PREFIX_GUEST) + globalPipGuestSites(root)).joinToString(":"),
+            "NODE_PATH" to listOf(
+                "$NPM_PREFIX_GUEST/node_modules", "$NPM_PREFIX_GUEST/lib/node_modules", "$GLOBAL_NPM_GUEST/node_modules",
+            ).joinToString(":"),
+            "PIP_TARGET" to PIP_PREFIX_GUEST,
+            "NPM_CONFIG_PREFIX" to NPM_PREFIX_GUEST,
+        )
 
         /** `$0` is the stdin file and `$@` the program and its arguments, passed on without interpolation. */
         const val STDIN_WRAPPER = "exec \"\$@\" < \"\$0\""

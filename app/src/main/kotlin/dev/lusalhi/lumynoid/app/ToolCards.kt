@@ -52,6 +52,8 @@ import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
+import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_INSTALL_WORKSPACE
+import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_PLAN_REGISTRY
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.ZoneId
@@ -70,7 +72,9 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     // History only: shell_glibc_setup was removed in 9.12; old rows keep their title.
     "glibc_setup" -> R.string.tool_glibc_setup
     "package_plan" -> R.string.tool_package_plan
+    PACKAGE_CARD_PLAN_REGISTRY -> R.string.tool_package_plan_registry
     "package_install" -> R.string.tool_package_install
+    PACKAGE_CARD_INSTALL_WORKSPACE -> R.string.tool_package_install_workspace
     "package_run" -> R.string.tool_package_run
     "package_remove_plan" -> R.string.tool_package_remove_plan
     "package_remove" -> R.string.tool_package_remove
@@ -263,6 +267,7 @@ internal val TOOL_CARD_KEYS = listOf(
     // History only: shell_glibc_setup was removed in 9.12.
     "glibc_setup",
     "package_plan", "package_install", "package_run", "package_remove_plan", "package_remove",
+    PACKAGE_CARD_PLAN_REGISTRY, PACKAGE_CARD_INSTALL_WORKSPACE,
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE,
     "web_search", "web_read",
@@ -282,12 +287,12 @@ internal fun toolIcon(key: String): Int = when (key) {
     "shell_create_file" -> R.drawable.ic_lucide_file_plus
     "shell_replace_file" -> R.drawable.ic_lucide_pencil
     // shell_npm_install and shell_run_script are history only (removed in 9.11).
-    "shell_npm_install", "package_install" -> R.drawable.ic_lucide_package
+    "shell_npm_install", "package_install", PACKAGE_CARD_INSTALL_WORKSPACE -> R.drawable.ic_lucide_package
     "shell_run_script", "package_run" -> R.drawable.ic_lucide_square_terminal
     // glibc_setup is history only (removed in 9.12).
     "runtime_setup", "glibc_setup" -> R.drawable.ic_lucide_hard_drive_download
     "runtime_probe" -> R.drawable.ic_lucide_terminal
-    "package_plan", "package_remove_plan" -> R.drawable.ic_lucide_scroll_text
+    "package_plan", PACKAGE_CARD_PLAN_REGISTRY, "package_remove_plan" -> R.drawable.ic_lucide_scroll_text
     "package_remove" -> R.drawable.ic_lucide_trash_2
     ScheduleToolProvider.CARD_CREATE -> R.drawable.ic_lucide_calendar_plus
     ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE -> R.drawable.ic_lucide_calendar_clock
@@ -647,6 +652,11 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "dependencies" -> R.string.tool_field_dependencies
     "alsoRemoved" -> R.string.tool_field_also_removed
     "freedBytes" -> R.string.tool_field_freed_bytes
+    "ecosystem" -> R.string.tool_field_ecosystem
+    "location" -> R.string.tool_field_location
+    "registry" -> R.string.tool_field_registry
+    "resolvedCount" -> R.string.tool_field_resolved_count
+    "interpreterOrphans" -> R.string.tool_field_interpreter_orphans
     "environment" -> R.string.tool_field_environment
     "project" -> R.string.tool_field_project
     "workspace" -> R.string.tool_field_workspace
@@ -711,12 +721,15 @@ internal val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
  * Package cards show what is installed, from where and into which environment on the card face; the digest is a detail. The
  * environment is shared by every project (AD-28), so there is no project field.
  */
-internal val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment")
+internal val PACKAGE_SUMMARY_FIELDS = linkedSetOf(
+    "ecosystem", "location", "packages", "dependencies", "resolvedCount", "registry", "source", "sizeBytes", "environment",
+)
 /**
  * A program run shows everything it will do on the card face: program, each argument, stdin, working folder, time limit, and
  * whose workspace it can change: the project, or (`workspace`) this plain chat's own (AD-27).
  */
 internal val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project", "workspace")
 /** A removal shows on the card face every package it purges, the space it frees and the shared environment it changes. */
-internal val PACKAGE_REMOVE_SUMMARY_FIELDS = setOf("packages", "alsoRemoved", "freedBytes", "environment")
+internal val PACKAGE_REMOVE_SUMMARY_FIELDS =
+    linkedSetOf("ecosystem", "location", "packages", "alsoRemoved", "interpreterOrphans", "freedBytes", "environment")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

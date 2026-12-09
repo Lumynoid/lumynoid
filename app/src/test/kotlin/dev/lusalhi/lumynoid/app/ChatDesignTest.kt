@@ -98,6 +98,12 @@ class ChatDesignTest {
             "package_install" to prim("packages" to "[]", "sizeBytes" to "9", "plan" to "digest", "project" to "p", extra),
             "package_run" to prim("program" to "node", "arguments" to "[]", "stdin" to "", "directory" to "/", "timeout" to "5", "project" to "p", extra),
             "package_remove" to prim("plan" to "digest", "packages" to "jq 1", "alsoRemoved" to "none", "freedBytes" to "9", "environment" to "e", extra),
+            // 6.18: pip and npm cards.
+            "package_plan_registry" to prim("packages" to "six", "ecosystem" to "pip", "location" to "global", "registry" to "pypi.org", "environment" to "e", extra),
+            "package_install_workspace" to prim(
+                "plan" to "digest", "ecosystem" to "npm", "location" to "chat_workspace", "packages" to "cowsay 1.6.0",
+                "dependencies" to "none", "resolvedCount" to "2", "registry" to "registry.npmjs.org", "environment" to "e", extra,
+            ),
             "skill_install" to prim("skill" to "s", "skillVersion" to "1", "skillSha256" to "h", "skillArchiveSha256" to "h2", "skillSourceDocument" to "d", extra),
             "skill_run" to prim("skill" to "s", "skillCommand" to "c", "skillInput" to "i", "skillInputSha256" to "h", "skillInternet" to "true", extra),
             "web_read" to prim("url" to "https://example.com/page", extra),

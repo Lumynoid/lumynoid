@@ -52,6 +52,11 @@ class UserlandInstrumentedTest {
     fun sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved() =
         runCheck { it.sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved() }
 
+    /** Needs INTERNET: pip and npm fetch from PyPI and registry.npmjs.org, and the runtimes come from deb.debian.org. */
+    @Test
+    fun languagePackagesStayInTheirWorkspaceOrAreSharedUntilRemoved() =
+        runCheck { it.languagePackagesStayInTheirWorkspaceOrAreSharedUntilRemoved() }
+
     @Test
     fun companionDeleteWorkspaceUsesProductionRootsOffline() = runBlocking {
         // Offline cleanup must also work where the arm64 runtime is unavailable.

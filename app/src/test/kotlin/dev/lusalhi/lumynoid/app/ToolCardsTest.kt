@@ -321,6 +321,32 @@ class ToolCardsTest {
         assertEquals(112.dp, callFieldScrollHeight("alsoRemoved", JsonPrimitive("libjq1 1.7.1-6")))
     }
 
+    /** 6.18: pip and npm cards have their own titles and show ecosystem, location and registry first; Debian cards keep 6.17's face. */
+    @Test
+    fun languagePackageCardsHaveTitlesIconsAndEveryFieldOnTheFace() {
+        assertEquals(R.string.tool_package_plan_registry, toolTitle(UiText("package_plan_registry")))
+        assertEquals(R.string.tool_package_install_workspace, toolTitle(UiText("package_install_workspace")))
+        assertEquals(R.drawable.ic_lucide_scroll_text, toolIcon("package_plan_registry"))
+        assertEquals(R.drawable.ic_lucide_package, toolIcon("package_install_workspace"))
+        assertTrue("package_plan_registry" in TOOL_CARD_KEYS && "package_install_workspace" in TOOL_CARD_KEYS)
+        for (key in listOf("ecosystem", "location", "registry", "resolvedCount", "interpreterOrphans")) {
+            assertNotEquals(key, 0, fieldLabel(key))
+        }
+        val install = UiText(
+            "package_install_workspace",
+            listOf("plan", "ecosystem", "location", "packages", "dependencies", "resolvedCount", "registry", "environment")
+                .associateWith { JsonPrimitive("x") },
+        )
+        assertEquals(
+            listOf("ecosystem", "location", "packages", "dependencies", "resolvedCount", "registry", "environment"),
+            approvalFieldSplit(install, approvalSummaryKeys(install, null)).face,
+        )
+        val deb = UiText("package_install", listOf("plan", "packages", "dependencies", "source", "sizeBytes", "environment").associateWith { JsonPrimitive("x") })
+        assertEquals(listOf("packages", "dependencies", "source", "sizeBytes", "environment"), approvalFieldSplit(deb, approvalSummaryKeys(deb, null)).face)
+        assertEquals(112.dp, callFieldScrollHeight("interpreterOrphans", JsonPrimitive("pip:six 1.17.0")))
+        assertTrue("interpreterOrphans" in PACKAGE_REMOVE_SUMMARY_FIELDS)
+    }
+
     /** 9.11 removed shell_npm_install and shell_run_script; chats from before keep their rows, titles and fields. */
     @Test
     fun oldNpmAndScriptRowsFromHistoryStillRenderWithTheirTitlesAndFields() {

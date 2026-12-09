@@ -323,7 +323,9 @@
     <!-- History only: title of shell_glibc_setup (removed in 9.12) that old chats still show. -->
     <string name="tool_glibc_setup">Download and set up the Linux package environment</string>
     <string name="tool_package_plan">Contact the Debian repository to plan packages</string>
+    <string name="tool_package_plan_registry">Contact the package registry to plan packages</string>
     <string name="tool_package_install">Install packages for all chats and projects</string>
+    <string name="tool_package_install_workspace">Install packages into this workspace</string>
     <string name="tool_package_run">Run a program from the installed packages</string>
     <string name="tool_package_remove_plan">Check what removing packages would do</string>
     <string name="tool_package_remove">Remove packages from all chats and projects</string>
@@ -365,6 +367,13 @@
     <string name="tool_field_dependencies">Dependencies</string>
     <string name="tool_field_also_removed">Also removed</string>
     <string name="tool_field_freed_bytes">Space freed (bytes, estimate)</string>
+    <string name="tool_field_ecosystem">Package type</string>
+    <string name="tool_field_location">Installed for</string>
+    <string name="tool_field_registry">Registry</string>
+    <string name="tool_field_resolved_count">Packages in total</string>
+    <string name="tool_field_interpreter_orphans">pip and npm packages that stop working</string>
+    <string name="tool_location_global">All chats and projects</string>
+    <string name="tool_location_project">This project’s workspace</string>
     <string name="tool_field_environment">Environment</string>
     <string name="tool_field_project">Project</string>
     <string name="tool_field_workspace">Workspace</string>

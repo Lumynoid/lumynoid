@@ -62,8 +62,8 @@ class UserlandRuntime internal constructor(
         { context, argv, binds, root, timeoutMillis -> startGlibcGuest(context, argv, binds, root).await(timeoutMillis) },
         ::redactHostPaths,
         // The shared installed root with the binds the run tool chose (/workspace, /skills); only a bounded part of the output is kept.
-        { context, argv, cwd, root, binds, timeoutMillis ->
-            startGlibcGuest(context, argv, binds, root, cwd).await(timeoutMillis, PackageRunTool.OUTPUT_LIMIT)
+        { context, argv, cwd, root, binds, environment, timeoutMillis ->
+            startGlibcGuest(context, argv, binds, root, cwd, environment).await(timeoutMillis, PackageRunTool.OUTPUT_LIMIT)
         },
         skillCopies = skillCopies,
     )
@@ -132,8 +132,10 @@ class UserlandRuntime internal constructor(
         binds: Map<String, String>,
         root: Path? = null,
         cwd: String = "/",
+        /** Over [GlibcGuest.ENVIRONMENT]: a run's PATH, PYTHONPATH and NODE_PATH, or what pip and npm calls need. */
+        environment: Map<String, String> = emptyMap(),
     ): UserlandProcesses.Session = launchGuest(
-        context, argv, cwd, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT, GlibcGuest.PROOT_OPTIONS, root,
+        context, argv, cwd, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT + environment, GlibcGuest.PROOT_OPTIONS, root,
     )
 
     private fun launchGuest(

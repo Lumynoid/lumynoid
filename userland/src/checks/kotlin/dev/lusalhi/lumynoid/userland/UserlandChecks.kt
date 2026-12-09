@@ -56,6 +56,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -985,6 +986,139 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             appendLine("Proyek B: ${version.output.lines().drop(1).firstOrNull { it.isNotBlank() }}; /workspace = workspace B; tanpa unduhan ulang.")
             appendLine("Dihapus dari B: ${removeCard.args["packages"]?.jsonPrimitive?.content} (ikut: ${removeCard.args["alsoRemoved"]?.jsonPrimitive?.content}).")
             append("Proyek A sesudahnya: exit ${after.exitCode}, program tidak ada.")
+        }
+    }
+
+    // --- 6.18: pip and npm packages per workspace or for all chats and projects (AD-28), through the production package tools
+    // in two projects. Needs arm64 and INTERNET: pip talks to PyPI and npm to registry.npmjs.org directly.
+
+    suspend fun languagePackagesStayInTheirWorkspaceOrAreSharedUntilRemoved(): String = withFixture(glibc = true) { fixture ->
+        fun pythonRun(module: String) =
+            listOf(Call("shell_package_run", """{"program":"python3","args":["-c","import $module; print($module.__version__)"]}"""))
+        val nodeRun = listOf(Call("shell_package_run", """{"program":"node","args":["-e","console.log(require('semver').valid('1.2.3'))"]}"""))
+        val calls = ConcurrentHashMap(
+            mapOf(
+                "install" to listOf(setup),
+                "plan-runtimes" to listOf(Call("shell_package_plan", """{"packages":["python3-pip","npm"]}""")),
+                "plan-pip-workspace" to listOf(Call("shell_package_plan", """{"packages":["six==1.17.0"],"ecosystem":"pip","location":"workspace"}""")),
+                "run-six-a" to pythonRun("six"),
+                "run-six-b" to pythonRun("six"),
+                "plan-npm-workspace" to listOf(Call("shell_package_plan", """{"packages":["semver@7.6.3"],"ecosystem":"npm","location":"workspace"}""")),
+                "run-node-b" to nodeRun,
+                "run-semver-bin-b" to listOf(Call("shell_package_run", """{"program":"semver","args":["1.2.3"]}""")),
+                "run-node-a" to nodeRun,
+                "plan-npm-global" to listOf(Call("shell_package_plan", """{"packages":["cowsay@1.6.0"],"ecosystem":"npm","location":"global"}""")),
+                "run-cowsay-b" to listOf(Call("shell_package_run", """{"program":"cowsay","args":["hi"]}""")),
+                "plan-pip-global" to listOf(Call("shell_package_plan", """{"packages":["idna==3.10"],"ecosystem":"pip","location":"global"}""")),
+                "run-idna-b" to pythonRun("idna"),
+                "plan-npm-global-declined" to listOf(Call("shell_package_plan", """{"packages":["is-number@7.0.0"],"ecosystem":"npm","location":"global"}""")),
+                "remove-plan-idna" to listOf(Call("shell_package_remove_plan", """{"packages":["idna"],"ecosystem":"pip","location":"global"}""")),
+                "run-idna-a" to pythonRun("idna"),
+            ),
+        )
+        val runner = fixture.runner(calls)
+        val (workspaceA, projectA) = "workspace" to "project-a"
+        val (workspaceB, projectB) = "workspace-b" to "project-b"
+        val files = fixture.workspace.parent.parent
+        val environment = files.resolve("package-env")
+        val sharedRoot = environment.resolve("root")
+        val workspaceAFiles = fixture.workspace
+        val workspaceBFiles = Files.createDirectories(fixture.workspace.parent.resolve(workspaceB))
+
+        suspend fun approved(message: String, workspace: String, project: String, risk: RiskAssessment, key: String): Pair<UiText, ToolOutcome> {
+            val task = fixture.submit(runner, message, workspace, project)
+            val approval = fixture.approval(task).approval
+            assertEquals(message, risk, approval.risk)
+            assertEquals(message, key, approval.call.description.key)
+            assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+            assertTrue(message, fixture.terminal(task) is TaskEvent.TaskFinished)
+            return approval.call.description to fixture.results(task).single()
+        }
+
+        /** Plans [planMessage] with approval, then installs the plan with approval; returns the install card and result. */
+        suspend fun planAndInstall(planMessage: String, workspace: String, project: String, planKey: String, installKey: String): Pair<UiText, ToolOutcome> {
+            val (_, planned) = approved(planMessage, workspace, project, RiskAssessment.EGRESS, planKey)
+            assertEquals(tail(planned.output, 30), true, planned.succeeded)
+            calls["install-$planMessage"] = listOf(Call("shell_package_install", """{"plan":"${checkNotNull(planned.target)}"}"""))
+            val result = approved("install-$planMessage", workspace, project, RiskAssessment.PERSISTENT, installKey)
+            assertEquals(tail(result.second.output, 30), true, result.second.succeeded)
+            return result
+        }
+
+        fixture.install(runner)
+        planAndInstall("plan-runtimes", workspaceA, projectA, "package_plan", "package_install")
+
+        // A workspace pip package is in project A only, and installing it changes nothing shared.
+        val stateBefore = environmentStateOf(sharedRoot)
+        val (pipCard, _) = planAndInstall("plan-pip-workspace", workspaceA, projectA, PackagePlans.CARD_PLAN_REGISTRY, PackagePlans.CARD_INSTALL_WORKSPACE)
+        assertEquals(PACKAGE_LOCATION_PROJECT, pipCard.args.getValue("location").jsonPrimitive.content)
+        assertTrue(Files.isRegularFile(workspaceAFiles.resolve(".lumynoid/pip/six.py"), NOFOLLOW_LINKS))
+        assertEquals(stateBefore, environmentStateOf(sharedRoot))
+        assertEquals(listOf("root"), environment.toFile().list()?.sorted())
+        val (_, sixA) = approved("run-six-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(sixA.output, sixA.succeeded == true && "1.17.0" in sixA.output)
+        val (_, sixB) = approved("run-six-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(sixB.output, sixB.succeeded != true && "ModuleNotFoundError" in sixB.output)
+
+        // A workspace npm package is in project B only: both its module and its command.
+        planAndInstall("plan-npm-workspace", workspaceB, projectB, PackagePlans.CARD_PLAN_REGISTRY, PackagePlans.CARD_INSTALL_WORKSPACE)
+        assertTrue(Files.isRegularFile(workspaceBFiles.resolve(".lumynoid/npm/node_modules/semver/package.json"), NOFOLLOW_LINKS))
+        assertEquals(stateBefore, environmentStateOf(sharedRoot))
+        val (_, nodeB) = approved("run-node-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(nodeB.output, nodeB.succeeded == true && "1.2.3" in nodeB.output)
+        val (_, semverB) = approved("run-semver-bin-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(semverB.output, semverB.succeeded == true && "1.2.3" in semverB.output)
+        val (_, nodeA) = approved("run-node-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(nodeA.output, nodeA.succeeded != true && "Cannot find module" in nodeA.output)
+
+        // A global npm package installed from A: its command runs in B with no plan, install or download there.
+        val (npmGlobalCard, _) = planAndInstall("plan-npm-global", workspaceA, projectA, PackagePlans.CARD_PLAN_REGISTRY, "package_install")
+        assertEquals(PACKAGE_LOCATION_GLOBAL, npmGlobalCard.args.getValue("location").jsonPrimitive.content)
+        assertTrue(Files.exists(sharedRoot.resolve("usr/local/bin/cowsay"), NOFOLLOW_LINKS))
+        val (_, cowsayB) = approved("run-cowsay-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(cowsayB.output, cowsayB.succeeded == true && "< hi >" in cowsayB.output)
+        val stateWithCowsay = environmentStateOf(sharedRoot)
+
+        // A global pip package installed from A runs in B with no plan, install or download there.
+        val (globalCard, _) = planAndInstall("plan-pip-global", workspaceA, projectA, PackagePlans.CARD_PLAN_REGISTRY, "package_install")
+        assertEquals(PACKAGE_LOCATION_GLOBAL, globalCard.args.getValue("location").jsonPrimitive.content)
+        assertEquals(listOf("root"), environment.toFile().list()?.sorted())
+        val stateWithIdna = environmentStateOf(sharedRoot)
+        assertNotEquals(stateWithCowsay, stateWithIdna)
+        val (_, idnaB) = approved("run-idna-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(idnaB.output, idnaB.succeeded == true && "3.10" in idnaB.output)
+
+        // A global npm install declined at its install card changes nothing.
+        val (_, declinedPlan) = approved("plan-npm-global-declined", workspaceB, projectB, RiskAssessment.EGRESS, PackagePlans.CARD_PLAN_REGISTRY)
+        assertEquals(tail(declinedPlan.output, 30), true, declinedPlan.succeeded)
+        calls["install-declined"] = listOf(Call("shell_package_install", """{"plan":"${checkNotNull(declinedPlan.target)}"}"""))
+        val declined = fixture.submit(runner, "install-declined", workspaceB, projectB)
+        val declineCard = fixture.approval(declined).approval
+        assertEquals("package_install", declineCard.call.description.key)
+        assertTrue(runner.resolve(declineCard.id, ApprovalDecision.DENY))
+        fixture.assertDeclined(declined)
+        assertEquals(stateWithIdna, environmentStateOf(sharedRoot))
+        assertTrue(Files.notExists(sharedRoot.resolve("$GLOBAL_NPM_DIR/node_modules/is-number"), NOFOLLOW_LINKS))
+
+        // B removes idna for everyone; A can no longer import it.
+        val removePlanTask = fixture.submit(runner, "remove-plan-idna", workspaceB, projectB)
+        assertTrue(fixture.terminal(removePlanTask) is TaskEvent.TaskFinished)
+        val removePlan = fixture.results(removePlanTask).single()
+        assertEquals(tail(removePlan.output, 20), true, removePlan.succeeded)
+        calls["remove-idna"] = listOf(Call("shell_package_remove", """{"plan":"${checkNotNull(removePlan.target)}"}"""))
+        val (removeCard, removed) = approved("remove-idna", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_remove")
+        assertEquals(tail(removed.output, 20), true, removed.succeeded)
+        assertEquals("pip", removeCard.args.getValue("ecosystem").jsonPrimitive.content)
+        val (_, idnaA) = approved("run-idna-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(idnaA.output, idnaA.succeeded != true && "ModuleNotFoundError" in idnaA.output)
+        fixture.assertScratchEmpty()
+
+        buildString {
+            appendLine("pip six di workspace A: jalan di A (${sixA.output.lines().lastOrNull { it.isNotBlank() }}), tidak ada di B.")
+            appendLine("npm semver di workspace B: modul dan perintahnya jalan di B, tidak ada di A.")
+            appendLine("npm cowsay global dari A: perintahnya jalan di B tanpa unduh ulang.")
+            appendLine("pip idna global dari A: jalan di B tanpa unduh ulang; pemasangan npm global ditolak di kartu pasang tanpa perubahan.")
+            append("idna dihapus dari B: A tidak bisa mengimpornya lagi.")
         }
     }
 
