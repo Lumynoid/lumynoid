@@ -521,19 +521,26 @@ class SkillInstallationTest {
                 override val name = "shell_package_run"
                 override val description = "Run"
                 override val inputSchema = JsonObject(emptyMap())
+                // As in :userland since 6.17: a plain chat's scratch meets this need too.
+                override val workspaceNeed = WorkspaceNeed.ANY
                 override fun assess(args: JsonObject) = RiskAssessment.PERSISTENT
                 override fun describe(args: JsonObject) = UiText("package_run")
                 override suspend fun execute(args: JsonObject, context: ToolContext) = ToolOutcome("ran")
             })
         }
+        // Without a run tool (no userland on this device) the index promises no scripts.
         fixture.runner().submit(chat)
+        runCurrent()
+        fixture.runner(extraTools = listOf(packageRun), workspace = ConversationWorkspace.Plain).submit(chat.copy(conversationId = "plain"))
         runCurrent()
         fixture.runner(extraTools = listOf(packageRun)).submit(chat.copy(conversationId = "project"))
         runCurrent()
-        val (plain, project) = fixture.requests.map { request -> request.messages.single { it.role == Role.SYSTEM && "Installed skills" in it.content }.content }
-        assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunScripts = false), plain)
-        assertTrue("skill_read" in plain && "shell_package_run" !in plain && "script" !in plain)
-        assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunScripts = true), project)
+        val (none, plain, project) = fixture.requests.map { request -> request.messages.single { it.role == Role.SYSTEM && "Installed skills" in it.content }.content }
+        assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunScripts = false), none)
+        assertTrue("skill_read" in none && "shell_package_run" !in none && "script" !in none)
+        // Plain chats run skill scripts in their own scratch workspace (6.17), so their index mentions them.
+        assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunScripts = true), plain)
+        assertEquals(plain, project)
         assertTrue("shell_package_run" in project && "/skills/<name>" in project)
         assertTrue(fixture.requests.flatMap { it.messages }.none { "sample marker" in it.content })
     }
@@ -553,6 +560,7 @@ class SkillInstallationTest {
             toolName: String = "shell_fixture",
             catalog: SkillCatalog = store.open(),
             extraTools: List<ToolProvider> = emptyList(),
+            workspace: ConversationWorkspace = ConversationWorkspace.Project("project"),
             modelReply: (LlmRequest) -> Flow<LlmChunk> = { request ->
                 flowOf(LlmChunk.TextDelta(request.messages.last { it.role == Role.SYSTEM }.content), LlmChunk.Done)
             },
@@ -580,7 +588,7 @@ class SkillInstallationTest {
                 tools = ToolRegistry(listOf(ToolProvider { registryReads++; listOf(tool) }) + extraTools),
                 elapsedMillis = { test.testScheduler.currentTime },
                 maxLlmCalls = { budgetReads++; DEFAULT_MAX_LLM_CALLS },
-                resolveWorkspace = { ConversationWorkspace.Project("project") },
+                resolveWorkspace = { workspace },
                 instructionsForWorkspace = { PROJECT_RULES },
                 skillCatalog = catalog,
             )

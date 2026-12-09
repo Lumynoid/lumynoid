@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.room3.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.ConversationPort
 import dev.lusalhi.lumynoid.core.DEFAULT_MAX_LLM_CALLS
@@ -37,6 +38,8 @@ class LumynoidData(
     deleteWhenIdle: suspend (String, suspend () -> Unit) -> Boolean,
     withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     deleteWorkspace: suspend (String) -> Unit,
+    /** Plain chats' scratch workspaces, deleted with their chat (AD-27). */
+    chatWorkspaces: ChatWorkspacePort,
     deleteProjectSchedules: (suspend (String) -> Unit)? = null,
 ) : AutoCloseable {
     private val appContext = context.applicationContext
@@ -49,7 +52,7 @@ class LumynoidData(
 
     private val eventRepository = RoomEventRepository(database.dao(), blobs)
     val events: EventRepository = eventRepository
-    private val conversationRepository = RoomConversationPort(database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle)
+    private val conversationRepository = RoomConversationPort(database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces)
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(
         database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules,
@@ -67,6 +70,9 @@ class LumynoidData(
     /** Only the main process supplies the read-only probe. Null leaves that chat pending. */
     suspend fun adoptLegacyWorkspaces(untitledProject: String, hasData: suspend (String) -> Boolean?) =
         conversationRepository.adoptLegacyWorkspaces(untitledProject, hasData)
+
+    /** Every existing conversation ID, for the start sweep of plain chats' scratch workspaces (AD-27). */
+    suspend fun liveConversationIds(): Set<String> = conversationRepository.liveConversationIds()
 
     /** Opens a single persisted event without reading unrelated conversation blobs. */
     suspend fun event(conversationId: String, eventId: String): TaskEvent? = eventRepository.event(conversationId, eventId)

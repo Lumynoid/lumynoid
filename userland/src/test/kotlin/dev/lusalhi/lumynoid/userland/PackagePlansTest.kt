@@ -5,6 +5,8 @@ import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import dev.lusalhi.lumynoid.userland.PackageRunTool.Companion.SKILLS_GUEST
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -12,10 +14,12 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -59,6 +63,8 @@ class PackagePlansTest {
     private var spaceFailure: RuntimeException? = null
 
     private val storage: Path get() = files.root.toPath().resolve("package-plans")
+    /** Plain chats' scratch trees (AD-27): `<conversationId>/workspace` and `<conversationId>/plans`. */
+    private val chats: Path get() = files.root.toPath().resolve("chat-workspaces")
     private val workspaceA: Path get() = storage.resolve("workspace-a")
     private val workspaceB: Path get() = storage.resolve("workspace-b")
     /** The one shared package environment (AD-28): `root`, `root.old`, `.stage-*` and `apt`. */
@@ -151,7 +157,7 @@ class PackagePlansTest {
     }
 
     private fun plans(): PackagePlans = PackagePlans(
-        storage,
+        WorkspaceDirectories(files.root.toPath().resolve("workspaces"), storage, chats),
         env,
         GlibcEnvironment(installer(), "https://example.invalid/${spec.asset}"),
         { _, argv, binds, root, _ ->
@@ -179,9 +185,13 @@ class PackagePlansTest {
     )
 
     private fun context(project: String? = "project-a", workspace: String? = "workspace-a") =
-        ToolContext("task", "conversation", workspace, project)
+        ToolContext("task", "conversation", workspace?.let { WorkspaceScope.Project(it, project) })
 
     private fun contextB() = context(project = "project-b", workspace = "workspace-b")
+
+    /** A plain chat's task: its own scratch workspace (AD-27). */
+    private fun chat(conversation: String = "chat-a") = ToolContext("task", conversation, WorkspaceScope.ChatScratch(conversation))
+    private fun chatPlans(conversation: String = "chat-a"): Path = chats.resolve(conversation).resolve("plans")
 
     private fun tool(plans: PackagePlans, name: String, context: ToolContext = context()): Tool =
         plans.tools(context).single { it.name == name }
@@ -284,21 +294,58 @@ class PackagePlansTest {
     // --- tool visibility
 
     @Test
-    fun toolsAreOnlyOfferedInProjectChats() {
+    fun toolsAreOfferedInProjectChatsAndPlainChatsButNeverWithoutAValidScope() {
         val plans = plans()
         assertEquals(emptyList<Tool>(), plans.tools(context(project = null)))
         assertEquals(emptyList<Tool>(), plans.tools(context(workspace = null)))
         assertEquals(emptyList<Tool>(), plans.tools(context(project = "bad project")))
-        assertEquals(
-            listOf("shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
-            plans.tools(context()).map { it.name },
-        )
-        assertEquals(
-            listOf("shell_package_plan", "shell_package_install"),
-            plans.tools(context(), interactive = false).map { it.name },
-        )
+        assertEquals(emptyList<Tool>(), plans.tools(chat("bad chat")))
+        for (context in listOf(context(), chat())) {
+            assertEquals(
+                listOf("shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
+                plans.tools(context).map { it.name },
+            )
+            assertEquals(
+                listOf("shell_package_plan", "shell_package_install"),
+                plans.tools(context, interactive = false).map { it.name },
+            )
+            assertTrue(plans.tools(context).all { it.workspaceNeed == WorkspaceNeed.ANY })
+        }
         assertFalse(Files.exists(storage))
         assertFalse(Files.exists(env))
+        assertFalse(Files.exists(chats))
+    }
+
+    @Test
+    fun aPlainChatPlansAndInstallsInTheSharedEnvironmentWithItsPlanInItsOwnScratch() {
+        installRootfs()
+        val plans = plans()
+        // Assessing and describing (what a declined card does) create no scratch.
+        val planTool = tool(plans, "shell_package_plan", chat())
+        assertEquals(RiskAssessment.EGRESS, planTool.assess(packagesArgs("jq")))
+        planTool.describe(packagesArgs("jq"))
+        assertFalse(Files.exists(chats))
+
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        val digest = planned(plans, "jq", context = chat())
+        assertEquals(setOf("plan.json"), names(chatPlans()))
+        assertFalse(Files.exists(storage))
+        // The same install card as in a project: nothing names the chat.
+        val install = tool(plans, "shell_package_install", chat())
+        assertEquals(RiskAssessment.PERSISTENT, install.assess(planArgs(digest)))
+        assertEquals(
+            setOf("plan", "packages", "dependencies", "source", "environment", "sizeBytes"),
+            install.describe(planArgs(digest)).args.keys,
+        )
+        assertEquals(true, installPlan(plans, digest, chat()).succeeded)
+        assertTrue("jq" in statusOf(sharedRoot))
+        // The chat's tree holds only its plans so far: its workspace folder is made when a tool needs it.
+        assertEquals(setOf("plans"), names(chats.resolve("chat-a")))
+
+        // A project plans against the root the chat's install changed.
+        installResult = ProcessResult.Exited(0, printUris("python3" to "3.13.5-1"))
+        planned(plans, "python3")
+        assertEquals(sharedRoot, calls.last().root)
     }
 
     // --- request validation, decline and egress
@@ -979,13 +1026,71 @@ class PackagePlansTest {
         installRootfs()
         val plans = plans()
         val digest = planned(plans)
-        for (other in listOf(context(project = "project-b"), context(workspace = "workspace-b"))) {
+        for (other in listOf(context(project = "project-b"), context(workspace = "workspace-b"), chat())) {
             val install = tool(plans, "shell_package_install", other)
             assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
             assertEquals(false, installPlan(plans, digest, other).succeeded)
         }
         assertFalse(Files.exists(storage.resolve("workspace-b")))
         assertTrue(aptCalls("--download-only").isEmpty())
+    }
+
+    @Test
+    fun aPlanIsBoundToItsScopeEvenWhenItsFileIsCopiedIntoAnotherScope() {
+        installRootfs()
+        val plans = plans()
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        val digest = planned(plans, "jq", context = chat("chat-a"))
+        val text = Files.readAllBytes(chatPlans("chat-a").resolve("plan.json"))
+        // Chat B, a project, and an adopted project whose workspace ID is chat A's conversation ID.
+        val adopted = context(project = "project-x", workspace = "chat-a")
+        val targets = listOf(chat("chat-b") to chatPlans("chat-b"), context() to workspaceA, adopted to storage.resolve("chat-a"))
+        for ((other, directory) in targets) {
+            Files.createDirectories(directory)
+            Files.write(directory.resolve("plan.json"), text)
+            val install = tool(plans, "shell_package_install", other)
+            assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
+            val outcome = installPlan(plans, digest, other)
+            assertEquals(false, outcome.succeeded)
+            assertEquals(PackagePlans.STALE_PLAN, outcome.output)
+        }
+        // And a project's plan copied into a chat's plan folder.
+        installResult = ProcessResult.Exited(0, printUris("python3" to "3.13.5-1"))
+        val projectDigest = planned(plans, "python3")
+        Files.write(chatPlans("chat-b").resolve("plan.json"), Files.readAllBytes(workspaceA.resolve("plan.json")))
+        assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_install", chat("chat-b")).assess(planArgs(projectDigest)))
+        assertTrue(aptCalls("--download-only").isEmpty())
+        assertFalse(Files.exists(sharedRoot))
+        // Each scope still installs its own plan.
+        assertEquals(RiskAssessment.PERSISTENT, tool(plans, "shell_package_install", chat("chat-a")).assess(planArgs(digest)))
+    }
+
+    @Test
+    fun aFormatTwoPlanFromBeforeTheUpdateIsRefusedWithoutACrashAndNothingChanges() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans)
+        val file = workspaceA.resolve("plan.json")
+        // What a version before 6.17 wrote: format 2 with the project and workspace IDs at the top level.
+        val stored = Json.parseToJsonElement(Files.readAllBytes(file).decodeToString()).jsonObject
+        val scope = stored.getValue("scope").jsonObject
+        val old = JsonObject(
+            stored.filterKeys { it != "scope" } + mapOf(
+                "format" to JsonPrimitive(2),
+                "workspaceId" to scope.getValue("workspaceId"),
+                "projectId" to scope.getValue("projectId"),
+            ),
+        )
+        Files.write(file, old.toString().encodeToByteArray())
+        val install = tool(plans, "shell_package_install")
+        assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
+        assertEquals("package_install", install.describe(planArgs(digest)).key)
+        val outcome = installPlan(plans, digest)
+        assertEquals(false, outcome.succeeded)
+        assertEquals(PackagePlans.STALE_PLAN, outcome.output)
+        assertTrue("Request a new plan" in outcome.output)
+        assertTrue(aptCalls("--download-only").isEmpty())
+        assertFalse(Files.exists(sharedRoot))
     }
 
     @Test
@@ -1002,7 +1107,7 @@ class PackagePlansTest {
         Files.write(file, "{".encodeToByteArray())
         assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
         assertEquals("package_install", install.describe(planArgs(digest)).key)
-        Files.write(file, original.replace("\"format\":2", "\"format\":1").encodeToByteArray())
+        Files.write(file, original.replace("\"format\":3", "\"format\":2").encodeToByteArray())
         assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
         Files.delete(file)
         assertEquals(RiskAssessment.DENIED, install.assess(planArgs(digest)))
@@ -1423,10 +1528,15 @@ class PackagePlansTest {
         sharedEnvironment(jqStanzas, requested = listOf("jq"))
         val plans = plans()
         val digest = removalPlanned(plans, "jq")
-        for (other in listOf(context(project = "project-b"), context(workspace = "workspace-b"))) {
+        for (other in listOf(context(project = "project-b"), context(workspace = "workspace-b"), chat())) {
             assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_remove", other).assess(planArgs(digest)))
             assertEquals(false, remove(plans, digest, other).succeeded)
         }
+        // A removal plan copied into a chat's plan folder is still the project's.
+        Files.createDirectories(chatPlans())
+        Files.write(chatPlans().resolve("remove-plan.json"), Files.readAllBytes(workspaceA.resolve("remove-plan.json")))
+        assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_remove", chat()).assess(planArgs(digest)))
+        assertEquals(PackagePlans.STALE_PLAN, remove(plans, digest, chat()).output)
         // A removal digest is never an install plan, and the plan tool's argument form is checked like the install plan's.
         assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_install").assess(planArgs(digest)))
         assertEquals(RiskAssessment.DENIED, tool(plans, "shell_package_remove_plan").assess(packagesArgs("-oFoo")))
@@ -1475,7 +1585,7 @@ class PackagePlansTest {
     fun dpkgResultMustBeExactlyBeforePlusPlan() {
         fun entry(version: String, status: String = "install ok installed", arch: String = "arm64") = DpkgEntry(version, arch, status)
         val pkg = PlannedPackage("jq", "1.7", "arm64", "http://deb.debian.org/debian/pool/main/j/jq/jq_1.7_arm64.deb", 10, sha)
-        val plan = PackagePlan("w", "p", spec.version, spec.sha256, sha, listOf("jq"), listOf(pkg))
+        val plan = PackagePlan(WorkspaceScope.Project("w", "p"), spec.version, spec.sha256, sha, listOf("jq"), listOf(pkg))
         val before = mapOf("bash" to entry("5"))
         assertNull(dpkgMismatch(before, plan, mapOf("bash" to entry("5"), "jq" to entry("1.7"))))
         assertNotEquals(null, dpkgMismatch(before, plan, mapOf("bash" to entry("5"))))
@@ -1572,25 +1682,45 @@ class PackagePlansTest {
     }
 
     @Test
-    fun planDigestCoversRequestEnvironmentStateProjectAndPackages() {
+    fun planDigestCoversRequestEnvironmentStateScopeAndPackages() {
         fun pkg(version: String = "1.0") = PlannedPackage("jq", version, "arm64", "http://deb.debian.org/debian/pool/main/j/jq/jq_${version}_arm64.deb", 10, sha)
         fun plan(
-            project: String = "p", env: String = spec.sha256, state: String = "d".repeat(64),
+            scope: WorkspaceScope = WorkspaceScope.Project("w", "p"), env: String = spec.sha256, state: String = "d".repeat(64),
             requested: List<String> = listOf("jq"), pkg: PlannedPackage = pkg(),
-        ) = PackagePlan("w", project, spec.version, env, state, requested, listOf(pkg))
+        ) = PackagePlan(scope, spec.version, env, state, requested, listOf(pkg))
         val base = plan().digest
         assertEquals(base, plan().digest)
         assertEquals(base, PackagePlan.fromJson(plan().toJson()).digest)
+        val chatPlan = plan(scope = WorkspaceScope.ChatScratch("w"))
+        assertEquals(chatPlan.digest, PackagePlan.fromJson(chatPlan.toJson()).digest)
+        assertEquals(WorkspaceScope.ChatScratch("w"), PackagePlan.fromJson(chatPlan.toJson()).scope)
         for (changed in listOf(
-            plan(project = "q"), plan(env = "c".repeat(64)), plan(state = "e".repeat(64)),
+            plan(scope = WorkspaceScope.Project("w", "q")), plan(scope = WorkspaceScope.Project("v", "p")), chatPlan,
+            plan(scope = WorkspaceScope.ChatScratch("x")), plan(env = "c".repeat(64)), plan(state = "e".repeat(64)),
             plan(requested = listOf("jq", "xx")), plan(pkg = pkg("2.0")),
         )) {
             assertNotEquals(base, changed.digest)
         }
-        try {
-            PackagePlan.fromJson(plan().toJson().replace("\"size\":10", "\"size\":11"))
-            fail("An altered plan was accepted")
-        } catch (_: IllegalArgumentException) {
+        // A plan needs a whole scope: a project without its project, or an ID that cannot name a folder, is not one.
+        for (bad in listOf(WorkspaceScope.Project("w"), WorkspaceScope.ChatScratch("bad chat"), WorkspaceScope.Project("w", "../p"))) {
+            try {
+                plan(scope = bad)
+                fail("An invalid scope was accepted")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        for (altered in listOf(
+            plan().toJson().replace("\"size\":10", "\"size\":11"),
+            // Moving a plan to another scope changes its digest.
+            chatPlan.toJson().replace("\"conversationId\":\"w\"", "\"conversationId\":\"x\""),
+            plan().toJson().replace("\"type\":\"project\"", "\"type\":\"chat\""),
+        )) {
+            try {
+                PackagePlan.fromJson(altered)
+                fail("An altered plan was accepted")
+            } catch (_: IllegalArgumentException) {
+            } catch (_: NoSuchElementException) {
+            }
         }
         assertNull(PackagePlans.sourceOf("http://deb.debian.org/debian/../etc/x.deb"))
     }

@@ -28,6 +28,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private class InMemoryEvents : EventRepository {
@@ -72,7 +73,7 @@ private class FixtureTool(
     override val name: String = "web_fixture_lookup",
     private val risk: RiskAssessment = RiskAssessment.READ_ONLY,
     private val properties: Map<String, JsonObject> = emptyMap(),
-    override val requiresWorkspace: Boolean = false,
+    override val workspaceNeed: WorkspaceNeed = WorkspaceNeed.NONE,
     private val run: suspend (JsonObject, ToolContext) -> ToolOutcome,
 ) : Tool {
     override val description = "Look up in-memory test data"
@@ -150,22 +151,82 @@ class TaskRunnerTest {
 
     @Test
     fun plainToolSnapshotValidatesHiddenWorkspaceRegistrations() {
-        fun tool(name: String, workspace: Boolean) =
-            FixtureTool(name, requiresWorkspace = workspace) { _, _ -> error("Tools must not execute during registration") }
+        fun tool(name: String, need: WorkspaceNeed) =
+            FixtureTool(name, workspaceNeed = need) { _, _ -> error("Tools must not execute during registration") }
         fun registry(vararg tools: Tool) = ToolRegistry(tools.map { tool -> ToolProvider { listOf(tool) } })
 
-        val plain = tool("web_public", false)
-        val context = ToolContext("task", "chat", null)
+        val plain = tool("web_public", WorkspaceNeed.NONE)
+        val project = tool("shell_private", WorkspaceNeed.PROJECT)
+        val any = tool("shell_any", WorkspaceNeed.ANY)
         val request = TaskRequest(Origin.User, "chat", "")
-        val project = tool("shell_private", true)
-        assertEquals(setOf(plain.name), registry(plain, project).snapshot(context, request).keys)
+        val all = registry(plain, project, any)
+        // No scope (a pending legacy chat): only scope-free tools.
+        val context = ToolContext("task", "chat", scope = null)
+        assertEquals(setOf(plain.name), all.snapshot(context, request).keys)
+        // A plain chat's scratch meets ANY but never PROJECT (AD-27).
+        val scratch = ToolContext("task", "chat", WorkspaceScope.ChatScratch("chat"))
+        assertEquals(setOf(plain.name, any.name), all.snapshot(scratch, request).keys)
+        val inProject = ToolContext("task", "chat", WorkspaceScope.Project("ws", "project"))
+        assertEquals(setOf(plain.name, project.name, any.name), all.snapshot(inProject, request).keys)
         for (name in listOf("Invalid name", "missing_prefix")) {
-            assertFailsWith<IllegalArgumentException> { registry(tool(name, true)).snapshot(context, request) }
+            assertFailsWith<IllegalArgumentException> { registry(tool(name, WorkspaceNeed.PROJECT)).snapshot(context, request) }
         }
-        val duplicate = tool(project.name, false)
+        val duplicate = tool(project.name, WorkspaceNeed.NONE)
         for (entries in listOf(arrayOf(project, duplicate), arrayOf(duplicate, project), arrayOf(project, project))) {
             assertFailsWith<IllegalStateException> { registry(*entries).snapshot(context, request) }
         }
+    }
+
+    @Test
+    fun aPlainChatTaskCarriesItsScratchScopeAndNoProjectIds() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val contexts = mutableListOf<ToolContext>()
+        val tool = FixtureTool("shell_any", workspaceNeed = WorkspaceNeed.ANY) { _, context ->
+            contexts += context
+            ToolOutcome("ok")
+        }
+        val llm = LlmPort { request ->
+            flow {
+                if (request.messages.last().role == Role.TOOL) emit(LlmChunk.TextDelta("done"))
+                else emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
+                emit(LlmChunk.Done)
+            }
+        }
+        val runner = TaskRunner(
+            llm, events, scope, tools = registryFor(tool),
+            resolveWorkspace = { if (it == "plain") ConversationWorkspace.Plain else ConversationWorkspace.Project("ws", "p") },
+        )
+        val plainTask = runner.submit(TaskRequest(Origin.User, "plain", "go"))
+        advanceUntilIdle()
+        val projectTask = runner.submit(TaskRequest(Origin.User, "member", "go"))
+        advanceUntilIdle()
+        assertEquals(
+            listOf(
+                ToolContext(plainTask, "plain", WorkspaceScope.ChatScratch("plain")),
+                ToolContext(projectTask, "member", WorkspaceScope.Project("ws", "p")),
+            ),
+            contexts,
+        )
+        assertNull(contexts.first().workspaceId)
+        assertNull(contexts.first().projectId)
+    }
+
+    @Test
+    fun beforeAdmissionRunsBeforeAnyTaskIsAdmittedAndItsFailureIsIgnored() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val tasksSeenBySweep = mutableListOf<Int>()
+        val llm = LlmPort { flowOf(LlmChunk.TextDelta("hi"), LlmChunk.Done) }
+        val runner = TaskRunner(
+            llm, events, scope, resolveWorkspace = { ConversationWorkspace.Plain },
+            beforeAdmission = {
+                tasksSeenBySweep += events.tasks.size
+                throw IOException("sweep failed")
+            },
+        )
+        val task = runner.submit(TaskRequest(Origin.User, "plain", "go"))
+        advanceUntilIdle()
+        assertEquals(listOf(0), tasksSeenBySweep)
+        assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == task })
     }
 
     @Test
@@ -174,7 +235,7 @@ class TaskRunnerTest {
         val files = mutableMapOf<String, String>()
         val workspaceCalls = mutableListOf<String>()
         val requests = mutableListOf<LlmRequest>()
-        val tool = FixtureTool("shell_fixture", requiresWorkspace = true, properties = mapOf("write" to JsonObject(emptyMap()))) { args, context ->
+        val tool = FixtureTool("shell_fixture", workspaceNeed = WorkspaceNeed.PROJECT, properties = mapOf("write" to JsonObject(emptyMap()))) { args, context ->
             val workspace = checkNotNull(context.workspaceId)
             workspaceCalls += workspace
             args["write"]?.jsonPrimitive?.content?.let { files[workspace] = it }
@@ -230,7 +291,7 @@ class TaskRunnerTest {
     @Test
     fun approvalCannotDispatchAgainstAChangedWorkspace() = runnerTest { scope ->
         val events = InMemoryEvents()
-        val tool = FixtureTool("shell_fixture_replace", RiskAssessment.DESTRUCTIVE, requiresWorkspace = true) { _, _ ->
+        val tool = FixtureTool("shell_fixture_replace", RiskAssessment.DESTRUCTIVE, workspaceNeed = WorkspaceNeed.PROJECT) { _, _ ->
             error("Approval from one workspace must not authorize a write in another")
         }
         var workspace = ConversationWorkspace.Project("project-a")
@@ -505,7 +566,7 @@ class TaskRunnerTest {
         val calls = rounds.flatMap { it.calls }.map { it.call }
         assertEquals(3, calls.map { it.id }.toSet().size)
         assertEquals(listOf("left", "right", "third"), invocations.map { it.first })
-        assertEquals(listOf(ToolContext(taskId, "conv-1", "ws-1")), invocations.map { it.second }.distinct())
+        assertEquals(listOf(ToolContext(taskId, "conv-1", WorkspaceScope.Project("ws-1"))), invocations.map { it.second }.distinct())
         assertEquals(calls.map { it.id }, results.map { it.callId })
         assertEquals(calls.map { it.id }, requests[2].messages.filter { it.role == Role.TOOL }.map { it.toolCallId })
         assertEquals(calls, requests[2].messages.flatMap { it.toolCalls })
@@ -902,7 +963,7 @@ class TaskRunnerTest {
         val approval = events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval
         assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
         runCurrent()
-        assertEquals(List(2) { ToolContext(a, request.conversationId, "ws-1") }, invocations)
+        assertEquals(List(2) { ToolContext(a, request.conversationId, WorkspaceScope.Project("ws-1")) }, invocations)
         assertEquals(listOf("A", "", "first result", "approved result"), requests.last().messages.map { it.content })
         assertEquals(requests.first().tools, requests.last().tools)
         assertTrue(requests[1].tools.isEmpty())
@@ -2429,7 +2490,7 @@ class TaskRunnerTest {
         val events = InMemoryEvents()
         var toolExecuted = 0
         var sessionReleases = 0
-        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, requiresWorkspace = true) { _, _ ->
+        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, workspaceNeed = WorkspaceNeed.PROJECT) { _, _ ->
             toolExecuted++
             ToolOutcome("replaced")
         }
@@ -2496,7 +2557,7 @@ class TaskRunnerTest {
     fun scheduledRunDeclineProducesAlternativeReplyOrDenialCompletionWithoutExecutingTool() = runnerTest { scope ->
         val events = InMemoryEvents()
         var toolExecuted = 0
-        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, requiresWorkspace = true) { _, _ ->
+        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, workspaceNeed = WorkspaceNeed.PROJECT) { _, _ ->
             toolExecuted++
             ToolOutcome("should never run")
         }
@@ -2576,7 +2637,7 @@ class TaskRunnerTest {
     @Test
     fun scheduledRunApprovalExpiresAfterTwelveMonotonicHoursAndNotifies() = runnerTest { scope ->
         val events = InMemoryEvents()
-        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, requiresWorkspace = true) { _, _ ->
+        val tool = FixtureTool(name = "shell_replace_file", risk = RiskAssessment.DESTRUCTIVE, workspaceNeed = WorkspaceNeed.PROJECT) { _, _ ->
             error("Unexpected execution")
         }
         var wallTime = 5_000L

@@ -51,7 +51,9 @@ class LegacyWorkspaceAdoptionTest {
         .build()
 
     private fun conversations(db: LumynoidDatabase) =
-        RoomConversationPort(db.dao(), UuidV7, Clock { 10L }, blobs, { action -> action(emptySet()) }) { _, delete -> delete(); true }
+        RoomConversationPort(
+            db.dao(), UuidV7, Clock { 10L }, blobs, { action -> action(emptySet()) }, { _, delete -> delete(); true }, NoChatWorkspaces,
+        )
 
     private fun projects(db: LumynoidDatabase, chats: RoomConversationPort) =
         RoomProjectPort(db.dao(), UuidV7, chats, withLifecycle = { action -> action(emptySet()) }, deleteWorkspace = { })

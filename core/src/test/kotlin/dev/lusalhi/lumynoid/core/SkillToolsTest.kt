@@ -33,7 +33,7 @@ class SkillToolsTest {
         }
     }
 
-    private val context = ToolContext("task", "conversation", workspaceId = null)
+    private val context = ToolContext("task", "conversation")
 
     private fun tool(catalog: SkillCatalog) = SkillTools(catalog).tools(ToolTask(context, TaskRequest(Origin.User, "c", "x"))).single()
 
@@ -50,7 +50,7 @@ class SkillToolsTest {
     fun theToolIsReadOnlyNeedsNoWorkspaceAndIsNeverTruncated() = runTest {
         val read = tool(Catalog(fixture))
         assertEquals("skill_read", read.name)
-        assertFalse(read.requiresWorkspace)
+        assertEquals(WorkspaceNeed.NONE, read.workspaceNeed)
         assertEquals(RiskAssessment.READ_ONLY, read.assess(args("skill" to "fixture")))
         assertEquals(RiskAssessment.READ_ONLY, read.assess(args("skill" to "fixture", "path" to "SKILL.md", "offset" to 24_000)))
         for (bad in listOf(

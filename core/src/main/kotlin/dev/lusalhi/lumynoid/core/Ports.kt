@@ -200,6 +200,27 @@ sealed interface ConversationWorkspace {
     data class Project(val workspaceId: String, val projectId: String? = null) : ConversationWorkspace
 }
 
+/** The scope a task of conversation [conversationId] works in: a plain chat gets its own scratch workspace (AD-27). */
+fun ConversationWorkspace.scope(conversationId: String): WorkspaceScope = when (this) {
+    ConversationWorkspace.Plain -> WorkspaceScope.ChatScratch(conversationId)
+    is ConversationWorkspace.Project -> WorkspaceScope.Project(workspaceId, projectId)
+}
+
+/**
+ * The plain chats' scratch workspaces (AD-27), implemented by `:userland`. A scratch is created on first need by the tools, never
+ * here; the shared package environment (AD-28) is never touched.
+ */
+interface ChatWorkspacePort {
+    /** Removes [conversationId]'s scratch tree. A missing tree is fine; throws when the tree could not be removed. */
+    suspend fun delete(conversationId: String)
+
+    /**
+     * Lists the scratch trees first, then calls [liveConversationIds] and removes only the listed trees whose ID it does not
+     * hold, so a chat created meanwhile is never swept. Best effort: a tree that cannot be removed is left for the next sweep.
+     */
+    suspend fun sweep(liveConversationIds: suspend () -> Set<String>)
+}
+
 /** The UI's only way to read and write conversations (AD-23). Messages are written by `TaskRunner` alone. */
 interface ConversationPort {
     /** Creates a conversation titled from [firstMessage], optionally belonging to a project. */

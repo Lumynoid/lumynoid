@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.ConversationPort
 import dev.lusalhi.lumynoid.core.ConversationTitle
+import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.IdGenerator
@@ -225,6 +226,8 @@ internal class RoomConversationPort(
     private val blobs: EventBlobStore,
     private val withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     private val deleteWhenIdle: suspend (String, suspend () -> Unit) -> Boolean,
+    /** A plain chat's scratch workspace goes with the chat (AD-27); owned by `:userland`. */
+    private val chatWorkspaces: ChatWorkspacePort,
 ) : ConversationPort {
 
     private val legacyAdoption = Mutex()
@@ -288,11 +291,19 @@ internal class RoomConversationPort(
         return idle && deletable
     }
 
-    // Keep the row discoverable for retry until its on-disk blobs are gone.
+    /**
+     * Blobs, then the chat's scratch tree, then the row. Keep the row discoverable for retry until its on-disk blobs and its
+     * scratch tree are gone: a failed step throws and leaves the row. A project chat has no scratch tree, so that step is a
+     * no-op for it; the shared package environment is never touched (AD-28).
+     */
     suspend fun deleteOwnedData(id: String) {
         withContext(Dispatchers.IO) { blobs.deleteConversation(id) }
+        chatWorkspaces.delete(id)
         dao.deleteConversation(id)
     }
+
+    /** Every conversation that exists, for the start sweep of scratch trees: each row counts as live. */
+    suspend fun liveConversationIds(): Set<String> = dao.conversationIds().toSet()
 
     private fun ConversationWorkspaceRow.hasResolvedScope(): Boolean =
         !legacyWorkspacePending && (projectId == null || workspaceId != null)

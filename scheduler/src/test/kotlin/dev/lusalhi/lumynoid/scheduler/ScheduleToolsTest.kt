@@ -31,6 +31,8 @@ import dev.lusalhi.lumynoid.core.ToolRegistry
 import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.UnfinishedTask
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -186,7 +188,7 @@ class ScheduleToolsTest {
 
     private class FakeWorkspaceTool : Tool {
         override val name = "shell_read_file"
-        override val requiresWorkspace = true
+        override val workspaceNeed = WorkspaceNeed.ANY
         override val description = "Read a file"
         override val inputSchema = buildJsonObject {
             put("type", "object")
@@ -397,7 +399,7 @@ class ScheduleToolsTest {
         assertTrue("shell_read_file" in scheduledToolNames)
         assertTrue(scheduledToolNames.none { it.startsWith("schedule_") })
         assertEquals(
-            ToolContext(scheduledTaskId, saved.conversationId, workspaceId = "ws-a", projectId = "proj-a"),
+            ToolContext(scheduledTaskId, saved.conversationId, WorkspaceScope.Project("ws-a", "proj-a")),
             workspaceTool.contexts.single(),
         )
     }
@@ -428,8 +430,8 @@ class ScheduleToolsTest {
             manager.create("Project B task", TaskSchedule.Daily(10, 0, "UTC"), projectId = "proj-b"),
         ).task
 
-        val plainCtx = ToolContext("t1", "c-plain", workspaceId = null, projectId = null)
-        val projACtx = ToolContext("t2", "c-a", workspaceId = "ws-a", projectId = "proj-a")
+        val plainCtx = ToolContext("t1", "c-plain", WorkspaceScope.ChatScratch("c-plain"))
+        val projACtx = ToolContext("t2", "c-a", WorkspaceScope.Project("ws-a", "proj-a"))
         val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
         val toolsByName = provider.tools(ToolTask(plainCtx, TaskRequest(Origin.User, plainCtx.conversationId, "")))
             .associateBy { it.name }
@@ -618,7 +620,7 @@ class ScheduleToolsTest {
             systemZone = { ZoneId.of("UTC") },
         )
         val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
-        val context = ToolContext("t1", "c-plain", workspaceId = null, projectId = null)
+        val context = ToolContext("t1", "c-plain", WorkspaceScope.ChatScratch("c-plain"))
         val tools = provider.tools(ToolTask(context, TaskRequest(Origin.User, context.conversationId, "")))
             .associateBy { it.name }
         val create = tools.getValue("schedule_create")
@@ -692,7 +694,7 @@ class ScheduleToolsTest {
             put("zone_id", "UTC")
         }
         assertEquals(RiskAssessment.PERSISTENT, create.assess(pastOnceArgs))
-        val pastOutcome = create.execute(pastOnceArgs, ToolContext("t", "c", workspaceId = null, projectId = null))
+        val pastOutcome = create.execute(pastOnceArgs, ToolContext("t", "c", WorkspaceScope.ChatScratch("c")))
         assertEquals(false, pastOutcome.succeeded)
         assertTrue(store.rows.value.isEmpty())
 
@@ -779,9 +781,10 @@ class ScheduleToolsTest {
         runner.pendingConversations.first { it != null && it.isEmpty() }
 
         val expectedScheduleTools = setOf("schedule_create", "schedule_list", "schedule_update", "schedule_delete")
-        assertEquals(expectedScheduleTools, llm.requests[0].tools.map { it.name }.toSet())
+        // Since 6.17 a plain chat works in its own scratch, so it gets the workspace tool like a project chat.
+        assertEquals(expectedScheduleTools + "shell_read_file", llm.requests[0].tools.map { it.name }.toSet())
         assertEquals(expectedScheduleTools + "shell_read_file", llm.requests[1].tools.map { it.name }.toSet())
-        assertEquals(emptySet(), llm.requests[2].tools.map { it.name }.toSet())
+        assertEquals(setOf("shell_read_file"), llm.requests[2].tools.map { it.name }.toSet())
         assertEquals(setOf("shell_read_file"), llm.requests[3].tools.map { it.name }.toSet())
     }
 
@@ -853,7 +856,7 @@ class ScheduleToolsTest {
             systemZone = { ZoneId.of("UTC") },
         )
         val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
-        val ctx = ToolContext("t1", "c1", workspaceId = null, projectId = null)
+        val ctx = ToolContext("t1", "c1", WorkspaceScope.ChatScratch("c1"))
         val updateTool = provider.tools(ToolTask(ctx, TaskRequest(Origin.User, ctx.conversationId, "")))
             .single { it.name == "schedule_update" }
 
@@ -955,7 +958,7 @@ class ScheduleToolsTest {
             onScheduleCreated = { task, paused -> createdCallbacks += task to paused },
         )
         val provider = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
-        val ctx = ToolContext("t1", "c1", workspaceId = null, projectId = null)
+        val ctx = ToolContext("t1", "c1", WorkspaceScope.ChatScratch("c1"))
         val tools = provider.tools(ToolTask(ctx, TaskRequest(Origin.User, ctx.conversationId, "")))
             .associateBy { it.name }
         val createTool = tools.getValue("schedule_create")
@@ -1029,5 +1032,36 @@ class ScheduleToolsTest {
         val revokedItem = Json.parseToJsonElement(listedRevoked.output).jsonObject["schedules"]!!.jsonArray.single().jsonObject
         assertEquals(JsonPrimitive(true), revokedItem["paused_for_exact_alarm_permission"])
         assertNull(revokedItem["next_fire_at_millis"])
+    }
+
+    @Test
+    fun aScheduleCreatedFromAPlainChatsScratchStaysWithoutAProject() = runTest {
+        val store = FakeStore()
+        val now = millis(2026, 12, 1, 8, 0, "UTC")
+        var seq = 1
+        val manager = ScheduleManager(
+            store = store,
+            conversations = FakeConversations(),
+            alarms = FakeAlarms(allowed = true),
+            submitScheduled = { _, _ -> "t" },
+            clock = Clock { now },
+            ids = IdGenerator { "sched-${seq++}" },
+            systemZone = { ZoneId.of("UTC") },
+        )
+        // Since 6.17 a plain chat's task carries its scratch scope; its project ID stays null.
+        val ctx = ToolContext("t1", "c-plain", WorkspaceScope.ChatScratch("c-plain"))
+        assertNull(ctx.projectId)
+        val create = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
+            .tools(ToolTask(ctx, TaskRequest(Origin.User, ctx.conversationId, "")))
+            .single { it.name == "schedule_create" }
+        val args = buildJsonObject {
+            put("prompt", "Daily check")
+            put("kind", "daily")
+            put("hour", 9)
+            put("minute", 0)
+        }
+        assertEquals(RiskAssessment.PERSISTENT, create.assess(args))
+        assertEquals(true, create.execute(args, ctx).succeeded)
+        assertNull(store.observeAll().first().single().projectId)
     }
 }

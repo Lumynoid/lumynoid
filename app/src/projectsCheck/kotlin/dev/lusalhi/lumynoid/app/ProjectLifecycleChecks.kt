@@ -3,7 +3,6 @@ package dev.lusalhi.lumynoid.app
 import android.content.Context
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
-import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectPort
 import dev.lusalhi.lumynoid.core.ProviderConfig
@@ -53,8 +52,10 @@ internal suspend fun checkSharedProject(context: Context) {
     val inputA = "share write $nonce"
     val inputB = "share read edit $nonce"
     val inputOther = "other project read $nonce"
-    val inputPlainDenied = "plain tool denied $nonce"
+    val inputPlainRead = "plain tool reads its own scratch $nonce"
+    val inputPlainWrite = "plain tool writes its own scratch $nonce"
     val inputPlainReply = "plain reply $nonce"
+    val plainNotes = "# plain notes $nonce"
     val fixture = ProjectFixture(
         context,
         mapOf(
@@ -79,7 +80,14 @@ internal suspend fun checkSharedProject(context: Context) {
                 fixtureCall("shell_read_file", "path" to "data.json"),
                 FixtureStep.Reply("other cannot read $nonce"),
             ),
-            inputPlainDenied to listOf(fixtureCall("shell_read_file", "path" to "data.json")),
+            inputPlainRead to listOf(
+                fixtureCall("shell_read_file", "path" to "data.json"),
+                FixtureStep.Reply("plain cannot read $nonce"),
+            ),
+            inputPlainWrite to listOf(
+                fixtureCall("shell_create_file", "path" to "notes.md", "content" to plainNotes),
+                FixtureStep.Reply("plain wrote $nonce"),
+            ),
             inputPlainReply to listOf(FixtureStep.Reply(answerPlain)),
         ),
         deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(context, id) },
@@ -173,12 +181,26 @@ internal suspend fun checkSharedProject(context: Context) {
         expect(source !in otherResult.output && nonce !in otherResult.output, "cross-project read reveals no shared bytes")
         expect(!File(fixture.workspaceDir(other.workspaceId), "data.json").exists(), "other workspace untouched")
 
-        // A plain chat has no workspace tools, but still answers.
-        val taskDenied = runner.submit(TaskRequest(Origin.User, plain.id, inputPlainDenied))
-        fixture.expectFailed(plain.id, taskDenied, FailureReason.MALFORMED_TOOL_CALL, "plain chat cannot call workspace tools")
+        // Since 6.17 a plain chat has the file tools, in its own scratch workspace (AD-27): the project's file is not there.
+        val scratch = File(context.filesDir, "chat-workspaces/${plain.id}")
+        expect(!scratch.exists(), "a plain chat has no scratch before its first tool")
+        val taskRead = runner.submit(TaskRequest(Origin.User, plain.id, inputPlainRead))
+        fixture.expectFinished(plain.id, taskRead, "plain chat read task")
+        val plainRead = fixture.results(plain.id, taskRead).single()
+        expect(plainRead.succeeded == false, "plain chat cannot read the project's file")
+        expect(plainRead.artifacts.isEmpty(), "plain chat read publishes nothing")
         val plainHistory = data.events.history(plain.id)
-        expect(plainHistory.none { it is TaskEvent.ToolResult }, "plain chat executed no tool")
         expect(plainHistory.none { source in TaskEventJson.encode(it) }, "plain chat log reveals no shared bytes")
+        expect(!File(context.filesDir, "workspaces/${plain.id}").exists(), "plain chat never makes a project workspace")
+
+        // A plain chat's file card opens in preview from its own scratch; another chat's ID never reaches it.
+        val taskWrite = runner.submit(TaskRequest(Origin.User, plain.id, inputPlainWrite))
+        fixture.expectFinished(plain.id, taskWrite, "plain chat write task")
+        val plainResult = data.events.history(plain.id).filterIsInstance<TaskEvent.ToolResult>().single { it.taskId == taskWrite }
+        expectEquals(plainNotes, File(scratch, "workspace/notes.md").readText(), "plain chat file is in its scratch")
+        expectEquals(plainNotes, fixture.previewBytes(plain.id, plainResult.id, 0)?.decodeToString(), "plain chat preview")
+        expectEquals(null, fixture.previewBytes(chatA.id, plainResult.id, 0), "another chat cannot open the plain chat's card")
+        expect(!File(context.filesDir, "chat-workspaces/${chatA.id}").exists(), "a project chat never gets a scratch")
         val taskPlain = runner.submit(TaskRequest(Origin.User, plain.id, inputPlainReply))
         fixture.expectFinished(plain.id, taskPlain, "plain chat still responds")
         expectEquals(
@@ -186,6 +208,9 @@ internal suspend fun checkSharedProject(context: Context) {
             data.events.history(plain.id).filterIsInstance<TaskEvent.AssistantMessage>().single { it.taskId == taskPlain }.text,
             "plain chat answer",
         )
+        expect(data.conversations.delete(plain.id), "delete the plain chat")
+        expect(!scratch.exists(), "the plain chat's scratch goes with it")
+        expect(File(fixture.workspaceDir(project.workspaceId), "data.json").exists(), "the project's files stay")
 
         fixture.close()
         val reopened = ProjectFixture(context, emptyMap()) { id -> UserlandRuntime.deleteWorkspace(context, id) }

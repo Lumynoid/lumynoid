@@ -13,7 +13,6 @@ import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
 import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
-import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.RearmResult
@@ -23,6 +22,7 @@ import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.ToolRegistry
 import dev.lusalhi.lumynoid.core.ToolSessionRelease
+import dev.lusalhi.lumynoid.core.scope
 import dev.lusalhi.lumynoid.data.LumynoidData
 import dev.lusalhi.lumynoid.llm.LlmRouter
 import dev.lusalhi.lumynoid.llm.ProviderAdapters
@@ -48,11 +48,15 @@ import java.io.File
 
 /** Composition root (AD-1): the only place adapters are assembled, by hand and without a DI framework. */
 class AppGraph(private val application: Application) {
+    /** Plain chats' scratch workspaces (AD-27): deleted with their chat and swept at start. */
+    private val chatWorkspaces = UserlandRuntime.chatWorkspaces(application)
+
     val data: LumynoidData = LumynoidData(
         application,
         deleteWhenIdle = { id, delete -> runner.deleteWhenIdle(id, delete) },
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
         deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(application, id) },
+        chatWorkspaces = chatWorkspaces,
         deleteProjectSchedules = { id -> scheduleManager.cancelAndDeleteForProject(id) },
     )
 
@@ -161,6 +165,7 @@ class AppGraph(private val application: Application) {
                     data.conversations.workspace(task.conversationId) != null
             },
             skillCatalog = data.skills,
+            beforeAdmission = ::sweepChatWorkspaces,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
 
@@ -170,6 +175,16 @@ class AppGraph(private val application: Application) {
         throw e
     } catch (_: Exception) {
         null
+    }
+
+    /**
+     * Deletes the scratch trees of chats that no longer exist (AD-27), e.g. after a crash between a chat's scratch delete and
+     * its row delete. Main process only, before the runner admits any task; the port lists the trees before it reads the live
+     * conversation IDs. Errors are ignored by the runner.
+     */
+    private suspend fun sweepChatWorkspaces() {
+        if (Application.getProcessName() != application.packageName) return
+        chatWorkspaces.sweep { data.liveConversationIds() }
     }
 
     internal fun adoptLegacyWorkspaces() {
@@ -289,9 +304,10 @@ class AppGraph(private val application: Application) {
 internal data class PublishedArtifact(val artifact: ArtifactIdentity, val workspace: WorkspacePreview)
 
 /**
- * The production artifact resolver: a persisted [TaskEvent.ToolResult] plus the conversation's resolved
- * project scope. Extracted unchanged so the diagnostic fixture validates targets with the same rules.
- * A missing event, a non-project scope (plain, pending legacy or deleting project) or a bad index yields null.
+ * The production artifact resolver: a persisted [TaskEvent.ToolResult] plus the conversation's stored scope (AD-18, AD-27): the
+ * project's workspace, or a plain chat's own scratch, which the preview reads only if it exists and never creates. Extracted
+ * so the diagnostic fixture validates targets with the same rules. A missing event (a deleted chat), an unresolved scope
+ * (pending legacy or deleting project) or a bad index yields null. No workspace ID is ever taken from the caller.
  */
 internal suspend fun resolvePublishedArtifact(
     data: LumynoidData,
@@ -302,10 +318,10 @@ internal suspend fun resolvePublishedArtifact(
 ): PublishedArtifact? {
     val result = data.event(conversationId, resultId) as? TaskEvent.ToolResult ?: return null
     val file = result.outcome.artifacts.getOrNull(index) ?: return null
-    val scope = data.conversations.workspace(conversationId) as? ConversationWorkspace.Project ?: return null
+    val scope = data.conversations.workspace(conversationId)?.scope(conversationId) ?: return null
     return PublishedArtifact(
         ArtifactIdentity(conversationId, resultId, file.path, file.mediaType),
-        WorkspacePreview(context, scope.workspaceId),
+        WorkspacePreview(context, scope),
     )
 }
 

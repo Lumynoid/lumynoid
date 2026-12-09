@@ -32,6 +32,8 @@ import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolRegistry
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.UnfinishedTask
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -54,8 +56,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import java.io.IOException
 import java.nio.file.Files
@@ -534,11 +536,11 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val rootAbsent = Files.notExists(workspaces, NOFOLLOW_LINKS)
         try {
             // Missing workspaces are never created, and invalid IDs are refused up front.
-            assertNull(WorkspacePreview(target, id).read("data.txt"))
+            assertNull(WorkspacePreview(target, WorkspaceScope.Project(id)).read("data.txt"))
             if (rootAbsent) assertTrue(Files.notExists(workspaces, NOFOLLOW_LINKS))
             for (bad in listOf("", "../escape", "a/b", ".hidden", "-lead", "bad:id", "two words", "x".repeat(129))) {
                 try {
-                    WorkspacePreview(target, bad)
+                    WorkspacePreview(target, WorkspaceScope.Project(bad))
                     throw AssertionError("Accepted invalid workspace ID: $bad")
                 } catch (_: IllegalArgumentException) {
                 }
@@ -567,12 +569,12 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
                 null
             }
 
-            val preview = WorkspacePreview(target, id)
+            val preview = WorkspacePreview(target, WorkspaceScope.Project(id))
             assertEquals(text, preview.read("data.txt")!!.decodeToString())
             assertEquals("<title>preview</title>", preview.read("src/page.html")!!.decodeToString())
             assertEquals(256 * 1024, preview.read("limit.txt")!!.size)
             // A fresh instance reads the same current file, so previews survive app restart.
-            assertEquals(text, WorkspacePreview(target, id).read("data.txt")!!.decodeToString())
+            assertEquals(text, WorkspacePreview(target, WorkspaceScope.Project(id)).read("data.txt")!!.decodeToString())
 
             val rejected = listOf(
                 "../$peerId/secret.txt", secret.toString(), "/data.txt", "", ".", "..", "src/", "src//page.html",
@@ -588,12 +590,12 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             assertEquals("peer-preview-secret", secret.toFile().readText())
             // Peer workspaces stay isolated in both directions.
             assertNull(preview.read("secret.txt"))
-            assertEquals("peer-preview-secret", WorkspacePreview(target, peerId).read("secret.txt")!!.decodeToString())
-            assertNull(WorkspacePreview(target, peerId).read("data.txt"))
+            assertEquals("peer-preview-secret", WorkspacePreview(target, WorkspaceScope.Project(peerId)).read("secret.txt")!!.decodeToString())
+            assertNull(WorkspacePreview(target, WorkspaceScope.Project(peerId)).read("data.txt"))
 
             // A symlinked workspace entry is unavailable and its target is untouched.
             Files.createSymbolicLink(workspaces.resolve(linkedId), peer)
-            assertNull(WorkspacePreview(target, linkedId).read("secret.txt"))
+            assertNull(WorkspacePreview(target, WorkspaceScope.Project(linkedId)).read("secret.txt"))
             assertEquals("peer-preview-secret", secret.toFile().readText())
 
             // Root-level checks shared with directory(): symlinked, non-directory, colon-bearing and absent roots.
@@ -1013,7 +1015,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             listOf(SkillFolderSnapshot(artifact.id, artifact.manifest) { path -> Files.newInputStream(immutable.resolve(path), NOFOLLOW_LINKS) })
         }
         val copies = SkillWorkingCopies(fixture.workspace.parent.resolveSibling("skill-copies"), port)
-        val context = ToolContext("skill-task", "conversation", "workspace")
+        val context = ToolContext("skill-task", "conversation", WorkspaceScope.Project("workspace"))
 
         suspend fun guest(script: String): ProcessResult.Exited {
             val binds = GLIBC_BINDS + (copies.prepare(context.taskId).toString() to PackageRunTool.SKILLS_GUEST)
@@ -1329,7 +1331,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             override val name = toolName
             override val description = "Run the glibc fixture."
             override val inputSchema = buildJsonObject { put("type", "object") }
-            override val requiresWorkspace = true
+            override val workspaceNeed = WorkspaceNeed.PROJECT
             override fun assess(args: JsonObject) = risk
             override fun describe(args: JsonObject) = describe
 

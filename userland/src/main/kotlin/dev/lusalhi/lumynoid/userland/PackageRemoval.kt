@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.userland
 
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonArray
@@ -100,8 +101,8 @@ internal data class RemovedPackage(val name: String, val version: String) {
  * prefix differs from [PackagePlan]'s, so an install digest never names a removal.
  */
 internal class RemovalPlan(
-    val workspaceId: String,
-    val projectId: String,
+    /** The project, or the plain chat, whose task made the plan; only a task of the same scope may remove with it. */
+    val scope: WorkspaceScope,
     val environmentVersion: String,
     val environmentSha256: String,
     /** SHA-256 of the shared root's `var/lib/dpkg/status` when the set was computed. */
@@ -115,7 +116,7 @@ internal class RemovalPlan(
     val alsoRemoved: List<RemovedPackage> = alsoRemoved.sortedBy { it.name }
 
     init {
-        require(CodingWorkspace.isValidId(workspaceId) && CodingWorkspace.isValidId(projectId)) { "Invalid plan identity" }
+        require(WorkspaceDirectories.isValid(scope, needProject = true)) { "Invalid plan identity" }
         require(PlannedPackage.SHA256.matches(environmentSha256) && PackagePlan.ENVIRONMENT_VERSION.matches(environmentVersion)) { "Invalid environment" }
         require(PlannedPackage.SHA256.matches(stateSha256)) { "Invalid environment state" }
         require(this.requested.isNotEmpty() && this.requested.size <= PackagePlans.MAX_REQUEST)
@@ -128,11 +129,10 @@ internal class RemovalPlan(
     val names: List<String> get() = (requested + alsoRemoved).map { it.name }.sorted()
 
     private val canonical: String = buildString {
-        append("lumynoid-package-remove-plan-v1\n")
+        append("lumynoid-package-remove-plan-v2\n")
         append("environment=").append(environmentVersion).append(' ').append(environmentSha256).append('\n')
         append("state=").append(stateSha256).append('\n')
-        append("project=").append(projectId).append('\n')
-        append("workspace=").append(workspaceId).append('\n')
+        append(planScopeLines(scope))
         for (p in this@RemovalPlan.requested) append("requested=").append(p.name).append(' ').append(p.version).append('\n')
         for (p in this@RemovalPlan.alsoRemoved) append("also=").append(p.name).append(' ').append(p.version).append('\n')
         append("freed=").append(freedBytes).append('\n')
@@ -149,8 +149,7 @@ internal class RemovalPlan(
     fun toJson(): String = buildJsonObject {
         put("format", FORMAT)
         put("digest", digest)
-        put("workspaceId", workspaceId)
-        put("projectId", projectId)
+        put("scope", planScopeJson(scope))
         put("environmentVersion", environmentVersion)
         put("environmentSha256", environmentSha256)
         put("stateSha256", stateSha256)
@@ -160,7 +159,8 @@ internal class RemovalPlan(
     }.toString()
 
     companion object {
-        private const val FORMAT = 1
+        /** 2 since 6.17: the scope replaced the project and workspace IDs. A format-1 file is refused: plan again. */
+        private const val FORMAT = 2
 
         private fun packagesJson(packages: List<RemovedPackage>) = buildJsonArray {
             for (p in packages) add(buildJsonObject {
@@ -179,8 +179,7 @@ internal class RemovalPlan(
             val root = Json.parseToJsonElement(text).jsonObject
             require(root.getValue("format").jsonPrimitive.long == FORMAT.toLong()) { "Unsupported plan format" }
             val plan = RemovalPlan(
-                root.getValue("workspaceId").jsonPrimitive.content,
-                root.getValue("projectId").jsonPrimitive.content,
+                planScopeOf(root.getValue("scope").jsonObject),
                 root.getValue("environmentVersion").jsonPrimitive.content,
                 root.getValue("environmentSha256").jsonPrimitive.content,
                 root.getValue("stateSha256").jsonPrimitive.content,

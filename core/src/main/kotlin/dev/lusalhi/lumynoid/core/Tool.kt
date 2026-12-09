@@ -50,12 +50,38 @@ enum class RiskAssessment {
     @SerialName("denied") DENIED,
 }
 
+/**
+ * Where a task's workspace tools work (AD-27): a project's shared workspace, or a plain chat's own scratch workspace. `:userland`
+ * maps each kind to its own root; a bare ID string is never a workspace address.
+ */
+sealed interface WorkspaceScope {
+    data class Project(val workspaceId: String, val projectId: String? = null) : WorkspaceScope
+    data class ChatScratch(val conversationId: String) : WorkspaceScope
+}
+
+/** Which scope a tool needs before the registry offers it. */
+enum class WorkspaceNeed {
+    /** Offered in every task. */
+    NONE,
+
+    /** Offered only with a project scope. */
+    PROJECT,
+
+    /** Offered with any scope: a project, or a plain chat's scratch workspace. */
+    ANY,
+}
+
 data class ToolContext(
     val taskId: String,
     val conversationId: String,
-    val workspaceId: String?,
-    val projectId: String? = null,
-)
+    val scope: WorkspaceScope? = null,
+) {
+    /** The project's workspace ID; null for a plain chat's scratch, so project-only rules never see it. */
+    val workspaceId: String? get() = (scope as? WorkspaceScope.Project)?.workspaceId
+
+    /** The project ID; null for a plain chat's scratch. */
+    val projectId: String? get() = (scope as? WorkspaceScope.Project)?.projectId
+}
 
 /** Releases task-owned tool resources before the runner hands the execution slot to another turn. */
 fun interface ToolSessionRelease {
@@ -94,7 +120,7 @@ interface Tool {
     val name: String
     val description: String
     val inputSchema: JsonObject
-    val requiresWorkspace: Boolean get() = false
+    val workspaceNeed: WorkspaceNeed get() = WorkspaceNeed.NONE
 
     /** Assess current risk without performing the action. Return [RiskAssessment.DENIED] for invalid arguments. */
     fun assess(args: JsonObject): RiskAssessment
@@ -143,9 +169,12 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
                     require(namePattern.matches(name)) { "Invalid tool name: $name" }
                     require(ownerPrefixes.any { name.startsWith(it) }) { "Missing tool owner prefix: $name" }
                     check(name !in this && hiddenNames?.contains(name) != true) { "Duplicate tool name: $name" }
-                    if ((context.workspaceId == null && tool.requiresWorkspace) ||
-                        (!allowScheduleTools && name.startsWith("schedule_"))
-                    ) {
+                    val scopeMissing = when (tool.workspaceNeed) {
+                        WorkspaceNeed.NONE -> false
+                        WorkspaceNeed.PROJECT -> context.scope !is WorkspaceScope.Project
+                        WorkspaceNeed.ANY -> context.scope == null
+                    }
+                    if (scopeMissing || (!allowScheduleTools && name.startsWith("schedule_"))) {
                         val hidden = hiddenNames ?: HashSet<String>().also { hiddenNames = it }
                         hidden.add(name)
                         continue

@@ -649,6 +649,7 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "freedBytes" -> R.string.tool_field_freed_bytes
     "environment" -> R.string.tool_field_environment
     "project" -> R.string.tool_field_project
+    "workspace" -> R.string.tool_field_workspace
     "plan" -> R.string.tool_field_plan_digest
     "program" -> R.string.tool_field_program
     "arguments" -> R.string.tool_field_arguments
@@ -711,8 +712,11 @@ internal val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
  * environment is shared by every project (AD-28), so there is no project field.
  */
 internal val PACKAGE_SUMMARY_FIELDS = setOf("packages", "dependencies", "source", "sizeBytes", "environment")
-/** A program run shows everything it will do on the card face: program, each argument, stdin, working folder and time limit. */
-internal val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project")
+/**
+ * A program run shows everything it will do on the card face: program, each argument, stdin, working folder, time limit, and
+ * whose workspace it can change: the project, or (`workspace`) this plain chat's own (AD-27).
+ */
+internal val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project", "workspace")
 /** A removal shows on the card face every package it purges, the space it frees and the shared environment it changes. */
 internal val PACKAGE_REMOVE_SUMMARY_FIELDS = setOf("packages", "alsoRemoved", "freedBytes", "environment")
 private const val OUTPUT_PREVIEW_LENGTH = 4_096

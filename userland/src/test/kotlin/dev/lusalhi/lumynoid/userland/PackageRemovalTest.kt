@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.userland
 
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -232,20 +233,28 @@ class PackageRemovalTest {
     fun theRemovalDigestCoversEveryBoundField() {
         val sha = "a".repeat(64)
         fun plan(
-            project: String = "p", state: String = sha, requested: List<RemovedPackage> = listOf(RemovedPackage("jq", "1.7")),
+            scope: WorkspaceScope = WorkspaceScope.Project("w", "p"), state: String = sha,
+            requested: List<RemovedPackage> = listOf(RemovedPackage("jq", "1.7")),
             also: List<RemovedPackage> = listOf(RemovedPackage("libjq1", "1.7")), freed: Long = 10,
-        ) = RemovalPlan("w", project, "debian-x", "b".repeat(64), state, requested, also, freed)
+        ) = RemovalPlan(scope, "debian-x", "b".repeat(64), state, requested, also, freed)
         val base = plan()
         assertEquals(base.digest, RemovalPlan.fromJson(base.toJson()).digest)
         assertEquals(listOf("jq", "libjq1"), base.names)
         assertEquals("jq 1.7", base.requestedLines)
         assertEquals("libjq1 1.7", base.alsoRemovedLines)
         assertEquals("none", plan(also = emptyList()).alsoRemovedLines)
+        val chatPlan = plan(scope = WorkspaceScope.ChatScratch("w"))
+        assertEquals(WorkspaceScope.ChatScratch("w"), RemovalPlan.fromJson(chatPlan.toJson()).scope)
         for (changed in listOf(
-            plan(project = "q"), plan(state = "c".repeat(64)), plan(requested = listOf(RemovedPackage("jq", "1.8"))),
+            plan(scope = WorkspaceScope.Project("w", "q")), chatPlan, plan(scope = WorkspaceScope.ChatScratch("x")), plan(state = "c".repeat(64)), plan(requested = listOf(RemovedPackage("jq", "1.8"))),
             plan(also = emptyList()), plan(freed = 11),
         )) assertNotEquals(base.digest, changed.digest)
-        for (tampered in listOf(base.toJson().replace("\"freedBytes\":10", "\"freedBytes\":9"), base.toJson().replace("libjq1", "libjq2"))) {
+        for (tampered in listOf(
+            base.toJson().replace("\"freedBytes\":10", "\"freedBytes\":9"), base.toJson().replace("libjq1", "libjq2"),
+            chatPlan.toJson().replace("\"conversationId\":\"w\"", "\"conversationId\":\"x\""),
+            // A removal plan from before 6.17 (format 1) is refused: plan again.
+            base.toJson().replace("\"format\":2", "\"format\":1"),
+        )) {
             try {
                 RemovalPlan.fromJson(tampered)
                 fail("An altered plan was accepted")

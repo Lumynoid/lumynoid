@@ -298,7 +298,7 @@ class WebReaderTest {
     }
 
     private suspend fun read(transport: WebTransport, url: String = START, scope: Set<String> = setOf(url)): ToolOutcome {
-        val context = ToolContext("reader-task", "chat", null)
+        val context = ToolContext("reader-task", "chat")
         val request = TaskRequest(Origin.User, context.conversationId, scope.joinToString(" "))
         val tools = WebTools(transport) { WebSearchRoute(unusedSearch) }
         val tool = tools.tools(ToolTask(context, request)).single { it.name == "web_read" }

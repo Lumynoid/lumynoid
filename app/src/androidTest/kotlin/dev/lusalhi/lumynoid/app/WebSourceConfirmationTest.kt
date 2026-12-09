@@ -46,6 +46,7 @@ import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.ToolRegistry
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import dev.lusalhi.lumynoid.data.LumynoidData
+import dev.lusalhi.lumynoid.userland.UserlandRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,10 +58,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
-import java.io.File
-import java.nio.file.Files
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -69,6 +66,10 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class WebSourceConfirmationTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -193,6 +194,7 @@ class WebSourceConfirmationTest {
             deleteWhenIdle = { _, delete -> delete(); true },
             withLifecycle = { block -> block(emptySet()) },
             deleteWorkspace = {},
+            chatWorkspaces = UserlandRuntime.chatWorkspaces(context),
         )
         val runnerJob = SupervisorJob()
         val scope = CoroutineScope(runnerJob + Dispatchers.Default)

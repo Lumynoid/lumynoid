@@ -71,7 +71,7 @@ class ProjectDeletionTest {
         withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit = { action -> action(emptySet()) },
         deleteWhenIdle: suspend (String, suspend () -> Unit) -> Boolean = { _, delete -> delete(); true },
     ): RoomConversationPort =
-        RoomConversationPort(dao, UuidV7, Clock { 1L }, EventBlobStore(blobRoot), withLifecycle, deleteWhenIdle)
+        RoomConversationPort(dao, UuidV7, Clock { 1L }, EventBlobStore(blobRoot), withLifecycle, deleteWhenIdle, NoChatWorkspaces)
 
     private fun projectPort(
         dao: LumynoidDao,

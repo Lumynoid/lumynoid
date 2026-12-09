@@ -67,6 +67,9 @@ internal interface LumynoidDao {
     @Query("SELECT EXISTS(SELECT 1 FROM conversation WHERE id = :id AND title = '')")
     suspend fun isUntitled(id: String): Boolean
 
+    @Query("SELECT id FROM conversation")
+    suspend fun conversationIds(): List<String>
+
     @Query("SELECT id FROM conversation WHERE legacy_workspace_pending = 1 ORDER BY id")
     suspend fun pendingLegacyConversations(): List<String>
 

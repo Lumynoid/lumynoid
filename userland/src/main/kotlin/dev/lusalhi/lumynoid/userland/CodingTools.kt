@@ -7,6 +7,7 @@ import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,7 +26,9 @@ import java.io.IOException
 import java.nio.charset.CharacterCodingException
 import java.nio.file.Path
 
-internal class CodingTools(private val workspace: CodingWorkspace) {
+/** The file tools, in a project's workspace or a plain chat's own scratch workspace (AD-27). */
+internal class CodingTools(private val directories: WorkspaceDirectories) {
+    private val workspace = directories.operations
     private val lock = Mutex()
     private val registered = Operation.entries.map(::CodingTool)
 
@@ -46,7 +49,7 @@ internal class CodingTools(private val workspace: CodingWorkspace) {
 
     private inner class CodingTool(private val operation: Operation) : Tool {
         override val name = operation.toolName
-        override val requiresWorkspace = true
+        override val workspaceNeed = WorkspaceNeed.ANY
         override val description = operation.description
         override val inputSchema = buildJsonObject {
             put("type", "object")
@@ -132,7 +135,7 @@ internal class CodingTools(private val workspace: CodingWorkspace) {
     private suspend inline fun <T> inWorkspace(context: ToolContext, action: (Path, Job) -> T): T = lock.withLock {
         val job = currentCoroutineContext().job
         job.ensureActive()
-        action(workspace.directory(checkNotNull(context.workspaceId)), job)
+        action(directories.files(checkNotNull(context.scope)), job)
     }
 
     private companion object {

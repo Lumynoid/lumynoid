@@ -5,6 +5,8 @@ import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -87,12 +89,46 @@ internal data class PlannedPackage(
 }
 
 /**
+ * The identity lines a plan's canonical text carries for its scope (AD-27): `project=` and `workspace=` for a project, `chat=`
+ * for a plain chat's scratch. A project and a chat never produce the same lines, even when an adopted project's workspace ID
+ * equals a conversation ID.
+ */
+internal fun planScopeLines(scope: WorkspaceScope): String = when (scope) {
+    is WorkspaceScope.Project -> "project=${scope.projectId}\nworkspace=${scope.workspaceId}\n"
+    is WorkspaceScope.ChatScratch -> "chat=${scope.conversationId}\n"
+}
+
+internal fun planScopeJson(scope: WorkspaceScope): JsonObject = buildJsonObject {
+    when (scope) {
+        is WorkspaceScope.Project -> {
+            put("type", "project")
+            put("projectId", scope.projectId)
+            put("workspaceId", scope.workspaceId)
+        }
+        is WorkspaceScope.ChatScratch -> {
+            put("type", "chat")
+            put("conversationId", scope.conversationId)
+        }
+    }
+}
+
+/** Parses [planScopeJson]; anything else throws. */
+internal fun planScopeOf(json: JsonObject): WorkspaceScope = when (json.getValue("type").jsonPrimitive.content) {
+    "project" -> WorkspaceScope.Project(
+        json.getValue("workspaceId").jsonPrimitive.content, json.getValue("projectId").jsonPrimitive.content,
+    )
+    "chat" -> WorkspaceScope.ChatScratch(json.getValue("conversationId").jsonPrimitive.content)
+    else -> throw IllegalArgumentException("Unknown plan scope")
+}
+
+/**
  * The canonical result of resolving a request against verified repository metadata. The digest covers everything the
- * owner approves, so any change to the request, the packages, the environment or the project produces a different plan.
+ * owner approves, so any change to the request, the packages, the environment or the scope (project or chat) produces a
+ * different plan.
  */
 internal class PackagePlan(
-    val workspaceId: String,
-    val projectId: String,
+    /** The project, or the plain chat, whose task made the plan; only a task of the same scope may install it. */
+    val scope: WorkspaceScope,
     val environmentVersion: String,
     val environmentSha256: String,
     /** SHA-256 of the target's `var/lib/dpkg/status`: the plan is only valid for exactly this installed state. */
@@ -104,7 +140,7 @@ internal class PackagePlan(
     val packages: List<PlannedPackage> = packages.sortedBy { it.name }
 
     init {
-        require(CodingWorkspace.isValidId(workspaceId) && CodingWorkspace.isValidId(projectId)) { "Invalid plan identity" }
+        require(WorkspaceDirectories.isValid(scope, needProject = true)) { "Invalid plan identity" }
         require(PlannedPackage.SHA256.matches(environmentSha256) && ENVIRONMENT_VERSION.matches(environmentVersion)) { "Invalid environment" }
         require(PlannedPackage.SHA256.matches(stateSha256)) { "Invalid environment state" }
         require(this.requested.isNotEmpty() && this.requested.size <= PackagePlans.MAX_REQUEST)
@@ -118,11 +154,10 @@ internal class PackagePlan(
     val source: String get() = packages.mapNotNull { PackagePlans.sourceOf(it.url) }.distinct().sorted().joinToString(", ")
 
     private val canonical: String = buildString {
-        append("lumynoid-package-plan-v2\n")
+        append("lumynoid-package-plan-v3\n")
         append("environment=").append(environmentVersion).append(' ').append(environmentSha256).append('\n')
         append("state=").append(stateSha256).append('\n')
-        append("project=").append(projectId).append('\n')
-        append("workspace=").append(workspaceId).append('\n')
+        append(planScopeLines(scope))
         append("requested=").append(this@PackagePlan.requested.joinToString(",")).append('\n')
         for (p in this@PackagePlan.packages) {
             append("package=").append(p.name).append(' ').append(p.version).append(' ').append(p.architecture).append(' ')
@@ -135,8 +170,7 @@ internal class PackagePlan(
     fun toJson(): String = buildJsonObject {
         put("format", FORMAT)
         put("digest", digest)
-        put("workspaceId", workspaceId)
-        put("projectId", projectId)
+        put("scope", planScopeJson(scope))
         put("environmentVersion", environmentVersion)
         put("environmentSha256", environmentSha256)
         put("stateSha256", stateSha256)
@@ -154,7 +188,8 @@ internal class PackagePlan(
     }.toString()
 
     companion object {
-        private const val FORMAT = 2
+        /** 3 since 6.17: the scope replaced the project and workspace IDs. A format-2 file is refused: plan again. */
+        private const val FORMAT = 3
         val ENVIRONMENT_VERSION = Regex("[a-z0-9.\\-]+")
 
         /** Parses a stored plan and recomputes its digest; any malformed or altered file throws. */
@@ -162,8 +197,7 @@ internal class PackagePlan(
             val root = Json.parseToJsonElement(text).jsonObject
             require(root.getValue("format").jsonPrimitive.long == FORMAT.toLong()) { "Unsupported plan format" }
             val plan = PackagePlan(
-                root.getValue("workspaceId").jsonPrimitive.content,
-                root.getValue("projectId").jsonPrimitive.content,
+                planScopeOf(root.getValue("scope").jsonObject),
                 root.getValue("environmentVersion").jsonPrimitive.content,
                 root.getValue("environmentSha256").jsonPrimitive.content,
                 root.getValue("stateSha256").jsonPrimitive.content,
@@ -278,16 +312,16 @@ internal fun dpkgMismatch(before: Map<String, DpkgEntry>, plan: PackagePlan, aft
 }
 
 /**
- * Package tools for project chats (AD-28). There is one package environment for the whole app: `root` in [environmentDirectory],
+ * Package tools for project chats and plain chats (AD-27, AD-28). There is one package environment for the whole app: `root` in [environmentDirectory],
  * a copy of the glibc base rootfs made at the first install, with its `root.old`, `.stage-*` and apt state beside it. A plan
  * resolves a request against it; an install applies exactly that plan through a staging copy that replaces `root` by a single
- * rename. A removal plan and a removal work the same way, with `dpkg --purge` on the staging copy. Plans stay per workspace in
- * [planStorage]. Tool instances are built per task so that [assess] and [describe], which see only arguments, are bound to the
- * task's project and workspace.
+ * rename. A removal plan and a removal work the same way, with `dpkg --purge` on the staging copy. Plans stay per scope in
+ * [directories]: `package-plans/<workspaceId>` for a project, `chat-workspaces/<conversationId>/plans` for a plain chat. Tool
+ * instances are built per task so that [assess] and [describe], which see only arguments, are bound to the task's scope.
  */
 internal class PackagePlans(
-    /** `package-plans`: one folder per workspace holding only its pending `plan.json` and `remove-plan.json`. */
-    private val planStorage: Path,
+    /** Each scope's plan folder (only its pending `plan.json` and `remove-plan.json`) and, for the run tool, its workspace. */
+    private val directories: WorkspaceDirectories,
     /** `package-env`: the shared package environment. */
     private val environmentDirectory: Path,
     private val environment: GlibcEnvironment,
@@ -295,8 +329,6 @@ internal class PackagePlans(
     private val redact: (String) -> String = { it },
     /** Starts programs from the shared `root` for [PackageRunTool]; null leaves the run tool out. */
     private val runGuest: PackageRunGuest? = null,
-    /** The project's workspace files, for validating the run tool's working folder. */
-    private val files: CodingWorkspace? = null,
     /** Free bytes on the volume holding a path; a removal first checks that its staging copy fits. */
     private val usableSpace: (Path) -> Long = ::freeSpaceOf,
     /** Per-task skill copies bound at /skills for [PackageRunTool] only; null binds no /skills. */
@@ -304,24 +336,20 @@ internal class PackagePlans(
 ) {
     /** Guards everything that reads or changes the shared environment: plans, install, removal, run and [installedRoot]. */
     private val lock = Mutex()
-    private val workspaces = CodingWorkspace(planStorage)
 
     /**
-     * Empty outside project chats: plain chats never see package tools. [interactive] is false for scheduled tasks, which
-     * never get the run or removal tools: each run and each removal needs the owner in the chat.
+     * The package tools of a project chat or of a plain chat, which works in its own scratch workspace (AD-27); empty without a
+     * valid scope (a pending legacy chat). [interactive] is false for scheduled tasks, which never get the run or removal tools:
+     * each run and each removal needs the owner in the chat.
      */
     fun tools(context: ToolContext, interactive: Boolean = true): List<Tool> {
-        val workspaceId = context.workspaceId ?: return emptyList()
-        val projectId = context.projectId ?: return emptyList()
-        if (!CodingWorkspace.isValidId(workspaceId) || !CodingWorkspace.isValidId(projectId)) return emptyList()
+        val scope = context.scope?.takeIf { WorkspaceDirectories.isValid(it, needProject = true) } ?: return emptyList()
         // The base rootfs a first plan needs comes from shell_runtime_setup ([SETUP_REQUIRED]); there is no second setup tool.
-        val tools = listOf(PlanTool(workspaceId, projectId), InstallTool(workspaceId, projectId))
+        val tools = listOf(PlanTool(scope), InstallTool(scope))
         if (!interactive) return tools
-        val removal = listOf(RemovePlanTool(workspaceId, projectId), RemoveTool(workspaceId, projectId))
-        val guest = runGuest
-        val workspaceFiles = files
-        if (guest == null || workspaceFiles == null) return tools + removal
-        return tools + removal + PackageRunTool(workspaceId, projectId, this, workspaceFiles, guest, redact, skillCopies)
+        val removal = listOf(RemovePlanTool(scope), RemoveTool(scope))
+        val guest = runGuest ?: return tools + removal
+        return tools + removal + PackageRunTool(scope, this, directories, guest, redact, skillCopies)
     }
 
     /**
@@ -462,12 +490,12 @@ internal class PackagePlans(
     private fun listsOwner(directory: Path): String? =
         readSmallFile(directory.resolve(APT_LISTS_OWNER), 128L)?.decodeToString()?.trim()?.takeIf(PlannedPackage.SHA256::matches)
 
-    private inner class PlanTool(private val workspaceId: String, private val projectId: String) : Tool {
+    private inner class PlanTool(private val scope: WorkspaceScope) : Tool {
         override val name = "shell_package_plan"
-        override val requiresWorkspace = true
+        override val workspaceNeed = WorkspaceNeed.ANY
         override val description =
             "Resolve Debian arm64 (glibc) packages and their dependencies into a plan against the package environment that all " +
-                "projects share, after the owner approves contacting the Debian repository. Nothing is downloaded or installed. " +
+                "chats and projects share, after the owner approves contacting the Debian repository. Nothing is downloaded or installed. " +
                 "Then call shell_package_install with the plan digest."
         override val inputSchema = PACKAGES_SCHEMA
 
@@ -508,8 +536,8 @@ internal class PackagePlans(
             recover(directory)
             val target = targetOf(directory) ?: return failure(ENVIRONMENT_DAMAGED)
             val status = readStatus(target.rootfs) ?: return failure(ENVIRONMENT_DAMAGED)
-            // A new request supersedes this workspace's previous plan, even if this one fails. Other workspaces keep theirs.
-            val planDirectory = workspaces.directory(workspaceId)
+            // A new request supersedes this scope's previous plan, even if this one fails. Other chats and projects keep theirs.
+            val planDirectory = directories.plans(scope)
             Files.deleteIfExists(planDirectory.resolve(PLAN_FILE))
             // The lists this plan refreshes belong to no plan until it is saved.
             forceDeleteTree(directory.resolve(APT_LISTS_OWNER))
@@ -541,7 +569,7 @@ internal class PackagePlans(
             }
             val plan = try {
                 PackagePlan(
-                    workspaceId, projectId, target.environmentVersion, target.environmentSha256, sha256Hex(status), requested, resolved.packages,
+                    scope, target.environmentVersion, target.environmentSha256, sha256Hex(status), requested, resolved.packages,
                 )
             } catch (_: IllegalArgumentException) {
                 return failure("The resolved plan is not valid. No plan was saved.")
@@ -569,17 +597,17 @@ internal class PackagePlans(
     /** A failed install or removal step; the caller reports it with "The installed packages are unchanged." */
     private class MutationFailure(message: String) : Exception(message)
 
-    private inner class InstallTool(private val workspaceId: String, private val projectId: String) : Tool {
+    private inner class InstallTool(private val scope: WorkspaceScope) : Tool {
         override val name = "shell_package_install"
-        override val requiresWorkspace = true
+        override val workspaceNeed = WorkspaceNeed.ANY
         override val description =
             "Ask the owner to approve a saved package plan by its digest, then download exactly those packages, verify them, and " +
-                "install them in the Linux package environment that all projects share, so every project can run them. Fails " +
-                "without changing the environment if anything differs from the plan or the installed packages changed since it was made."
+                "install them in the Linux package environment that all chats and projects share, so every chat and project can run " +
+                "them. Fails without changing the environment if anything differs from the plan or the installed packages changed since it was made."
         override val inputSchema = PLAN_DIGEST_SCHEMA
 
         /**
-         * Depends only on the stored plan's identity, never on the live environment: an install from another project while
+         * Depends only on the stored plan's identity, never on the live environment: an install from another chat or project while
          * this card waits must not void the approval, so that [execute] can refuse the plan with [STALE_PLAN] instead.
          */
         override fun assess(args: JsonObject) = if (storedPlan(args) == null) RiskAssessment.DENIED else RiskAssessment.PERSISTENT
@@ -614,17 +642,20 @@ internal class PackagePlans(
             }
         }
 
-        /** The stored plan when it is exactly the approved digest for this task's project and workspace. */
+        /**
+         * The stored plan when it is exactly the approved digest for this task's scope. A plan of another chat or project, or a
+         * format-2 file from before 6.17, is never accepted: plan again.
+         */
         private fun storedPlan(args: JsonObject): PackagePlan? {
             val digest = digestArg(args) ?: return null
-            val plan = loadPlan(workspaceId) ?: return null
-            if (plan.digest != digest || plan.projectId != projectId || plan.workspaceId != workspaceId) return null
+            val plan = loadPlan(scope) ?: return null
+            if (plan.digest != digest || plan.scope != scope) return null
             return plan
         }
 
         /**
          * [storedPlan] when the environment and installed-package state are still the ones it was made against. An install
-         * from any project changes that state, so it makes every other pending plan stale. Call only under the lock.
+         * from any chat or project changes that state, so it makes every other pending plan stale. Call only under the lock.
          */
         private fun currentPlan(args: JsonObject): PackagePlan? {
             val plan = storedPlan(args) ?: return null
@@ -684,7 +715,7 @@ internal class PackagePlans(
                 return ToolOutcome(
                     buildString {
                         append("Installed ").append(plan.packages.size).append(" package(s) in the shared package environment")
-                        append(" (plan ").append(plan.digest).append("). The dpkg result matches the plan, and every project can run them.\n")
+                        append(" (plan ").append(plan.digest).append("). The dpkg result matches the plan, and every chat and project can run them.\n")
                         plan.packages.forEach { append(it.name).append(' ').append(it.version).append('\n') }
                     }.trim(),
                     target = plan.digest, succeeded = true,
@@ -737,11 +768,11 @@ internal class PackagePlans(
         }
     }
 
-    private inner class RemovePlanTool(private val workspaceId: String, private val projectId: String) : Tool {
+    private inner class RemovePlanTool(private val scope: WorkspaceScope) : Tool {
         override val name = "shell_package_remove_plan"
-        override val requiresWorkspace = true
+        override val workspaceNeed = WorkspaceNeed.ANY
         override val description =
-            "Work out what removing installed Debian packages from the package environment that all projects share would do: the " +
+            "Work out what removing installed Debian packages from the package environment that all chats and projects share would do: the " +
                 "requested packages, the packages that depend on them or were only needed by them, and the space freed. Nothing " +
                 "is removed. Refuses packages that are not installed or belong to the Debian base system. Then call " +
                 "shell_package_remove with the plan digest."
@@ -766,9 +797,9 @@ internal class PackagePlans(
         }
 
         private fun plan(requested: List<String>): ToolOutcome {
-            // A new request supersedes this workspace's previous removal plan, even if it is refused. Nothing is created
+            // A new request supersedes this scope's previous removal plan, even if it is refused. Nothing is created
             // for a refusal, and the install plan is never touched.
-            workspaces.existingDirectory(workspaceId)?.let { Files.deleteIfExists(it.resolve(REMOVE_PLAN_FILE)) }
+            directories.existingPlans(scope)?.let { Files.deleteIfExists(it.resolve(REMOVE_PLAN_FILE)) }
             val directory = existingEnvironmentDirectory() ?: return failure(NO_PACKAGES)
             recover(directory)
             if (environmentRootOf(directory) == null) return failure(NO_PACKAGES)
@@ -783,13 +814,13 @@ internal class PackagePlans(
             }
             val plan = try {
                 RemovalPlan(
-                    workspaceId, projectId, target.environmentVersion, target.environmentSha256, sha256Hex(status),
+                    scope, target.environmentVersion, target.environmentSha256, sha256Hex(status),
                     resolved.requested, resolved.alsoRemoved, resolved.freedBytes,
                 )
             } catch (_: IllegalArgumentException) {
                 return failure("The removal plan is not valid. No plan was saved, and nothing was removed.")
             }
-            write(workspaces.directory(workspaceId).resolve(REMOVE_PLAN_FILE), plan.toJson())
+            write(directories.plans(scope).resolve(REMOVE_PLAN_FILE), plan.toJson())
             return ToolOutcome(
                 buildString {
                     append("Removal plan ").append(plan.digest).append('\n')
@@ -797,7 +828,7 @@ internal class PackagePlans(
                     append("Remove:\n").append(plan.requestedLines).append('\n')
                     append("Also removed:\n").append(plan.alsoRemovedLines).append('\n')
                     append("Space freed (estimate): ").append(plan.freedBytes).append(" bytes\n")
-                    append("Nothing was removed. To ask the owner to approve and remove exactly these packages from every project, ")
+                    append("Nothing was removed. To ask the owner to approve and remove exactly these packages from every chat and project, ")
                         .append("call shell_package_remove with plan \"").append(plan.digest).append("\".")
                 },
                 target = plan.digest, succeeded = true,
@@ -805,16 +836,16 @@ internal class PackagePlans(
         }
     }
 
-    private inner class RemoveTool(private val workspaceId: String, private val projectId: String) : Tool {
+    private inner class RemoveTool(private val scope: WorkspaceScope) : Tool {
         override val name = "shell_package_remove"
-        override val requiresWorkspace = true
+        override val workspaceNeed = WorkspaceNeed.ANY
         override val description =
             "Ask the owner to approve a saved removal plan by its digest (from shell_package_remove_plan), then purge exactly those " +
-                "packages from the Linux package environment that all projects share, so no project can run them any more. Fails " +
-                "without changing the environment if the installed packages changed since the plan was made."
+                "packages from the Linux package environment that all chats and projects share, so no chat or project can run them any " +
+                "more. Fails without changing the environment if the installed packages changed since the plan was made."
         override val inputSchema = PLAN_DIGEST_SCHEMA
 
-        /** Depends only on the stored plan's identity, so another project's install does not void a waiting card. */
+        /** Depends only on the stored plan's identity, so another chat's or project's install does not void a waiting card. */
         override fun assess(args: JsonObject) = if (storedPlan(args) == null) RiskAssessment.DENIED else RiskAssessment.DESTRUCTIVE
 
         /** Every field comes from the stored plan: the card shows exactly the set that is purged. */
@@ -853,8 +884,8 @@ internal class PackagePlans(
 
         private fun storedPlan(args: JsonObject): RemovalPlan? {
             val digest = digestArg(args) ?: return null
-            val plan = loadRemovePlan(workspaceId) ?: return null
-            if (plan.digest != digest || plan.projectId != projectId || plan.workspaceId != workspaceId) return null
+            val plan = loadRemovePlan(scope) ?: return null
+            if (plan.digest != digest || plan.scope != scope) return null
             return plan
         }
 
@@ -905,7 +936,7 @@ internal class PackagePlans(
                 return ToolOutcome(
                     buildString {
                         append("Removed ").append(set.size).append(" package(s) from the shared package environment (plan ")
-                        append(plan.digest).append("). The dpkg result matches the plan, and no project can run them any more.\n")
+                        append(plan.digest).append("). The dpkg result matches the plan, and no chat or project can run them any more.\n")
                         (plan.requested + plan.alsoRemoved).sortedBy { it.name }.forEach { append(it).append('\n') }
                     }.trim(),
                     target = plan.digest, succeeded = true,
@@ -977,14 +1008,14 @@ internal class PackagePlans(
         return names.distinct().sorted()
     }
 
-    /** Null for a missing, unreadable, malformed or altered plan. Never creates anything. */
-    private fun loadPlan(workspaceId: String): PackagePlan? = loadStored(workspaceId, PLAN_FILE, PackagePlan::fromJson)
+    /** Null for a missing, unreadable, malformed, altered or older-format plan. Never creates anything. */
+    private fun loadPlan(scope: WorkspaceScope): PackagePlan? = loadStored(scope, PLAN_FILE, PackagePlan::fromJson)
 
-    /** The same as [loadPlan] for the workspace's removal plan, which is independent of its install plan. */
-    private fun loadRemovePlan(workspaceId: String): RemovalPlan? = loadStored(workspaceId, REMOVE_PLAN_FILE, RemovalPlan::fromJson)
+    /** The same as [loadPlan] for the scope's removal plan, which is independent of its install plan. */
+    private fun loadRemovePlan(scope: WorkspaceScope): RemovalPlan? = loadStored(scope, REMOVE_PLAN_FILE, RemovalPlan::fromJson)
 
-    private fun <T> loadStored(workspaceId: String, name: String, parse: (String) -> T): T? = try {
-        val file = workspaces.existingDirectory(workspaceId)?.resolve(name)
+    private fun <T> loadStored(scope: WorkspaceScope, name: String, parse: (String) -> T): T? = try {
+        val file = directories.existingPlans(scope)?.resolve(name)
         if (file == null || !Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > PLAN_FILE_LIMIT) null
         else parse(Files.readAllBytes(file).decodeToString())
     } catch (_: Exception) {
@@ -1033,7 +1064,7 @@ internal class PackagePlans(
         /** Inside the shared root: the base rootfs's package names, written by the first install. They can never be removed. */
         const val ROOT_BASE = ".lumynoid-base-packages"
 
-        /** A workspace's pending removal plan, beside and independent of its install plan [PLAN_FILE]. */
+        /** A scope's pending removal plan, beside and independent of its install plan [PLAN_FILE]. */
         const val REMOVE_PLAN_FILE = "remove-plan.json"
         private const val PLAN_FILE_LIMIT = 1L shl 20
         private const val STATUS_LIMIT = 64L shl 20
@@ -1078,7 +1109,7 @@ internal class PackagePlans(
             "No packages are installed in the shared package environment yet, so there is nothing to remove. No plan was saved."
         const val STALE_PLAN =
             "The plan is missing or no longer matches the installed packages; they may have changed since it was made, for " +
-                "example by an install from another project. Request a new plan. Nothing was downloaded or changed."
+                "example by an install from another chat or project. Request a new plan. Nothing was downloaded or changed."
 
         /** The repositories the rootfs trusts (Signed-By the Debian archive keyring). Plans may only point here. */
         val SOURCES = listOf("http://deb.debian.org/debian", "http://deb.debian.org/debian-security")

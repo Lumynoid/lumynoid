@@ -47,7 +47,6 @@ class ScheduleToolProvider(
 
     private inner class ScheduleCreateTool : Tool {
         override val name: String = TOOL_CREATE
-        override val requiresWorkspace: Boolean = false
         override val description: String =
             "Create a scheduled task (once, daily, or weekly) in the current chat's scope. " +
                 "Requires user approval showing the full task prompt and schedule time."
@@ -93,7 +92,6 @@ class ScheduleToolProvider(
 
     private inner class ScheduleListTool : Tool {
         override val name: String = TOOL_LIST
-        override val requiresWorkspace: Boolean = false
         override val description: String =
             "List scheduled tasks belonging to the current chat's scope."
         override val inputSchema: JsonObject = buildJsonObject {
@@ -136,7 +134,6 @@ class ScheduleToolProvider(
 
     private inner class ScheduleUpdateTool : Tool {
         override val name: String = TOOL_UPDATE
-        override val requiresWorkspace: Boolean = false
         override val description: String =
             "Update an existing scheduled task's prompt, timing, or enabled state in the current chat's scope. " +
                 "Preserves its project scope and requires user approval."
@@ -236,7 +233,6 @@ class ScheduleToolProvider(
 
     private inner class ScheduleDeleteTool : Tool {
         override val name: String = TOOL_DELETE
-        override val requiresWorkspace: Boolean = false
         override val description: String =
             "Delete a scheduled task in the current chat's scope and cancel its future runs. Requires user approval."
         override val inputSchema: JsonObject = buildJsonObject {

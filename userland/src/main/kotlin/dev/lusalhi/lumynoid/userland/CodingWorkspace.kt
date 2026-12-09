@@ -1,5 +1,9 @@
 package dev.lusalhi.lumynoid.userland
 
+import dev.lusalhi.lumynoid.core.ChatWorkspacePort
+import dev.lusalhi.lumynoid.core.WorkspaceScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.FileAlreadyExistsException
@@ -165,4 +169,102 @@ internal fun deleteWorkspaceTree(root: Path, id: String) {
     if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw IOException("Workspace entry is not a directory")
     // A package root holds a rootfs copy whose directories may have modes the owner cannot list or empty.
     forceDeleteTree(directory)
+}
+
+/**
+ * The host directories of a [WorkspaceScope] (AD-27), the only place a scope becomes a path.
+ *
+ * - A project has `workspaces/<workspaceId>` (bound at /workspace) and `package-plans/<workspaceId>` (its package plans).
+ * - A plain chat has one tree `chat-workspaces/<conversationId>/` holding `workspace/` (bound at /workspace) and `plans/`, which is
+ *   never bound, so a program cannot forge a plan. The tree is a separate root: legacy adoption scans `workspaces/`, and adopted
+ *   projects use a conversation ID as their workspace ID in `package-plans/`.
+ *
+ * [files] and [plans] create what is missing; [existingFiles] and [existingPlans] never create anything, so an assessment, a card
+ * or a preview never makes a scratch workspace.
+ */
+internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path, chatWorkspaces: Path) {
+    private val projects = CodingWorkspace(projectWorkspaces)
+    private val projectPlanStorage = CodingWorkspace(projectPlans)
+    private val chats = CodingWorkspace(chatWorkspaces)
+
+    /** The component-wise path checks and bounded reads and writes; they work inside any folder this class returns. */
+    val operations: CodingWorkspace get() = projects
+
+    /** The scope's workspace folder, created on first use. */
+    fun files(scope: WorkspaceScope): Path = when (scope) {
+        is WorkspaceScope.Project -> projects.directory(scope.workspaceId)
+        is WorkspaceScope.ChatScratch -> child(chats.directory(scope.conversationId), CHAT_FILES)
+    }
+
+    /** The scope's workspace folder when it exists and is valid; null otherwise. */
+    fun existingFiles(scope: WorkspaceScope): Path? = when (scope) {
+        is WorkspaceScope.Project -> projects.existingDirectory(scope.workspaceId)
+        is WorkspaceScope.ChatScratch -> chats.existingDirectory(scope.conversationId)?.let { existingChild(it, CHAT_FILES) }
+    }
+
+    /** The scope's package plan folder, created on first use. */
+    fun plans(scope: WorkspaceScope): Path = when (scope) {
+        is WorkspaceScope.Project -> projectPlanStorage.directory(scope.workspaceId)
+        is WorkspaceScope.ChatScratch -> child(chats.directory(scope.conversationId), CHAT_PLANS)
+    }
+
+    /** The scope's package plan folder when it exists and is valid; null otherwise. */
+    fun existingPlans(scope: WorkspaceScope): Path? = when (scope) {
+        is WorkspaceScope.Project -> projectPlanStorage.existingDirectory(scope.workspaceId)
+        is WorkspaceScope.ChatScratch -> chats.existingDirectory(scope.conversationId)?.let { existingChild(it, CHAT_PLANS) }
+    }
+
+    private fun child(parent: Path, name: String): Path {
+        val directory = parent.resolve(name)
+        try {
+            Files.createDirectory(directory)
+        } catch (_: FileAlreadyExistsException) {
+            require(Files.isDirectory(directory, NOFOLLOW_LINKS)) { "Invalid workspace directory" }
+        }
+        return directory
+    }
+
+    private fun existingChild(parent: Path, name: String): Path? =
+        parent.resolve(name).takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) }
+
+    companion object {
+        /** Inside a chat's tree: the folder bound at /workspace, and the never-bound package plan folder. */
+        const val CHAT_FILES = "workspace"
+        const val CHAT_PLANS = "plans"
+
+        /** True when the scope's IDs can name a folder; a project scope also needs its project for plans and runs. */
+        fun isValid(scope: WorkspaceScope?, needProject: Boolean = false): Boolean = when (scope) {
+            is WorkspaceScope.Project -> CodingWorkspace.isValidId(scope.workspaceId) &&
+                (scope.projectId?.let(CodingWorkspace::isValidId) ?: !needProject)
+            is WorkspaceScope.ChatScratch -> CodingWorkspace.isValidId(scope.conversationId)
+            null -> false
+        }
+    }
+}
+
+/**
+ * The plain chats' scratch trees under [root] (`files/chat-workspaces`, never the cache). Deleting a tree never touches the
+ * shared package environment (AD-28).
+ */
+internal class ChatWorkspaces(private val root: Path) : ChatWorkspacePort {
+    override suspend fun delete(conversationId: String) = withContext(Dispatchers.IO) {
+        // No tool ever made a tree for an ID that cannot name a folder.
+        if (CodingWorkspace.isValidId(conversationId)) deleteWorkspaceTree(root, conversationId)
+    }
+
+    override suspend fun sweep(liveConversationIds: suspend () -> Set<String>) {
+        // List first: a chat created after this listing is not in it, so its new tree is never swept.
+        val listed = withContext(Dispatchers.IO) {
+            if (!Files.isDirectory(root, NOFOLLOW_LINKS)) return@withContext emptyList()
+            Files.newDirectoryStream(root).use { entries -> entries.map { it.fileName.toString() } }
+                .filter(CodingWorkspace::isValidId)
+        }
+        if (listed.isEmpty()) return
+        val live = liveConversationIds()
+        withContext(Dispatchers.IO) {
+            for (id in listed) {
+                if (id !in live) runCatching { deleteWorkspaceTree(root, id) }
+            }
+        }
+    }
 }

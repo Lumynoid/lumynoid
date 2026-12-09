@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.userland
 
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -49,7 +50,7 @@ class PackageLifecycleTest {
 
     /** A new object over the same storage stands for an app restart; no apt and no download may happen. */
     private fun plans(): PackagePlans = PackagePlans(
-        storage,
+        WorkspaceDirectories(workspaces, storage, base.resolve("chat-workspaces")),
         environment,
         GlibcEnvironment(
             RootfsInstaller(base.resolve("userland-glibc"), spec, RootfsSource { error("no download") }, UserlandProcesses(Path.of("/nonexistent"))),
@@ -61,7 +62,6 @@ class PackageLifecycleTest {
             calls += Call(argv, root, context.workspaceId)
             ProcessResult.Exited(0, "ran\n")
         },
-        CodingWorkspace(workspaces),
     )
 
     /** What an install leaves: the shared root with its marker, and its `/tmp`. */
@@ -101,7 +101,7 @@ class PackageLifecycleTest {
     }
 
     private fun context(workspace: String, conversation: String = "chat-1") =
-        ToolContext("task", conversation, workspace, "project-$workspace")
+        ToolContext("task", conversation, WorkspaceScope.Project(workspace, "project-$workspace"))
 
     private fun run(plans: PackagePlans, context: ToolContext): ToolOutcome = runBlocking {
         plans.tools(context).single { it.name == "shell_package_run" }.execute(

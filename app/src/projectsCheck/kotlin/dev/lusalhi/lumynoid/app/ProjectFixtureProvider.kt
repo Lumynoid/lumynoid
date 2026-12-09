@@ -208,6 +208,7 @@ internal class ProjectFixture(
         deleteWhenIdle = { id, delete -> runner.deleteWhenIdle(id, delete) },
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
         deleteWorkspace = deleteWorkspace,
+        chatWorkspaces = UserlandRuntime.chatWorkspaces(context),
     )
     val runner: TaskRunner by lazy {
         TaskRunner(

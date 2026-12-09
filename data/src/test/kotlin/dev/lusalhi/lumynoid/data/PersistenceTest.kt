@@ -5,6 +5,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.CompletedTask
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
@@ -39,17 +40,19 @@ import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import dev.lusalhi.lumynoid.core.UuidV7
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -59,8 +62,8 @@ import java.nio.file.Files
 import java.util.Base64
 import java.util.UUID
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -82,8 +85,22 @@ class PersistenceTest {
         clock: Clock = Clock { 1L },
         withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit = { action -> action(emptySet()) },
         deleteWhenIdle: suspend (String, suspend () -> Unit) -> Boolean = { _, delete -> delete(); true },
+        chatWorkspaces: ChatWorkspacePort = RecordingChatWorkspaces(),
     ): RoomConversationPort =
-        RoomConversationPort(dao, UuidV7, clock, EventBlobStore(blobRoot), withLifecycle, deleteWhenIdle)
+        RoomConversationPort(dao, UuidV7, clock, EventBlobStore(blobRoot), withLifecycle, deleteWhenIdle, chatWorkspaces)
+
+    /** Records each scratch delete with what still existed at that moment; [failing] makes the next deletes throw. */
+    private class RecordingChatWorkspaces(var onDelete: suspend (String) -> Unit = {}) : ChatWorkspacePort {
+        val deleted = mutableListOf<String>()
+        var failing = false
+        override suspend fun delete(conversationId: String) {
+            onDelete(conversationId)
+            if (failing) throw java.io.IOException("scratch tree is busy")
+            deleted += conversationId
+        }
+
+        override suspend fun sweep(liveConversationIds: suspend () -> Set<String>) = error("the data layer never sweeps")
+    }
 
     private fun projectPort(
         dao: LumynoidDao,
@@ -434,6 +451,40 @@ class PersistenceTest {
 
         assertTrue(port.delete(gone.id)) // already gone: cleanup stays idempotent
         assertEquals(listOf(kept.id), port.observeAll().first().map { it.id })
+        db.close()
+    }
+
+    @Test
+    fun deletingAPlainChatRemovesBlobsThenItsScratchThenTheRowAndAFailedScratchDeleteKeepsTheRowForRetry() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val events = repository(db.dao())
+        val seen = mutableListOf<Pair<Boolean, Boolean>>()
+        val scratch = RecordingChatWorkspaces()
+        val port = conversationPort(db.dao(), chatWorkspaces = scratch)
+        scratch.onDelete = { id ->
+            // Blobs are already gone, the row is still there.
+            seen += (blobRoot.list().orEmpty().isNotEmpty() to (db.dao().conversationWorkspace(id) != null))
+        }
+        val chat = port.create("plain")
+        val kept = port.create("kept")
+        events.createTask("t1", TaskRequest(Origin.User, chat.id, "x"), 1L, workspaceId = null)
+        events.append(chat.id, TaskEvent.ToolResult("big", "t1", 2L, "call", ToolOutcome("x".repeat(300_000))))
+        assertTrue(blobRoot.list().orEmpty().isNotEmpty())
+
+        scratch.failing = true
+        assertFailsWith<java.io.IOException> { port.delete(chat.id) }
+        assertEquals(setOf(chat.id, kept.id), port.observeAll().first().map { it.id }.toSet())
+        assertEquals(setOf(chat.id, kept.id), port.liveConversationIds())
+
+        scratch.failing = false
+        assertTrue(port.delete(chat.id))
+        assertEquals(listOf(chat.id), scratch.deleted)
+        assertEquals(listOf(false to true, false to true), seen)
+        assertEquals(listOf(kept.id), port.observeAll().first().map { it.id })
+        assertEquals(setOf(kept.id), port.liveConversationIds())
+        // A retry after success finds no row and deletes nothing more.
+        assertTrue(port.delete(chat.id))
+        assertEquals(listOf(chat.id), scratch.deleted)
         db.close()
     }
 
@@ -1581,7 +1632,6 @@ class PersistenceTest {
             val capturedContexts = mutableListOf<ToolContext>()
             val scheduleProbeTool = object : Tool {
                 override val name = "schedule_list"
-                override val requiresWorkspace = false
                 override val description = "List schedules"
                 override val inputSchema = buildJsonObject { put("type", "object") }
                 override fun assess(args: JsonObject) = RiskAssessment.READ_ONLY
@@ -1593,7 +1643,8 @@ class PersistenceTest {
             }
             val workspaceProbeTool = object : Tool {
                 override val name = "shell_read_file"
-                override val requiresWorkspace = true
+                // As in :userland since 6.17: a plain chat's scratch workspace meets this need too.
+                override val workspaceNeed = WorkspaceNeed.ANY
                 override val description = "Read file"
                 override val inputSchema = buildJsonObject { put("type", "object") }
                 override fun assess(args: JsonObject) = RiskAssessment.READ_ONLY
@@ -1639,19 +1690,21 @@ class PersistenceTest {
             val projTask = runner.submit(TaskRequest(Origin.User, projectChat.id, "list project schedules"))
             runner.pendingConversations.first { it!!.isEmpty() }
             assertEquals(
-                ToolContext(projTask, projectChat.id, projectA.workspaceId, projectA.id),
+                ToolContext(projTask, projectChat.id, WorkspaceScope.Project(projectA.workspaceId, projectA.id)),
                 capturedContexts[0],
             )
             assertEquals(setOf("schedule_list", "shell_read_file"), capturedRequests[0].tools.map { it.name }.toSet())
 
-            // User turn in plain chat propagates null projectId & null workspaceId, and exposes schedule_list only.
+            // User turn in plain chat works in its own scratch: null projectId & null workspaceId, and the workspace tool too.
             val plainTask = runner.submit(TaskRequest(Origin.User, plainChat.id, "list plain schedules"))
             runner.pendingConversations.first { it!!.isEmpty() }
             assertEquals(
-                ToolContext(plainTask, plainChat.id, workspaceId = null, projectId = null),
+                ToolContext(plainTask, plainChat.id, WorkspaceScope.ChatScratch(plainChat.id)),
                 capturedContexts[1],
             )
-            assertEquals(setOf("schedule_list"), capturedRequests[2].tools.map { it.name }.toSet())
+            assertNull(capturedContexts[1].projectId)
+            assertNull(capturedContexts[1].workspaceId)
+            assertEquals(setOf("schedule_list", "shell_read_file"), capturedRequests[2].tools.map { it.name }.toSet())
 
             // Scheduled turn in Project A chat resolves Project A's workspace/instructions and excludes schedule_*.
             val scheduledTask = runner.submit(
@@ -1662,7 +1715,7 @@ class PersistenceTest {
             runner.pendingConversations.first { it!!.isEmpty() }
             assertEquals(setOf("shell_read_file"), capturedRequests[4].tools.map { it.name }.toSet())
             assertEquals(
-                ToolContext(scheduledTask, projectChat.id, projectA.workspaceId, projectA.id),
+                ToolContext(scheduledTask, projectChat.id, WorkspaceScope.Project(projectA.workspaceId, projectA.id)),
                 capturedContexts[2],
             )
             assertEquals("Use Project A conventions.", capturedRequests[4].messages.first().content)

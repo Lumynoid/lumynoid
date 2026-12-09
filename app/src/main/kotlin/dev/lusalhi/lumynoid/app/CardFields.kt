@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.userland.RUN_CARD_CHAT_WORKSPACE
 import kotlinx.serialization.json.JsonPrimitive
 import java.net.URI
 
@@ -90,6 +91,7 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
     "skillTotalBytes" -> value.content.toLongOrNull()?.let { bytes ->
         stringResource(R.string.tool_skill_total_bytes, Formatter.formatFileSize(LocalContext.current, bytes), bytes)
     } ?: value.content
+    "workspace" -> if (value.content == RUN_CARD_CHAT_WORKSPACE) stringResource(R.string.tool_workspace_this_chat) else value.content
     "source" -> when (value.content) {
         SkillArtifact.BUNDLED_SOURCE -> stringResource(R.string.tool_skill_source_bundled)
         SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.tool_skill_source_local)

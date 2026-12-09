@@ -2,16 +2,17 @@ package dev.lusalhi.lumynoid.app
 
 import android.webkit.WebView
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import dev.lusalhi.lumynoid.userland.WorkspacePreview
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicReference
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Test
 
 class OfflinePreviewWebViewTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -21,7 +22,7 @@ class OfflinePreviewWebViewTest {
     fun localStylesAndOptedInScriptsRenderButPrivateFilesAndExternalNavigationDoNot() {
         val id = "preview-${UUID.randomUUID()}"
         val workspace = context.filesDir.resolve("workspaces/$id")
-        val reader = WorkspacePreview(context, id)
+        val reader = WorkspacePreview(context, WorkspaceScope.Project(id))
         val document = "site/index.html"
         val privateFile = Files.createTempFile(context.filesDir.toPath(), "preview-private-", ".js")
         workspace.resolve("site").mkdirs()

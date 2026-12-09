@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.userland
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.SkillFolderPort
@@ -13,6 +14,7 @@ import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolSessionRelease
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -50,20 +52,19 @@ class UserlandRuntime internal constructor(
     /** The installed skills' immutable folders; null leaves /skills out of package runs. */
     skills: SkillFolderPort? = null,
 ) : ToolProvider, ToolSessionRelease {
-    private val codingWorkspace = CodingWorkspace(workspaceRoot)
-    private val codingTools = CodingTools(codingWorkspace)
+    private val directories = workspaceDirectories(workspaceRoot)
+    private val codingTools = CodingTools(directories)
     private val skillCopies = skills?.let { SkillWorkingCopies(skillCopyRoot(scratchRoot), it) }
 
-    /** Package tools for project chats, all on the one shared package environment (AD-28). */
+    /** Package tools for project chats and plain chats, all on the one shared package environment (AD-28). */
     private val packagePlans = PackagePlans(
-        packageRoot(workspaceRoot), packageEnvironment(workspaceRoot), glibc,
+        directories, packageEnvironment(workspaceRoot), glibc,
         { context, argv, binds, root, timeoutMillis -> startGlibcGuest(context, argv, binds, root).await(timeoutMillis) },
         ::redactHostPaths,
         // The shared installed root with the binds the run tool chose (/workspace, /skills); only a bounded part of the output is kept.
         { context, argv, cwd, root, binds, timeoutMillis ->
             startGlibcGuest(context, argv, binds, root, cwd).await(timeoutMillis, PackageRunTool.OUTPUT_LIMIT)
         },
-        codingWorkspace,
         skillCopies = skillCopies,
     )
 
@@ -90,7 +91,7 @@ class UserlandRuntime internal constructor(
     suspend fun operate(operation: RuntimeOperation, context: ToolContext): ToolOutcome = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val session = try {
-            val workspace = codingWorkspace.directory(checkNotNull(context.workspaceId)).toString()
+            val workspace = directories.files(checkNotNull(context.scope)).toString()
             startGlibcGuest(context, operation.argv, mapOf(workspace to "/workspace"), cwd = operation.cwd)
         } catch (e: UserlandSetupRequired) {
             return@withContext ToolOutcome(e.message.orEmpty(), target = operation.wireName, succeeded = false)
@@ -104,7 +105,7 @@ class UserlandRuntime internal constructor(
     }
 
     /**
-     * Guest with the active workspace at /workspace plus extra PRoot options, binds and environment.
+     * Guest with the task's workspace (a project's, or a plain chat's scratch) at /workspace plus extra PRoot options, binds and environment.
      * Spike 9.1 uses it for a distro rootfs whose package manager needs fake root and its own PATH.
      */
     internal fun startWorkspaceGuest(
@@ -116,7 +117,7 @@ class UserlandRuntime internal constructor(
         environment: Map<String, String>,
     ): UserlandProcesses.Session = launchGuest(
         context, argv, cwd,
-        mapOf(codingWorkspace.directory(checkNotNull(context.workspaceId)).toString() to "/workspace") + binds,
+        mapOf(directories.files(checkNotNull(context.scope)).toString() to "/workspace") + binds,
         environment, prootOptions,
     )
 
@@ -184,13 +185,14 @@ class UserlandRuntime internal constructor(
             listOfNotNull(
                 nativeLibraries, workspaceRoot, scratchRoot, glibc.installer.locate(),
                 packageRoot(workspaceRoot), packageEnvironment(workspaceRoot), skillCopyRoot(scratchRoot),
+                chatWorkspaceRoot(workspaceRoot),
             ),
         )
     }
 
     private val setupTool = object : Tool {
         override val name = "shell_runtime_setup"
-        override val requiresWorkspace = true
+        override val workspaceNeed = WorkspaceNeed.ANY
         override val description =
             "Install the pinned Debian base Linux runtime with user approval; Linux package plans and installs also need it. " +
                 "Use only when a tool says setup is required."
@@ -215,7 +217,7 @@ class UserlandRuntime internal constructor(
 
     private val probeTool = object : Tool {
         override val name = "shell_runtime_probe"
-        override val requiresWorkspace = true
+        override val workspaceNeed = WorkspaceNeed.ANY
         override val description = "List the files in the active workspace."
         override val inputSchema = strictObjectSchema(buildJsonObject {
             put("operation", buildJsonObject {
@@ -242,6 +244,7 @@ class UserlandRuntime internal constructor(
     }
 
     companion object {
+        private const val CHAT_WORKSPACES_DIRECTORY = "chat-workspaces"
         private val RELEASE_TAG = Regex("v[0-9]+\\.[0-9]+\\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?")
 
         fun create(context: Context, http: HttpClient, skills: SkillFolderPort? = null): UserlandRuntime? {
@@ -275,6 +278,25 @@ class UserlandRuntime internal constructor(
         private fun skillCopyRoot(scratchRoot: Path): Path = scratchRoot.resolve("skills")
 
         internal fun workspaceRoot(context: Context): Path = context.filesDir.toPath().resolve("workspaces")
+
+        /**
+         * `files/chat-workspaces/<conversationId>/`: each plain chat's scratch tree (AD-27). Beside `workspaces/`, never inside it
+         * (legacy adoption scans that root) nor inside `package-plans/`, and never in the cache.
+         */
+        private fun chatWorkspaceRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(CHAT_WORKSPACES_DIRECTORY)
+
+        internal fun workspaceDirectories(workspaceRoot: Path) =
+            WorkspaceDirectories(workspaceRoot, packageRoot(workspaceRoot), chatWorkspaceRoot(workspaceRoot))
+
+        internal fun workspaceDirectories(context: Context) = workspaceDirectories(workspaceRoot(context))
+
+        /**
+         * The plain chats' scratch trees, for deleting a chat and the start sweep. Works without the runtime (any ABI, any
+         * process) and never touches the shared package environment.
+         */
+        fun chatWorkspaces(context: Context): ChatWorkspacePort = chatWorkspaces(workspaceRoot(context))
+
+        internal fun chatWorkspaces(workspaceRoot: Path): ChatWorkspacePort = ChatWorkspaces(chatWorkspaceRoot(workspaceRoot))
 
         /** Per-workspace package plans, keyed by workspace ID like the other roots. Never holds a package root since 9.9. */
         private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(LEGACY_PACKAGE_PLANS_DIRECTORY)

@@ -4,6 +4,8 @@ import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -55,8 +57,10 @@ class PackageRunTest {
     private val root: Path get() = environmentDirectory.resolve("root")
     private val workspaceFiles: Path get() = workspaces.resolve("workspace-a")
 
+    private val chats: Path get() = files.root.toPath().resolve("chat-workspaces")
+
     private fun plans(withRun: Boolean = true, skillCopies: SkillWorkingCopies? = null): PackagePlans = PackagePlans(
-        storage,
+        WorkspaceDirectories(workspaces, storage, chats),
         environmentDirectory,
         GlibcEnvironment(RootfsInstaller(files.root.toPath().resolve("userland-glibc"), spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
         { _, _, _, _, _ -> error("apt must not run") },
@@ -66,7 +70,6 @@ class PackageRunTest {
             calls += call
             handler(call)
         } else null,
-        CodingWorkspace(workspaces),
         skillCopies = skillCopies,
     )
 
@@ -78,9 +81,12 @@ class PackageRunTest {
     }
 
     private fun context(project: String? = "project-a", workspace: String? = "workspace-a") =
-        ToolContext("task", "conversation", workspace, project)
+        ToolContext("task", "conversation", workspace?.let { WorkspaceScope.Project(it, project) })
 
     private fun contextB() = context(project = "project-b", workspace = "workspace-b")
+
+    private fun chatContext(conversation: String = "chat-a") =
+        ToolContext("task", conversation, WorkspaceScope.ChatScratch(conversation))
 
     private fun tool(plans: PackagePlans, context: ToolContext = context()): Tool =
         plans.tools(context).single { it.name == "shell_package_run" }
@@ -554,27 +560,77 @@ class PackageRunTest {
     // --- tool visibility
 
     @Test
-    fun theRunToolIsOnlyOfferedInProjectChatsThatMayRunPrograms() {
+    fun theRunToolIsOfferedInProjectChatsAndPlainChatsThatMayRunPrograms() {
         val plans = plans()
-        assertEquals(
-            listOf(
-                "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove",
-                "shell_package_run",
-            ),
-            plans.tools(context()).map { it.name },
-        )
+        for (context in listOf(context(), chatContext())) {
+            assertEquals(
+                listOf(
+                    "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove",
+                    "shell_package_run",
+                ),
+                plans.tools(context).map { it.name },
+            )
+            // Scheduled tasks get neither the run tool nor the removal tools.
+            assertEquals(
+                listOf("shell_package_plan", "shell_package_install"),
+                plans.tools(context, interactive = false).map { it.name },
+            )
+            assertEquals(WorkspaceNeed.ANY, plans.tools(context).last().workspaceNeed)
+        }
         assertEquals(emptyList<Tool>(), plans.tools(context(project = null)))
         assertEquals(emptyList<Tool>(), plans.tools(context(workspace = null)))
-        // Scheduled tasks get neither the run tool nor the removal tools.
-        assertEquals(
-            listOf("shell_package_plan", "shell_package_install"),
-            plans.tools(context(), interactive = false).map { it.name },
-        )
         assertEquals(
             listOf("shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
             plans(withRun = false).tools(context()).map { it.name },
         )
-        assertTrue(plans.tools(context()).last().requiresWorkspace)
+    }
+
+    // --- plain chats (AD-27)
+
+    @Test
+    fun aPlainChatRunsInItsOwnScratchAndTheCardSaysSo() {
+        installRoot()
+        val chat = chatContext("chat-a")
+        val tool = tool(plans(), chat)
+        val arguments = args(program = "python3", args = listOf("/skills/fixture/scripts/hello.py"))
+        // A card that is shown and declined (assess, describe) creates no scratch.
+        assertEquals(RiskAssessment.DESTRUCTIVE, tool.assess(arguments))
+        val card = tool.describe(arguments)
+        assertEquals(RUN_CARD_CHAT_WORKSPACE, card.args.getValue("workspace").content)
+        assertFalse("project" in card.args)
+        assertFalse(Files.exists(chats))
+
+        handler = { call ->
+            // What a script writing /workspace/out.txt leaves in the bound folder.
+            Files.write(Path.of(call.binds.entries.single { it.value == "/workspace" }.key).resolve("out.txt"), "hi".encodeToByteArray())
+            ProcessResult.Exited(0, "hi\n")
+        }
+        val outcome = runBlocking { tool.execute(arguments, chat) }
+        assertEquals(true, outcome.succeeded)
+        val scratch = chats.resolve("chat-a").resolve("workspace")
+        assertEquals(mapOf(scratch.toRealPath().toString() to "/workspace"), calls.single().binds)
+        assertEquals("/workspace", calls.single().cwd)
+        assertEquals(root, calls.single().root)
+        assertEquals("hi", Files.readAllBytes(scratch.resolve("out.txt")).decodeToString())
+        // The plan folder beside it is never bound, and no project folder is made for the chat.
+        assertEquals(setOf("workspace"), names(chats.resolve("chat-a")))
+        assertEquals(setOf("workspace-a"), names(workspaces))
+    }
+
+    @Test
+    fun chatsAndProjectsNeverShareAWorkspaceFolder() {
+        installRoot()
+        val plans = plans()
+        for (context in listOf(chatContext("chat-a"), chatContext("chat-b"), context())) {
+            runBlocking { tool(plans, context).execute(args(), context) }
+        }
+        val bound = calls.map { call -> call.binds.entries.single { it.value == "/workspace" }.key }
+        assertEquals(3, bound.toSet().size)
+        assertEquals(chats.resolve("chat-b").resolve("workspace").toRealPath().toString(), bound[1])
+        assertEquals(workspaceFiles.toRealPath().toString(), bound[2])
+        // A project card keeps its project field exactly as before.
+        assertEquals("project-a", tool(plans).describe(args()).args.getValue("project").content)
+        assertFalse("workspace" in tool(plans).describe(args()).args)
     }
 
     // --- bounded output

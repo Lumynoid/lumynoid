@@ -16,12 +16,10 @@ import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.ToolArtifact
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import dev.lusalhi.lumynoid.data.LumynoidData
 import dev.lusalhi.lumynoid.userland.UserlandRuntime
 import dev.lusalhi.lumynoid.userland.WorkspacePreview
-import java.io.File
-import java.security.MessageDigest
-import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +40,9 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.security.MessageDigest
+import java.util.Base64
 
 /**
  * Story 8.2 — upgrade an actual Epic 2 (schema v4) database through the real Room migrations and the
@@ -75,6 +76,7 @@ private class FixtureGraph(private val context: Context) : AutoCloseable {
         deleteWhenIdle = { id, delete -> runner.deleteWhenIdle(id, delete) },
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
         deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(context, id) },
+        chatWorkspaces = UserlandRuntime.chatWorkspaces(context),
     )
     val runner: TaskRunner by lazy {
         TaskRunner(
@@ -431,7 +433,7 @@ internal suspend fun checkProjectPreview(context: Context) {
         expect(outside != null) { "The out-of-scope artifact record should still resolve" }
         expectEqual(null, outside!!.workspace.read(outside.artifact.path), "out-of-scope path leaked bytes")
         expectPreviewUnavailable(context, outside.artifact.path, outside.workspace::read)
-        expectEqual(null, WorkspacePreview(context, project.workspaceId).read("missing.html"), "missing file leaked bytes")
+        expectEqual(null, WorkspacePreview(context, WorkspaceScope.Project(project.workspaceId)).read("missing.html"), "missing file leaked bytes")
 
         // A deleting project no longer supplies scope: its artifacts reveal nothing and work is denied.
         val deleting = checkNotNull(data.projects.create("Deleting preview project"))

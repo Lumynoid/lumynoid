@@ -204,39 +204,39 @@ class ScheduleSupportTest {
         val userContent = approvalNotificationContent(
             origin = Origin.User,
             scheduleTitle = "Ignored",
-            toolTitleText = "Replace a project file",
+            toolTitleText = "Replace a workspace file",
             userTitle = "Tool action needs approval",
             scheduledTitle = "Scheduled task needs approval",
             scheduledNamedTitle = { "$it · Approval needed" },
         )
         assertEquals(
-            ApprovalNotificationContent("Tool action needs approval", "Replace a project file"),
+            ApprovalNotificationContent("Tool action needs approval", "Replace a workspace file"),
             userContent,
         )
 
         val namedScheduled = approvalNotificationContent(
             origin = Origin.Scheduled("sched-1"),
             scheduleTitle = "  Nightly backup  ",
-            toolTitleText = "Replace a project file",
+            toolTitleText = "Replace a workspace file",
             userTitle = "Tool action needs approval",
             scheduledTitle = "Scheduled task needs approval",
             scheduledNamedTitle = { "$it · Approval needed" },
         )
         assertEquals(
-            ApprovalNotificationContent("Nightly backup · Approval needed", "Replace a project file"),
+            ApprovalNotificationContent("Nightly backup · Approval needed", "Replace a workspace file"),
             namedScheduled,
         )
 
         val unnamedScheduled = approvalNotificationContent(
             origin = Origin.Scheduled("sched-1"),
             scheduleTitle = "   ",
-            toolTitleText = "Replace a project file",
+            toolTitleText = "Replace a workspace file",
             userTitle = "Tool action needs approval",
             scheduledTitle = "Scheduled task needs approval",
             scheduledNamedTitle = { "$it · Approval needed" },
         )
         assertEquals(
-            ApprovalNotificationContent("Scheduled task needs approval", "Replace a project file"),
+            ApprovalNotificationContent("Scheduled task needs approval", "Replace a workspace file"),
             unnamedScheduled,
         )
     }

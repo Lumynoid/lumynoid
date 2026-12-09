@@ -5,6 +5,8 @@ import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -18,6 +20,12 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+
+/**
+ * The run card's `workspace` value in a plain chat: the program works in this chat's own scratch workspace (AD-27). A project
+ * chat's card carries `project` instead. Stored in events, so it never changes.
+ */
+const val RUN_CARD_CHAT_WORKSPACE = "chat"
 
 /**
  * Runs one program in the glibc guest whose root is [root] (the shared installed package environment), with [binds] (host
@@ -36,25 +44,24 @@ internal fun interface PackageRunGuest {
 }
 
 /**
- * `shell_package_run`: one program from the installed packages that every project shares (AD-28), with this task's project
- * workspace at /workspace. The model supplies a program, separate arguments, optional stdin, a working folder and a time limit;
+ * `shell_package_run`: one program from the installed packages that every chat and project shares (AD-28), with this task's
+ * workspace at /workspace: the project's, or a plain chat's own scratch workspace (AD-27). The model supplies a program, separate arguments, optional stdin, a working folder and a time limit;
  * none of it is ever parsed as a shell command line by the app. Every call needs its own approval card that shows all of it.
  */
 internal class PackageRunTool(
-    private val workspaceId: String,
-    private val projectId: String,
+    private val scope: WorkspaceScope,
     private val plans: PackagePlans,
-    private val files: CodingWorkspace,
+    private val directories: WorkspaceDirectories,
     private val guest: PackageRunGuest,
     private val redact: (String) -> String,
     /** Rebuilds this task's skill working copy for `/skills`; null when no skill store is wired. */
     private val skills: SkillWorkingCopies? = null,
 ) : Tool {
     override val name = "shell_package_run"
-    override val requiresWorkspace = true
+    override val workspaceNeed = WorkspaceNeed.ANY
     override val description =
-        "Run one program from the installed Linux packages, which all projects share (see shell_package_install), with this project's workspace at " +
-            "/workspace and the installed skills' folders at /skills/<name> (a fresh copy for each run). Give the program as a name or path, each argument as a separate array item, optional stdin text and an " +
+        "Run one program from the installed Linux packages, which all chats and projects share (see shell_package_install), with " +
+            "this task's workspace (the project's, or this chat's own) at /workspace and the installed skills' folders at /skills/<name> (a fresh copy for each run). Give the program as a name or path, each argument as a separate array item, optional stdin text and an " +
             "optional working folder inside the workspace. Text is never parsed as a shell command line, and inline shell " +
             "commands (sh -c) are refused: write a script file to the workspace and run it instead. Every call needs the owner's " +
             "approval. Returns the output (the middle of long output is cut) and the exit code."
@@ -161,7 +168,11 @@ internal class PackageRunTool(
                 put("directory", JsonPrimitive(guestDirectory(request)))
                 put("timeout", JsonPrimitive(request.timeoutSeconds.toString()))
             }
-            put("project", JsonPrimitive(projectId))
+            // Which workspace the program can change: the project, or this chat's own scratch.
+            when (scope) {
+                is WorkspaceScope.Project -> put("project", JsonPrimitive(scope.projectId))
+                is WorkspaceScope.ChatScratch -> put("workspace", JsonPrimitive(RUN_CARD_CHAT_WORKSPACE))
+            }
         })
     }
 
@@ -200,7 +211,7 @@ internal class PackageRunTool(
             }
             // The skill folders are copied fresh for every run (AD-21); package plans, installs and removals never get /skills.
             val binds = buildMap {
-                put(files.directory(workspaceId).toString(), WORKSPACE_GUEST)
+                put(directories.files(scope).toString(), WORKSPACE_GUEST)
                 skills?.let { put(it.prepare(context.taskId).toString(), SKILLS_GUEST) }
             }
             val result = guest.run(context, argv, guestDirectory(request), root, binds, request.timeoutSeconds * 1_000L)
@@ -213,7 +224,7 @@ internal class PackageRunTool(
     /** The working folder must already exist as a real directory path inside the workspace; links are never followed. */
     private fun directoryProblem(request: Request): String? {
         val cwd = request.cwd?.takeIf { it != "." } ?: return null
-        var current = files.directory(workspaceId)
+        var current = directories.files(scope)
         for (component in CodingWorkspace.pathComponents(cwd).orEmpty()) {
             current = current.resolve(component)
             if (!Files.isDirectory(current, NOFOLLOW_LINKS)) return "The working folder does not exist in the workspace. Nothing was started."

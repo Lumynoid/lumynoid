@@ -5,6 +5,8 @@ import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolTask
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -45,8 +48,21 @@ class UserlandToolsTest {
         UserlandProcesses(Path.of("/nonexistent")),
     )
 
-    private val context = ToolContext("task", "chat", "workspace", "project")
-    private fun tools() = runtime().tools(ToolTask(context, TaskRequest(Origin.User, "chat", "hello")))
+    private val context = ToolContext("task", "chat", WorkspaceScope.Project("workspace", "project"))
+    private fun tools(context: ToolContext = this.context, origin: Origin = Origin.User) =
+        runtime().tools(ToolTask(context, TaskRequest(origin, context.conversationId, "hello")))
+
+    private fun chat(id: String) = ToolContext("task-$id", id, WorkspaceScope.ChatScratch(id))
+    private val chats: Path get() = base.resolve("chat-workspaces")
+
+    /** The names the core registry offers: it hides a tool whose [WorkspaceNeed] the task's scope does not meet. */
+    private fun registry(context: ToolContext, origin: Origin = Origin.User) = tools(context, origin).filter {
+        when (it.workspaceNeed) {
+            WorkspaceNeed.NONE -> true
+            WorkspaceNeed.PROJECT -> context.scope is WorkspaceScope.Project
+            WorkspaceNeed.ANY -> context.scope != null
+        }
+    }.map { it.name }
 
     @Test
     fun aProjectChatGetsNoNpmScriptOrSecondSetupToolAndKeepsTheFileTools() {
@@ -92,5 +108,130 @@ class UserlandToolsTest {
         assertEquals(spec.version, card.args.getValue("version").content)
         assertEquals(url, card.args.getValue("source").content)
         assertEquals(spec.size.toString(), card.args.getValue("sizeBytes").content)
+    }
+
+    // --- plain chats (AD-27)
+
+    @Test
+    fun aPlainChatGetsSetupProbeTheFileToolsAndTheFivePackageTools() {
+        val expected = listOf(
+            "shell_runtime_setup", "shell_runtime_probe", "shell_read_file", "shell_create_file", "shell_replace_file",
+            "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove", "shell_package_run",
+        )
+        assertEquals(expected, registry(chat("chat-a")))
+        assertEquals(expected, registry(context))
+        // A scheduled run from a plain chat plans and installs only, in its result conversation's scratch.
+        assertEquals(
+            expected - setOf("shell_package_remove_plan", "shell_package_remove", "shell_package_run"),
+            registry(chat("result-chat"), Origin.Scheduled("schedule")),
+        )
+        // A chat whose scope is unresolved (pending legacy adoption) gets none of them.
+        assertEquals(emptyList<String>(), registry(ToolContext("task", "pending")))
+        assertFalse(Files.exists(chats))
+    }
+
+    @Test
+    fun fileToolsWriteToTheChatsOwnScratchAndNoOtherChatOrProjectSeesIt() {
+        val a = chat("chat-a")
+        val b = chat("chat-b")
+        fun tool(name: String, context: ToolContext) = tools(context).single { it.name == name }
+        val create = buildJsonObject {
+            put("path", "a.txt")
+            put("content", "only A")
+        }
+        // Assessing and describing the card creates nothing.
+        assertEquals(RiskAssessment.LOCAL_WRITE, tool("shell_create_file", a).assess(create))
+        tool("shell_create_file", a).describe(create)
+        assertFalse(Files.exists(chats))
+
+        val created = runBlocking { tool("shell_create_file", a).execute(create, a) }
+        assertEquals(true, created.succeeded)
+        assertEquals("a.txt", created.artifacts.single().path)
+        assertEquals("only A", Files.readAllBytes(chats.resolve("chat-a/workspace/a.txt")).decodeToString())
+        // The plan folder is made only when a plan is saved, and nothing went to the project roots.
+        assertEquals(setOf("workspace"), Files.list(chats.resolve("chat-a")).use { s -> s.map { it.fileName.toString() }.toList().toSet() })
+        assertFalse(Files.exists(base.resolve("workspaces/chat-a")))
+        assertFalse(Files.exists(base.resolve("package-plans")))
+
+        val read = buildJsonObject { put("path", "a.txt") }
+        for (other in listOf(b, context)) {
+            val outcome = runBlocking { tool("shell_read_file", other).execute(read, other) }
+            assertEquals(other.toString(), false, outcome.succeeded)
+            assertEquals("File not found.", outcome.output)
+        }
+        assertTrue(runBlocking { tool("shell_read_file", a).execute(read, a) }.output.contains("only A"))
+    }
+
+    @Test
+    fun previewReadsOnlyAnExistingScratchOfThatChatAndNeverCreatesOne() {
+        val a = chat("chat-a")
+        val directories = UserlandRuntime.workspaceDirectories(base.resolve("workspaces"))
+        val preview = WorkspacePreview(directories, WorkspaceScope.ChatScratch("chat-a"))
+        assertEquals(null, preview.read("notes.md"))
+        assertFalse(Files.exists(chats))
+
+        val create = buildJsonObject {
+            put("path", "notes.md")
+            put("content", "# Notes")
+        }
+        runBlocking { tools(a).single { it.name == "shell_create_file" }.execute(create, a) }
+        assertEquals("# Notes", preview.read("notes.md")?.decodeToString())
+        assertEquals(null, WorkspacePreview(directories, WorkspaceScope.ChatScratch("chat-b")).read("notes.md"))
+        assertEquals(null, WorkspacePreview(directories, WorkspaceScope.Project("chat-a")).read("notes.md"))
+        assertFalse(Files.exists(chats.resolve("chat-b")))
+        assertThrows(IllegalArgumentException::class.java) { WorkspacePreview(directories, WorkspaceScope.ChatScratch("../chat-a")) }
+
+        // Deleting the chat deletes its scratch: the file card's preview is unavailable.
+        runBlocking { UserlandRuntime.chatWorkspaces(base.resolve("workspaces")).delete("chat-a") }
+        assertFalse(Files.exists(chats.resolve("chat-a")))
+        assertEquals(null, preview.read("notes.md"))
+    }
+
+    @Test
+    fun deletingAChatRemovesItsWholeTreeAndNothingShared() {
+        val port = UserlandRuntime.chatWorkspaces(base.resolve("workspaces"))
+        val tree = Files.createDirectories(chats.resolve("chat-a"))
+        Files.createDirectories(tree.resolve("workspace/sub"))
+        Files.write(tree.resolve("workspace/sub/x"), byteArrayOf(1))
+        Files.createDirectories(tree.resolve("plans"))
+        Files.write(tree.resolve("plans/plan.json"), byteArrayOf(2))
+        val locked = tree.resolve("workspace/sub")
+        Files.setPosixFilePermissions(locked, emptySet())
+        val shared = Files.createDirectories(base.resolve("package-env/root/usr/bin"))
+        Files.write(shared.resolve("jq"), byteArrayOf(3))
+        Files.createDirectories(chats.resolve("chat-b/workspace"))
+
+        runBlocking { port.delete("chat-a") }
+        assertFalse(Files.exists(tree))
+        assertTrue(Files.exists(chats.resolve("chat-b/workspace")))
+        assertTrue(Files.exists(shared.resolve("jq")))
+        // Retry-safe: a missing tree and an ID that never named a tree are no-ops.
+        runBlocking { port.delete("chat-a") }
+        runBlocking { port.delete("../chat-b") }
+        assertTrue(Files.exists(chats.resolve("chat-b/workspace")))
+        // A tree that cannot be removed fails the delete, so the chat's row is kept for a retry.
+        Files.write(chats.resolve("chat-c"), byteArrayOf(4))
+        assertThrows(java.io.IOException::class.java) { runBlocking { port.delete("chat-c") } }
+    }
+
+    @Test
+    fun theSweepListsFirstThenDeletesOnlyTreesWithoutALiveConversation() {
+        val port = UserlandRuntime.chatWorkspaces(base.resolve("workspaces"))
+        // Nothing to sweep: the live IDs are never read.
+        runBlocking { port.sweep { error("not read without trees") } }
+        for (id in listOf("orphan", "live")) Files.createDirectories(chats.resolve("$id/workspace"))
+        Files.write(chats.resolve("not-a-tree"), byteArrayOf(1))
+        Files.createDirectories(chats.resolve(".hidden"))
+        runBlocking {
+            port.sweep {
+                // A chat created after the listing, with its new tree, is never swept.
+                Files.createDirectories(chats.resolve("created-meanwhile/workspace"))
+                setOf("live")
+            }
+        }
+        assertFalse(Files.exists(chats.resolve("orphan")))
+        assertTrue(Files.exists(chats.resolve("live/workspace")))
+        assertTrue(Files.exists(chats.resolve("created-meanwhile/workspace")))
+        assertTrue(Files.exists(chats.resolve(".hidden")))
     }
 }

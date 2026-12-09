@@ -383,8 +383,10 @@ class ToolCardsTest {
     @Test
     fun packageRunCardHasATitleAndLabelsForEveryField() {
         assertEquals(R.string.tool_package_run, toolTitle(UiText("package_run")))
-        for (key in listOf("program", "arguments", "stdin", "directory", "timeout", "project")) {
+        for (key in listOf("program", "arguments", "stdin", "directory", "timeout", "project", "workspace")) {
             assertNotEquals(key, 0, fieldLabel(key))
+            // Everything a run will touch is on the card face, including a plain chat's own workspace (6.17).
+            assertTrue(key, key in PACKAGE_RUN_SUMMARY_FIELDS)
         }
     }
 }

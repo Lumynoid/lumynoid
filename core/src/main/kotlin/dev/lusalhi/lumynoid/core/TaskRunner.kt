@@ -74,6 +74,8 @@ class TaskRunner(
     /** Checked inside [admissionLock] for [Origin.Scheduled] requests so deleted/disabled schedules never admit tasks (AD-16). */
     private val isScheduledRunActive: suspend (String) -> Boolean = { true },
     private val skillCatalog: SkillCatalog? = null,
+    /** Runs once before crash recovery and before any task is admitted, e.g. the scratch sweep (AD-27). Errors are ignored. */
+    private val beforeAdmission: suspend () -> Unit = {},
 ) : ApprovalPort {
     private class SkillInstall(val artifact: SkillArtifact)
 
@@ -84,12 +86,8 @@ class TaskRunner(
         val workspace: ConversationWorkspace,
         val skill: SkillInstall?,
     ) {
-        val context = ToolContext(
-            taskId = taskId,
-            conversationId = request.conversationId,
-            workspaceId = (workspace as? ConversationWorkspace.Project)?.workspaceId,
-            projectId = (workspace as? ConversationWorkspace.Project)?.projectId,
-        )
+        // A plain chat works in its own scratch workspace; workspaceId and projectId stay project-only (AD-27).
+        val context = ToolContext(taskId, request.conversationId, workspace.scope(request.conversationId))
         var llmCalls = 0
         var repaired = false
         var cancelled = false
@@ -152,6 +150,13 @@ class TaskRunner(
     init {
         scope.launch {
             try {
+                try {
+                    beforeAdmission()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Startup housekeeping must never keep the queue from running.
+                }
                 recoverInterrupted()
             } finally {
                 _pendingConversations.value = emptySet()

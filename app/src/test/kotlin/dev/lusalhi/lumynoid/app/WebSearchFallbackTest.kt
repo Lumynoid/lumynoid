@@ -620,7 +620,7 @@ class WebSearchFallbackTest {
         val CONFIG = WebSearchConfig(
             searxEnabled = true, searxEndpoint = SEARX_ENDPOINT, braveEnabled = true, primary = WebSearchChoice.DUCKDUCKGO,
         )
-        val TOOL_TASK = ToolTask(ToolContext("task", "chat", null), TaskRequest(Origin.User, "chat", "Find the atlas marker."))
+        val TOOL_TASK = ToolTask(ToolContext("task", "chat"), TaskRequest(Origin.User, "chat", "Find the atlas marker."))
         val QUERY_ARGS = buildJsonObject { put("query", QUERY) }
 
         fun urlArgs(url: String) = buildJsonObject { put("url", url) }
