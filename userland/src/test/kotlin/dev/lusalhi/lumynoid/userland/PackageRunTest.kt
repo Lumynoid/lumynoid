@@ -525,8 +525,8 @@ class PackageRunTest {
         val plans = plans()
         assertEquals(
             listOf(
-                "shell_glibc_setup", "shell_package_plan", "shell_package_install", "shell_package_remove_plan",
-                "shell_package_remove", "shell_package_run",
+                "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove",
+                "shell_package_run",
             ),
             plans.tools(context()).map { it.name },
         )
@@ -534,11 +534,11 @@ class PackageRunTest {
         assertEquals(emptyList<Tool>(), plans.tools(context(workspace = null)))
         // Scheduled tasks get neither the run tool nor the removal tools.
         assertEquals(
-            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_install"),
+            listOf("shell_package_plan", "shell_package_install"),
             plans.tools(context(), interactive = false).map { it.name },
         )
         assertEquals(
-            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
+            listOf("shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
             plans(withRun = false).tools(context()).map { it.name },
         )
         assertTrue(plans.tools(context()).last().requiresWorkspace)

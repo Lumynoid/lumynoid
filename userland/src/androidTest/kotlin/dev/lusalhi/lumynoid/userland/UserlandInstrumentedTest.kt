@@ -43,6 +43,11 @@ class UserlandInstrumentedTest {
     fun workspaceDeletionIsScopedAndNeverFollowsLinks() =
         runCheck(UserlandChecks::workspaceDeletionIsScopedAndNeverFollowsLinks)
 
+    /** Needs INTERNET: the production package tools fetch jq from deb.debian.org. */
+    @Test
+    fun sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved() =
+        runCheck { it.sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved() }
+
     @Test
     fun companionDeleteWorkspaceUsesProductionRootsOffline() = runBlocking {
         // Offline cleanup must also work where the arm64 runtime is unavailable.

@@ -206,11 +206,12 @@ private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Any?>> = listOf(
     R.string.check_glibc_install to UserlandChecks::glibcApprovedPackageInstallsAndDynamicExecutableRuns,
     R.string.check_glibc_tampered to UserlandChecks::glibcTamperedPackageFailsCleanAndRetrySucceeds,
     R.string.check_glibc_stop to UserlandChecks::glibcStopAndTimeoutReapDescendantsAndLeaveNoPartialInstall,
+    R.string.check_shared_packages to UserlandChecks::sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved,
 )
 
 // The spike 9.1 checks only: one tap on a phone, without the Epic 2 runtime and file-tool checks.
 private val GLIBC_LABELS = setOf(
     R.string.check_glibc_exec, R.string.check_glibc_denied, R.string.check_glibc_install,
-    R.string.check_glibc_tampered, R.string.check_glibc_stop,
+    R.string.check_glibc_tampered, R.string.check_glibc_stop, R.string.check_shared_packages,
 )
 private val GLIBC_CASES = CASES.filter { (label, _) -> label in GLIBC_LABELS }

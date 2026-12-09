@@ -67,6 +67,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_run_script" -> R.string.tool_run_script
     "runtime_setup" -> R.string.tool_runtime_setup
     "runtime_probe" -> R.string.tool_runtime_probe
+    // History only: shell_glibc_setup was removed in 9.12; old rows keep their title.
     "glibc_setup" -> R.string.tool_glibc_setup
     "package_plan" -> R.string.tool_package_plan
     "package_install" -> R.string.tool_package_install
@@ -257,8 +258,10 @@ internal val TOOL_CARD_KEYS = listOf(
     "shell_read_file", "shell_create_file", "shell_replace_file",
     // History only: tools removed in 9.11 whose rows old chats still hold.
     "shell_npm_install", "shell_run_script",
-    "runtime_setup", "runtime_probe", "glibc_setup", "package_plan", "package_install", "package_run",
-    "package_remove_plan", "package_remove",
+    "runtime_setup", "runtime_probe",
+    // History only: shell_glibc_setup was removed in 9.12.
+    "glibc_setup",
+    "package_plan", "package_install", "package_run", "package_remove_plan", "package_remove",
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE,
     "web_search", "web_read",
@@ -278,6 +281,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     // shell_npm_install and shell_run_script are history only (removed in 9.11).
     "shell_npm_install", "package_install" -> R.drawable.ic_lucide_package
     "shell_run_script", "package_run" -> R.drawable.ic_lucide_square_terminal
+    // glibc_setup is history only (removed in 9.12).
     "runtime_setup", "glibc_setup" -> R.drawable.ic_lucide_hard_drive_download
     "runtime_probe" -> R.drawable.ic_lucide_terminal
     "package_plan", "package_remove_plan" -> R.drawable.ic_lucide_scroll_text

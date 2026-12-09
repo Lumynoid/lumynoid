@@ -355,6 +355,31 @@ class ToolCardsTest {
         assertEquals("in.json", actionTarget(rows[1].call, null))
     }
 
+    /** 9.12 removed shell_glibc_setup; chats from before keep its row with its old title, icon and fields. */
+    @Test
+    fun oldGlibcSetupRowFromHistoryStillRendersWithItsTitleIconAndFields() {
+        val setup = TaskEvent.RequestedToolCall(
+            ToolCall("glibc", "shell_glibc_setup", "{}"),
+            UiText(
+                "glibc_setup",
+                mapOf("version" to JsonPrimitive("debian-13"), "source" to JsonPrimitive("https://x"), "sizeBytes" to JsonPrimitive(12)),
+            ),
+        )
+        val stored = listOf(
+            TaskEvent.ToolCallRequested("requested", "old", 1L, "", listOf(setup)),
+            TaskEvent.ToolResult("installed", "old", 2L, "glibc", ToolOutcome("Installed debian-13.", target = "debian-13", succeeded = true)),
+        ).map { TaskEventJson.decode(TaskEventJson.encode(it)) }
+
+        val row = chatRows(stored).filterIsInstance<ChatRow.Activity>().single()
+        assertEquals("shell_glibc_setup", row.call.call.name)
+        assertEquals(true, row.outcome?.succeeded)
+        assertEquals(R.string.tool_glibc_setup, toolTitle(row.call.description))
+        assertEquals(R.drawable.ic_lucide_hard_drive_download, toolIcon("glibc_setup"))
+        assertTrue("glibc_setup" in TOOL_CARD_KEYS)
+        for (key in row.call.description.args.keys) assertNotEquals(key, 0, fieldLabel(key))
+        assertEquals("debian-13", actionTarget(row.call, row.outcome))
+    }
+
     @Test
     fun packageRunCardHasATitleAndLabelsForEveryField() {
         assertEquals(R.string.tool_package_run, toolTitle(UiText("package_run")))

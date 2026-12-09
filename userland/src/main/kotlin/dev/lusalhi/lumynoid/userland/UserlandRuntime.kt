@@ -173,7 +173,9 @@ class UserlandRuntime internal constructor(
     private val setupTool = object : Tool {
         override val name = "shell_runtime_setup"
         override val requiresWorkspace = true
-        override val description = "Install the pinned Debian base Linux runtime with user approval. Use only when setup is required."
+        override val description =
+            "Install the pinned Debian base Linux runtime with user approval; Linux package plans and installs also need it. " +
+                "Use only when a tool says setup is required."
         override val inputSchema = strictObjectSchema(JsonObject(emptyMap()))
 
         override fun assess(args: JsonObject) = if (args.isEmpty()) RiskAssessment.EGRESS else RiskAssessment.DENIED

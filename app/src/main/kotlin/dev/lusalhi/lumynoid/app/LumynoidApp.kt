@@ -188,51 +188,22 @@ class AppGraph(private val application: Application) {
         }
     }
 
-    /** Removes the retired pre-Debian rootfs folder of an older version. A failure is logged and retried at the next start. */
-    internal fun removeLegacyRootfs() {
-        if (Application.getProcessName() != application.packageName) return
-        agentScope.launch {
-            try {
-                UserlandRuntime.removeLegacyRootfs(application)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("LegacyRootfsCleanup", "Cleanup paused; will retry when the app starts again", e)
-            }
-        }
-    }
-
     /**
-     * Removes the per-project package roots of a version before the shared package environment; plans and workspaces stay.
-     * A failure is logged and retried at the next start.
+     * Deletes what older versions left, in order: the retired pre-Debian rootfs folder, the per-project package roots of a
+     * version before the shared package environment (plans stay), and the pinned Node download with the per-project npm
+     * installs. Workspaces stay. Each step logs its own failure and does not stop the next; a failed step is retried at the
+     * next start.
      */
-    internal fun removeLegacyPackageRoots() {
+    internal fun removeLegacyUserlandData() {
         if (Application.getProcessName() != application.packageName) return
         agentScope.launch {
-            try {
-                UserlandRuntime.removeLegacyPackageRoots(application)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("LegacyPackageRootCleanup", "Cleanup paused; will retry when the app starts again", e)
-            }
-        }
-    }
-
-    /**
-     * Removes the pinned Node download and the per-project npm installs of a version that bundled them; workspaces stay.
-     * A failure is logged and retried at the next start.
-     */
-    internal fun removeLegacyNodeAndInstalls() {
-        if (Application.getProcessName() != application.packageName) return
-        agentScope.launch {
-            try {
-                UserlandRuntime.removeLegacyNodeAndInstalls(application)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("LegacyNodeCleanup", "Cleanup paused; will retry when the app starts again", e)
-            }
+            runLegacyCleanups(
+                listOf(
+                    "LegacyRootfsCleanup" to { UserlandRuntime.removeLegacyRootfs(application) },
+                    "LegacyPackageRootCleanup" to { UserlandRuntime.removeLegacyPackageRoots(application) },
+                    "LegacyNodeCleanup" to { UserlandRuntime.removeLegacyNodeAndInstalls(application) },
+                ),
+            ) { tag, e -> Log.w(tag, "Cleanup paused; will retry when the app starts again", e) }
         }
     }
 
@@ -336,6 +307,25 @@ internal suspend fun resolvePublishedArtifact(
         ArtifactIdentity(conversationId, resultId, file.path, file.mediaType),
         WorkspacePreview(context, scope.workspaceId),
     )
+}
+
+/**
+ * Runs each `(tag, step)` in order. A failing step is passed to [warn] with its tag and does not stop the next one;
+ * cancellation is never swallowed.
+ */
+internal suspend fun runLegacyCleanups(
+    steps: List<Pair<String, suspend () -> Unit>>,
+    warn: (String, Exception) -> Unit,
+) {
+    for ((tag, step) in steps) {
+        try {
+            step()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            warn(tag, e)
+        }
+    }
 }
 
 class LumynoidApp : Application() {

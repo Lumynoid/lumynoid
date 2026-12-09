@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 
+// glibc_setup is history only: shell_glibc_setup was removed in 9.12, but an old chat may still hold its pending card.
 private val SETUP_KEYS = setOf("runtime_setup", "glibc_setup")
 
 /**

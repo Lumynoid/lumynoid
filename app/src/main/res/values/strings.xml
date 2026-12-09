@@ -303,6 +303,7 @@
     <string name="tool_run_script">Run the built-in JSON formatter</string>
     <string name="tool_runtime_setup">Download and set up the Linux runtime</string>
     <string name="tool_runtime_probe">Inspect the Linux runtime</string>
+    <!-- History only: title of shell_glibc_setup (removed in 9.12) that old chats still show. -->
     <string name="tool_glibc_setup">Download and set up the Linux package environment</string>
     <string name="tool_package_plan">Contact the Debian repository to plan packages</string>
     <string name="tool_package_install">Install packages for all projects</string>

@@ -886,6 +886,101 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             "menghentikan apt serta metode http-nya (pid apt: ${aptBefore.size}), tanpa instalasi parsial." + seccompNote()
     }
 
+    // --- 9.12: one shared package environment (AD-28) through the production package tools, across two projects. It needs
+    // arm64 and INTERNET: apt talks to deb.debian.org directly, without the spike proxy. The instrumented runner skips it off
+    // arm64, and it fails on a device without network. It runs without PROOT_NO_SECCOMP, like the product.
+
+    suspend fun sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved(): String = withFixture(glibc = true) { fixture ->
+        // Calls that need a digest from an earlier result are added once that result is known; the fake LLM reads this map late.
+        val calls = ConcurrentHashMap(
+            mapOf(
+                "install" to listOf(setup),
+                "plan-a" to listOf(Call("shell_package_plan", """{"packages":["jq"]}""")),
+                "run-b-version" to listOf(Call("shell_package_run", """{"program":"jq","args":["--version"]}""")),
+                "run-b-workspace" to listOf(Call("shell_package_run", """{"program":"jq","args":["-c",".","/workspace/marker.json"]}""")),
+                "remove-plan-b" to listOf(Call("shell_package_remove_plan", """{"packages":["jq"]}""")),
+                "run-a-after" to listOf(Call("shell_package_run", """{"program":"jq","args":["--version"]}""")),
+            ),
+        )
+        val runner = fixture.runner(calls)
+        val (workspaceA, projectA) = "workspace" to "project-a"
+        val (workspaceB, projectB) = "workspace-b" to "project-b"
+        val files = fixture.workspace.parent.parent
+        val environment = files.resolve("package-env")
+        val sharedRoot = environment.resolve("root")
+        val plansB = files.resolve("package-plans").resolve(workspaceB)
+        Files.write(fixture.workspace.resolve("marker.json"), """{ "project": "a" }""".toByteArray())
+        val bFiles = Files.createDirectories(fixture.workspace.parent.resolve(workspaceB))
+        Files.write(bFiles.resolve("marker.json"), """{ "project": "b" }""".toByteArray())
+
+        /** Submits [message] in a project chat, approves its one card, and returns that card and the one result. */
+        suspend fun approved(message: String, workspace: String, project: String, risk: RiskAssessment, key: String): Pair<UiText, ToolOutcome> {
+            val task = fixture.submit(runner, message, workspace, project)
+            val approval = fixture.approval(task).approval
+            assertEquals(message, risk, approval.risk)
+            assertEquals(message, key, approval.call.description.key)
+            assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+            assertTrue(message, fixture.terminal(task) is TaskEvent.TaskFinished)
+            return approval.call.description to fixture.results(task).single()
+        }
+
+        fun dpkgStatus() = sharedRoot.resolve("var/lib/dpkg/status").toFile().readText()
+        fun hasJq() = dpkgStatus().split("\n\n").any { stanza -> stanza.lineSequence().any { it == "Package: jq" } }
+
+        fixture.install(runner)
+
+        // Project A plans and installs jq with approval.
+        val started = System.nanoTime()
+        val (_, planned) = approved("plan-a", workspaceA, projectA, RiskAssessment.EGRESS, "package_plan")
+        assertEquals(tail(planned.output, 30), true, planned.succeeded)
+        val planDigest = checkNotNull(planned.target)
+        calls["install-a"] = listOf(Call("shell_package_install", """{"plan":"$planDigest"}"""))
+        val (_, installed) = approved("install-a", workspaceA, projectA, RiskAssessment.PERSISTENT, "package_install")
+        assertEquals(tail(installed.output, 30), true, installed.succeeded)
+        val installSeconds = (System.nanoTime() - started) / 1_000_000_000
+        assertTrue(hasJq())
+        assertTrue(Files.isRegularFile(sharedRoot.resolve("usr/bin/jq"), NOFOLLOW_LINKS))
+        // After the install only the shared root is left: no apt lists, archives or staging copy.
+        assertEquals(listOf("root"), environment.toFile().list()?.sorted())
+        val statusAfterInstall = sha256(dpkgStatus())
+
+        // Project B runs it with its own workspace at /workspace, and nothing is planned, fetched or installed again.
+        val (versionCard, version) = approved("run-b-version", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertEquals(projectB, versionCard.args.getValue("project").jsonPrimitive.content)
+        assertEquals(tail(version.output, 20), true, version.succeeded)
+        assertTrue(version.output, "jq-1." in version.output)
+        val (_, read) = approved("run-b-workspace", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertEquals(tail(read.output, 20), true, read.succeeded)
+        assertTrue(read.output, """{"project":"b"}""" in read.output && """{"project":"a"}""" !in read.output)
+        assertEquals(statusAfterInstall, sha256(dpkgStatus()))
+        assertEquals("B's runs created apt state", listOf("root"), environment.toFile().list()?.sorted())
+        assertTrue("B saved an install plan", Files.notExists(plansB.resolve("plan.json")))
+
+        // Project B plans and approves the removal of jq from the shared environment.
+        val removePlanTask = fixture.submit(runner, "remove-plan-b", workspaceB, projectB)
+        assertTrue(fixture.terminal(removePlanTask) is TaskEvent.TaskFinished)
+        val removePlan = fixture.results(removePlanTask).single()
+        assertEquals(tail(removePlan.output, 20), true, removePlan.succeeded)
+        calls["remove-b"] = listOf(Call("shell_package_remove", """{"plan":"${checkNotNull(removePlan.target)}"}"""))
+        val (removeCard, removed) = approved("remove-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_remove")
+        assertEquals(tail(removed.output, 20), true, removed.succeeded)
+        assertTrue(!hasJq())
+        assertTrue(Files.notExists(sharedRoot.resolve("usr/bin/jq"), NOFOLLOW_LINKS))
+
+        // Project A can no longer run it: the program is missing from the one environment.
+        val (_, after) = approved("run-a-after", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertEquals(after.output, false, after.succeeded)
+        assertTrue(after.output, after.exitCode != 0 && "may not exist" in after.output)
+        fixture.assertScratchEmpty()
+
+        buildString {
+            appendLine("Proyek A: rencana + pasang jq ${installSeconds} dtk; ${installed.output.lines().drop(1).joinToString(", ")}.")
+            appendLine("Proyek B: ${version.output.lines().drop(1).firstOrNull { it.isNotBlank() }}; /workspace = workspace B; tanpa unduhan ulang.")
+            appendLine("Dihapus dari B: ${removeCard.args["packages"]?.jsonPrimitive?.content} (ikut: ${removeCard.args["alsoRemoved"]?.jsonPrimitive?.content}).")
+            append("Proyek A sesudahnya: exit ${after.exitCode}, program tidak ada.")
+        }
+    }
+
     private fun seccompNote() =
         if (seccompDisabled) "\nCatatan: cek ini berjalan dengan PROOT_NO_SECCOMP=1 (akselerasi seccomp PRoot mati)." else ""
 
@@ -1043,9 +1138,10 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
 
         private val workspaces = ConcurrentHashMap<String, ConversationWorkspace.Project>()
 
-        suspend fun submit(runner: TaskRunner, message: String, workspaceId: String = "workspace"): String {
+        /** A [projectId] makes the task a project chat, which is what the production package tools need. */
+        suspend fun submit(runner: TaskRunner, message: String, workspaceId: String = "workspace", projectId: String? = null): String {
             val conversationId = "$message-${events.nextConversation.incrementAndGet()}"
-            workspaces[conversationId] = ConversationWorkspace.Project(workspaceId)
+            workspaces[conversationId] = ConversationWorkspace.Project(workspaceId, projectId)
             return runner.submit(TaskRequest(Origin.User, conversationId, message))
         }
 

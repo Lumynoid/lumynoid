@@ -49,13 +49,16 @@ class UserlandToolsTest {
     private fun tools() = runtime().tools(ToolTask(context, TaskRequest(Origin.User, "chat", "hello")))
 
     @Test
-    fun aProjectChatGetsNoNpmOrScriptToolAndKeepsTheFileTools() {
+    fun aProjectChatGetsNoNpmScriptOrSecondSetupToolAndKeepsTheFileTools() {
         val names = tools().map { it.name }
         assertFalse(names.toString(), "shell_npm_install" in names)
         assertFalse(names.toString(), "shell_run_script" in names)
+        // One setup tool: shell_runtime_setup also prepares what the package tools need (9.12).
+        assertFalse(names.toString(), "shell_glibc_setup" in names)
+        assertEquals(1, names.count { it.endsWith("_setup") })
         for (name in listOf(
             "shell_runtime_setup", "shell_runtime_probe", "shell_read_file", "shell_create_file", "shell_replace_file",
-            "shell_glibc_setup", "shell_package_plan", "shell_package_install",
+            "shell_package_plan", "shell_package_install",
         )) {
             assertTrue(name, name in names)
         }

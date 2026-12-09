@@ -311,7 +311,8 @@ internal class PackagePlans(
         val workspaceId = context.workspaceId ?: return emptyList()
         val projectId = context.projectId ?: return emptyList()
         if (!CodingWorkspace.isValidId(workspaceId) || !CodingWorkspace.isValidId(projectId)) return emptyList()
-        val tools = listOf(SetupTool(), PlanTool(workspaceId, projectId), InstallTool(workspaceId, projectId))
+        // The base rootfs a first plan needs comes from shell_runtime_setup ([SETUP_REQUIRED]); there is no second setup tool.
+        val tools = listOf(PlanTool(workspaceId, projectId), InstallTool(workspaceId, projectId))
         if (!interactive) return tools
         val removal = listOf(RemovePlanTool(workspaceId, projectId), RemoveTool(workspaceId, projectId))
         val guest = runGuest
@@ -454,29 +455,9 @@ internal class PackagePlans(
         return mapOf(lists.toString() to "/var/lib/apt/lists", cache.toString() to "/var/cache/apt")
     }
 
-    private inner class SetupTool : Tool {
-        override val name = "shell_glibc_setup"
-        override val requiresWorkspace = true
-        override val description =
-            "Download the Debian arm64 glibc package environment with owner approval. Use only when a package tool says setup is required."
-        override val inputSchema = strictObjectSchema(JsonObject(emptyMap()))
-
-        override fun assess(args: JsonObject) = if (args.isEmpty()) RiskAssessment.EGRESS else RiskAssessment.DENIED
-
-        override fun describe(args: JsonObject) = UiText(
-            "glibc_setup", mapOf(
-                "version" to JsonPrimitive(environment.spec.version),
-                "source" to JsonPrimitive(environment.releaseUrl),
-                "sizeBytes" to JsonPrimitive(environment.spec.size),
-            ),
-        )
-
-        override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
-            require(args.isEmpty())
-            environment.installer.install(context.taskId)
-            return ToolOutcome("Installed ${environment.spec.version}.", target = environment.spec.version, succeeded = true)
-        }
-    }
+    /** The plan digest that owns the apt lists, or null when no plan does (missing, unreadable or malformed owner file). */
+    private fun listsOwner(directory: Path): String? =
+        readSmallFile(directory.resolve(APT_LISTS_OWNER), 128L)?.decodeToString()?.trim()?.takeIf(PlannedPackage.SHA256::matches)
 
     private inner class PlanTool(private val workspaceId: String, private val projectId: String) : Tool {
         override val name = "shell_package_plan"
@@ -527,6 +508,8 @@ internal class PackagePlans(
             // A new request supersedes this workspace's previous plan, even if this one fails. Other workspaces keep theirs.
             val planDirectory = workspaces.directory(workspaceId)
             Files.deleteIfExists(planDirectory.resolve(PLAN_FILE))
+            // The lists this plan refreshes belong to no plan until it is saved.
+            forceDeleteTree(directory.resolve(APT_LISTS_OWNER))
             val binds = prepareApt(directory)
 
             val update = guest.run(
@@ -560,6 +543,9 @@ internal class PackagePlans(
             } catch (_: IllegalArgumentException) {
                 return failure("The resolved plan is not valid. No plan was saved.")
             }
+            // Only this plan's install may reuse these lists; another plan's install fetches its own first. Written before the
+            // plan, so a failed write never leaves a saved plan behind.
+            write(directory.resolve(APT_LISTS_OWNER), "${plan.digest}\n")
             write(planDirectory.resolve(PLAN_FILE), plan.toJson())
             return ToolOutcome(summary(plan, target, resolved.alreadyInstalled), target = plan.digest, succeeded = true)
         }
@@ -657,6 +643,12 @@ internal class PackagePlans(
                 }
                 val before = parseDpkgStatus(staged) ?: throw MutationFailure("The installed package list could not be read.")
 
+                // Lists are reused only when this plan fetched them: another project's plan may have refreshed them since,
+                // and the pinned versions may be gone from the newer index. Foreign or unowned lists are fetched again.
+                if (listsOwner(directory) != plan.digest) {
+                    forceDeleteTree(directory.resolve("$APT_DIR/lists"))
+                    forceDeleteTree(directory.resolve(APT_LISTS_OWNER))
+                }
                 val binds = prepareApt(directory)
                 val archives = directory.resolve("$APT_DIR/cache/archives")
                 val pins = plan.packages.map { "${it.name}=${it.version}" }
@@ -698,7 +690,7 @@ internal class PackagePlans(
                 return failure("${e.message} The installed packages are unchanged.")
             } finally {
                 // Best effort: a failure here must not hide the real result (a committed install is not "unchanged").
-                // Leftovers are removed by `recover` and `prepareApt`.
+                // Leftovers are removed by `recover` and `prepareApt`. The lists owner goes with the lists under APT_DIR.
                 withContext(NonCancellable + Dispatchers.IO) {
                     runCatching { forceDeleteTree(stage) }
                     runCatching { forceDeleteTree(directory.resolve(APT_DIR)) }
@@ -1020,6 +1012,9 @@ internal class PackagePlans(
         /** Apt lists and download cache, bound over the guest's apt directories while planning and installing. */
         const val APT_DIR = "apt"
 
+        /** Beside the apt lists: the digest of the saved plan whose `shell_package_plan` fetched them. */
+        const val APT_LISTS_OWNER = "$APT_DIR/lists-owner"
+
         /** Inside the shared root: `<environment version> <environment sha256>` of the base rootfs it descends from. */
         const val ROOT_MARKER = ".lumynoid-package-root"
 
@@ -1067,7 +1062,7 @@ internal class PackagePlans(
 
         val PACKAGE_NAME = Regex("[a-z0-9][a-z0-9+.\\-]{1,62}")
         const val SETUP_REQUIRED =
-            "The Linux glibc package environment is not set up. Call shell_glibc_setup, then request the plan again. Nothing was contacted."
+            "The Debian base Linux runtime is not set up. Call shell_runtime_setup, then request the plan again. Nothing was contacted."
         const val ENVIRONMENT_DAMAGED =
             "The package environment is damaged or incomplete. Nothing was contacted or changed."
         const val NO_PACKAGES =

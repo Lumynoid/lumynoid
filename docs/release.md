@@ -83,7 +83,7 @@ gh secret set RELEASE_KEY_PASSWORD --env release     # same as the store passwor
    (needs `mmdebstrap` and `snapshot.debian.org`; `verify` installs the former). The build fails unless the archive
    matches the size and SHA-256 in `userland/src/main/assets/lumynoid-userland-glibc.properties`, and the `build` job checks
    that digest again before copying the archive, `debian-inputs.lock` and `debian-packages.tsv` into the release.
-   The app downloads it from `releases/download/<versionName>/` after the owner approves `shell_glibc_setup`, so a release
+   The app downloads it from `releases/download/<versionName>/` after the owner approves `shell_runtime_setup`, so a release
    without this asset breaks package planning. Current asset: `lumynoid-rootfs-debian-trixie-minbase-20261121-r1-arm64.tar.gz`,
    31,598,273 bytes, SHA-256 `9abe69af1d07826ba8c6b9c9dcd6e380eaf7926891b37117f10026778faf1407` (spike 9.1).
    This release path has not been run yet; the first tag after Story 9.2 exercises it.

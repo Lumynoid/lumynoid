@@ -283,11 +283,11 @@ class PackagePlansTest {
         assertEquals(emptyList<Tool>(), plans.tools(context(workspace = null)))
         assertEquals(emptyList<Tool>(), plans.tools(context(project = "bad project")))
         assertEquals(
-            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
+            listOf("shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
             plans.tools(context()).map { it.name },
         )
         assertEquals(
-            listOf("shell_glibc_setup", "shell_package_plan", "shell_package_install"),
+            listOf("shell_package_plan", "shell_package_install"),
             plans.tools(context(), interactive = false).map { it.name },
         )
         assertFalse(Files.exists(storage))
@@ -333,21 +333,12 @@ class PackagePlansTest {
     fun missingEnvironmentRefusesWithSetupMessageAndContactsNothing() {
         val outcome = plan(plans())
         assertEquals(false, outcome.succeeded)
-        assertTrue(outcome.output, "shell_glibc_setup" in outcome.output)
+        // The one setup tool is shell_runtime_setup (9.12).
+        assertTrue(outcome.output, "shell_runtime_setup" in outcome.output)
+        assertFalse(outcome.output, "shell_glibc_setup" in outcome.output)
         assertTrue(calls.isEmpty())
         assertFalse(Files.exists(storage))
         assertFalse(Files.exists(env))
-    }
-
-    @Test
-    fun setupToolIsAnEgressCardForTheGlibcAsset() {
-        val setup = tool(plans(), "shell_glibc_setup")
-        assertEquals(RiskAssessment.EGRESS, setup.assess(JsonObject(emptyMap())))
-        assertEquals(RiskAssessment.DENIED, setup.assess(packagesArgs("jq")))
-        val card = setup.describe(JsonObject(emptyMap()))
-        assertEquals("glibc_setup", card.key)
-        assertEquals("https://example.invalid/${spec.asset}", card.args.getValue("source").content)
-        assertEquals(spec.size, (card.args.getValue("sizeBytes") as JsonPrimitive).content.toLong())
     }
 
     // --- planning
@@ -565,6 +556,99 @@ class PackagePlansTest {
         // Both plans are pending at once, each in its own workspace.
         assertEquals(RiskAssessment.PERSISTENT, tool(plans, "shell_package_install", contextB()).assess(planArgs(other)))
         assertEquals(true, installPlan(plans, digest).succeeded)
+    }
+
+    // --- apt lists ownership (9.12)
+
+    private val listsOwner: Path get() = env.resolve("apt/lists-owner")
+
+    /** The calls of the install run in its staging copy, in order. */
+    private fun stageCalls() = calls.filter { it.root?.fileName?.toString()?.startsWith(".stage-") == true }
+
+    @Test
+    fun aSuccessfulPlanOwnsTheAptListsAndAFailedOneLeavesThemUnowned() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        assertEquals("$digest\n", Files.readAllBytes(listsOwner).decodeToString())
+        assertEquals(setOf("cache", "lists", "lists-owner"), names(env.resolve("apt")))
+
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        val other = planned(plans, "jq", context = contextB())
+        assertEquals("$other\n", Files.readAllBytes(listsOwner).decodeToString())
+
+        installResult = ProcessResult.Exited(100, "E: Unable to locate package nope\n")
+        assertEquals(false, plan(plans, "nope").succeeded)
+        assertFalse(Files.exists(listsOwner))
+    }
+
+    @Test
+    fun anInstallReusesTheListsItsOwnPlanFetched() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        assertEquals(true, installPlan(plans, digest).succeeded)
+        assertEquals(1, aptCalls("update").size)
+        assertTrue(stageCalls().none { "update" in it.argv })
+        // The owner goes with the lists after the attempt.
+        assertEquals(setOf("root"), names(env))
+    }
+
+    @Test
+    fun anInstallFetchesFreshListsWhenAnotherProjectPlannedSince() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        planned(plans, "jq", context = contextB())
+        val lists = env.resolve("apt/lists")
+        val foreign = lists.resolve("only-in-b")
+        Files.write(foreign, byteArrayOf(2))
+
+        var seenAtDownload: Set<String>? = null
+        downloadHandler = { archives, pins ->
+            seenAtDownload = names(lists)
+            downloadAll(archives, pins)
+        }
+        val outcome = installPlan(plans, digest)
+        assertEquals(outcome.output, true, outcome.succeeded)
+        val steps = stageCalls().map { call -> listOf("update", "--download-only", "--no-download").first { it in call.argv } }
+        assertEquals(listOf("update", "--download-only", "--no-download"), steps)
+        // B's lists were deleted before the update, so the download saw only the lists A's install fetched.
+        assertFalse(seenAtDownload.toString(), "only-in-b" in seenAtDownload!!)
+        assertEquals(setOf("root"), names(env))
+    }
+
+    @Test
+    fun aFailedFreshListsFetchFailsTheInstallAsBeforeAndChangesNothing() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        installResult = ProcessResult.Exited(0, printUris("jq" to "1.7.1-6"))
+        planned(plans, "jq", context = contextB())
+
+        updateResult = ProcessResult.Exited(100, "E: Failed to fetch http://deb.debian.org/...\n")
+        val outcome = installPlan(plans, digest)
+        assertEquals(false, outcome.succeeded)
+        assertTrue(outcome.output, "Fetching package metadata failed" in outcome.output)
+        assertTrue(outcome.output, "The installed packages are unchanged." in outcome.output)
+        assertTrue(aptCalls("--download-only").isEmpty())
+        assertEquals(emptySet<String>(), names(env))
+        assertFalse(Files.exists(sharedRoot))
+    }
+
+    @Test
+    fun listsWithoutAnOwnerAreFetchedAgainBeforeDownloading() {
+        installRootfs()
+        val plans = plans()
+        val digest = planned(plans, "python3")
+        Files.delete(listsOwner)
+        assertTrue(Files.list(env.resolve("apt/lists")).use { it.count() } > 1)
+
+        val outcome = installPlan(plans, digest)
+        assertEquals(outcome.output, true, outcome.succeeded)
+        assertEquals(listOf("update", "--download-only", "--no-download"),
+            stageCalls().map { call -> listOf("update", "--download-only", "--no-download").first { it in call.argv } })
     }
 
     @Test
