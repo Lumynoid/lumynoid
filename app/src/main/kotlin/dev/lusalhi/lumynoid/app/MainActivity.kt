@@ -357,7 +357,6 @@ internal fun Screens(
             }
             SkillsScreen(
                 skills = state.skills,
-                canInstall = viewModel.cliSkillsAvailable,
                 onInstall = { packagePicker.launch(arrayOf("*/*")) },
                 onBack = viewModel::closeSkills,
             )

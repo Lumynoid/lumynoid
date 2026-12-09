@@ -1,9 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
-        <service
-            android:name="dev.lusalhi.lumynoid.userland.skill.SkillRuntimeService"
-            android:exported="false"
-            android:isolatedProcess="true"
-            android:process=":skill" />
-    </application>
-</manifest>

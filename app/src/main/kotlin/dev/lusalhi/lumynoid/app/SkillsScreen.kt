@@ -41,7 +41,6 @@ private fun sourceLabel(artifact: SkillArtifact): String = when (artifact.instal
 @Composable
 internal fun SkillsScreen(
     skills: List<SkillArtifact>?,
-    canInstall: Boolean,
     onInstall: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -56,7 +55,7 @@ internal fun SkillsScreen(
             onBack = onBack,
             actions = {
                 PrimaryButton(
-                    stringResource(R.string.skills_install), onInstall, enabled = canInstall,
+                    stringResource(R.string.skills_install), onInstall,
                     icon = R.drawable.ic_lucide_plus,
                 )
             },
@@ -69,12 +68,6 @@ internal fun SkillsScreen(
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                         color = colors.text2,
                     )
-                    if (!canInstall) {
-                        Text(
-                            stringResource(R.string.skills_unavailable),
-                            style = MaterialTheme.typography.bodySmall, color = colors.text3,
-                        )
-                    }
                     Row(
                         Modifier.fillMaxWidth().background(colors.fill, LumynoidShapes.card).padding(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),

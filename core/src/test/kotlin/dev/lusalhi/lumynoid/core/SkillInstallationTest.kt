@@ -20,12 +20,16 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.security.MessageDigest
+import java.util.zip.GZIPOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -78,7 +82,8 @@ class SkillInstallationTest {
             assertEquals(JsonPrimitive(sample.id), pending.call.description.args["skill"])
             assertEquals(JsonPrimitive(sample.version), pending.call.description.args["skillVersion"])
             assertEquals(JsonPrimitive(SkillArtifact.BUNDLED_SOURCE), pending.call.description.args["source"])
-            assertEquals(JsonPrimitive("[]"), pending.call.description.args["skillOfflineCommands"])
+            // No runtime grant is offered any more (6.12): the card names only the skill and its source.
+            assertEquals(setOf("skill", "skillVersion", "skillSha256", "source"), pending.call.description.args.keys)
             assertTrue(fixture.store.records.isEmpty())
             assertTrue(runner.resolve(approvalId, ApprovalDecision.APPROVE))
             assertFalse(runner.resolve(approvalId, ApprovalDecision.APPROVE))
@@ -230,8 +235,87 @@ class SkillInstallationTest {
         for (task in listOf(call, text)) {
             assertTrue(fixture.events.of(task).none { it is TaskEvent.ApprovalRequested || it is TaskEvent.ToolCallRequested })
         }
-        assertEquals(0, fixture.cliCalls)
+        assertEquals(0, fixture.toolCalls)
         assertEquals(0, fixture.store.writes)
+    }
+
+    @Test
+    fun npmPackageInstallCardBindsBothHashesAndNamesNoRuntime() = runTest {
+        val fixture = Fixture(this)
+        val runner = fixture.runner()
+        val archive = npmArchive(manifest = """{"name":"@tools/sample","version":"2.0.0"}""")
+        val artifact = SkillArtifact.fromNpmArchive(archive)
+        val npmPackage = assertNotNull(artifact.npmPackage)
+        val task = runner.submitSkillInstall(chat.conversationId, artifact, SkillArtifact.LOCAL_SOURCE, "sample-2.0.0.tgz")
+        runCurrent()
+
+        val pending = runner.pendingApprovals.value.values.single().event.approval
+        assertEquals(RiskAssessment.PERSISTENT, pending.risk)
+        assertEquals("skill_install", pending.call.description.key)
+        assertEquals(
+            mapOf(
+                "skill" to JsonPrimitive("sample"),
+                "skillVersion" to JsonPrimitive("2.0.0"),
+                "skillSha256" to JsonPrimitive(artifact.sha256),
+                "source" to JsonPrimitive(SkillArtifact.LOCAL_SOURCE),
+                "skillSourceDocument" to JsonPrimitive("sample-2.0.0.tgz"),
+                "package" to JsonPrimitive("@tools/sample"),
+                "skillArchiveSha256" to JsonPrimitive(npmPackage.sha256),
+            ),
+            pending.call.description.args,
+        )
+        assertEquals(sha256(archive), npmPackage.sha256)
+        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
+        assertEquals(1, fixture.store.writes)
+        fixture.assertNoDispatch()
+    }
+
+    @Test
+    fun npmPackageNeedsNoEntrypointAndItsSourceRulesAreUnchanged() {
+        // No bin or main, dependencies and lifecycle scripts: npm is only the packaging format now.
+        val artifact = SkillArtifact.fromNpmArchive(npmArchive(
+            manifest = """{"name":"sample","version":"2.0.0","dependencies":{"left-pad":"^1.0.0"},"scripts":{"install":"exit 97"}}""",
+        ))
+        assertEquals("sample", assertNotNull(artifact.npmPackage).packageName)
+        assertEquals("https://downloads.example/sample.tgz",
+            artifact.withInstallApproval("https://downloads.example/sample.tgz").installSource)
+        assertNull(artifact.withInstallApproval("https://downloads.example/sample.tgz", "ignored.tgz").localDocumentName)
+        assertEquals("sample.tgz", artifact.withInstallApproval(SkillArtifact.LOCAL_SOURCE, "sample.tgz").localDocumentName)
+        for (source in listOf(SkillArtifact.BUNDLED_SOURCE, "http://downloads.example/sample.tgz", "https://bad host/")) {
+            assertFailsWith<IllegalArgumentException>(source) { artifact.withInstallApproval(source) }
+        }
+        assertFailsWith<IllegalArgumentException> { sample.withInstallApproval(SkillArtifact.LOCAL_SOURCE) }
+        // The version must still match SKILL.md.
+        assertFailsWith<IllegalArgumentException> {
+            SkillArtifact.fromNpmArchive(npmArchive(manifest = """{"name":"sample","version":"2.0.1"}"""))
+        }
+    }
+
+    @Test
+    fun installedPackageSkillsAddNoRunToolAndAProviderCannotExposeOne() = runTest {
+        val fixture = Fixture(this)
+        val installed = SkillArtifact.fromNpmArchive(npmArchive(
+            manifest = """{"name":"sample","version":"2.0.0","bin":"index.cjs","lumynoid":{"offlineCommands":[["status"]]}}""",
+        ))
+        val catalog = object : SkillCatalog {
+            override suspend fun install(artifact: SkillArtifact) = error("No install in this test")
+            override suspend fun active() = listOf(installed)
+        }
+        val tools = mutableListOf<List<String>>()
+        val runner = fixture.runner(toolName = "skill_run", catalog = catalog, modelReply = { request ->
+            tools += request.tools.map { it.name }
+            flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done)
+        })
+        val task = runner.submit(chat)
+        runCurrent()
+
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
+        assertEquals(listOf(emptyList<String>()), tools)
+        // The package skill still reaches the model as instructions.
+        assertTrue(fixture.requests.single().messages.any { it.role == Role.SYSTEM && it.content == installed.instructions })
+        assertEquals(0, fixture.toolCalls)
     }
 
     @Test
@@ -289,7 +373,7 @@ class SkillInstallationTest {
         runCurrent()
 
         assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
-        assertEquals(1, fixture.cliCalls)
+        assertEquals(1, fixture.toolCalls)
         val original = listOf(PROJECT_RULES, previous.instructions, other.instructions)
         val pinned = fixture.requests.map { request -> request.messages.filter { it.role == Role.SYSTEM }.map { it.content } }
         assertEquals(4, pinned.size)
@@ -321,7 +405,7 @@ class SkillInstallationTest {
         assertEquals(FailureReason.APPROVAL_EXPIRED, fixture.events.failure(expired))
         assertIs<TaskEvent.TaskCancelled>(fixture.events.of(cancelled).last())
         assertEquals(1, fixture.requests.size)
-        assertEquals(0, fixture.cliCalls)
+        assertEquals(0, fixture.toolCalls)
         assertEquals(0, fixture.store.writes)
     }
 
@@ -369,26 +453,27 @@ class SkillInstallationTest {
         val events: DurableEvents = DurableEvents(),
     ) {
         val requests = mutableListOf<LlmRequest>()
-        var cliCalls = 0
+        var toolCalls = 0
         var registryReads = 0
         var budgetReads = 0
 
         fun runner(
             scope: CoroutineScope = test.backgroundScope,
             toolName: String = "shell_fixture",
+            catalog: SkillCatalog = store.open(),
             modelReply: (LlmRequest) -> Flow<LlmChunk> = { request ->
                 flowOf(LlmChunk.TextDelta(request.messages.last { it.role == Role.SYSTEM }.content), LlmChunk.Done)
             },
         ): TaskRunner {
             val tool = object : Tool {
                 override val name = toolName
-                override val description = "Fixture CLI"
+                override val description = "Fixture tool"
                 override val inputSchema = JsonObject(emptyMap())
                 override fun assess(args: JsonObject) = RiskAssessment.PERSISTENT
                 override fun describe(args: JsonObject) = UiText("shell_fixture")
                 override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
-                    cliCalls++
-                    return ToolOutcome("CLI result")
+                    toolCalls++
+                    return ToolOutcome("Tool result")
                 }
             }
             return TaskRunner(
@@ -405,7 +490,7 @@ class SkillInstallationTest {
                 maxLlmCalls = { budgetReads++; DEFAULT_MAX_LLM_CALLS },
                 resolveWorkspace = { ConversationWorkspace.Project("project") },
                 instructionsForWorkspace = { PROJECT_RULES },
-                skillCatalog = store.open(),
+                skillCatalog = catalog,
             )
         }
 
@@ -413,7 +498,7 @@ class SkillInstallationTest {
             assertTrue(requests.isEmpty())
             assertEquals(0, registryReads)
             assertEquals(0, budgetReads)
-            assertEquals(0, cliCalls)
+            assertEquals(0, toolCalls)
         }
     }
 
@@ -483,5 +568,35 @@ class SkillInstallationTest {
 
         fun artifact(version: String = "2.0", body: String = "sample marker\nFull instruction body.\n", id: String = "sample") =
             SkillArtifact.fromDocument("---\nname: $id\nmetadata:\n  version: $version\n---\n$body")
+
+        fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+
+        /** A minimal npm tarball: `package/SKILL.md` for skill `sample` 2.0.0, the given `package.json`, one script. */
+        fun npmArchive(manifest: String): ByteArray {
+            val files = mapOf(
+                "SKILL.md" to "---\nname: sample\nmetadata:\n  version: 2.0.0\n---\nPackaged sample instructions.\n",
+                "package.json" to manifest,
+                "index.cjs" to "console.log('sample')\n",
+            )
+            val archive = ByteArrayOutputStream()
+            GZIPOutputStream(archive).use { gzip ->
+                for ((path, text) in files) {
+                    val data = text.encodeToByteArray()
+                    val header = ByteArray(512)
+                    "package/$path".encodeToByteArray().copyInto(header)
+                    "0000644".encodeToByteArray().copyInto(header, 100)
+                    data.size.toString(8).padStart(11, '0').encodeToByteArray().copyInto(header, 124)
+                    "ustar\u000000".encodeToByteArray().copyInto(header, 257)
+                    header.fill(32, 148, 156)
+                    header.sumOf { it.toInt() and 255 }.toString(8).padStart(6, '0').encodeToByteArray().copyInto(header, 148)
+                    header[154] = 0
+                    gzip.write(header)
+                    gzip.write(data)
+                    gzip.write(ByteArray((512 - data.size % 512) % 512))
+                }
+                gzip.write(ByteArray(1024))
+            }
+            return archive.toByteArray()
+        }
     }
 }

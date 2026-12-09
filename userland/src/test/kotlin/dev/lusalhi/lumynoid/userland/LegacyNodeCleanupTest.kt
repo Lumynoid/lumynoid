@@ -13,7 +13,8 @@ import java.nio.file.Path
 
 /**
  * An update to 9.11 deletes the pinned Node download (`files/userland-node`) and the old per-workspace npm installs
- * (`files/coding-installs`), and nothing else: workspaces, the package environment, plans, the rootfs and skill data stay.
+ * (`files/coding-installs`), and nothing else: workspaces, the package environment, plans, the rootfs and installed skills
+ * stay. The retired skill runtime's files have their own step ([LegacySkillRuntimeCleanupTest]).
  */
 class LegacyNodeCleanupTest {
     @get:Rule val folder = TemporaryFolder()
@@ -46,7 +47,6 @@ class LegacyNodeCleanupTest {
         write("package-plans/workspace-a/plan.json")
         write("userland-glibc/debian-trixie-minbase-20261121-r1/usr/bin/cat")
         write("skills/baw/SKILL.md")
-        write("skill-runtime/npm-cache/entry")
     }
 
     /** What a version before 9.11 left, with directories made read-only or unreadable by npm or tar. */

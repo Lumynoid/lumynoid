@@ -8,7 +8,6 @@ import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
-import dev.lusalhi.lumynoid.app.skill.AndroidCliSkillRuntime
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
@@ -44,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** Composition root (AD-1): the only place adapters are assembled, by hand and without a DI framework. */
 class AppGraph(private val application: Application) {
@@ -79,7 +79,6 @@ class AppGraph(private val application: Application) {
     }
 
     internal val themeMode = ThemeModeSetting(application)
-    internal val cliSkills by lazy { AndroidCliSkillRuntime(application) }
     val userland by lazy { UserlandRuntime.create(application, httpClient) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
@@ -161,7 +160,6 @@ class AppGraph(private val application: Application) {
                     data.conversations.workspace(task.conversationId) != null
             },
             skillCatalog = data.skills,
-            cliSkillRuntime = cliSkills,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
 
@@ -191,8 +189,8 @@ class AppGraph(private val application: Application) {
     /**
      * Deletes what older versions left, in order: the retired pre-Debian rootfs folder, the per-project package roots of a
      * version before the shared package environment (plans stay), and the pinned Node download with the per-project npm
-     * installs. Workspaces stay. Each step logs its own failure and does not stop the next; a failed step is retried at the
-     * next start.
+     * installs, then the isolated skill runtime's files (installed skills stay). Workspaces stay. Each step logs its own
+     * failure and does not stop the next; a failed step is retried at the next start.
      */
     internal fun removeLegacyUserlandData() {
         if (Application.getProcessName() != application.packageName) return
@@ -202,6 +200,7 @@ class AppGraph(private val application: Application) {
                     "LegacyRootfsCleanup" to { UserlandRuntime.removeLegacyRootfs(application) },
                     "LegacyPackageRootCleanup" to { UserlandRuntime.removeLegacyPackageRoots(application) },
                     "LegacyNodeCleanup" to { UserlandRuntime.removeLegacyNodeAndInstalls(application) },
+                    legacySkillRuntimeCleanup(application.filesDir, application.cacheDir),
                 ),
             ) { tag, e -> Log.w(tag, "Cleanup paused; will retry when the app starts again", e) }
         }
@@ -310,6 +309,13 @@ internal suspend fun resolvePublishedArtifact(
 }
 
 /**
+ * The step that deletes what the isolated skill runtime of a version before 6.12 left: `files/skill-runtime` and
+ * `cache/skill-*.snapshot`. The installed-skill catalog stays.
+ */
+internal fun legacySkillRuntimeCleanup(files: File, cache: File): Pair<String, suspend () -> Unit> =
+    "LegacySkillRuntimeCleanup" to { UserlandRuntime.removeLegacySkillRuntime(files, cache) }
+
+/**
  * Runs each `(tag, step)` in order. A failing step is passed to [warn] with its tag and does not stop the next one;
  * cancellation is never swallowed.
  */
@@ -331,8 +337,6 @@ internal suspend fun runLegacyCleanups(
 class LumynoidApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        // A bindIsolatedService instance has its own UID and cannot access app storage.
-        if (getProcessName().startsWith("$packageName:skill")) return
         if (Build.VERSION.SDK_INT >= 30 && getProcessName() == "$packageName:preview") {
             WebView.setDataDirectorySuffix("preview")
         }

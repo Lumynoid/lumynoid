@@ -6,15 +6,10 @@ import android.provider.OpenableColumns
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.Response
 
-/** SAF URIs are opened by the app, never recorded or granted to the worker. */
+/** SAF URIs are opened by the app and never recorded. */
 internal suspend fun <T> ContentResolver.withSkillDocument(
     uri: Uri,
     maxBytes: Int,
@@ -44,24 +39,3 @@ internal class SkillInstallProposal(
     val source: String,
     val localDocumentName: String? = null,
 )
-
-/** A single cancelable response. Transport errors are never exposed to the caller. */
-internal suspend fun <T : Any> skillResponse(
-    dispatch: (Callback) -> Call?,
-    decode: (Response) -> T?,
-): T? = suspendCancellableCoroutine { result ->
-    if (!result.isActive) return@suspendCancellableCoroutine
-    val call = dispatch(object : Callback {
-        override fun onFailure(call: Call, e: IOException) { result.resume(null) }
-
-        override fun onResponse(call: Call, response: Response) {
-            val value = try {
-                response.use { if (result.isActive) decode(it) else null }
-            } catch (_: IOException) {
-                null
-            }
-            result.resume(value)
-        }
-    })
-    if (call == null) result.resume(null) else result.invokeOnCancellation { call.cancel() }
-}

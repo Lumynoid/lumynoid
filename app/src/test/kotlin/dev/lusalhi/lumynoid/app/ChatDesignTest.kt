@@ -116,6 +116,62 @@ class ChatDesignTest {
         assertEquals(listOf("expectedSha256", "unexpectedField"), approvalFieldSplit(replace, approvalSummaryKeys(replace, null)).details)
     }
 
+    /** 6.12 removed the skill runtime; chats that hold its cards and FINANCIAL approvals still open with their labels. */
+    @Test
+    fun oldSkillRuntimeCardsKeepTheirLabelsIconsAndFields() {
+        val history = mapOf(
+            "skill_run" to (R.string.tool_skill_run to R.drawable.ic_lucide_puzzle),
+            "skill_account_pair" to (R.string.tool_skill_account_pair to R.drawable.ic_lucide_key_round),
+            "skill_account_read" to (R.string.tool_skill_account_read to R.drawable.ic_lucide_key_round),
+            "skill_financial_preview" to (R.string.tool_skill_financial_preview to R.drawable.ic_lucide_shield_check),
+            "skill_financial_execute" to (R.string.tool_skill_financial_execute to R.drawable.ic_lucide_shield_check),
+        )
+        for ((key, labels) in history) {
+            assertTrue(key, key in TOOL_CARD_KEYS)
+            assertEquals(key, labels.first, toolTitle(UiText(key)))
+            assertEquals(key, labels.second, toolIcon(key))
+        }
+        assertEquals(R.string.tool_risk_skill_run, riskLabelRes(RiskAssessment.EGRESS, "skill_run"))
+        assertEquals(R.string.tool_risk_financial, riskLabelRes(RiskAssessment.FINANCIAL, "skill_financial_execute"))
+        assertEquals(R.drawable.ic_lucide_triangle_alert, riskIcon(RiskAssessment.FINANCIAL))
+        // Install cards from before 6.12 named an entrypoint and an offline command grant.
+        for ((key, label) in mapOf(
+            "skillEntrypoint" to R.string.tool_field_skill_entrypoint,
+            "skillOfflineCommands" to R.string.tool_field_skill_offline_commands,
+            "skillCommand" to R.string.tool_field_skill_command,
+            "skillInternet" to R.string.tool_field_skill_internet,
+            "skillAccountReads" to R.string.tool_field_skill_account_reads,
+            "financialAsset" to R.string.tool_field_financial_asset,
+            "financialAmount" to R.string.tool_field_financial_amount,
+            "financialDestination" to R.string.tool_field_financial_destination,
+            "financialNetwork" to R.string.tool_field_financial_network,
+        )) assertEquals(key, label, fieldLabel(key))
+
+        val stored = listOf(
+            approvalRow("skill_install", prim(
+                "skill" to "s", "skillVersion" to "1", "skillSha256" to "h", "source" to "local-document",
+                "package" to "p", "skillArchiveSha256" to "h2", "skillEntrypoint" to "index.cjs",
+                "skillOfflineCommands" to "[[\"status\"]]",
+            ), risk = RiskAssessment.PERSISTENT),
+            approvalRow("skill_run", prim(
+                "skill" to "s", "skillVersion" to "1", "skillSha256" to "h", "skillArchiveSha256" to "h2",
+                "skillCommand" to "[\"node\",\"index.cjs\",\"status\"]", "skillInternet" to "true",
+            )),
+            approvalRow("skill_account_read", prim("skill" to "s", "skillAccountReads" to "1")),
+            approvalRow("skill_financial_execute", prim(
+                "skill" to "s", "financialAsset" to "TST", "financialAmount" to "1000.5",
+                "financialDestination" to "d", "financialNetwork" to "n",
+            ), risk = RiskAssessment.FINANCIAL, resolution = ApprovalResolution.APPROVED),
+        )
+        for (row in stored) {
+            val description = row.event.approval.call.description
+            val split = approvalFieldSplit(description, approvalSummaryKeys(description, null))
+            assertEquals(description.key, description.args.keys, (split.face + split.details).toSet())
+            val expected = if (row.resolution == ApprovalResolution.APPROVED) ApprovalStatus.APPROVED else ApprovalStatus.INACTIVE
+            assertEquals(description.key, expected, approvalStatus(row, null, 1L))
+        }
+    }
+
     @Test
     fun scheduleApprovalFieldsAreSummarisedOrKept() {
         fun summary(description: UiText) = scheduleCardSummary(

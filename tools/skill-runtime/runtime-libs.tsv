@@ -1,9 +1,0 @@
-libcares.so	libskill_cares.so
-libc++_shared.so	libskill_cxx.so
-libcrypto.so.3	libskill_crypto.so
-libicudata.so.79	libskill_icudata.so
-libicui18n.so.79	libskill_icui18n.so
-libicuuc.so.79	libskill_icuuc.so
-libsqlite3.so	libskill_sqlite.so
-libssl.so.3	libskill_ssl.so
-libz.so.1	libskill_z.so

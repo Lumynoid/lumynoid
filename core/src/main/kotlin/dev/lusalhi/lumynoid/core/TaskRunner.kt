@@ -19,7 +19,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
@@ -75,7 +74,6 @@ class TaskRunner(
     /** Checked inside [admissionLock] for [Origin.Scheduled] requests so deleted/disabled schedules never admit tasks (AD-16). */
     private val isScheduledRunActive: suspend (String) -> Boolean = { true },
     private val skillCatalog: SkillCatalog? = null,
-    private val cliSkillRuntime: CliSkillRuntime? = null,
 ) : ApprovalPort {
     private class SkillInstall(val artifact: SkillArtifact)
 
@@ -233,14 +231,11 @@ class TaskRunner(
     suspend fun submitSkillInstall(
         conversationId: String,
         artifact: SkillArtifact,
-        source: String = if (artifact.cli == null) SkillArtifact.BUNDLED_SOURCE else SkillArtifact.LOCAL_SOURCE,
+        source: String = if (artifact.npmPackage == null) SkillArtifact.BUNDLED_SOURCE else SkillArtifact.LOCAL_SOURCE,
         localDocumentName: String? = null,
     ): String {
         checkNotNull(skillCatalog) { "Skill catalog unavailable" }
-        require(artifact.cli == null || cliSkillRuntime?.available == true) { "CLI skill runtime unavailable" }
-        val commands = if (cliSkillRuntime?.financialSkills?.containsKey(artifact.id) == true) emptyList()
-            else artifact.cli?.proposedOfflineCommands.orEmpty()
-        val snapshot = artifact.withInstallApproval(source, commands, localDocumentName)
+        val snapshot = artifact.withInstallApproval(source, localDocumentName)
         return checkNotNull(enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = SkillInstall(snapshot)))
     }
 
@@ -748,7 +743,7 @@ class TaskRunner(
             } catch (_: IOException) {
                 return SliceResult.Failed(FailureReason.SKILL_CATALOG_UNREADABLE)
             }
-            val registry = registryFor(task, skills)
+            val registry = registryFor(task)
             val prompt = ContextAssembler.capture(
                 events.history(task.request.conversationId),
                 task.taskId,
@@ -840,7 +835,6 @@ class TaskRunner(
             val original = round.calls[round.nextCall]
             val call = round.fallback ?: original
             val risk = call.tool.assess(call.args)
-            val skillRun = call.tool as? SkillRunTool
             val approvalDeadline = resumedApproval?.elapsedDeadline
             if (resumedApproval != null) {
                 val approval = resumedApproval.approval
@@ -858,9 +852,7 @@ class TaskRunner(
                 resumedApproval = null
             } else {
                 check(round.fallback == null) { "Backup execution must resume from its own approval" }
-                if (model == null && risk != RiskAssessment.EGRESS ||
-                    risk == RiskAssessment.FINANCIAL && skillRun != null && !skillRun.hasActiveRevision(call.args)
-                ) {
+                if (model == null && risk != RiskAssessment.EGRESS) {
                     recordToolDenial(task, call.call.id)
                     return SliceResult.Failed(FailureReason.TOOL_DENIED)
                 }
@@ -883,14 +875,11 @@ class TaskRunner(
                             if (elapsedMillis() >= deadline) throw SearchApprovalExpiredException()
                         }
                     }
-                    skillRun != null -> skillRun.executeWithApproval(call.args, task.context, approvalDeadline)
                     else -> call.tool.execute(call.args, task.context)
                 }
-            } catch (_: SkillApprovalExpiredException) {
-                return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
             } catch (e: Exception) {
                 if (e is SearchApprovalExpiredException) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
-                if (e !is FallbackDestinationChangedException && e !is SkillApprovalChangedException) throw e
+                if (e !is FallbackDestinationChangedException) throw e
                 recordToolDenial(task, call.call.id)
                 return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
             }
@@ -900,7 +889,7 @@ class TaskRunner(
                 modelCallId = if (failedSearch == null && model != null) original.call.id else null,
             )
             val recorded = withContext(NonCancellable) {
-                if (model != null && (skillRun == null || risk != RiskAssessment.FINANCIAL)) {
+                if (model != null) {
                     append(task, result)
                 } else if (!tryAppendAudit(task, result)) {
                     // Retry the audit, not an action already dispatched.
@@ -923,17 +912,11 @@ class TaskRunner(
         return null
     }
 
-    private fun registryFor(task: Task, skills: List<SkillArtifact>): Map<String, ToolRegistry.Entry> {
+    /** Install is app-origin only, and no skill runtime exists (AD-21): a provider can never expose either name. */
+    private fun registryFor(task: Task): Map<String, ToolRegistry.Entry> {
         val snapshot = tools.snapshot(task.context, task.request)
-        val base = if (SKILL_INSTALL !in snapshot && SKILL_RUN !in snapshot) snapshot
+        return if (SKILL_INSTALL !in snapshot && SKILL_RUN !in snapshot) snapshot
             else snapshot.filterKeys { it != SKILL_INSTALL && it != SKILL_RUN }
-        val runtime = cliSkillRuntime ?: return base
-        val catalog = skillCatalog ?: return base
-        if (!runtime.available || task.request.origin != Origin.User) return base
-        val cli = skills.filter { it.cli != null }
-        if (cli.isEmpty()) return base
-        val tool = SkillRunTool(cli, catalog, runtime, task.context, elapsedMillis)
-        return base + (tool.name to ToolRegistry.Entry(ToolDefinition(tool.name, tool.description, tool.inputSchema), tool))
     }
 
     private suspend fun runSkillInstall(
@@ -960,21 +943,9 @@ class TaskRunner(
         if (description != waiting.approval.call.description) return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
         ensureRunnable(task)
         if (elapsedMillis() >= waiting.elapsedDeadline) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
-        val cli = action.artifact.cli
-        val verified = if (cli == null) true else try {
-            checkNotNull(cliSkillRuntime).verifyInstall(cli)
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
-        }
-        ensureRunnable(task)
-        if (elapsedMillis() >= waiting.elapsedDeadline) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
         // Once a change begins, finish its audit even if cancellation arrives during the commit.
         withContext(NonCancellable) {
             val outcome = try {
-                check(verified) { "Offline npm install failed" }
                 checkNotNull(skillCatalog).install(action.artifact)
                 ToolOutcome("Skill installed.", succeeded = true)
             } catch (e: CancellationException) {
@@ -999,24 +970,18 @@ class TaskRunner(
         return SliceResult.Recorded
     }
 
-    private fun installDescription(artifact: SkillArtifact): UiText {
-        val commands = JsonArray(artifact.approvedOfflineCommands.map { command ->
-            JsonArray(command.map(::JsonPrimitive))
-        })
-        return UiText(SKILL_INSTALL, buildMap {
+    private fun installDescription(artifact: SkillArtifact): UiText =
+        UiText(SKILL_INSTALL, buildMap {
             put("skill", JsonPrimitive(artifact.id))
             put("skillVersion", JsonPrimitive(artifact.version))
             put("skillSha256", JsonPrimitive(artifact.sha256))
             artifact.installSource?.let { put("source", JsonPrimitive(it)) }
             artifact.localDocumentName?.let { put("skillSourceDocument", JsonPrimitive(it)) }
-            artifact.cli?.let {
+            artifact.npmPackage?.let {
                 put("package", JsonPrimitive(it.packageName))
                 put("skillArchiveSha256", JsonPrimitive(it.sha256))
-                put("skillEntrypoint", JsonPrimitive(it.entrypoint))
             }
-            put("skillOfflineCommands", JsonPrimitive(commands.toString()))
         })
-    }
 
     private suspend fun pauseForBackup(
         task: Task,

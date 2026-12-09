@@ -33,11 +33,6 @@ jobs:
         with:
           packages: 'platforms;android-37.0 build-tools;37.0.0 ndk;28.2.13676358'
 
-      - name: Install native runtime build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y patchelf
-
       - name: Keep :core free of Android, Ktor and Room (AD-1)
         run: |
           ./gradlew -q :core:dependencies --configuration runtimeClasspath > core-deps.txt
@@ -63,8 +58,7 @@ jobs:
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 4 "$apk"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$apk"
-          python3 tools/userland/verify-apk.py "$apk" \
-            --skill-jni-dir userland/build/userland/skill-runtime/jni/arm64-v8a
+          python3 tools/userland/verify-apk.py "$apk"
 
       - uses: actions/upload-artifact@v7
         with:

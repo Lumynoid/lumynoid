@@ -39,7 +39,10 @@ import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import dev.lusalhi.lumynoid.core.UuidV7
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.CompletableDeferred
@@ -114,6 +117,47 @@ class PersistenceTest {
         assertEquals("world", (reopened[1] as TaskEvent.AssistantMessage).text)
         assertEquals(conversation.id, conversationPort(second.dao(), Clock { 20L }).latest()?.id)
         second.close()
+    }
+
+    /**
+     * Approval events for `skill_run` and `skill_financial_execute`, encoded by the baseline (dae932b) serializer before
+     * 6.12 removed the skill runtime. Old chats must still read them as approvals, not as [TaskEvent.Unknown].
+     */
+    @Test
+    fun storedSkillRuntimeApprovalsFromBefore612StillDecode() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val dao = db.dao()
+        val payloads = assertNotNull(javaClass.getResourceAsStream("/legacy-skill/skill-approval-events.jsonl"))
+            .use { it.readBytes().decodeToString() }.lines().filter { it.isNotBlank() }
+        assertEquals(2, payloads.size)
+        payloads.forEachIndexed { index, payload ->
+            val id = (Json.parseToJsonElement(payload) as JsonObject).getValue("id").jsonPrimitive.content
+            dao.insertEvent(TaskEventEntity(id = id, taskId = "t1", conversationId = "c", at = 10L + index, payload = payload))
+        }
+
+        val (run, execute) = repository(dao).history("c").map { assertIs<TaskEvent.ApprovalRequested>(it).approval }
+        assertEquals(RiskAssessment.EGRESS, run.risk)
+        assertEquals("skill_run", run.call.call.name)
+        assertEquals("skill_run", run.call.description.key)
+        assertEquals(
+            setOf("skill", "skillVersion", "skillSha256", "skillArchiveSha256", "skillCommand", "skillInternet"),
+            run.call.description.args.keys,
+        )
+        assertEquals("""["node","index.cjs","status"]""", run.call.description.args.getValue("skillCommand").content)
+        assertEquals(JsonPrimitive(true), run.call.description.args["skillInternet"])
+
+        assertEquals(RiskAssessment.FINANCIAL, execute.risk)
+        assertEquals("skill_run", execute.call.call.name)
+        assertEquals("skill_financial_execute", execute.call.description.key)
+        assertEquals(
+            mapOf(
+                "financialAsset" to "USDT", "financialAmount" to "1000.5",
+                "financialDestination" to "fixture-target", "financialNetwork" to "fixture-net",
+            ),
+            execute.call.description.args.filterKeys { it.startsWith("financial") }.mapValues { it.value.content },
+        )
+        assertEquals("fixture", execute.call.description.args.getValue("skill").content)
+        db.close()
     }
 
     @Test

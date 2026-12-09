@@ -2,36 +2,28 @@ package dev.lusalhi.lumynoid.core
 
 import java.security.MessageDigest
 
-/** The exact instruction document and optional offline npm package presented for installation. */
+/** The exact instruction document and optional npm package presented for installation. */
 class SkillArtifact private constructor(
     val id: String,
     val version: String,
     val document: String,
     val sha256: String,
     val instructions: String,
-    val cli: CliSkillPackage? = null,
+    val npmPackage: SkillPackageArchive? = null,
     val installSource: String? = null,
     val localDocumentName: String? = null,
-    val approvedOfflineCommands: List<List<String>> = emptyList(),
 ) {
-    /** Bind an installation decision to this immutable archive, never to a future proposal. */
-    fun withInstallApproval(
-        source: String,
-        commands: List<List<String>>,
-        localDocumentName: String? = null,
-    ): SkillArtifact {
+    /** Bind an installation decision to this immutable document or archive. */
+    fun withInstallApproval(source: String, localDocumentName: String? = null): SkillArtifact {
         val validSource = when {
-            cli == null -> source == BUNDLED_SOURCE
+            npmPackage == null -> source == BUNDLED_SOURCE
             source == LOCAL_SOURCE -> true
             else -> source.startsWith("https://") && source.length <= 2_048 &&
                 source.none { it.isWhitespace() || it.isISOControl() }
         }
         require(validSource) { "Invalid skill install source" }
-        val proposed = cli?.proposedOfflineCommands.orEmpty()
-        require(commands.isEmpty() || commands == proposed) { "Approval does not match the archive" }
         val name = localDocumentName?.takeIf { source == LOCAL_SOURCE && it.isSkillDocumentName() }
-        return SkillArtifact(id, version, document, sha256, instructions, cli, source, name,
-            if (commands.isEmpty()) emptyList() else proposed)
+        return SkillArtifact(id, version, document, sha256, instructions, npmPackage, source, name)
     }
 
     companion object {
@@ -45,8 +37,8 @@ class SkillArtifact private constructor(
         private val frontMatterBoundary = Regex("(?m)^---\\r?\\n")
 
         fun fromNpmArchive(bytes: ByteArray): SkillArtifact {
-            val (skill, cli) = CliSkillPackage.parse(bytes)
-            return SkillArtifact(skill.id, skill.version, skill.document, skill.sha256, skill.instructions, cli)
+            val (skill, npmPackage) = SkillPackageArchive.parse(bytes)
+            return SkillArtifact(skill.id, skill.version, skill.document, skill.sha256, skill.instructions, npmPackage)
         }
 
         /** Reads the bundled subset: a plain name and metadata.version in the document's front matter. */
@@ -81,4 +73,19 @@ interface SkillCatalog {
 
     /** Read active, integrity-checked revisions in ascending skill ID order. */
     suspend fun active(): List<SkillArtifact>
+}
+
+internal fun String.isSkillDocumentName(): Boolean =
+    length in 1..160 && '/' !in this && '\\' !in this && hasVisibleScalars()
+
+private fun String.hasVisibleScalars(): Boolean {
+    var index = 0
+    while (index < length) {
+        val codePoint = codePointAt(index)
+        if (codePoint in 0xD800..0xDFFF || Character.isISOControl(codePoint) ||
+            Character.getType(codePoint) == Character.FORMAT.toInt()
+        ) return false
+        index += Character.charCount(codePoint)
+    }
+    return true
 }

@@ -29,16 +29,10 @@ At the start of each chat task, `ContextAssembler.capture` pins the project inst
 
 Pinned messages count toward the context limit before historical turns are fitted. They are never shortened. If required context exceeds the available window, the task fails before sending a provider request.
 
-## Epic 6: local CLI skills
+## Epic 6: local skill packages
 
-On arm64 Android, open **Settings → Skills → Install skill** and pick a local `.tgz` or `.tar.gz` npm package. The app opens a new chat titled after the file with one install card showing the source, exact revision, digest, entrypoint, and reusable permissions. Approve or decline it there. Approval uses the inspected bytes; it does not download anything or start a runtime call.
+Open **Settings → Skills → Install skill** and pick a local `.tgz` or `.tar.gz` npm package. The app opens a new chat titled after the file with one install card showing the skill, its version and SKILL.md digest, the source, the file name, the npm package name and the archive digest. Approve or decline it there. Approval uses the inspected bytes; nothing is downloaded or run.
 
-A package must contain `SKILL.md`, match its declared version, and declare a JavaScript entrypoint. Self-contained packages install offline without lifecycle scripts; registry dependencies and native addons are not supported. In `package.json`, a skill may propose an exact argument list under `lumynoid.offlineCommands`, for example `{"lumynoid":{"offlineCommands":[["status","--brief"]]}}`. If the install is approved, that exact command can run again on that revision without another card, and without network access. An older installation does not gain permission from a proposal on disk.
+A package must contain `package/SKILL.md` and `package/package.json`, with a valid npm name and a `version` equal to the SKILL.md `metadata.version`. npm is only the packaging format: `bin`, `main`, dependencies and scripts are not read, and nothing runs at install. The installed skill adds its instructions to new tasks; the app has no skill runtime and no `skill_run` tool (decision of 2026-12-09). Skill scripts will run through PRoot from Story 6.13.
 
-Calls outside an approved offline command still require their own card showing the revision, exact arguments, and network access, or are blocked. The isolated worker has no access to project files. Its output can enter the model context and action log.
-
-Inside the skill, the app brokers `lumynoid.request({op: "get", url})` for HTTPS GET (reply has `status` and `bodyBase64`), and `wss-open`, `wss-send` (`text`), `wss-receive`, and `wss-close` for secure WebSocket text. Replies have `ok` or an error. The grant lasts for the displayed run only; direct sockets, redirects, private network routes, and account credentials are not available.
-
-Install the **Lumynoid Skill Test** APK on an arm64 handset, open it, and select **Run Test**. All three checks need internet but no ADB, account, or hosted fixture. Select **Salin laporan** to copy the result and device information. Record the APK digest with the report and keep handset evidence separate from emulator results.
-
-For the separate Android runtime instrumentation test, **Ekspor fixture npm** exports the fixture package for that test to pick.
+Skills installed by an older version keep their instructions and archive. Their approved offline commands are dropped, and chats that hold old skill run, account or financial cards still show them.

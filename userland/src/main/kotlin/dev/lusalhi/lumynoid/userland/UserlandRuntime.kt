@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -274,6 +275,13 @@ class UserlandRuntime internal constructor(
          */
         suspend fun removeLegacyNodeAndInstalls(context: Context) =
             withContext(Dispatchers.IO) { removeLegacyNodeAndInstalls(context.filesDir.toPath()) }
+
+        /**
+         * Deletes the isolated skill runtime's files an older version left (`files/skill-runtime`, `cache/skill-*.snapshot`);
+         * installed skills stay. A failure is retried at the next start.
+         */
+        suspend fun removeLegacySkillRuntime(files: File, cache: File) =
+            withContext(Dispatchers.IO) { removeLegacySkillRuntime(files.toPath(), cache.toPath()) }
 
         /**
          * Read-only upgrade probe: only `workspaces/<id>` decides whether a legacy chat becomes a project. Null means the chat

@@ -1,8 +1,6 @@
 package dev.lusalhi.lumynoid.core
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayInputStream
@@ -12,12 +10,13 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
-/** Immutable local npm input; the archive hash is separate from the instruction document hash. */
-class CliSkillPackage private constructor(
+/**
+ * An npm archive kept as a plain skill package: no runtime, entrypoint or dependency rules. The archive hash is separate
+ * from the instruction document hash, and the bytes stay stored for the one-time folder migration (AD-21).
+ */
+class SkillPackageArchive private constructor(
     val packageName: String,
-    val entrypoint: String,
     val sha256: String,
-    val proposedOfflineCommands: List<List<String>>,
     private val archive: ByteArray,
 ) {
     fun openArchive(): InputStream = object : InputStream() {
@@ -32,7 +31,7 @@ class CliSkillPackage private constructor(
     companion object {
         const val MAX_ARCHIVE_BYTES = 2 * 1024 * 1024
 
-        internal fun parse(bytes: ByteArray): Pair<SkillArtifact, CliSkillPackage> {
+        internal fun parse(bytes: ByteArray): Pair<SkillArtifact, SkillPackageArchive> {
             require(bytes.size in 1..MAX_ARCHIVE_BYTES) { "Invalid npm archive size" }
             val archive = bytes.copyOf()
             return try {
@@ -45,11 +44,8 @@ class CliSkillPackage private constructor(
                 require(semver.matches(skill.version) && manifest.string("version") == skill.version) {
                     "package.json version must match SKILL.md metadata.version"
                 }
-                requireOfflineMetadata(manifest)
-                val entrypoint = manifest.entrypoint()
-                require(tar.paths["package/$entrypoint"] == TarPath.FILE) { "Declared npm entrypoint is missing" }
                 val digest = MessageDigest.getInstance("SHA-256").digest(archive).toHexString()
-                skill to CliSkillPackage(name, entrypoint, digest, manifest.offlineCommands(), archive)
+                skill to SkillPackageArchive(name, digest, archive)
             } catch (e: IOException) {
                 throw IllegalArgumentException("Invalid gzip/tar npm archive", e)
             }
@@ -65,71 +61,15 @@ private const val MAX_MEMBERS = 2_048
 
 private val npmComponent = "[a-z0-9][a-z0-9._-]*"
 private val npmName = Regex("(?:@$npmComponent/)?$npmComponent")
-private val npmBinName = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
 private const val VERSION_NUMBER = "(0|[1-9][0-9]*)"
 private const val PRERELEASE_IDENTIFIER = "(0|[1-9][0-9]*|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
 private val semver = Regex(
     "$VERSION_NUMBER\\.$VERSION_NUMBER\\.$VERSION_NUMBER(?:-$PRERELEASE_IDENTIFIER(?:\\.$PRERELEASE_IDENTIFIER)*)?" +
         "(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?",
 )
-private val dependencyFields = listOf("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 
-private fun JsonObject.string(key: String): String? = get(key)?.strictString()
-private fun JsonElement.strictString(): String? =
-    (this as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-private fun JsonObject.offlineCommands(): List<List<String>> {
-    // Existing npm archives may use this namespace for unrelated data. Unknown or invalid metadata grants nothing.
-    val metadata = get("lumynoid") as? JsonObject ?: return emptyList()
-    if (metadata.size != 1) return emptyList()
-    val commands = metadata["offlineCommands"] as? JsonArray ?: return emptyList()
-    if (commands.size > 16) return emptyList()
-    val parsed = commands.map { command ->
-        if (command !is JsonArray || FinancialCommand.isReserved(command) || isAccountCommand(command)) return emptyList()
-        java.util.Collections.unmodifiableList(command.skillArguments() ?: return emptyList())
-    }
-    if (parsed.toSet().size != parsed.size) return emptyList()
-    return java.util.Collections.unmodifiableList(parsed)
-}
-
-private fun requireOfflineMetadata(manifest: JsonObject) {
-    // This offline lane supports vendored relative JS files, not npm dependency resolution.
-    for (key in dependencyFields) {
-        val value = manifest[key]
-        require(value == null || value is JsonObject && value.isEmpty()) { "Unsupported npm $key" }
-    }
-    for (key in listOf("bundleDependencies", "bundledDependencies")) {
-        val value = manifest[key]
-        require(value == null || value == JsonPrimitive(false) || value is JsonArray && value.isEmpty()) {
-            "Unsupported npm $key"
-        }
-    }
-    require("workspaces" !in manifest && "overrides" !in manifest) { "Unsupported npm workspace or override" }
-    require("gypfile" !in manifest || manifest["gypfile"] == JsonPrimitive(false)) { "Native addons are not supported" }
-    if ("type" in manifest) {
-        require(manifest.string("type") in listOf("commonjs", "module")) { "Invalid npm package type" }
-    }
-    // Valid lifecycle scripts may be present; the isolated installer disables them.
-    manifest["scripts"]?.let { scripts ->
-        require(scripts is JsonObject && scripts.values.all { it.strictString() != null }) { "Invalid npm scripts" }
-    }
-}
-
-private fun JsonObject.entrypoint(): String {
-    val declared = when (val bin = get("bin")) {
-        null -> string("main")
-        is JsonObject -> bin.entries.singleOrNull()
-            ?.takeIf { npmBinName.matches(it.key) }
-            ?.value?.strictString()
-        else -> bin.strictString()
-    }
-    val entrypoint = requireNotNull(declared) { "Declare an npm bin or main entrypoint" }.removePrefix("./")
-    val extension = entrypoint.substringAfterLast('.', "")
-    require(extension == "js" || extension == "cjs" || extension == "mjs") {
-        "The npm entrypoint must be a JavaScript file"
-    }
-    return entrypoint
-}
+private fun JsonObject.string(key: String): String? =
+    (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 private enum class TarPath { FILE, DIRECTORY, IMPLIED_DIRECTORY }
 

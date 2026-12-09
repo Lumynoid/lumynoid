@@ -1,12 +1,11 @@
 package dev.lusalhi.lumynoid.data
 
-import dev.lusalhi.lumynoid.core.CliSkillPackage
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillCatalog
+import dev.lusalhi.lumynoid.core.SkillPackageArchive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -29,7 +28,12 @@ import java.nio.file.StandardOpenOption.WRITE
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Base64
 
-/** One private, atomically published record per skill ID. Readers never see staging files. */
+/**
+ * One private, atomically published record per skill ID. Readers never see staging files.
+ *
+ * A package record keeps its archive as `"package":{sha256,archive}`. Records written before 6.12 used `"cli"` with the same
+ * shape and may carry an `installApproval.offlineCommands` grant; both still load, and the grant is ignored.
+ */
 internal class InstalledSkillStore(
     private val root: File,
     private val beforeSyncDirectory: (Path) -> Unit = {},
@@ -49,18 +53,15 @@ internal class InstalledSkillStore(
                     put("installApproval", buildJsonObject {
                         put("source", source)
                         artifact.localDocumentName?.let { put("localDocumentName", it) }
-                        put("offlineCommands", JsonArray(artifact.approvedOfflineCommands.map { command ->
-                            JsonArray(command.map(::JsonPrimitive))
-                        }))
                     })
                 }
-                val cli = artifact.cli
-                if (cli == null) {
+                val npmPackage = artifact.npmPackage
+                if (npmPackage == null) {
                     put("document", artifact.document)
                 } else {
-                    put("cli", buildJsonObject {
-                        put("sha256", cli.sha256)
-                        put("archive", Base64.getEncoder().encodeToString(cli.openArchive().use { it.readBytes() }))
+                    put(PACKAGE_KEY, buildJsonObject {
+                        put("sha256", npmPackage.sha256)
+                        put("archive", Base64.getEncoder().encodeToString(npmPackage.openArchive().use { it.readBytes() }))
                     })
                 }
             }
@@ -149,14 +150,15 @@ internal class InstalledSkillStore(
             val id = record.string("id") ?: return null
             if (id != file.fileName.toString().removeSuffix(".json")) return null
             val version = record.string("version") ?: return null
-            val artifact = if ("cli" in record) {
-                if ("document" in record) return null
-                val cli = record["cli"] as? JsonObject ?: return null
-                val archiveSha256 = cli.string("sha256") ?: return null
-                val archive = cli.string("archive") ?: return null
+            val packageKeys = listOf(PACKAGE_KEY, LEGACY_CLI_KEY).filter { it in record }
+            val artifact = if (packageKeys.isNotEmpty()) {
+                if ("document" in record || packageKeys.size != 1) return null
+                val stored = record[packageKeys.single()] as? JsonObject ?: return null
+                val archiveSha256 = stored.string("sha256") ?: return null
+                val archive = stored.string("archive") ?: return null
                 if (archive.length > MAX_ENCODED_ARCHIVE_CHARS) return null
                 SkillArtifact.fromNpmArchive(Base64.getDecoder().decode(archive)).takeIf {
-                    it.cli?.sha256 == archiveSha256
+                    it.npmPackage?.sha256 == archiveSha256
                 } ?: return null
             } else {
                 SkillArtifact.fromDocument(record.string("document") ?: return null)
@@ -165,15 +167,8 @@ internal class InstalledSkillStore(
             if ("installApproval" !in record) return artifact
             val approval = record["installApproval"] as? JsonObject ?: return null
             val source = approval.string("source") ?: return null
-            val name = approval.string("localDocumentName")
-            val commands = approval["offlineCommands"] as? JsonArray ?: return null
-            // Match the recorded grant to the verified archive, not whatever an older record might now propose.
-            if (commands.isEmpty()) artifact.withInstallApproval(source, emptyList(), name)
-            else {
-                val proposed = artifact.cli?.proposedOfflineCommands ?: return null
-                if (commands != JsonArray(proposed.map { JsonArray(it.map(::JsonPrimitive)) })) return null
-                artifact.withInstallApproval(source, proposed, name)
-            }
+            // A pre-6.12 `offlineCommands` grant has no runtime left to use it; it is read past, never carried forward.
+            artifact.withInstallApproval(source, approval.string("localDocumentName"))
         } catch (_: IllegalArgumentException) {
             null
         } catch (_: CharacterCodingException) {
@@ -185,7 +180,9 @@ internal class InstalledSkillStore(
         (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private companion object {
-        const val MAX_ENCODED_ARCHIVE_CHARS = (CliSkillPackage.MAX_ARCHIVE_BYTES + 2) / 3 * 4
+        const val MAX_ENCODED_ARCHIVE_CHARS = (SkillPackageArchive.MAX_ARCHIVE_BYTES + 2) / 3 * 4
+        const val PACKAGE_KEY = "package"
+        const val LEGACY_CLI_KEY = "cli"
 
         // Store instances in this process must not read or replace a record mid-publication.
         val publishLock = Any()

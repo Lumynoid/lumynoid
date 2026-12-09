@@ -124,14 +124,6 @@ jobs:
           name: userland-rootfs-glibc
           path: glibc-dist
 
-      - name: Install skill runtime build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y patchelf
-
-      - name: Generate fresh pinned skill runtime binaries
-        run: ./gradlew :userland:buildSkillRuntime --rerun-tasks
-
       - name: Build the signed release APK
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -154,8 +146,7 @@ jobs:
           staged="dist/lumynoid-$TAG.apk"
           cp "$apk" "$staged"
           "$tools/zipalign" -c -P 16 4 "$staged"
-          python3 tools/userland/verify-apk.py "$staged" \
-            --skill-jni-dir userland/build/userland/skill-runtime/jni/arm64-v8a
+          python3 tools/userland/verify-apk.py "$staged"
           "$tools/apksigner" verify --print-certs "$staged" > "$RUNNER_TEMP/certs.txt"
           "$tools/aapt2" dump badging "$staged" > "$RUNNER_TEMP/badging.txt"
           if grep -q 'application-debuggable' "$RUNNER_TEMP/badging.txt"; then

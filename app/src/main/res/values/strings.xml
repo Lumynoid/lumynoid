@@ -59,7 +59,7 @@
     <string name="skills_install">Install skill</string>
     <string name="skills_intro">Add tools and instructions your assistant can use during tasks.</string>
     <string name="skills_guidance_title">Skills come as an npm package</string>
-    <string name="skills_guidance_body">Each one has a SKILL.md file. You approve its details and any setup commands in a new chat before anything is installed.</string>
+    <string name="skills_guidance_body">Each one has a SKILL.md file. You approve its details in a new chat before anything is installed.</string>
     <string name="skills_installed">Installed</string>
     <plurals name="skills_count">
         <item quantity="one">%d skill</item>
@@ -67,7 +67,6 @@
     </plurals>
     <string name="skills_empty">No skills installed yet.</string>
     <string name="skills_footer">Only you can install skills. Your assistant uses only the version you approved.</string>
-    <string name="skills_unavailable">Installing skills is not supported on this phone.</string>
     <string name="skills_source_local">local file</string>
     <string name="skills_source_bundled">bundled</string>
     <string name="skills_source_link">web link</string>

@@ -222,6 +222,40 @@ internal fun removeLegacyNodeAndInstalls(files: Path) {
     failure?.let { throw it }
 }
 
+/** Where versions before 6.12 kept the isolated skill runtime's files; that runtime is gone (AD-14, AD-21). */
+internal const val LEGACY_SKILL_RUNTIME_DIRECTORY = "skill-runtime"
+
+/** Matches only the isolated skill worker's staging files, `skill-<random>.snapshot`, in the cache directory. */
+private fun isLegacySkillSnapshot(name: String) = name.startsWith("skill-") && name.endsWith(".snapshot")
+
+/**
+ * Deletes what the isolated skill runtime of a version before 6.12 left: `files/skill-runtime` and the staging files
+ * `cache/skill-*.snapshot`. The installed-skill catalog and every other file stay, links are deleted and never followed, and
+ * missing files are a no-op. A failure throws after every entry was tried; the next start finishes it.
+ */
+internal fun removeLegacySkillRuntime(files: Path, cache: Path) {
+    var failure: IOException? = null
+    fun record(e: IOException) {
+        if (failure == null) failure = e else failure!!.addSuppressed(e)
+    }
+    val targets = mutableListOf(files.resolve(LEGACY_SKILL_RUNTIME_DIRECTORY))
+    try {
+        if (Files.isDirectory(cache, NOFOLLOW_LINKS)) {
+            entriesOf(cache).filterTo(targets) { isLegacySkillSnapshot(it.fileName.toString()) }
+        }
+    } catch (e: IOException) {
+        record(e)
+    }
+    for (target in targets) {
+        try {
+            forceDeleteTree(target)
+        } catch (e: IOException) {
+            record(e)
+        }
+    }
+    failure?.let { throw it }
+}
+
 internal fun deleteTree(root: Path) {
     if (!Files.exists(root, NOFOLLOW_LINKS)) return
     Files.walk(root).use { paths ->

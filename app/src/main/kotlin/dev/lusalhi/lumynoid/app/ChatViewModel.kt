@@ -12,7 +12,6 @@ import dev.lusalhi.lumynoid.app.skill.SkillInstallProposal
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
-import dev.lusalhi.lumynoid.core.CliSkillPackage
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
@@ -21,6 +20,7 @@ import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SkillArtifact
+import dev.lusalhi.lumynoid.core.SkillPackageArchive
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
@@ -118,7 +118,6 @@ class ChatViewModel internal constructor(
     private val taskLimit = MutableStateFlow<Int?>(null)
     /** Where Back from the provider and Web Search screens goes: Settings when it opened them, the chat otherwise. */
     private var settingsReturn = Screen.CHAT
-    internal val cliSkillsAvailable: Boolean get() = graph.cliSkills.available
 
     private data class HeaderSelection(
         val chat: ChatSelection,
@@ -705,10 +704,10 @@ class ChatViewModel internal constructor(
      * `skill_install` approval card waits for the user's decision.
      */
     internal fun installSkillPackage(uri: Uri) {
-        if (screen.value != Screen.SKILLS || !cliSkillsAvailable) return
+        if (screen.value != Screen.SKILLS) return
         readSkillSelection(R.string.chat_skill_package_invalid, { screen.value == Screen.SKILLS }, read = {
             getApplication<Application>().contentResolver.withSkillDocument(
-                uri, CliSkillPackage.MAX_ARCHIVE_BYTES,
+                uri, SkillPackageArchive.MAX_ARCHIVE_BYTES,
             ) { bytes, name ->
                 SkillInstallProposal(SkillArtifact.fromNpmArchive(bytes), SkillArtifact.LOCAL_SOURCE, name)
             }

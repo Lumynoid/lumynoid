@@ -103,48 +103,47 @@ class InstalledSkillStoreTest {
         assertEquals(listOf("approved"), InstalledSkillStore(root).active().map { it.id })
     }
 
-    @Test fun replacingCliArchivePublishesTheExactApprovedRevision() = runTest {
+    @Test fun replacingPackageArchivePublishesTheExactApprovedRevision() = runTest {
         val root = files.newFolder()
         val priorBytes = npmArchive(js = "module.exports = 'prior'")
         val selectedBytes = npmArchive(js = "module.exports = 'new'")
         val prior = SkillArtifact.fromNpmArchive(priorBytes)
         val selected = SkillArtifact.fromNpmArchive(selectedBytes)
-        val selectedCli = assertNotNull(selected.cli)
+        val selectedPackage = assertNotNull(selected.npmPackage)
         assertEquals(prior.sha256, selected.sha256)
-        assertNotEquals(assertNotNull(prior.cli).sha256, selectedCli.sha256)
+        assertNotEquals(assertNotNull(prior.npmPackage).sha256, selectedPackage.sha256)
 
         val store = InstalledSkillStore(root)
         store.install(prior)
         val failingStore = InstalledSkillStore(root) { staged -> Files.delete(staged) }
         assertFailsWith<NoSuchFileException> { failingStore.install(selected) }
-        val retained = assertNotNull(InstalledSkillStore(root).active().single().cli)
+        val retained = assertNotNull(InstalledSkillStore(root).active().single().npmPackage)
         assertContentEquals(priorBytes, retained.openArchive().use { it.readBytes() })
 
         store.install(selected)
         val reopened = InstalledSkillStore(root).active().single()
-        val cli = assertNotNull(reopened.cli)
+        val npmPackage = assertNotNull(reopened.npmPackage)
         assertEquals(selected.document, reopened.document)
         assertEquals(selected.sha256, reopened.sha256)
-        assertEquals("@tools/alpha", cli.packageName)
-        assertEquals("index.cjs", cli.entrypoint)
-        assertEquals(selectedCli.sha256, cli.sha256)
-        assertContentEquals(selectedBytes, cli.openArchive().use { it.readBytes() })
+        assertEquals("@tools/alpha", npmPackage.packageName)
+        assertEquals(selectedPackage.sha256, npmPackage.sha256)
+        assertContentEquals(selectedBytes, npmPackage.openArchive().use { it.readBytes() })
+        val record = Json.parseToJsonElement(root.resolve("alpha.json").readText()) as JsonObject
+        assertEquals(setOf("id", "version", "sha256", "package"), record.keys)
 
         store.install(artifact("alpha", "2.0", "instructions only"))
-        assertNull(InstalledSkillStore(root).active().single().cli)
+        assertNull(InstalledSkillStore(root).active().single().npmPackage)
         assertEquals(listOf("alpha.json"), root.list()?.toList())
     }
 
-    @Test fun failedPublicationSyncRestoresThePreviouslyApprovedArchiveAndPermissions() = runTest {
+    @Test fun failedPublicationSyncRestoresThePreviouslyApprovedArchiveAndSource() = runTest {
         val root = files.newFolder()
-        val manifest = npmManifest(""""bin":"index.cjs","lumynoid":{"offlineCommands":[["status"]]}""")
-        val archive = npmArchive(manifest = manifest)
-        val prior = SkillArtifact.fromNpmArchive(archive)
-            .withInstallApproval("https://downloads.example/prior.tgz", listOf(listOf("status")))
+        val archive = npmArchive()
+        val prior = SkillArtifact.fromNpmArchive(archive).withInstallApproval("https://downloads.example/prior.tgz")
         InstalledSkillStore(root).install(prior)
 
-        val replacement = SkillArtifact.fromNpmArchive(npmArchive(manifest = manifest, js = "module.exports = 'replacement'"))
-            .withInstallApproval(SkillArtifact.LOCAL_SOURCE, listOf(listOf("status")))
+        val replacement = SkillArtifact.fromNpmArchive(npmArchive(js = "module.exports = 'replacement'"))
+            .withInstallApproval(SkillArtifact.LOCAL_SOURCE, "replacement.tgz")
         val error = "Catalog directory sync failed"
         var rejected = false
         val store = InstalledSkillStore(root, beforeSyncDirectory = { directory ->
@@ -156,61 +155,90 @@ class InstalledSkillStoreTest {
         assertEquals(error, assertFailsWith<IOException> { store.install(replacement) }.message)
 
         val restored = InstalledSkillStore(root).active().single()
-        assertContentEquals(archive, assertNotNull(restored.cli).openArchive().use { it.readBytes() })
+        assertContentEquals(archive, assertNotNull(restored.npmPackage).openArchive().use { it.readBytes() })
         assertEquals(prior.installSource, restored.installSource)
-        assertEquals(prior.approvedOfflineCommands, restored.approvedOfflineCommands)
+        assertNull(restored.localDocumentName)
         assertEquals(listOf("alpha.json"), root.list()?.toList())
     }
 
-    @Test fun archiveDeclarationsAloneDoNotBecomeInstalledPermissions() = runTest {
+    @Test fun installApprovalRecordsOnlyTheSourceAndLocalName() = runTest {
         val root = files.newFolder()
-        val archive = npmArchive(manifest = npmManifest(
-            """"bin":"index.cjs","lumynoid":{"offlineCommands":[["status","for display only \uD83D\uDE00"]]}""",
-        ))
-        val artifact = SkillArtifact.fromNpmArchive(archive)
-        val commands = listOf(listOf("status", "for display only \uD83D\uDE00"))
+        // Old `lumynoid.offlineCommands` metadata in an archive is plain data now.
+        val artifact = SkillArtifact.fromNpmArchive(npmArchive(manifest = npmManifest(
+            """"bin":"index.cjs","lumynoid":{"offlineCommands":[["status"]]}""",
+        )))
         InstalledSkillStore(root).install(artifact)
-        val legacy = InstalledSkillStore(root).active().single()
-        assertNull(legacy.installSource)
-        assertEquals(emptyList(), legacy.approvedOfflineCommands)
+        assertNull(InstalledSkillStore(root).active().single().installSource)
+
         val source = "https://downloads.example/archive.tgz"
-        InstalledSkillStore(root).install(artifact.withInstallApproval(source, commands))
+        InstalledSkillStore(root).install(artifact.withInstallApproval(source))
         val approved = InstalledSkillStore(root).active().single()
         assertEquals(source, approved.installSource)
-        assertEquals(commands, approved.approvedOfflineCommands)
         assertNull(approved.localDocumentName)
-        InstalledSkillStore(root).install(artifact.withInstallApproval(SkillArtifact.LOCAL_SOURCE, commands, "archive.tgz"))
+        val record = Json.parseToJsonElement(root.resolve("alpha.json").readText()) as JsonObject
+        assertEquals(buildJsonObject { put("source", source) }, record["installApproval"])
+
+        InstalledSkillStore(root).install(artifact.withInstallApproval(SkillArtifact.LOCAL_SOURCE, "archive.tgz"))
         assertEquals("archive.tgz", InstalledSkillStore(root).active().single().localDocumentName)
-        assertFailsWith<IllegalArgumentException> { artifact.withInstallApproval(source, listOf(listOf("status", "for display only"))) }
     }
 
-    @Test fun invalidOfflineMetadataLeavesLegacyArchivesLoadableAndGrantsNothing() = runTest {
+    @Test fun legacyCliRecordWithACommandGrantStillLoadsAndTheGrantIsDropped() = runTest {
         val root = files.newFolder()
-        val store = InstalledSkillStore(root)
-        val invalid = listOf("true", """{"unrelated":true,"offlineCommands":[["status"]]}""") + listOf(
-            """[["status"],["status"]]""",
-            """[["status"],["account","status"]]""",
-            """[["status"],["contract-call","execute"]]""",
-            """[["status"],["wrong",true]]""",
-            """[["status"],["wrong","\u001b"]]""",
-            """[["status"],["wrong","\uD800"]]""",
-            """[["status"],["wrong","\uDC00"]]""",
-            """[["${"x".repeat(1_025)}"]]""",
-            List(17) { """["$it"]""" }.joinToString(",", "[", "]"),
-        ).map { """{"offlineCommands":$it}""" }
-        for (metadata in invalid) {
-            val artifact = SkillArtifact.fromNpmArchive(npmArchive(manifest = npmManifest(
-                """"bin":"index.cjs","lumynoid":$metadata""",
-            )))
-            store.install(artifact)
-            val reopened = InstalledSkillStore(root).active().single()
-            assertEquals(artifact.cli?.sha256, reopened.cli?.sha256, metadata)
-            assertEquals(emptyList(), reopened.cli?.proposedOfflineCommands, metadata)
-            assertEquals(emptyList(), reopened.approvedOfflineCommands, metadata)
-            assertFailsWith<IllegalArgumentException>(metadata) {
-                reopened.withInstallApproval(SkillArtifact.LOCAL_SOURCE, listOf(listOf("status", "\uD800")))
-            }
+        val legacy = legacyCliRecord()
+        val grant = ((legacy["installApproval"] as JsonObject)["offlineCommands"] as kotlinx.serialization.json.JsonArray)
+        assertTrue(grant.isNotEmpty())
+        val legacyCli = legacy["cli"] as JsonObject
+        root.resolve("alpha.json").writeBytes(legacyCliRecordBytes())
+
+        val loaded = InstalledSkillStore(root).active().single()
+        assertEquals("alpha", loaded.id)
+        assertEquals(legacy["version"], JsonPrimitive(loaded.version))
+        assertEquals(legacy["sha256"], JsonPrimitive(loaded.sha256))
+        assertEquals("Approved instructions", loaded.instructions)
+        val npmPackage = assertNotNull(loaded.npmPackage)
+        assertEquals(legacyCli["sha256"], JsonPrimitive(npmPackage.sha256))
+        assertEquals("@tools/alpha", npmPackage.packageName)
+        // The stored archive bytes are kept for the 6.13 folder migration.
+        val bytes = npmPackage.openArchive().use { it.readBytes() }
+        assertEquals(sha256(bytes), npmPackage.sha256)
+        assertContentEquals(Base64.getDecoder().decode((legacyCli["archive"] as JsonPrimitive).content), bytes)
+        assertEquals(SkillArtifact.LOCAL_SOURCE, loaded.installSource)
+        assertEquals("alpha-1.0.0.tgz", loaded.localDocumentName)
+
+        // Writing it again uses the new key and carries no grant.
+        InstalledSkillStore(root).install(loaded)
+        val rewritten = Json.parseToJsonElement(root.resolve("alpha.json").readText()) as JsonObject
+        assertEquals(legacyCli, rewritten["package"])
+        assertNull(rewritten["cli"])
+        assertEquals(
+            buildJsonObject { put("source", SkillArtifact.LOCAL_SOURCE); put("localDocumentName", "alpha-1.0.0.tgz") },
+            rewritten["installApproval"],
+        )
+        assertEquals(npmPackage.sha256, InstalledSkillStore(root).active().single().npmPackage?.sha256)
+    }
+
+    @Test fun tamperedLegacyCliRecordIsSkippedAndOtherSkillsStillLoad() = runTest {
+        val root = files.newFolder()
+        InstalledSkillStore(root).install(artifact("unrelated", "1.0", "keep this revision"))
+        val legacy = legacyCliRecord()
+        val cli = legacy["cli"] as JsonObject
+        val swapped = npmArchive(js = "module.exports = 'unapproved'")
+        for (tampered in listOf(
+            // The archive changed under its recorded hash.
+            JsonObject(cli + ("archive" to JsonPrimitive(Base64.getEncoder().encodeToString(swapped)))),
+            // The recorded hash changed under the archive.
+            JsonObject(cli + ("sha256" to JsonPrimitive("0".repeat(64)))),
+        )) {
+            root.resolve("alpha.json").writeText(JsonObject(legacy + ("cli" to tampered)).toString())
+            assertEquals(listOf("unrelated"), InstalledSkillStore(root).active().map { it.id })
         }
+        // A record that names both keys is ambiguous, not a choice between them.
+        root.resolve("alpha.json").writeText(JsonObject(legacy + ("package" to cli)).toString())
+        assertEquals(listOf("unrelated"), InstalledSkillStore(root).active().map { it.id })
+        // A malformed legacy grant is ignored like a valid one.
+        val approval = JsonObject(legacy["installApproval"] as JsonObject + ("offlineCommands" to JsonPrimitive("x")))
+        root.resolve("alpha.json").writeText(JsonObject(legacy + ("installApproval" to approval)).toString())
+        assertEquals(listOf("alpha", "unrelated"), InstalledSkillStore(root).active().map { it.id })
     }
 
     @Test fun corruptOrNoLongerAdmissibleArchivesAreExcludedOnReopen() = runTest {
@@ -221,26 +249,24 @@ class InstalledSkillStoreTest {
         store.install(artifact("unrelated", "1.0", "keep this revision"))
         val file = root.resolve("alpha.json")
         val record = Json.parseToJsonElement(file.readText()) as JsonObject
-        val cli = record["cli"] as JsonObject
+        val stored = record["package"] as JsonObject
 
         val swapped = npmArchive(js = "module.exports = 'unapproved'")
         val truncated = original.copyOf(original.size - 3)
-        val nowRejected = npmArchive(manifest = npmManifest(
-            """"main":"index.cjs","dependencies":{"foreign":"^1.0.0"}""",
-        ))
+        val nowRejected = npmArchive(manifest = npmManifest(""""main":"index.cjs"""", version = "1.0.1"))
         for ((bytes, expectedDigest) in listOf(
-            swapped to cli.getValue("sha256"),
+            swapped to stored.getValue("sha256"),
             truncated to JsonPrimitive(sha256(truncated)),
             nowRejected to JsonPrimitive(sha256(nowRejected)),
         )) {
-            val tamperedCli = JsonObject(cli + mapOf(
+            val tampered = JsonObject(stored + mapOf(
                 "sha256" to expectedDigest,
                 "archive" to JsonPrimitive(Base64.getEncoder().encodeToString(bytes)),
             ))
-            file.writeText(JsonObject(record + ("cli" to tamperedCli)).toString())
+            file.writeText(JsonObject(record + ("package" to tampered)).toString())
             assertEquals(listOf("unrelated"), InstalledSkillStore(root).active().map { it.id })
         }
-        file.writeText(JsonObject(record - "cli").toString())
+        file.writeText(JsonObject(record - "package").toString())
         assertEquals(listOf("unrelated"), InstalledSkillStore(root).active().map { it.id })
     }
 
@@ -268,7 +294,7 @@ class InstalledSkillStoreTest {
         val payload = ByteArray(2 * 1024 * 1024)
         val validMember = TarMember("package/payload", contents = payload)
         val smallTree = SkillArtifact.fromNpmArchive(npmArchive(extraMembers = listOf(validMember)))
-        assertEquals("index.cjs", smallTree.cli?.entrypoint)
+        assertEquals("@tools/alpha", smallTree.npmPackage?.packageName)
 
         val members = List(4) { validMember.copy(path = "package/payload-$it") }
         assertFailsWith<IllegalArgumentException> {
@@ -276,16 +302,23 @@ class InstalledSkillStoreTest {
         }
     }
 
-    @Test fun npmAdmissionRequiresAnExplicitMatchingVersionAndSelfContainedEntrypoint() {
+    @Test fun npmAdmissionNeedsOnlyANameAndAMatchingVersion() {
+        // npm is a packaging format now: no entrypoint, dependency or script rules (6.12).
         for (manifest in listOf(
+            """{"name":"@tools/alpha","version":"1.0.0"}""",
             npmManifest(""""scripts":{"install":"exit 97"}"""),
             npmManifest(""""main":"missing.cjs""""),
-            npmManifest(""""main":"../index.cjs""""),
             npmManifest(""""bin":{"first":"index.cjs","second":"index.cjs"}"""),
             npmManifest(""""main":"index.cjs","dependencies":{"foreign":"https://example.test/foreign.tgz"}"""),
-            npmManifest(""""main":"index.cjs","dependencies":{"local":"file:../local.tgz"}"""),
-            npmManifest(""""main":"index.cjs","peerDependencies":{"foreign":"*"}"""),
+            npmManifest(""""peerDependencies":{"foreign":"*"},"workspaces":["a"],"gypfile":true"""),
+        )) {
+            assertEquals("@tools/alpha", SkillArtifact.fromNpmArchive(npmArchive(manifest = manifest)).npmPackage?.packageName, manifest)
+        }
+        for (manifest in listOf(
             npmManifest(""""main":"index.cjs"""", version = "1.0.1"),
+            """{"version":"1.0.0"}""",
+            """{"name":"Not Valid","version":"1.0.0"}""",
+            """["not an object"]""",
         )) {
             assertFailsWith<IllegalArgumentException>(manifest) {
                 SkillArtifact.fromNpmArchive(npmArchive(manifest = manifest))
@@ -293,18 +326,15 @@ class InstalledSkillStoreTest {
         }
     }
 
-    @Test fun npmAdmissionBindsDeclaredBinAndNeverLeaksTheArchiveBuffer() {
-        val selected = npmArchive(manifest = npmManifest(
-            """"bin":{"command":"./index.cjs"},"scripts":{"install":"exit 97"}""",
-        ))
+    @Test fun npmAdmissionNeverLeaksTheArchiveBuffer() {
+        val selected = npmArchive()
         val original = selected.copyOf()
-        val cli = assertNotNull(SkillArtifact.fromNpmArchive(selected).cli)
-        assertEquals("@tools/alpha", cli.packageName)
-        assertEquals("index.cjs", cli.entrypoint)
-        assertEquals(sha256(original), cli.sha256)
+        val npmPackage = assertNotNull(SkillArtifact.fromNpmArchive(selected).npmPackage)
+        assertEquals("@tools/alpha", npmPackage.packageName)
+        assertEquals(sha256(original), npmPackage.sha256)
 
         selected.fill(0)
-        cli.openArchive().use { input ->
+        npmPackage.openArchive().use { input ->
             input.transferTo(object : OutputStream() {
                 override fun write(value: Int) = Unit
                 override fun write(bytes: ByteArray, offset: Int, length: Int) {
@@ -312,8 +342,15 @@ class InstalledSkillStoreTest {
                 }
             })
         }
-        assertContentEquals(original, cli.openArchive().use { it.readBytes() })
+        assertContentEquals(original, npmPackage.openArchive().use { it.readBytes() })
     }
+
+    /** The pre-6.12 store's own output, captured at baseline: a JS `bin` and an approved `[["status"]]` grant. */
+    private fun legacyCliRecordBytes(): ByteArray =
+        assertNotNull(javaClass.getResourceAsStream("/legacy-skill/alpha-cli-grant.json")).use { it.readBytes() }
+
+    private fun legacyCliRecord(): JsonObject =
+        Json.parseToJsonElement(legacyCliRecordBytes().decodeToString()) as JsonObject
 
     private data class TarMember(
         val path: String,
