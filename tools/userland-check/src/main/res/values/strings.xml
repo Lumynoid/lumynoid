@@ -27,6 +27,7 @@
     <string name="check_glibc_install">glibc: apt memasang jq beserta dependensi, executable dinamis menulis ke workspace</string>
     <string name="check_glibc_tampered">glibc: arsip dengan digest salah ditolak bersih, ulang berhasil</string>
     <string name="check_glibc_stop">glibc: batal dan timeout menghentikan semua turunan, termasuk apt</string>
+    <string name="check_skill_copy">Skill: /skills/&lt;id&gt; terbaca di guest, tulisan skrip tidak mengubah salinan tetap</string>
     <string name="check_shared_packages">Paket bersama: jq dipasang dari proyek A, jalan di proyek B tanpa unduh ulang, lalu dihapus dari B</string>
     <string name="remove_fixture">Hapus fixture lama</string>
     <string name="no_fixture">Fixture lama tidak terpasang</string>

@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.app
 
+import android.text.format.Formatter
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +87,9 @@ private fun callFieldLabel(key: String): String =
 internal fun callFieldText(key: String, value: JsonPrimitive): String = when (key) {
     "skillInternet" -> stringResource(if (value.content == "true") R.string.tool_skill_public_internet else R.string.tool_skill_offline)
     "skillOfflineCommands" -> if (value.content == "[]") stringResource(R.string.tool_skill_no_offline_commands) else value.content
+    "skillTotalBytes" -> value.content.toLongOrNull()?.let { bytes ->
+        stringResource(R.string.tool_skill_total_bytes, Formatter.formatFileSize(LocalContext.current, bytes), bytes)
+    } ?: value.content
     "source" -> when (value.content) {
         SkillArtifact.BUNDLED_SOURCE -> stringResource(R.string.tool_skill_source_bundled)
         SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.tool_skill_source_local)
@@ -98,7 +103,7 @@ internal fun callFieldScrollHeight(key: String, value: JsonPrimitive): Dp? = whe
     key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> 240.dp
     key == "source" && value.content.startsWith("https://") -> 112.dp
     key == "packages" || key == "dependencies" || key == "alsoRemoved" -> 112.dp
-    key == "arguments" || key == "stdin" -> 160.dp
+    key == "arguments" || key == "stdin" || key == "skillFiles" -> 160.dp
     else -> null
 }
 

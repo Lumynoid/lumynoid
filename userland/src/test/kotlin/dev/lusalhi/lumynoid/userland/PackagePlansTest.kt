@@ -1,9 +1,11 @@
 package dev.lusalhi.lumynoid.userland
 
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.userland.PackageRunTool.Companion.SKILLS_GUEST
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -153,6 +155,8 @@ class PackagePlansTest {
         env,
         GlibcEnvironment(installer(), "https://example.invalid/${spec.asset}"),
         { _, argv, binds, root, _ ->
+            // Package plans, installs and removals never see the skills (AD-21).
+            check(SKILLS_GUEST !in binds.values) { "apt must not see /skills" }
             calls += Call(argv, binds, root)
             fun bound(guest: String) = Path.of(binds.entries.first { it.value == guest }.key)
             val pins = argv.dropWhile { it != "--no-remove" }.drop(1)
@@ -170,6 +174,8 @@ class PackagePlansTest {
             }
         },
         usableSpace = { spaceFailure?.let { throw it }; freeBytes },
+        // A skill store is wired, so a leak of /skills into a plan, install or removal would show; only the run tool may ask.
+        skillCopies = SkillWorkingCopies(files.root.toPath().resolve("skill-copies"), SkillFolderPort { error("only shell_package_run copies skills") }),
     )
 
     private fun context(project: String? = "project-a", workspace: String? = "workspace-a") =

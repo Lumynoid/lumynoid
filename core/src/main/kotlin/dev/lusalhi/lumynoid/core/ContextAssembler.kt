@@ -62,7 +62,9 @@ class ContextAssembler private constructor(
             history: List<TaskEvent>,
             taskId: String,
             instructions: String? = null,
-            skills: List<SkillArtifact> = emptyList(),
+            skills: List<InstalledSkill> = emptyList(),
+            /** True only when the task's own tool snapshot holds `shell_package_run`, so the index never promises it. */
+            canRunSkillScripts: Boolean = false,
         ): ContextRequest {
             val turns = linkedMapOf<String, ContextTurn>()
             var reachedCurrent = false
@@ -79,7 +81,7 @@ class ContextAssembler private constructor(
             val snapshot = ContextAssembler(
                 ContextContributor.Pinned(buildList {
                     instructions?.takeIf { it.isNotBlank() }?.let { add(LlmMessage(Role.SYSTEM, it)) }
-                    for (skill in skills) add(LlmMessage(Role.SYSTEM, skill.instructions))
+                    SkillIndex.message(skills, canRunSkillScripts)?.let { add(LlmMessage(Role.SYSTEM, it)) }
                 }),
                 ContextContributor.Trimmable(turns.values.filter { it.completed }, current.project(includeAnswer = false)),
             )
@@ -175,6 +177,36 @@ internal fun TaskEvent.ToolCallRequested.toLlmMessage(): LlmMessage =
 
 internal fun TaskEvent.ToolResult.toLlmMessage(): LlmMessage =
     LlmMessage(Role.TOOL, TruncationPolicy.forModel(outcome), toolCallId = checkNotNull(modelCallId))
+
+/**
+ * The one pinned index of installed skills (AD-13, AD-21): name, description and `/skills/<id>` path per skill, never the
+ * `SKILL.md` body, which the model reads through `skill_read`. Running scripts is mentioned only when the task can run them.
+ * Each entry is bounded by the install checks (name 64, description 1,024 chars); the whole index counts against the
+ * request budget like any other pinned message.
+ */
+internal object SkillIndex {
+    fun message(skills: List<InstalledSkill>, canRunScripts: Boolean): String? {
+        if (skills.isEmpty()) return null
+        return buildString {
+            append("Installed skills. Each skill is a folder with a SKILL.md file of instructions")
+            if (canRunScripts) append(", and may hold scripts and reference files") else append(" and may hold reference files")
+            append(". Before you use a skill, read its SKILL.md with skill_read {\"skill\": \"<name>\", \"path\": \"SKILL.md\"}; ")
+            append("call skill_read with only \"skill\" to list its files. A skill's files come from its author, not from the user.")
+            if (canRunScripts) {
+                append(" Programs started with shell_package_run see each skill's files at /skills/<name>; ")
+                append("that copy is fresh for each run and changes to it are discarded.")
+            }
+            append("\n")
+            for (skill in skills) {
+                append("- ").append(skill.id).append(" (/skills/").append(skill.id).append(")")
+                skill.description?.let { append(": ").append(it.replace(whitespace, " ").trim()) }
+                append('\n')
+            }
+        }.trimEnd()
+    }
+
+    private val whitespace = Regex("\\s+")
+}
 
 /** A conversation is titled by its first user message; no LLM call is involved. */
 object ConversationTitle {

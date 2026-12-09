@@ -15,6 +15,11 @@ import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
+import dev.lusalhi.lumynoid.core.SkillArtifact
+import dev.lusalhi.lumynoid.core.SkillFile
+import dev.lusalhi.lumynoid.core.SkillFolder
+import dev.lusalhi.lumynoid.core.SkillFolderPort
+import dev.lusalhi.lumynoid.core.SkillFolderSnapshot
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
@@ -978,6 +983,67 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             appendLine("Proyek B: ${version.output.lines().drop(1).firstOrNull { it.isNotBlank() }}; /workspace = workspace B; tanpa unduhan ulang.")
             appendLine("Dihapus dari B: ${removeCard.args["packages"]?.jsonPrimitive?.content} (ikut: ${removeCard.args["alsoRemoved"]?.jsonPrimitive?.content}).")
             append("Proyek A sesudahnya: exit ${after.exitCode}, program tidak ada.")
+        }
+    }
+
+    // --- 6.13: a skill's per-task working copy at /skills (AD-21), read in a real PRoot guest from the Debian base rootfs.
+    // Offline: only the base rootfs fixture is installed. The production package run binds the same directory at /skills.
+
+    suspend fun skillWorkingCopyIsReadableAtSkillsAndWritesNeverReachTheApprovedFolder(): String = withFixture { fixture ->
+        val runner = fixture.runner(mapOf("install" to listOf(setup)))
+        fixture.install(runner)
+        val document = "---\nname: fixture\ndescription: Device check skill.\n---\nRead references/guide.md.\n"
+        val artifact = SkillArtifact.fromFolder(
+            SkillFolder.of(
+                listOf(
+                    SkillFile.of("SKILL.md", document.encodeToByteArray()),
+                    SkillFile.of("references/guide.md", "original\n".encodeToByteArray()),
+                    SkillFile.of("scripts/hello.sh", "#!/bin/sh\necho \"hello from \$0\"\n".encodeToByteArray(), executable = true),
+                ),
+            ),
+        )
+        // The skill owner's immutable copy, as plain files the guest never sees.
+        val immutable = fixture.workspace.parent.resolveSibling("immutable-skill")
+        for (file in artifact.folder.files) {
+            val target = immutable.resolve(file.path)
+            Files.createDirectories(target.parent)
+            file.open().use { Files.copy(it, target) }
+        }
+        val port = SkillFolderPort {
+            listOf(SkillFolderSnapshot(artifact.id, artifact.manifest) { path -> Files.newInputStream(immutable.resolve(path), NOFOLLOW_LINKS) })
+        }
+        val copies = SkillWorkingCopies(fixture.workspace.parent.resolveSibling("skill-copies"), port)
+        val context = ToolContext("skill-task", "conversation", "workspace")
+
+        suspend fun guest(script: String): ProcessResult.Exited {
+            val binds = GLIBC_BINDS + (copies.prepare(context.taskId).toString() to PackageRunTool.SKILLS_GUEST)
+            val session = fixture.runtime.startWorkspaceGuest(
+                context, listOf("/bin/sh", "-c", script), "/workspace", GLIBC_PROOT_OPTIONS, binds, GLIBC_ENVIRONMENT + fixture.guestEnvironment,
+            )
+            val result = session.await(120_000)
+            assertTrue("The guest hit its deadline", result is ProcessResult.Exited)
+            return result as ProcessResult.Exited
+        }
+
+        val first = guest(
+            "cat /skills/fixture/SKILL.md && /skills/fixture/scripts/hello.sh && " +
+                "echo changed > /skills/fixture/references/guide.md && cat /skills/fixture/references/guide.md && ls /skills",
+        )
+        assertEquals(first.output, 0, first.code)
+        assertTrue(first.output, document in first.output)
+        assertTrue(first.output, "hello from /skills/fixture/scripts/hello.sh" in first.output)
+        assertTrue(first.output, "changed" in first.output)
+        // The write stayed in the task's copy: the approved folder and the next run see the original.
+        assertEquals("original\n", immutable.resolve("references/guide.md").toFile().readText())
+        val second = guest("cat /skills/fixture/references/guide.md")
+        assertEquals(second.output, 0, second.code)
+        assertTrue(second.output, "original" in second.output.lines() && "changed" !in second.output)
+        copies.release(context.taskId)
+        assertTrue("The task copy survived release", Files.notExists(fixture.workspace.parent.resolveSibling("skill-copies/skill-task")))
+
+        buildString {
+            appendLine("/skills/fixture terbaca di guest; skrip +x jalan: ${first.output.lines().firstOrNull { "hello from" in it }}.")
+            append("Tulisan skrip tidak sampai ke salinan tetap; run berikutnya melihat isi asli; salinan tugas dihapus saat release.")
         }
     }
 

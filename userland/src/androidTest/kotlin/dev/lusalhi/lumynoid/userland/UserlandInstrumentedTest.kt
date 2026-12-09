@@ -43,6 +43,10 @@ class UserlandInstrumentedTest {
     fun workspaceDeletionIsScopedAndNeverFollowsLinks() =
         runCheck(UserlandChecks::workspaceDeletionIsScopedAndNeverFollowsLinks)
 
+    @Test
+    fun skillWorkingCopyIsReadableAtSkillsAndWritesNeverReachTheApprovedFolder() =
+        runCheck { it.skillWorkingCopyIsReadableAtSkillsAndWritesNeverReachTheApprovedFolder() }
+
     /** Needs INTERNET: the production package tools fetch jq from deb.debian.org. */
     @Test
     fun sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved() =

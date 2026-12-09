@@ -20,11 +20,19 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /**
- * Runs one program in the glibc guest whose root is [root] (the shared installed package environment), with the active
- * workspace at /workspace and [cwd] as the working folder. Cancelling the caller stops the whole process tree.
+ * Runs one program in the glibc guest whose root is [root] (the shared installed package environment), with [binds] (host
+ * path to guest path: the task's workspace at /workspace and, when skills are installed, their working copy at /skills) and
+ * [cwd] as the working folder. Cancelling the caller stops the whole process tree.
  */
 internal fun interface PackageRunGuest {
-    suspend fun run(context: ToolContext, argv: List<String>, cwd: String, root: Path, timeoutMillis: Long): ProcessResult
+    suspend fun run(
+        context: ToolContext,
+        argv: List<String>,
+        cwd: String,
+        root: Path,
+        binds: Map<String, String>,
+        timeoutMillis: Long,
+    ): ProcessResult
 }
 
 /**
@@ -39,12 +47,14 @@ internal class PackageRunTool(
     private val files: CodingWorkspace,
     private val guest: PackageRunGuest,
     private val redact: (String) -> String,
+    /** Rebuilds this task's skill working copy for `/skills`; null when no skill store is wired. */
+    private val skills: SkillWorkingCopies? = null,
 ) : Tool {
     override val name = "shell_package_run"
     override val requiresWorkspace = true
     override val description =
         "Run one program from the installed Linux packages, which all projects share (see shell_package_install), with this project's workspace at " +
-            "/workspace. Give the program as a name or path, each argument as a separate array item, optional stdin text and an " +
+            "/workspace and the installed skills' folders at /skills/<name> (a fresh copy for each run). Give the program as a name or path, each argument as a separate array item, optional stdin text and an " +
             "optional working folder inside the workspace. Text is never parsed as a shell command line, and inline shell " +
             "commands (sh -c) are refused: write a script file to the workspace and run it instead. Every call needs the owner's " +
             "approval. Returns the output (the middle of long output is cut) and the exit code."
@@ -188,7 +198,12 @@ internal class PackageRunTool(
                 Files.write(file, request.stdin.encodeToByteArray())
                 listOf("/bin/sh", "-c", STDIN_WRAPPER, "/tmp/${file.fileName}", request.program) + request.args
             }
-            val result = guest.run(context, argv, guestDirectory(request), root, request.timeoutSeconds * 1_000L)
+            // The skill folders are copied fresh for every run (AD-21); package plans, installs and removals never get /skills.
+            val binds = buildMap {
+                put(files.directory(workspaceId).toString(), WORKSPACE_GUEST)
+                skills?.let { put(it.prepare(context.taskId).toString(), SKILLS_GUEST) }
+            }
+            val result = guest.run(context, argv, guestDirectory(request), root, binds, request.timeoutSeconds * 1_000L)
             return map(request, result)
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { stdinFile?.let { runCatching { Files.deleteIfExists(it) } } }
@@ -241,6 +256,7 @@ internal class PackageRunTool(
         private const val PROGRAM_LIMIT = 255
         private const val CWD_LIMIT = 1024
         private const val WORKSPACE_GUEST = "/workspace"
+        const val SKILLS_GUEST = "/skills"
         private const val STDIN_PREFIX = ".lumynoid-stdin-"
 
         /** `$0` is the stdin file and `$@` the program and its arguments, passed on without interpolation. */

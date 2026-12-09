@@ -116,6 +116,30 @@ class ChatDesignTest {
         assertEquals(listOf("expectedSha256", "unexpectedField"), approvalFieldSplit(replace, approvalSummaryKeys(replace, null)).details)
     }
 
+    /** 6.13: the install card names the folder's revision, file count, size and files; skill_read has its own label. */
+    @Test
+    fun folderInstallCardsShowEveryFieldOnTheFaceAndSkillReadHasALabel() {
+        val card = UiText("skill_install", prim(
+            "skill" to "fixture", "skillVersion" to "1.0.0", "source" to "local-document", "skillSourceDocument" to "fixture.zip",
+            "package" to "p", "skillRevision" to "97e5", "skillFileCount" to "4", "skillTotalBytes" to "612",
+            "skillFiles" to "SKILL.md\nscripts/hello.py",
+        ))
+        val split = approvalFieldSplit(card, approvalSummaryKeys(card, null))
+        assertEquals(card.args.keys, split.face.toSet())
+        assertTrue(split.details.isEmpty())
+        for ((key, label) in mapOf(
+            "skillRevision" to R.string.tool_field_skill_revision,
+            "skillFileCount" to R.string.tool_field_skill_file_count,
+            "skillTotalBytes" to R.string.tool_field_skill_total_bytes,
+            "skillFiles" to R.string.tool_field_skill_files,
+            "offset" to R.string.tool_field_offset,
+        )) assertEquals(key, label, fieldLabel(key))
+        assertTrue("skill_read" in TOOL_CARD_KEYS)
+        assertEquals(R.string.tool_skill_read, toolTitle(UiText("skill_read")))
+        assertEquals("fixture · local file · 1.0.0", skillMeta("fixture", "local file", "1.0.0", "97e5".repeat(16)))
+        assertEquals("legacy · bundled · 97e597e597e5", skillMeta("legacy", "bundled", null, "97e5".repeat(16)))
+    }
+
     /** 6.12 removed the skill runtime; chats that hold its cards and FINANCIAL approvals still open with their labels. */
     @Test
     fun oldSkillRuntimeCardsKeepTheirLabelsIconsAndFields() {

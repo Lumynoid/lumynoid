@@ -18,8 +18,21 @@
     <string name="chat_status_working">Working…</string>
     <string name="chat_see_action_log">See action log</string>
     <string name="chat_skill_package">Install local npm skill</string>
-    <string name="chat_skill_package_invalid">Choose a supported local npm package containing SKILL.md.</string>
-    <string name="chat_skill_package_install_failed">Could not request npm skill installation.</string>
+    <string name="chat_skill_package_invalid">Choose a local zip, .skill or npm archive that contains a SKILL.md file.</string>
+    <string name="chat_skill_package_install_failed">Could not request the skill installation.</string>
+    <string name="skill_reject_unsupported_format">This file isn’t a zip, .skill or npm archive. Nothing was installed.</string>
+    <string name="skill_reject_corrupt">This archive is damaged, encrypted or uses a format the app can’t read. Nothing was installed.</string>
+    <string name="skill_reject_archive_too_large">This archive is larger than 8 MiB. Nothing was installed.</string>
+    <string name="skill_reject_folder_too_large">This skill unpacks to more than 16 MiB. Nothing was installed.</string>
+    <string name="skill_reject_too_many_files">This skill has more than 1,000 files. Nothing was installed.</string>
+    <string name="skill_reject_file_too_large">A file in this skill is larger than 8 MiB. Nothing was installed.</string>
+    <string name="skill_reject_path_too_long">A file path in this skill is longer than 255 characters. Nothing was installed.</string>
+    <string name="skill_reject_unsafe_path">This archive has a file path that points outside its folder. Nothing was installed.</string>
+    <string name="skill_reject_duplicate_path">This archive lists the same path twice. Nothing was installed.</string>
+    <string name="skill_reject_link">This archive contains a link or another special file. Only plain files and folders are allowed. Nothing was installed.</string>
+    <string name="skill_reject_missing_skill_md">This archive has no SKILL.md file at its top. Nothing was installed.</string>
+    <string name="skill_reject_invalid_skill_md">SKILL.md needs front matter with a lowercase name (letters, digits and hyphens, up to 64) and, if present, a description of up to 1,024 characters. Nothing was installed.</string>
+    <string name="skill_reject_invalid_package_json">This npm archive needs a package.json with a valid package name. Nothing was installed.</string>
 
     <string name="conversations_needs_you">Needs you</string>
     <string name="conversations_group_today">Chats · today</string>
@@ -58,8 +71,8 @@
     <string name="skills_title">Skills</string>
     <string name="skills_install">Install skill</string>
     <string name="skills_intro">Add tools and instructions your assistant can use during tasks.</string>
-    <string name="skills_guidance_title">Skills come as an npm package</string>
-    <string name="skills_guidance_body">Each one has a SKILL.md file. You approve its details in a new chat before anything is installed.</string>
+    <string name="skills_guidance_title">Skills come as a zip, .skill or npm archive</string>
+    <string name="skills_guidance_body">Each one is a folder with a SKILL.md file. You approve its files in a new chat before anything is installed.</string>
     <string name="skills_installed">Installed</string>
     <plurals name="skills_count">
         <item quantity="one">%d skill</item>
@@ -70,6 +83,11 @@
     <string name="skills_source_local">local file</string>
     <string name="skills_source_bundled">bundled</string>
     <string name="skills_source_link">web link</string>
+    <string name="skills_more_actions">More actions for %1$s</string>
+    <string name="skills_remove">Remove</string>
+    <string name="skills_remove_title">Remove “%1$s”?</string>
+    <string name="skills_remove_body">This removes the skill and its files from this device. Chats keep their history. To use it again, install it again.</string>
+    <string name="skills_remove_failed">Could not remove the skill. Try again.</string>
 
     <string name="conversation_untitled">New conversation</string>
     <string name="conversations_title">Conversations</string>
@@ -358,6 +376,7 @@
     <string name="tool_web_search">Search the web</string>
     <string name="tool_web_read">Read a web page</string>
     <string name="tool_skill_install">Install skill</string>
+    <string name="tool_skill_read">Read skill file</string>
     <string name="tool_skill_run">Run isolated CLI skill</string>
     <string name="tool_skill_account_pair">Connect read-only skill account</string>
     <string name="tool_skill_account_read">Read skill account</string>
@@ -380,6 +399,12 @@
     <string name="tool_skill_source_bundled">Bundled with the app</string>
     <string name="tool_skill_source_local">Local document selected on this device</string>
     <string name="tool_field_skill_source_document">Local archive</string>
+    <string name="tool_field_skill_revision">Revision (manifest SHA-256)</string>
+    <string name="tool_field_skill_file_count">Files</string>
+    <string name="tool_field_skill_total_bytes">Total size</string>
+    <string name="tool_field_skill_files">File list</string>
+    <string name="tool_skill_total_bytes">%1$s (%2$d bytes)</string>
+    <string name="tool_field_offset">Offset</string>
     <string name="tool_field_financial_asset">Asset</string>
     <string name="tool_field_financial_amount">Amount</string>
     <string name="tool_field_financial_destination">Destination</string>

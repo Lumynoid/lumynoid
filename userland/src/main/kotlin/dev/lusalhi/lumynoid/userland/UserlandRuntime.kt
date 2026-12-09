@@ -1,9 +1,11 @@
 package dev.lusalhi.lumynoid.userland
 
+import android.app.Application
 import android.content.Context
 import android.os.Build
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
@@ -13,6 +15,7 @@ import dev.lusalhi.lumynoid.core.ToolSessionRelease
 import dev.lusalhi.lumynoid.core.UiText
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -44,29 +47,43 @@ class UserlandRuntime internal constructor(
     private val scratchRoot: Path,
     private val glibc: GlibcEnvironment,
     private val processes: UserlandProcesses,
+    /** The installed skills' immutable folders; null leaves /skills out of package runs. */
+    skills: SkillFolderPort? = null,
 ) : ToolProvider, ToolSessionRelease {
     private val codingWorkspace = CodingWorkspace(workspaceRoot)
     private val codingTools = CodingTools(codingWorkspace)
+    private val skillCopies = skills?.let { SkillWorkingCopies(skillCopyRoot(scratchRoot), it) }
 
     /** Package tools for project chats, all on the one shared package environment (AD-28). */
     private val packagePlans = PackagePlans(
         packageRoot(workspaceRoot), packageEnvironment(workspaceRoot), glibc,
         { context, argv, binds, root, timeoutMillis -> startGlibcGuest(context, argv, binds, root).await(timeoutMillis) },
         ::redactHostPaths,
-        // The shared installed root with the task's workspace at /workspace; only a bounded part of the output is kept.
-        { context, argv, cwd, root, timeoutMillis ->
-            val workspace = codingWorkspace.directory(checkNotNull(context.workspaceId)).toString()
-            startGlibcGuest(context, argv, mapOf(workspace to "/workspace"), root, cwd)
-                .await(timeoutMillis, PackageRunTool.OUTPUT_LIMIT)
+        // The shared installed root with the binds the run tool chose (/workspace, /skills); only a bounded part of the output is kept.
+        { context, argv, cwd, root, binds, timeoutMillis ->
+            startGlibcGuest(context, argv, binds, root, cwd).await(timeoutMillis, PackageRunTool.OUTPUT_LIMIT)
         },
         codingWorkspace,
+        skillCopies = skillCopies,
     )
 
     override fun tools(task: ToolTask): List<Tool> =
         listOf(setupTool, probeTool) + codingTools.tools() +
             packagePlans.tools(task.context, interactive = task.request.origin !is Origin.Scheduled)
 
-    override suspend fun release(context: ToolContext) = processes.release(context.taskId)
+    override suspend fun release(context: ToolContext) {
+        try {
+            processes.release(context.taskId)
+        } finally {
+            // The processes that could write the copy are gone; nothing they changed survives the task (AD-14, AD-21).
+            skillCopies?.let { copies -> withContext(NonCancellable + Dispatchers.IO) { runCatching { copies.release(context.taskId) } } }
+        }
+    }
+
+    /** Deletes skill working copies a previous process left behind. Called when the runtime is created, before any task. */
+    internal fun sweepSkillCopies() {
+        runCatching { skillCopies?.sweep() }
+    }
 
     internal suspend fun deleteWorkspace(id: String) = deleteWorkspace(workspaceRoot, id)
 
@@ -166,7 +183,7 @@ class UserlandRuntime internal constructor(
             text,
             listOfNotNull(
                 nativeLibraries, workspaceRoot, scratchRoot, glibc.installer.locate(),
-                packageRoot(workspaceRoot), packageEnvironment(workspaceRoot),
+                packageRoot(workspaceRoot), packageEnvironment(workspaceRoot), skillCopyRoot(scratchRoot),
             ),
         )
     }
@@ -227,7 +244,7 @@ class UserlandRuntime internal constructor(
     companion object {
         private val RELEASE_TAG = Regex("v[0-9]+\\.[0-9]+\\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?")
 
-        fun create(context: Context, http: HttpClient): UserlandRuntime? {
+        fun create(context: Context, http: HttpClient, skills: SkillFolderPort? = null): UserlandRuntime? {
             if ("arm64-v8a" !in Build.SUPPORTED_64_BIT_ABIS) return null
             val nativeLibraries = Paths.get(context.applicationInfo.nativeLibraryDir)
             val supervisor = nativeLibraries.resolve("libuserland_supervisor.so")
@@ -247,8 +264,15 @@ class UserlandRuntime internal constructor(
                 context.cacheDir.toPath().resolve("userland"),
                 GlibcEnvironment(glibcInstaller, glibcUrl),
                 processes,
-            )
+                skills,
+            ).also {
+                // Only the main process runs tasks; another process must never delete a live task's copy.
+                if (Application.getProcessName() == context.packageName) it.sweepSkillCopies()
+            }
         }
+
+        /** `cache/userland/skills/<taskId>/`: per-task skill working copies, disposable like the rest of the cache. */
+        private fun skillCopyRoot(scratchRoot: Path): Path = scratchRoot.resolve("skills")
 
         internal fun workspaceRoot(context: Context): Path = context.filesDir.toPath().resolve("workspaces")
 

@@ -1,78 +1,296 @@
 package dev.lusalhi.lumynoid.core
 
-import java.security.MessageDigest
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.InputStream
+import java.nio.charset.CharacterCodingException
 
-/** The exact instruction document and optional npm package presented for installation. */
+/**
+ * A whole Agent Skills folder presented for installation (AD-21): the checked [folder], the `SKILL.md` front matter (`name`
+ * as [id], optional [description] and `metadata.version`), the npm package name when it came from npm, and where it came from.
+ * The approval card binds [digest]; nothing in the folder runs at install time.
+ */
 class SkillArtifact private constructor(
     val id: String,
-    val version: String,
-    val document: String,
-    val sha256: String,
-    val instructions: String,
-    val npmPackage: SkillPackageArchive? = null,
+    val description: String?,
+    val version: String?,
+    val folder: SkillFolder,
+    val packageName: String? = null,
     val installSource: String? = null,
     val localDocumentName: String? = null,
 ) {
-    /** Bind an installation decision to this immutable document or archive. */
+    val digest: String get() = folder.digest
+    val manifest: SkillManifest get() = folder.manifest
+
+    /** Bind an installation decision to this immutable folder and the place it came from. */
     fun withInstallApproval(source: String, localDocumentName: String? = null): SkillArtifact {
-        val validSource = when {
-            npmPackage == null -> source == BUNDLED_SOURCE
-            source == LOCAL_SOURCE -> true
-            else -> source.startsWith("https://") && source.length <= 2_048 &&
-                source.none { it.isWhitespace() || it.isISOControl() }
-        }
+        val validSource = source == LOCAL_SOURCE || source == BUNDLED_SOURCE ||
+            (source.startsWith("https://") && source.length <= 2_048 && source.none { it.isWhitespace() || it.isISOControl() })
         require(validSource) { "Invalid skill install source" }
         val name = localDocumentName?.takeIf { source == LOCAL_SOURCE && it.isSkillDocumentName() }
-        return SkillArtifact(id, version, document, sha256, instructions, npmPackage, source, name)
+        return SkillArtifact(id, description, version, folder, packageName, source, name)
     }
 
     companion object {
+        /** Skills installed from the app's own bundle before 6.13; kept so their records and cards still read. */
         const val BUNDLED_SOURCE = "bundled"
         const val LOCAL_SOURCE = "local-document"
+        const val MAX_DESCRIPTION_CHARS = 1_024
 
-        private const val MAX_INSTRUCTION_CHARS = 4_096
-
-        private val nameLine = Regex("(?m)^name: ([a-z0-9]+(?:-[a-z0-9]+)*)\\r?$")
-        private val versionLine = Regex("(?m)^metadata:\\r?\\n  version: ([A-Za-z0-9][A-Za-z0-9._+-]{0,63})\\r?$")
-        private val frontMatterBoundary = Regex("(?m)^---\\r?\\n")
-
-        fun fromNpmArchive(bytes: ByteArray): SkillArtifact {
-            val (skill, npmPackage) = SkillPackageArchive.parse(bytes)
-            return SkillArtifact(skill.id, skill.version, skill.document, skill.sha256, skill.instructions, npmPackage)
+        /**
+         * Reads a local zip, `.skill` or npm archive the user picked. [fileName] is the picked file's display name, shown on the
+         * card. Throws [SkillArchiveRejected] with a readable reason before any card exists.
+         */
+        fun fromArchive(bytes: ByteArray, fileName: String?): SkillArtifact {
+            val archive = SkillArchiveReader.read(bytes)
+            val packageName = if (archive.format == SkillArchiveFormat.NPM) npmPackageName(archive.folder) else null
+            return fromFolder(archive.folder, packageName).withInstallApproval(LOCAL_SOURCE, fileName)
         }
 
-        /** Reads the bundled subset: a plain name and metadata.version in the document's front matter. */
-        fun fromDocument(document: String): SkillArtifact {
-            val opening = requireNotNull(frontMatterBoundary.find(document)?.takeIf { it.range.first == 0 }) {
-                "Missing skill front matter"
+        /** A folder that already passed the archive checks, such as a migrated pre-6.13 record. */
+        fun fromFolder(folder: SkillFolder, packageName: String? = null): SkillArtifact {
+            val document = checkNotNull(folder.file(SkillFolder.SKILL_DOCUMENT)).open().use { it.readBytes() }
+            val front = SkillFrontMatter.parse(document)
+            return SkillArtifact(front.name, front.description, front.version, folder, packageName)
+        }
+
+        private fun npmPackageName(folder: SkillFolder): String {
+            val file = folder.file("package.json") ?: reject(SkillArchiveRejection.INVALID_PACKAGE_JSON, "Missing package.json")
+            val manifest = try {
+                Json.parseToJsonElement(file.open().use { it.readBytes() }.decodeToString(throwOnInvalidSequence = true))
+                    as? JsonObject
+            } catch (_: SerializationException) {
+                null
+            } catch (_: CharacterCodingException) {
+                null
             }
-            val closing = requireNotNull(frontMatterBoundary.find(document, opening.range.last + 1)) {
-                "Unclosed skill front matter"
+            val name = (manifest?.get("name") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (name == null || name.length > 214 || !npmName.matches(name)) reject(SkillArchiveRejection.INVALID_PACKAGE_JSON)
+            return name
+        }
+
+        private const val NPM_COMPONENT = "[a-z0-9][a-z0-9._-]*"
+        private val npmName = Regex("(?:@$NPM_COMPONENT/)?$NPM_COMPONENT")
+    }
+}
+
+/** The fields Lumynoid reads from `SKILL.md`. Unknown keys such as `license` or `allowed-tools` are ignored. */
+class SkillFrontMatter private constructor(val name: String, val description: String?, val version: String?) {
+    companion object {
+        private val kebab = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
+        private val versionPattern = Regex("[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+
+        /**
+         * Parses the YAML front matter subset skills use: top-level `key: value` lines with plain, single- or double-quoted
+         * and `|`/`>` block scalars, plus one nested level for `metadata`. A missing or invalid `name`, an over-long
+         * `description` or front matter that cannot be read rejects the folder as [SkillArchiveRejection.INVALID_SKILL_MD].
+         */
+        fun parse(document: ByteArray): SkillFrontMatter {
+            val text = try {
+                document.decodeToString(throwOnInvalidSequence = true).removePrefix("﻿")
+            } catch (_: CharacterCodingException) {
+                invalid("SKILL.md is not UTF-8")
             }
-            val header = document.substring(opening.range.last + 1, closing.range.first)
-            val id = requireNotNull(nameLine.findAll(header).singleOrNull()?.groupValues?.get(1))
-            require(id.length <= 64) { "Invalid skill ID" }
-            val version = requireNotNull(versionLine.findAll(header).singleOrNull()?.groupValues?.get(1))
-            val bodyStart = closing.range.last + 1
-            require(bodyStart < document.length) { "Missing skill instructions" }
-            require(document.length - bodyStart <= MAX_INSTRUCTION_CHARS) {
-                "Skill instructions exceed $MAX_INSTRUCTION_CHARS UTF-16 code units"
+            val lines = text.split('\n').map { it.removeSuffix("\r") }
+            if (lines.firstOrNull()?.trimEnd() != "---") invalid("Missing front matter")
+            val end = (1 until lines.size).firstOrNull { lines[it].trimEnd() == "---" || lines[it].trimEnd() == "..." }
+                ?: invalid("Unclosed front matter")
+            val fields = YamlBlock(lines.subList(1, end)).mapping()
+            val name = (fields["name"] as? Yaml.Scalar)?.text?.trim()
+            if (name == null || name.length > 64 || !kebab.matches(name)) invalid("Invalid name")
+            val description = when (val value = fields["description"]) {
+                null -> null
+                is Yaml.Scalar -> value.text.trim().ifEmpty { null }
+                is Yaml.Nested -> invalid("Invalid description")
             }
-            val instructions = document.substring(bodyStart)
-            require(instructions.isNotBlank()) { "Missing skill instructions" }
-            val sha256 = MessageDigest.getInstance("SHA-256")
-                .digest(document.encodeToByteArray(throwOnInvalidSequence = true)).toHexString()
-            return SkillArtifact(id, version, document, sha256, instructions)
+            if (description != null && description.length > SkillArtifact.MAX_DESCRIPTION_CHARS) invalid("Description too long")
+            // Only `metadata.version` is read; nested values of other keys (lists, maps) are never parsed.
+            val metadata = try {
+                (fields["metadata"] as? Yaml.Nested)?.let { YamlBlock(it.lines).mapping() }
+            } catch (_: SkillArchiveRejected) {
+                null
+            }
+            val version = (metadata?.get("version") as? Yaml.Scalar)?.text?.trim()?.takeIf { versionPattern.matches(it) }
+            return SkillFrontMatter(name, description, version)
+        }
+
+        private fun invalid(detail: String): Nothing = reject(SkillArchiveRejection.INVALID_SKILL_MD, detail)
+    }
+
+    private sealed interface Yaml {
+        class Scalar(val text: String) : Yaml
+
+        /** Indented lines under a key, already dedented; parsed only for the keys Lumynoid reads. */
+        class Nested(val lines: List<String>) : Yaml
+    }
+
+    /** Lines of one mapping level, already stripped of the parent's indentation. */
+    private class YamlBlock(private val lines: List<String>) {
+        fun mapping(): Map<String, Yaml> {
+            val fields = LinkedHashMap<String, Yaml>()
+            var index = 0
+            while (index < lines.size) {
+                val line = lines[index]
+                if (line.isBlank() || line.trimStart().startsWith("#")) {
+                    index++
+                    continue
+                }
+                if (line[0] == ' ' || line[0] == '\t') invalid("Unexpected indentation")
+                val match = keyLine.matchEntire(line) ?: invalid("Not a key: value line")
+                val key = match.groupValues[1]
+                val rest = match.groupValues[2].trim()
+                index++
+                val start = index
+                while (index < lines.size && (lines[index].isBlank() || lines[index][0] == ' ' || lines[index][0] == '\t')) index++
+                val nested = lines.subList(start, index)
+                if (fields.put(key, value(rest, nested)) != null) invalid("Duplicate key $key")
+            }
+            return fields
+        }
+
+        private fun value(rest: String, nested: List<String>): Yaml {
+            val content = nested.dropLastWhile { it.isBlank() }
+            return when {
+                rest.isEmpty() || rest.startsWith("#") ->
+                    if (content.isEmpty()) Yaml.Scalar("") else Yaml.Nested(dedent(content))
+                rest[0] == '|' || rest[0] == '>' -> {
+                    val body = dedent(content)
+                    Yaml.Scalar(if (rest[0] == '|') body.joinToString("\n") else fold(body))
+                }
+                rest[0] == '"' -> Yaml.Scalar(doubleQuoted(fold(listOf(rest) + content.map { it.trim() })))
+                rest[0] == '\'' -> Yaml.Scalar(singleQuoted(fold(listOf(rest) + content.map { it.trim() })))
+                else -> Yaml.Scalar(fold(listOf(stripComment(rest)) + content.map { stripComment(it.trim()) }))
+            }
+        }
+
+        private fun dedent(content: List<String>): List<String> {
+            // An empty block (`description: |` with no lines under it) has nothing to dedent.
+            val indent = content.filter { it.isNotBlank() }.minOfOrNull { line -> line.takeWhile { it == ' ' || it == '\t' }.length } ?: 0
+            return content.map { if (it.isBlank()) "" else it.substring(indent) }
+        }
+
+        /** YAML folding: single line breaks become spaces, blank lines become line breaks. */
+        private fun fold(lines: List<String>): String = buildString {
+            var pendingBreaks = 0
+            for (line in lines) {
+                if (line.isBlank()) {
+                    pendingBreaks++
+                    continue
+                }
+                if (isNotEmpty()) append(if (pendingBreaks > 0) "\n".repeat(pendingBreaks) else " ")
+                pendingBreaks = 0
+                append(line)
+            }
+        }
+
+        private fun stripComment(text: String): String {
+            val at = text.indexOf(" #")
+            return (if (at >= 0) text.substring(0, at) else text).trimEnd()
+        }
+
+        private fun doubleQuoted(text: String): String {
+            val out = StringBuilder()
+            var index = 1
+            while (index < text.length) {
+                val char = text[index++]
+                when (char) {
+                    '"' -> {
+                        if (stripComment(text.substring(index)).isNotBlank()) invalid("Text after a quoted value")
+                        return out.toString()
+                    }
+                    '\\' -> {
+                        if (index >= text.length) break
+                        when (val escape = text[index++]) {
+                            'n' -> out.append('\n')
+                            't' -> out.append('\t')
+                            '"', '\\', '/', ' ' -> out.append(escape)
+                            'u' -> {
+                                if (index + 4 > text.length) invalid("Bad escape")
+                                out.append(text.substring(index, index + 4).toIntOrNull(16)?.toChar() ?: invalid("Bad escape"))
+                                index += 4
+                            }
+                            else -> invalid("Bad escape")
+                        }
+                    }
+                    else -> out.append(char)
+                }
+            }
+            invalid("Unclosed quoted value")
+        }
+
+        private fun singleQuoted(text: String): String {
+            val out = StringBuilder()
+            var index = 1
+            while (index < text.length) {
+                val char = text[index++]
+                if (char != '\'') {
+                    out.append(char)
+                } else if (index < text.length && text[index] == '\'') {
+                    out.append('\'')
+                    index++
+                } else {
+                    if (stripComment(text.substring(index)).isNotBlank()) invalid("Text after a quoted value")
+                    return out.toString()
+                }
+            }
+            invalid("Unclosed quoted value")
+        }
+
+        private companion object {
+            val keyLine = Regex("([A-Za-z0-9_][A-Za-z0-9_.-]*)[ \t]*:(?:[ \t]+(.*)|)")
         }
     }
 }
 
+/** An installed, active revision as the catalog lists it, without its file contents. */
+class InstalledSkill(
+    val id: String,
+    val description: String?,
+    val version: String?,
+    val manifest: SkillManifest,
+    val packageName: String? = null,
+    val installSource: String? = null,
+    val localDocumentName: String? = null,
+) {
+    val digest: String get() = manifest.digest
+}
+
+/** The outcome of reading one file of an installed skill's immutable copy. */
+sealed interface SkillFileRead {
+    class Found(val bytes: ByteArray) : SkillFileRead
+    data object SkillNotInstalled : SkillFileRead
+    data object NotListed : SkillFileRead
+
+    /** The stored bytes no longer match the approved manifest. */
+    data object Corrupt : SkillFileRead
+}
+
+/** The skill owner's catalog (AD-5, AD-21): approved revisions stored as immutable copies with their manifests. */
 interface SkillCatalog {
-    /** Publish the complete approved artifact as the active revision for its ID. */
+    /** Publish the complete approved folder as the active revision for its ID. */
     suspend fun install(artifact: SkillArtifact)
 
-    /** Read active, integrity-checked revisions in ascending skill ID order. */
-    suspend fun active(): List<SkillArtifact>
+    /** Active, integrity-checked revisions in ascending skill ID order. */
+    suspend fun active(): List<InstalledSkill>
+
+    /** Remove the skill's record and immutable copy. Removing a skill that is not installed does nothing. */
+    suspend fun remove(id: String)
+
+    /** One file of the active revision, after checking it against the manifest. */
+    suspend fun read(id: String, path: String): SkillFileRead
+}
+
+/** One installed skill's immutable copy, for building per-task working copies in `:userland` (AD-21). */
+class SkillFolderSnapshot(val id: String, val manifest: SkillManifest, private val opener: (String) -> InputStream) {
+    /** Opens a file listed in [manifest]; the caller checks size and hash while it copies. */
+    fun open(path: String): InputStream = opener(path)
+}
+
+/** Read access to the installed folders, implemented by the skill owner. Never bound into PRoot directly. */
+fun interface SkillFolderPort {
+    suspend fun installed(): List<SkillFolderSnapshot>
 }
 
 internal fun String.isSkillDocumentName(): Boolean =

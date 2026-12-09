@@ -358,6 +358,7 @@ internal fun Screens(
             SkillsScreen(
                 skills = state.skills,
                 onInstall = { packagePicker.launch(arrayOf("*/*")) },
+                onRemove = viewModel::removeSkill,
                 onBack = viewModel::closeSkills,
             )
         }

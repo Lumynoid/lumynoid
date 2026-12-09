@@ -14,6 +14,7 @@ import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SkillCatalog
+import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSettings
@@ -56,7 +57,11 @@ class LumynoidData(
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())
     val secrets: SecretPort = KeystoreSecretStore(appContext)
-    val skills: SkillCatalog = InstalledSkillStore(File(appContext.filesDir, "installed-skills"))
+    private val skillStore = InstalledSkillStore(File(appContext.filesDir, "installed-skills"), File(appContext.filesDir, "skills"))
+    val skills: SkillCatalog = skillStore
+
+    /** The installed skills' immutable copies, for `:userland` working copies (AD-21). */
+    val skillFolders: SkillFolderPort = skillStore
     val taskSettings: TaskSettings = PreferenceTaskSettings(appContext.getSharedPreferences("task_settings", Context.MODE_PRIVATE))
 
     /** Only the main process supplies the read-only probe. Null leaves that chat pending. */

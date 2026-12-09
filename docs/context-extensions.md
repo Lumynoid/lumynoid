@@ -14,25 +14,51 @@ Return the complete captured result in `ToolOutcome.output` and use `ToolOutcome
 
 Both policies keep up to 4,096 UTF-16 code units without splitting a surrogate pair and append a marker when they omit content. If the web tool needs another structured format, add a hint and matching policy in `:core`; don't shorten the stored outcome or apply `TEXT` to serialized JSON. Keep the tool call/result pair intact even when the projected result is shortened. If the required context is still too large, the existing context-limit failure applies.
 
-## Epic 6: pinned skill instructions
+## Epic 6: skill folders and the skill index
 
-In **Settings → Skills → Install skill**, pick a local npm package and check the ID and version on the approval card in the new chat. **Approve** stores that `SKILL.md` revision and its SHA-256 in the app-private catalog; **Decline** leaves the catalog unchanged. Both decisions appear in the originating conversation's **Log**. The install is not a model tool and runs no CLI.
+Open **Settings → Skills → Install skill** and pick a local zip, `.skill` or npm (`.tgz`) archive. The app reads the whole folder that holds `SKILL.md` and checks it before any card. Then it opens a new chat titled after the file, with one install card. The card shows:
 
-The catalog publishes the complete revision atomically and syncs it before the runner records success. If an audit write fails after publication, the runner retries the same result or terminal event without replaying the installation.
+- the skill ID and, when `metadata.version` is present, its version;
+- the source, the local file name, and the npm package name for an npm archive;
+- the revision: the SHA-256 of the folder's canonical manifest;
+- the file count, the total size and the file list.
 
-An installed skill applies to new tasks in any conversation, not only the one where it was installed.
+**Approve** stores that revision; **Decline** leaves the catalog unchanged. Both decisions appear in the originating conversation's **Log**. The install is not a model tool and nothing runs at install. A folder with different content has a different revision, so it needs a new card.
 
-`SkillArtifact` rejects instruction bodies longer than 4,096 UTF-16 code units; the front matter is not part of this limit. An accepted body is kept verbatim. Catalog records whose saved SHA-256 does not match the document are excluded from new tasks.
-If the catalog cannot be read due to a storage error, the task stops with a local error before any provider request. It does not proceed with only the records that happened to be readable.
+The folder is canonical before it is hashed (AD-21):
 
-At the start of each chat task, `ContextAssembler.capture` pins the project instruction followed by the approved skill bodies in skill-ID order. The runner reloads the catalog for a new task, but the same `ContextRequest` retains its snapshot across tool rounds, repair, provider failover, and approval resume.
+- npm drops `package/`, and a zip or `.skill` drops a single top folder;
+- paths are relative, use `/`, and are sorted by their UTF-8 bytes;
+- `__pycache__/`, `node_modules/`, `*.pyc`, `.DS_Store` and `__MACOSX/` are dropped.
 
-Pinned messages count toward the context limit before historical turns are fitted. They are never shortened. If required context exceeds the available window, the task fails before sending a provider request.
+Each manifest entry holds the path, size, SHA-256 and executable bit. The manifest is compact JSON with `format: 1`, and the revision is the SHA-256 of those bytes.
 
-## Epic 6: local skill packages
+The archive is rejected, with a reason the user can read, in any of these cases:
 
-Open **Settings → Skills → Install skill** and pick a local `.tgz` or `.tar.gz` npm package. The app opens a new chat titled after the file with one install card showing the skill, its version and SKILL.md digest, the source, the file name, the npm package name and the archive digest. Approve or decline it there. Approval uses the inspected bytes; nothing is downloaded or run.
+- it is over 8 MiB;
+- it inflates to over 16 MiB or 1,000 files, or holds one file over 8 MiB;
+- it has a path over 255 characters or a file or folder name over 255 UTF-8 bytes, an absolute path, `..` or a duplicate path;
+- it holds any link or other special entry;
+- `SKILL.md` is missing or its front matter is invalid. `name` is required (kebab-case, at most 64 characters) and `description` is optional (at most 1,024).
+- An npm archive also needs a `package.json` with a valid package name.
 
-A package must contain `package/SKILL.md` and `package/package.json`, with a valid npm name and a `version` equal to the SKILL.md `metadata.version`. npm is only the packaging format: `bin`, `main`, dependencies and scripts are not read, and nothing runs at install. The installed skill adds its instructions to new tasks; the app has no skill runtime and no `skill_run` tool (decision of 2026-12-09). Skill scripts will run through PRoot from Story 6.13.
+The approved revision is stored as an app-owned immutable copy: the skill's files under `filesDir/skills/<id>/<revision>/files/`, and the store's `manifest.json` beside `files/`, so a skill may ship its own `manifest.json`. The record is `filesDir/installed-skills/<id>.json`. Install stages and syncs the folder, renames it into place, then swaps the record atomically. If an audit write fails after publication, the runner retries the same result or terminal event without replaying the installation.
 
-Skills installed by an older version keep their instructions and archive. Their approved offline commands are dropped, and chats that hold old skill run, account or financial cards still show them.
+Records from older versions (a `document`, a `package`, or a pre-6.12 `cli` archive) are migrated once from their stored bytes, without any download, and stay installed. A record that cannot be migrated is kept for the next start. Old offline-command grants are dropped. Chats that hold old install, skill run, account or financial cards still show every field.
+
+Each Skills row has a **⋮ → Remove** menu with a confirmation. Remove deletes the record and the folder, and is safe to retry.
+
+### What the model sees
+
+At the start of each chat task, `ContextAssembler.capture` pins the project instruction, then one SYSTEM message: the skill index. The index lists each installed skill as `- <id> (/skills/<id>): <description>`, and never holds a `SKILL.md` body. It tells the model to read a skill with `skill_read` before using it. It mentions scripts and `shell_package_run` only when the task has that tool. The runner reloads the catalog for a new task, but the same `ContextRequest` keeps its snapshot across tool rounds, repair, provider failover and approval resume. The pinned index counts toward the context limit and is never shortened. If the catalog cannot be read, the task stops with a local error before any provider request.
+
+`skill_read` is READ_ONLY and needs no workspace:
+
+- With only `skill`, it lists the approved files.
+- With `path`, it returns that file's text in pages of 24,000 characters, with `nextOffset` for the next page.
+- It reads only paths in the manifest, from the immutable copy, after rechecking size and SHA-256. A changed file is an error, and so is a binary file.
+- Its result has no truncation hint, so the model gets each page whole.
+
+### Scripts
+
+A project chat's `shell_package_run` sees the installed skills at `/skills/<id>`. This is a writable per-task copy at `cacheDir/userland/skills/<taskId>/`, made of real files (never links) and rebuilt for every run. Writes to it never reach the immutable copy, `skill_read` or another task. The copy is deleted when the task's userland is released, and leftovers are swept when the runtime starts. Package plans, installs and removals never get `/skills`.

@@ -227,12 +227,12 @@ class TaskRunner(
         return enqueue(request, limit)
     }
 
-    /** Queues an app-selected immutable artifact outside the model conversation and tool registry. */
+    /** Queues an app-selected immutable folder outside the model conversation and tool registry. */
     suspend fun submitSkillInstall(
         conversationId: String,
         artifact: SkillArtifact,
-        source: String = if (artifact.npmPackage == null) SkillArtifact.BUNDLED_SOURCE else SkillArtifact.LOCAL_SOURCE,
-        localDocumentName: String? = null,
+        source: String = artifact.installSource ?: SkillArtifact.LOCAL_SOURCE,
+        localDocumentName: String? = artifact.localDocumentName,
     ): String {
         checkNotNull(skillCatalog) { "Skill catalog unavailable" }
         val snapshot = artifact.withInstallApproval(source, localDocumentName)
@@ -749,6 +749,7 @@ class TaskRunner(
                 task.taskId,
                 task.context.workspaceId?.let { instructionsForWorkspace(it) },
                 skills,
+                canRunSkillScripts = PACKAGE_RUN in registry,
             ).copy(tools = registry.values.map { it.definition })
             ModelTurn(prompt, registry)
         }
@@ -970,17 +971,19 @@ class TaskRunner(
         return SliceResult.Recorded
     }
 
+    /** The card binds the manifest digest (AD-21): a folder with any other content is a different card. */
     private fun installDescription(artifact: SkillArtifact): UiText =
         UiText(SKILL_INSTALL, buildMap {
+            val manifest = artifact.manifest
             put("skill", JsonPrimitive(artifact.id))
-            put("skillVersion", JsonPrimitive(artifact.version))
-            put("skillSha256", JsonPrimitive(artifact.sha256))
+            artifact.version?.let { put("skillVersion", JsonPrimitive(it)) }
             artifact.installSource?.let { put("source", JsonPrimitive(it)) }
             artifact.localDocumentName?.let { put("skillSourceDocument", JsonPrimitive(it)) }
-            artifact.npmPackage?.let {
-                put("package", JsonPrimitive(it.packageName))
-                put("skillArchiveSha256", JsonPrimitive(it.sha256))
-            }
+            artifact.packageName?.let { put("package", JsonPrimitive(it)) }
+            put("skillRevision", JsonPrimitive(manifest.digest))
+            put("skillFileCount", JsonPrimitive(manifest.entries.size))
+            put("skillTotalBytes", JsonPrimitive(manifest.totalBytes))
+            put("skillFiles", JsonPrimitive(manifest.entries.take(MAX_CARD_FILES).joinToString("\n") { it.path }))
         })
 
     private suspend fun pauseForBackup(
@@ -1085,6 +1088,10 @@ class TaskRunner(
     private companion object {
         const val SKILL_INSTALL = "skill_install"
         const val SKILL_RUN = "skill_run"
+        const val PACKAGE_RUN = "shell_package_run"
+
+        /** The card lists at most this many paths; the full count and the digest still cover every file. */
+        const val MAX_CARD_FILES = 200
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
         val REPAIR_INSTRUCTION = LlmMessage(

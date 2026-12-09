@@ -299,6 +299,8 @@ internal class PackagePlans(
     private val files: CodingWorkspace? = null,
     /** Free bytes on the volume holding a path; a removal first checks that its staging copy fits. */
     private val usableSpace: (Path) -> Long = ::freeSpaceOf,
+    /** Per-task skill copies bound at /skills for [PackageRunTool] only; null binds no /skills. */
+    private val skillCopies: SkillWorkingCopies? = null,
 ) {
     /** Guards everything that reads or changes the shared environment: plans, install, removal, run and [installedRoot]. */
     private val lock = Mutex()
@@ -319,7 +321,7 @@ internal class PackagePlans(
         val guest = runGuest
         val workspaceFiles = files
         if (guest == null || workspaceFiles == null) return tools + removal
-        return tools + removal + PackageRunTool(workspaceId, projectId, this, workspaceFiles, guest, redact)
+        return tools + removal + PackageRunTool(workspaceId, projectId, this, workspaceFiles, guest, redact, skillCopies)
     }
 
     /**

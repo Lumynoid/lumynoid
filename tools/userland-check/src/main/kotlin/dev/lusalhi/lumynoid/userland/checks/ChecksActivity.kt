@@ -201,6 +201,7 @@ private val CASES: List<Pair<Int, suspend (UserlandChecks) -> Any?>> = listOf(
     R.string.check_cleanup to UserlandChecks::releaseStopsOtherProcessesWhenOneCleanupFails,
     R.string.check_workspace to UserlandChecks::codingFilesStayInTheActiveWorkspace,
     R.string.check_replace to UserlandChecks::codingReplaceRequiresCurrentApproval,
+    R.string.check_skill_copy to UserlandChecks::skillWorkingCopyIsReadableAtSkillsAndWritesNeverReachTheApprovedFolder,
     R.string.check_glibc_exec to UserlandChecks::glibcRootfsAfterApprovalRunsADynamicExecutable,
     R.string.check_glibc_denied to UserlandChecks::glibcDeniedPackageInstallOpensNoConnectionAndChangesNothing,
     R.string.check_glibc_install to UserlandChecks::glibcApprovedPackageInstallsAndDynamicExecutableRuns,

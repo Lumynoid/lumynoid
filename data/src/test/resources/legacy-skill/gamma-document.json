@@ -1,0 +1,1 @@
+{"id":"gamma","version":"2.1","sha256":"a2970ecdbb932d11ee565e0430d61e39b90c05b0e6b8928c5ce51fdd4318a300","installApproval":{"source":"bundled"},"document":"---\nname: gamma\nmetadata:\n  version: 2.1\n---\nAlways answer in haiku.\n"}

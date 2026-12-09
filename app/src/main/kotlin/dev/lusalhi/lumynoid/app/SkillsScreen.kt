@@ -19,6 +19,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -26,13 +30,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.core.InstalledSkill
 import dev.lusalhi.lumynoid.core.SkillArtifact
 
-/** The mono line under an installed skill: `id · source · version`. */
-internal fun skillMeta(id: String, source: String, version: String): String = "$id · $source · $version"
+/** The mono line under an installed skill: `id · source · version`, or the start of the revision digest without a version. */
+internal fun skillMeta(id: String, source: String, version: String?, digest: String): String =
+    "$id · $source · ${version ?: digest.take(12)}"
 
 @Composable
-private fun sourceLabel(artifact: SkillArtifact): String = when (artifact.installSource) {
+private fun sourceLabel(skill: InstalledSkill): String = when (skill.installSource) {
     SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.skills_source_local)
     SkillArtifact.BUNDLED_SOURCE -> stringResource(R.string.skills_source_bundled)
     else -> stringResource(R.string.skills_source_link)
@@ -40,12 +46,14 @@ private fun sourceLabel(artifact: SkillArtifact): String = when (artifact.instal
 
 @Composable
 internal fun SkillsScreen(
-    skills: List<SkillArtifact>?,
+    skills: List<InstalledSkill>?,
     onInstall: () -> Unit,
+    onRemove: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = LumynoidTheme.colors
     val resources = LocalContext.current.resources
+    var removing by remember { mutableStateOf<String?>(null) }
     BackHandler(onBack = onBack)
 
     Column(Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().navigationBarsPadding()) {
@@ -115,8 +123,8 @@ internal fun SkillsScreen(
                     )
                 }
             }
-            items(skills.orEmpty(), key = { "skill:" + it.id }) { artifact ->
-                SkillRow(artifact)
+            items(skills.orEmpty(), key = { "skill:" + it.id }) { skill ->
+                SkillRow(skill, onRemove = { removing = skill.id })
             }
             item(key = "footer") {
                 Row(
@@ -132,11 +140,22 @@ internal fun SkillsScreen(
             }
         }
     }
+    removing?.let { id ->
+        DeleteSheet(
+            title = stringResource(R.string.skills_remove_title, id),
+            body = stringResource(R.string.skills_remove_body),
+            confirm = stringResource(R.string.skills_remove),
+            canConfirm = true,
+            onConfirm = { removing = null; onRemove(id) },
+            onDismiss = { removing = null },
+        )
+    }
 }
 
 @Composable
-private fun SkillRow(artifact: SkillArtifact) {
+private fun SkillRow(skill: InstalledSkill, onRemove: () -> Unit) {
     val colors = LumynoidTheme.colors
+    var menu by remember { mutableStateOf(false) }
     Column {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
@@ -151,15 +170,29 @@ private fun SkillRow(artifact: SkillArtifact) {
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    artifact.id, style = MaterialTheme.typography.titleMedium, color = colors.text,
+                    skill.id, style = MaterialTheme.typography.titleMedium, color = colors.text,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    skillMeta(artifact.id, sourceLabel(artifact), artifact.version),
+                    skillMeta(skill.id, sourceLabel(skill), skill.version, skill.digest),
                     style = LumynoidTheme.mono.copy(fontSize = 12.sp),
                     color = colors.text3,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
+            }
+            Box {
+                LumynoidIconButton(
+                    R.drawable.ic_lucide_ellipsis_vertical,
+                    stringResource(R.string.skills_more_actions, skill.id),
+                    { menu = true },
+                )
+                LumynoidMenu(expanded = menu, onDismiss = { menu = false }) {
+                    LumynoidMenuItem(
+                        stringResource(R.string.skills_remove),
+                        onClick = { menu = false; onRemove() },
+                        icon = R.drawable.ic_lucide_trash_2,
+                    )
+                }
             }
         }
         HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)

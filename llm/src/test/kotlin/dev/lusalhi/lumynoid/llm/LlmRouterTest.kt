@@ -12,7 +12,10 @@ import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderSwitch
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.Role
+import dev.lusalhi.lumynoid.core.InstalledSkill
 import dev.lusalhi.lumynoid.core.SkillArtifact
+import dev.lusalhi.lumynoid.core.SkillFile
+import dev.lusalhi.lumynoid.core.SkillFolder
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolDefinition
@@ -575,8 +578,8 @@ class LlmRouterTest {
             lookupTurn("recent", "recent question", "recent result") +
             TaskEvent.UserMessage("now-u", "now", 4L, Origin.User, "current question")
         val skills = listOf(
-            skill("alpha", "First skill instructions.\r\n"),
-            skill("zeta", "Second skill instructions.\n"),
+            skill("alpha", "First skill."),
+            skill("zeta", "Second skill."),
         )
         val withoutSkills = ContextAssembler.capture(events, "now", "project rules").copy(tools = toolRequest.tools)
         assertTrue(withoutSkills.fit(backupLimit)?.messages.orEmpty().any { it.content == "old question" })
@@ -592,14 +595,18 @@ class LlmRouterTest {
         assertEquals(primary.getValue("tools"), backup.getValue("tools"))
         assertTrue(backup.toString().length <= backupLimit * 16 / 5)
         val messages = backup.getValue("messages").jsonArray.map { it.jsonObject }
-        assertEquals(List(3) { "system" }, messages.take(3).map { it.getValue("role").jsonPrimitive.content })
+        // Since 6.13 one pinned skill index follows the project rules; SKILL.md bodies are read with skill_read (AD-21).
+        assertEquals(List(2) { "system" }, messages.take(2).map { it.getValue("role").jsonPrimitive.content })
+        val contents = messages.map { it.getValue("content").jsonPrimitive.content }
+        assertEquals("project rules", contents[0])
+        assertTrue("- alpha (/skills/alpha): First skill.\n- zeta (/skills/zeta): Second skill." in contents[1], contents[1])
+        assertTrue("Skill body" !in contents[1], contents[1])
         assertEquals(
-            listOf("project rules") + skills.map { it.instructions } +
-                listOf("recent question", "checking", "recent result", "answer", "current question"),
-            messages.map { it.getValue("content").jsonPrimitive.content },
+            listOf("recent question", "checking", "recent result", "answer", "current question"),
+            contents.drop(2),
         )
-        val call = messages[4].getValue("tool_calls").jsonArray.single().jsonObject
-        assertEquals(call.getValue("id"), messages[5].getValue("tool_call_id"))
+        val call = messages[3].getValue("tool_calls").jsonArray.single().jsonObject
+        assertEquals(call.getValue("id"), messages[4].getValue("tool_call_id"))
     }
 
     @Test
@@ -655,8 +662,11 @@ class LlmRouterTest {
         )
     }
 
-    private fun skill(id: String, body: String): SkillArtifact =
-        SkillArtifact.fromDocument("---\nname: $id\nmetadata:\n  version: 1\n---\n$body")
+    private fun skill(id: String, description: String): InstalledSkill {
+        val document = "---\nname: $id\ndescription: $description\nmetadata:\n  version: 1\n---\nSkill body for $id.\n"
+        val artifact = SkillArtifact.fromFolder(SkillFolder.of(listOf(SkillFile.of("SKILL.md", document.encodeToByteArray()))))
+        return InstalledSkill(artifact.id, artifact.description, artifact.version, artifact.manifest, null, null, null)
+    }
 
     private fun lookupTurn(task: String, input: String, output: String): List<TaskEvent> {
         val call = ToolCall("$task-call", "lookup", "{}")

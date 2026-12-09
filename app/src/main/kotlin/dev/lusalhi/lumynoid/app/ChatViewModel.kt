@@ -19,8 +19,11 @@ import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
+import dev.lusalhi.lumynoid.app.skill.skillRejectionMessage
+import dev.lusalhi.lumynoid.core.InstalledSkill
+import dev.lusalhi.lumynoid.core.SkillArchiveRejected
 import dev.lusalhi.lumynoid.core.SkillArtifact
-import dev.lusalhi.lumynoid.core.SkillPackageArchive
+import dev.lusalhi.lumynoid.core.SkillFolder
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
@@ -81,7 +84,7 @@ data class ChatState(
     /** Conversations with an approval the user can still decide; they are listed under "Needs you". */
     val waitingConversationIds: Set<String> = emptySet(),
     /** Active installed skills, read when Settings or Skills opens; null until then. */
-    val skills: List<SkillArtifact>? = null,
+    val skills: List<InstalledSkill>? = null,
     /** The saved maximum of AI calls per task, read when Settings opens; null until then. */
     val taskLimit: Int? = null,
 )
@@ -114,7 +117,7 @@ class ChatViewModel internal constructor(
     private val projectPageId = MutableStateFlow<String?>(null)
     private val deletingProjects = MutableStateFlow<Set<String>>(emptySet())
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
-    private val skills = MutableStateFlow<List<SkillArtifact>?>(null)
+    private val skills = MutableStateFlow<List<InstalledSkill>?>(null)
     private val taskLimit = MutableStateFlow<Int?>(null)
     /** Where Back from the provider and Web Search screens goes: Settings when it opened them, the chat otherwise. */
     private var settingsReturn = Screen.CHAT
@@ -400,16 +403,36 @@ class ChatViewModel internal constructor(
 
     internal fun closeSkills() { screen.value = Screen.SETTINGS }
 
-    /** Reads the values Settings and Skills show. An unreadable catalog shows as empty rather than failing the screen. */
-    private fun loadSettingsData() {
+    private suspend fun reloadSkills() {
+        skills.value = try {
+            graph.data.skills.active()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Skills screen ⋮ → Remove, after the confirm dialog: deletes the record and the stored folder. Safe to retry. */
+    internal fun removeSkill(id: String) {
         viewModelScope.launch {
-            skills.value = try {
-                graph.data.skills.active()
+            val removed = try {
+                graph.data.skills.remove(id)
+                true
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                emptyList()
+                false
             }
+            if (!removed) Toast.makeText(getApplication(), R.string.skills_remove_failed, Toast.LENGTH_SHORT).show()
+            reloadSkills()
+        }
+    }
+
+    /** Reads the values Settings and Skills show. An unreadable catalog shows as empty rather than failing the screen. */
+    private fun loadSettingsData() {
+        viewModelScope.launch {
+            reloadSkills()
             taskLimit.value = try {
                 graph.data.taskSettings.maxLlmCalls()
             } catch (e: CancellationException) {
@@ -700,16 +723,16 @@ class ChatViewModel internal constructor(
     }
 
     /**
-     * Skills screen: reads the picked package, then opens a new chat titled after the file where the existing
-     * `skill_install` approval card waits for the user's decision.
+     * Skills screen: reads and checks the picked zip, `.skill` or npm archive, then opens a new chat titled after the file
+     * where the `skill_install` approval card waits for the user's decision. A rejected archive shows its reason and
+     * creates no chat, task or record.
      */
     internal fun installSkillPackage(uri: Uri) {
         if (screen.value != Screen.SKILLS) return
         readSkillSelection(R.string.chat_skill_package_invalid, { screen.value == Screen.SKILLS }, read = {
-            getApplication<Application>().contentResolver.withSkillDocument(
-                uri, SkillPackageArchive.MAX_ARCHIVE_BYTES,
-            ) { bytes, name ->
-                SkillInstallProposal(SkillArtifact.fromNpmArchive(bytes), SkillArtifact.LOCAL_SOURCE, name)
+            getApplication<Application>().contentResolver.withSkillDocument(uri, SkillFolder.MAX_ARCHIVE_BYTES) { bytes, name ->
+                val artifact = SkillArtifact.fromArchive(bytes, name)
+                SkillInstallProposal(artifact, SkillArtifact.LOCAL_SOURCE, artifact.localDocumentName)
             }
         }) { proposal ->
             startConversation(null)
@@ -741,7 +764,8 @@ class ChatViewModel internal constructor(
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            if (isCurrent()) Toast.makeText(getApplication(), failure, Toast.LENGTH_SHORT).show()
+            val message = if (e is SkillArchiveRejected) skillRejectionMessage(e.reason) else failure
+            if (isCurrent()) Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
         }
     }
 

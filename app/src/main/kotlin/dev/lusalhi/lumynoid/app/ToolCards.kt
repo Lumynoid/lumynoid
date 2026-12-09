@@ -81,6 +81,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "web_search" -> R.string.tool_web_search
     "web_read" -> R.string.tool_web_read
     "skill_install" -> R.string.tool_skill_install
+    "skill_read" -> R.string.tool_skill_read
     "skill_run" -> R.string.tool_skill_run
     "skill_account_pair" -> R.string.tool_skill_account_pair
     "skill_account_read" -> R.string.tool_skill_account_read
@@ -265,7 +266,9 @@ internal val TOOL_CARD_KEYS = listOf(
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE,
     "web_search", "web_read",
-    "skill_install", "skill_run", "skill_account_pair", "skill_account_read",
+    "skill_install", "skill_read",
+    // History only: the isolated skill runtime was removed in 6.12.
+    "skill_run", "skill_account_pair", "skill_account_read",
     "skill_financial_preview", "skill_financial_execute",
 )
 
@@ -292,6 +295,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     "web_search" -> R.drawable.ic_lucide_search
     "web_read" -> R.drawable.ic_lucide_globe
     "skill_install", "skill_run" -> R.drawable.ic_lucide_puzzle
+    "skill_read" -> R.drawable.ic_lucide_files
     "skill_account_pair", "skill_account_read" -> R.drawable.ic_lucide_key_round
     "skill_financial_preview", "skill_financial_execute" -> R.drawable.ic_lucide_shield_check
     else -> TOOL_ICON_DEFAULT
@@ -662,6 +666,11 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "skillInternet" -> R.string.tool_field_skill_internet
     "skillOfflineCommands" -> R.string.tool_field_skill_offline_commands
     "skillSourceDocument" -> R.string.tool_field_skill_source_document
+    "skillRevision" -> R.string.tool_field_skill_revision
+    "skillFileCount" -> R.string.tool_field_skill_file_count
+    "skillTotalBytes" -> R.string.tool_field_skill_total_bytes
+    "skillFiles" -> R.string.tool_field_skill_files
+    "offset" -> R.string.tool_field_offset
     "skillAccountReads" -> R.string.tool_field_skill_account_reads
     "financialAsset" -> R.string.tool_field_financial_asset
     "financialAmount" -> R.string.tool_field_financial_amount
@@ -693,8 +702,10 @@ internal val APPROVAL_SUMMARY_FIELDS =
     setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "skill", "skillVersion",
         "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet",
         "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
+/** Skill cards: since 6.13 the revision, file count, total size and file list of the folder; older keys stay for old chats. */
 internal val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
-    setOf("skillSourceDocument", "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
+    setOf("skillSourceDocument", "skillRevision", "skillFileCount", "skillTotalBytes", "skillFiles",
+        "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
 /**
  * Package cards show what is installed, from where and into which environment on the card face; the digest is a detail. The
  * environment is shared by every project (AD-28), so there is no project field.

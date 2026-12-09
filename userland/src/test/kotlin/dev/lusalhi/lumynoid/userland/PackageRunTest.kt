@@ -33,7 +33,10 @@ import java.nio.file.attribute.PosixFilePermissions
 class PackageRunTest {
     @get:Rule val files = TemporaryFolder()
 
-    private class Call(val argv: List<String>, val cwd: String, val root: Path, val timeoutMillis: Long, val workspaceId: String?)
+    private class Call(
+        val argv: List<String>, val cwd: String, val root: Path, val timeoutMillis: Long, val workspaceId: String?,
+        val binds: Map<String, String>,
+    )
 
     private val spec = RootfsSpec(
         "debian-trixie-minbase-20261121-r1",
@@ -52,18 +55,19 @@ class PackageRunTest {
     private val root: Path get() = environmentDirectory.resolve("root")
     private val workspaceFiles: Path get() = workspaces.resolve("workspace-a")
 
-    private fun plans(withRun: Boolean = true): PackagePlans = PackagePlans(
+    private fun plans(withRun: Boolean = true, skillCopies: SkillWorkingCopies? = null): PackagePlans = PackagePlans(
         storage,
         environmentDirectory,
         GlibcEnvironment(RootfsInstaller(files.root.toPath().resolve("userland-glibc"), spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
         { _, _, _, _, _ -> error("apt must not run") },
         { redact(it) },
-        if (withRun) PackageRunGuest { context, argv, cwd, root, timeout ->
-            val call = Call(argv, cwd, root, timeout, context.workspaceId)
+        if (withRun) PackageRunGuest { context, argv, cwd, root, binds, timeout ->
+            val call = Call(argv, cwd, root, timeout, context.workspaceId, binds)
             calls += call
             handler(call)
         } else null,
         CodingWorkspace(workspaces),
+        skillCopies = skillCopies,
     )
 
     /** The shared environment has a root with the marker an install writes, and the workspace files folder exists. */
@@ -122,6 +126,35 @@ class PackageRunTest {
         assertEquals(root, call.root)
         assertEquals(30_000L, call.timeoutMillis)
         assertEquals("workspace-a", call.workspaceId)
+        // Without a skill store only the workspace is bound.
+        assertEquals(mapOf(workspaceFiles.toString() to "/workspace"), call.binds)
+    }
+
+    @Test
+    fun installedSkillsAreBoundAtSkillsAsAFreshCopyForEachRun() {
+        installRoot()
+        val skill = SkillWorkingCopiesTest.artifact("fixture", "scripts/hello.py" to "print('hi')\n")
+        val copies = SkillWorkingCopies(files.root.toPath().resolve("skill-copies"), SkillWorkingCopiesTest.port(skill))
+        var seen = ""
+        handler = { call ->
+            val host = Path.of(call.binds.entries.single { it.value == "/skills" }.key)
+            seen = Files.readString(host.resolve("fixture/scripts/hello.py"))
+            // A script changes its copy; the next run starts from the approved files again.
+            Files.writeString(host.resolve("fixture/scripts/hello.py"), "changed")
+            ProcessResult.Exited(0, "hi\n")
+        }
+        val plans = plans(skillCopies = copies)
+        run(plans, args(program = "python3", args = listOf("/skills/fixture/scripts/hello.py")))
+        assertEquals("print('hi')\n", seen)
+        seen = ""
+        run(plans, args(program = "python3", args = listOf("/skills/fixture/scripts/hello.py")))
+        assertEquals("print('hi')\n", seen)
+        assertEquals(
+            mapOf(workspaceFiles.toString() to "/workspace", files.root.toPath().resolve("skill-copies/task").toString() to "/skills"),
+            calls.last().binds,
+        )
+        copies.release("task")
+        assertFalse(Files.exists(files.root.toPath().resolve("skill-copies/task")))
     }
 
     @Test

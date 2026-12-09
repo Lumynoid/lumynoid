@@ -18,6 +18,7 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.SchedulerPort
+import dev.lusalhi.lumynoid.core.SkillTools
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.ToolRegistry
@@ -79,7 +80,7 @@ class AppGraph(private val application: Application) {
     }
 
     internal val themeMode = ThemeModeSetting(application)
-    val userland by lazy { UserlandRuntime.create(application, httpClient) }
+    val userland by lazy { UserlandRuntime.create(application, httpClient, data.skillFolders) }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
     internal val scheduleResultNotifications = ScheduleResultNotifications(application)
@@ -138,7 +139,7 @@ class AppGraph(private val application: Application) {
     val runner: TaskRunner by lazy {
         TaskRunner(
             llm, data.events, agentScope,
-            tools = ToolRegistry(listOfNotNull(userland, ScheduleToolProvider(scheduleManager), webTools)),
+            tools = ToolRegistry(listOfNotNull(userland, ScheduleToolProvider(scheduleManager), webTools, SkillTools(data.skills))),
             toolSessions = userland ?: ToolSessionRelease {},
             elapsedMillis = SystemClock::elapsedRealtime,
             maxLlmCalls = data.taskSettings::maxLlmCalls,
