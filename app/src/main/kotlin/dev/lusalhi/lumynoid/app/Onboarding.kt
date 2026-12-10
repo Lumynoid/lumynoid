@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.app
 
+import androidx.compose.animation.AnimatedContent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
@@ -127,42 +128,48 @@ internal fun FirstRunFlow(
     // While locked the handler still consumes Back, so it neither changes step nor leaves the app.
     BackHandler(enabled = step.previous() != null) { if (!locked) step.previous()?.let { step = it } }
 
-    when (step) {
-        OnboardingStep.WELCOME -> WelcomeScreen(onStart = { step = OnboardingStep.THEME })
-        OnboardingStep.THEME -> ThemeStepScreen(
-            themeMode = themeMode,
-            onThemeMode = onThemeMode,
-            onBack = { step = OnboardingStep.WELCOME },
-            onContinue = { step = OnboardingStep.CHOOSE },
-        )
-        OnboardingStep.CHOOSE -> ChooseProviderScreen(
-            form = form,
-            onBack = { step = OnboardingStep.THEME },
-            onPick = { preset ->
-                // Choosing resets the model list and the test, so an unchanged choice must not call it.
-                if (preset.id != form.presetId) {
-                    viewModel.edit { it.forNewChoice() }
-                    viewModel.choosePreset(preset)
-                }
-            },
-            onCustom = {
-                if (form.presetId != null) {
-                    viewModel.edit { it.forNewChoice() }
-                    viewModel.choosePreset(null)
-                }
-                step = stepAfterChoose()
-            },
-            onContinue = { step = stepAfterChoose() },
-        )
-        OnboardingStep.KEY -> EnterKeyScreen(
-            form = form,
-            onBack = { step = OnboardingStep.CHOOSE },
-            backEnabled = !locked,
-            onEdit = viewModel::edit,
-            onLoadModels = viewModel::loadModels,
-            onConnect = { viewModel.connect(onStarted = onFirstRunDone) },
-            onSaveAnyway = { viewModel.save(onFirstProviderActive = onFirstRunDone) },
-        )
+    AnimatedContent(
+        targetState = step,
+        transitionSpec = { depthTransition(initialState.ordinal, targetState.ordinal) },
+        label = "onboarding-step",
+    ) { target ->
+        when (target) {
+            OnboardingStep.WELCOME -> WelcomeScreen(onStart = { step = OnboardingStep.THEME })
+            OnboardingStep.THEME -> ThemeStepScreen(
+                themeMode = themeMode,
+                onThemeMode = onThemeMode,
+                onBack = { step = OnboardingStep.WELCOME },
+                onContinue = { step = OnboardingStep.CHOOSE },
+            )
+            OnboardingStep.CHOOSE -> ChooseProviderScreen(
+                form = form,
+                onBack = { step = OnboardingStep.THEME },
+                onPick = { preset ->
+                    // Choosing resets the model list and the test, so an unchanged choice must not call it.
+                    if (preset.id != form.presetId) {
+                        viewModel.edit { it.forNewChoice() }
+                        viewModel.choosePreset(preset)
+                    }
+                },
+                onCustom = {
+                    if (form.presetId != null) {
+                        viewModel.edit { it.forNewChoice() }
+                        viewModel.choosePreset(null)
+                    }
+                    step = stepAfterChoose()
+                },
+                onContinue = { step = stepAfterChoose() },
+            )
+            OnboardingStep.KEY -> EnterKeyScreen(
+                form = form,
+                onBack = { step = OnboardingStep.CHOOSE },
+                backEnabled = !locked,
+                onEdit = viewModel::edit,
+                onLoadModels = viewModel::loadModels,
+                onConnect = { viewModel.connect(onStarted = onFirstRunDone) },
+                onSaveAnyway = { viewModel.save(onFirstProviderActive = onFirstRunDone) },
+            )
+        }
     }
 }
 
@@ -255,33 +262,39 @@ internal fun WelcomeScreen(onStart: () -> Unit) {
             )
         },
     ) {
-        WelcomePreview()
+        AppearOnce { WelcomePreview() }
         Spacer(Modifier.height(28.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(colors.inverse),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(painterResource(R.drawable.lumynoid_mark), contentDescription = null, modifier = Modifier.size(width = 11.dp, height = 14.dp))
+        AppearOnce(delayMillis = 80) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(colors.inverse),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(painterResource(R.drawable.lumynoid_mark), contentDescription = null, modifier = Modifier.size(width = 11.dp, height = 14.dp))
+                }
+                Text(
+                    stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.text,
+                )
             }
+        }
+        Spacer(Modifier.height(14.dp))
+        AppearOnce(delayMillis = 140) {
             Text(
-                stringResource(R.string.app_name),
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                stringResource(R.string.onboarding_welcome_headline),
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 32.sp,
+                    lineHeight = 38.sp,
+                    letterSpacing = (-0.64).sp,
+                ),
                 color = colors.text,
             )
         }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            stringResource(R.string.onboarding_welcome_headline),
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontSize = 32.sp,
-                lineHeight = 38.sp,
-                letterSpacing = (-0.64).sp,
-            ),
-            color = colors.text,
-        )
         Spacer(Modifier.height(10.dp))
-        Text(stringResource(R.string.onboarding_welcome_body), style = MaterialTheme.typography.bodyLarge, color = colors.text2)
+        AppearOnce(delayMillis = 200) {
+            Text(stringResource(R.string.onboarding_welcome_body), style = MaterialTheme.typography.bodyLarge, color = colors.text2)
+        }
     }
 }
 

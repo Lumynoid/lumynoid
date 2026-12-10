@@ -3,7 +3,23 @@ package dev.lusalhi.lumynoid.app
 import android.os.SystemClock
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -56,6 +73,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -204,12 +222,16 @@ internal fun ChatScreen(
                         Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
                     ) {
-                        Text(
-                            stringResource(R.string.chat_greeting),
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = colors.text,
-                        )
-                        Text(stringResource(R.string.chat_empty), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = colors.text2)
+                        AppearOnce {
+                            Text(
+                                stringResource(R.string.chat_greeting),
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = colors.text,
+                            )
+                        }
+                        AppearOnce(delayMillis = 90) {
+                            Text(stringResource(R.string.chat_empty), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = colors.text2)
+                        }
                     }
                 } else {
                     SetupPrompt(R.string.setup_first, onOpenProvider, Modifier.align(Alignment.Center).padding(24.dp))
@@ -222,16 +244,38 @@ internal fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(rows, key = { it.key }) { row ->
-                        when (row) {
-                            is ChatRow.Event -> EventRow(row.event, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog)
-                            is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
-                            is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact)
-                            is ChatRow.Approval -> ApprovalCard(row, state.approvalDeadlines[row.event.id]) {
-                                onApprovalDecision(row.event.id, it)
+                        // An answer that finished streaming replaces the live row in place, so it must not fade in again.
+                        val replacesLive = row is ChatRow.Event &&
+                            (row.event is TaskEvent.AssistantMessage || row.event is TaskEvent.ToolCallRequested)
+                        Column(
+                            Modifier.animateItem(
+                                fadeInSpec = if (replacesLive) null else tween(LumynoidMotion.MEDIUM, easing = LumynoidMotion.EnterEasing),
+                                placementSpec = LumynoidMotion.itemPlacement,
+                                fadeOutSpec = tween(LumynoidMotion.SHORT),
+                            ),
+                        ) {
+                            when (row) {
+                                is ChatRow.Event -> EventRow(row.event, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog)
+                                is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
+                                is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact)
+                                is ChatRow.Approval -> ApprovalCard(row, state.approvalDeadlines[row.event.id]) {
+                                    onApprovalDecision(row.event.id, it)
+                                }
                             }
                         }
                     }
-                    state.live?.let { item(key = "live") { AssistantText(it.text) } }
+                    state.live?.let {
+                        item(key = "live") {
+                            Column(
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(LumynoidMotion.MEDIUM, easing = LumynoidMotion.EnterEasing),
+                                    placementSpec = LumynoidMotion.itemPlacement,
+                                    // The saved answer takes its place; fading the live copy out would double the text.
+                                    fadeOutSpec = null,
+                                ),
+                            ) { AssistantText(it.text) }
+                        }
+                    }
                 }
             }
         }
@@ -305,23 +349,35 @@ private fun ChatTopBar(
 @Composable
 private fun StatusRow(status: StatusLine) {
     val colors = LumynoidTheme.colors
-    when (status) {
-        StatusLine.NONE -> Unit
-        StatusLine.WAITING -> Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(Modifier.size(7.dp).background(colors.signal, CircleShape))
-            Text(stringResource(R.string.chat_status_waiting), style = MaterialTheme.typography.bodySmall, color = colors.signalText)
-        }
-        StatusLine.WORKING -> Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Spinner(13.dp, colors.text2)
-            Text(stringResource(R.string.chat_status_working), style = MaterialTheme.typography.bodySmall, color = colors.text2)
+    AnimatedContent(
+        targetState = status,
+        modifier = Modifier.fillMaxWidth(),
+        transitionSpec = {
+            (fadeIn(tween(LumynoidMotion.MEDIUM, delayMillis = 60)) +
+                slideInVertically(tween(LumynoidMotion.MEDIUM, easing = LumynoidMotion.EnterEasing)) { it / 2 }) togetherWith
+                fadeOut(tween(LumynoidMotion.SHORT)) using
+                SizeTransform(clip = false) { _, _ -> LumynoidMotion.standard() }
+        },
+        label = "status-line",
+    ) { line ->
+        when (line) {
+            StatusLine.NONE -> Unit
+            StatusLine.WAITING -> Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PulsingDot(7.dp, colors.signal)
+                Text(stringResource(R.string.chat_status_waiting), style = MaterialTheme.typography.bodySmall, color = colors.signalText)
+            }
+            StatusLine.WORKING -> Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Spinner(13.dp, colors.text2)
+                Text(stringResource(R.string.chat_status_working), style = MaterialTheme.typography.bodySmall, color = colors.text2)
+            }
         }
     }
 }
@@ -367,27 +423,43 @@ private fun Composer(
                     if (draft.isEmpty()) Text(hint, style = bodyStyle, color = colors.text3)
                     inner()
                 }
-                if (running) {
-                    ComposerButton(enabled = true, onClick = onStop, containerColor = colors.signal) {
-                        Box(
-                            Modifier
-                                .size(13.dp)
-                                .background(colors.onSignal, RoundedCornerShape(3.dp))
-                                .semantics { contentDescription = stopLabel },
-                        )
-                    }
-                } else {
-                    ComposerButton(
-                        enabled = canSend,
-                        onClick = onSend,
-                        containerColor = if (canSend) colors.signal else colors.fillStrong,
-                    ) {
-                        LucideIcon(
-                            R.drawable.ic_lucide_arrow_up,
-                            stringResource(R.string.chat_send),
-                            size = 18.dp,
-                            tint = if (canSend) colors.onSignal else colors.text3,
-                        )
+                val sendContainer by animateColorAsState(
+                    if (canSend) colors.signal else colors.fillStrong, LumynoidMotion.standard(), label = "send-container",
+                )
+                val sendTint by animateColorAsState(
+                    if (canSend) colors.onSignal else colors.text3, LumynoidMotion.standard(), label = "send-tint",
+                )
+                AnimatedContent(
+                    targetState = running,
+                    transitionSpec = {
+                        (fadeIn(tween(LumynoidMotion.SHORT)) + scaleIn(LumynoidMotion.snappy(), initialScale = 0.6f)) togetherWith
+                            (fadeOut(tween(LumynoidMotion.SHORT)) + scaleOut(tween(LumynoidMotion.SHORT), targetScale = 0.6f))
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "composer-button",
+                ) { isRunning ->
+                    if (isRunning) {
+                        ComposerButton(enabled = true, onClick = onStop, containerColor = colors.signal) {
+                            Box(
+                                Modifier
+                                    .size(13.dp)
+                                    .background(colors.onSignal, RoundedCornerShape(3.dp))
+                                    .semantics { contentDescription = stopLabel },
+                            )
+                        }
+                    } else {
+                        ComposerButton(
+                            enabled = canSend,
+                            onClick = onSend,
+                            containerColor = sendContainer,
+                        ) {
+                            LucideIcon(
+                                R.drawable.ic_lucide_arrow_up,
+                                stringResource(R.string.chat_send),
+                                size = 18.dp,
+                                tint = sendTint,
+                            )
+                        }
                     }
                 }
             }
@@ -402,14 +474,50 @@ private fun ComposerButton(
     containerColor: Color,
     content: @Composable () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
             .size(36.dp)
+            .pressScale(interaction, pressedScale = 0.88f)
             .clip(CircleShape)
             .background(containerColor)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) { content() }
+}
+
+/** A status dot that breathes while something waits on the user. */
+@Composable
+private fun PulsingDot(size: Dp, color: Color) {
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val scale by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LumynoidMotion.StandardEasing), RepeatMode.Reverse),
+        label = "pulse-scale",
+    )
+    val alpha by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.55f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LumynoidMotion.StandardEasing), RepeatMode.Reverse),
+        label = "pulse-alpha",
+    )
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            }
+            .background(color, CircleShape),
+    )
 }
 
 /** The chat's overflow menu: a new chat, and the action log of this one. Everything else lives in Settings and Skills. */

@@ -107,9 +107,11 @@ internal fun ActionLogScreen(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
             ) {
                 items(rows, key = { it.key }) { row ->
-                    when (row) {
-                        is ActionLogRow.Action -> ActionEntry(row, zone) { selectedKey = row.key }
-                        is ActionLogRow.Notice -> NoticeRow(row.event)
+                    AnimatedRow {
+                        when (row) {
+                            is ActionLogRow.Action -> ActionEntry(row, zone) { selectedKey = row.key }
+                            is ActionLogRow.Notice -> NoticeRow(row.event)
+                        }
                     }
                 }
             }

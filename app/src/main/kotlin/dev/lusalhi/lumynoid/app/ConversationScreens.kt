@@ -127,87 +127,105 @@ internal fun ConversationsScreen(
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
                     if (groups.needsYou.isNotEmpty()) {
                         item(key = "needs-you-label") {
-                            GroupLabel(
-                                stringResource(R.string.conversations_needs_you),
-                                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                                color = colors.signalText,
-                            )
+                            AnimatedRow {
+                                GroupLabel(
+                                    stringResource(R.string.conversations_needs_you),
+                                    Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                    color = colors.signalText,
+                                )
+                            }
                         }
                         items(groups.needsYou, key = { "need-" + it.id }) { c ->
-                            ConversationRow(
-                                conversation = c,
-                                projectName = c.projectId?.let(projectNames::get),
-                                waiting = true,
-                                scheduled = c.id in marks.scheduledIds,
-                                reserveLeading = true,
-                                now = now, zone = zone,
-                                onOpen = { onOpen(c.id) },
-                                onActions = { actions = c },
-                            )
+                            AnimatedRow {
+                                ConversationRow(
+                                    conversation = c,
+                                    projectName = c.projectId?.let(projectNames::get),
+                                    waiting = true,
+                                    scheduled = c.id in marks.scheduledIds,
+                                    reserveLeading = true,
+                                    now = now, zone = zone,
+                                    onOpen = { onOpen(c.id) },
+                                    onActions = { actions = c },
+                                )
+                            }
                         }
                     }
                     item(key = "projects-label") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            GroupLabel(stringResource(R.string.projects_title), Modifier.weight(1f))
-                            NewProjectLink({ creating = true })
+                        AnimatedRow {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                GroupLabel(stringResource(R.string.projects_title), Modifier.weight(1f))
+                                NewProjectLink({ creating = true })
+                            }
                         }
                     }
                     if (summaries.isEmpty()) {
                         item(key = "projects-empty") {
-                            Text(
-                                stringResource(R.string.projects_empty),
-                                Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                                style = MaterialTheme.typography.bodyMedium, color = colors.text3,
-                            )
+                            AnimatedRow {
+                                Text(
+                                    stringResource(R.string.projects_empty),
+                                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                    style = MaterialTheme.typography.bodyMedium, color = colors.text3,
+                                )
+                            }
                         }
                     }
                     items(summaries, key = { "project-" + it.project.id }) { summary ->
-                        ProjectRow(
-                            summary = summary,
-                            canResume = summary.project.id !in deletingProjectIds,
-                            canOpen = summary.project.id !in deletingProjectIds,
-                            now = now, zone = zone,
-                            onOpen = { onOpenProject(summary.project.id) },
-                            onActions = { projectActions = summary.project },
-                            onResume = { onDeleteProject(summary.project.id) },
-                        )
+                        AnimatedRow {
+                            ProjectRow(
+                                summary = summary,
+                                canResume = summary.project.id !in deletingProjectIds,
+                                canOpen = summary.project.id !in deletingProjectIds,
+                                now = now, zone = zone,
+                                onOpen = { onOpenProject(summary.project.id) },
+                                onActions = { projectActions = summary.project },
+                                onResume = { onDeleteProject(summary.project.id) },
+                            )
+                        }
                     }
                     if (groups.today.isNotEmpty()) {
                         item(key = "today-label") {
-                            GroupLabel(
-                                stringResource(R.string.conversations_group_today),
-                                Modifier.padding(horizontal = 20.dp).padding(top = 20.dp, bottom = 4.dp),
-                            )
+                            AnimatedRow {
+                                GroupLabel(
+                                    stringResource(R.string.conversations_group_today),
+                                    Modifier.padding(horizontal = 20.dp).padding(top = 20.dp, bottom = 4.dp),
+                                )
+                            }
                         }
                         items(groups.today, key = { "today-" + it.id }) { c ->
-                            ConversationRow(
-                                conversation = c, projectName = null, waiting = false,
-                                scheduled = c.id in marks.scheduledIds, reserveLeading = true,
-                                now = now, zone = zone,
-                                onOpen = { onOpen(c.id) }, onActions = { actions = c },
-                            )
+                            AnimatedRow {
+                                ConversationRow(
+                                    conversation = c, projectName = null, waiting = false,
+                                    scheduled = c.id in marks.scheduledIds, reserveLeading = true,
+                                    now = now, zone = zone,
+                                    onOpen = { onOpen(c.id) }, onActions = { actions = c },
+                                )
+                            }
                         }
                     }
                     if (groups.earlier.isNotEmpty()) {
                         item(key = "earlier-label") {
-                            GroupLabel(
-                                stringResource(
-                                    if (groups.today.isEmpty()) R.string.conversations_group_chats
-                                    else R.string.conversations_group_earlier,
-                                ),
-                                Modifier.padding(horizontal = 20.dp).padding(top = 20.dp, bottom = 4.dp),
-                            )
+                            AnimatedRow {
+                                GroupLabel(
+                                    stringResource(
+                                        if (groups.today.isEmpty()) R.string.conversations_group_chats
+                                        else R.string.conversations_group_earlier,
+                                    ),
+                                    Modifier.padding(horizontal = 20.dp).padding(top = 20.dp, bottom = 4.dp),
+                                )
+                            }
                         }
                         items(groups.earlier, key = { "earlier-" + it.id }) { c ->
-                            ConversationRow(
-                                conversation = c, projectName = null, waiting = false,
-                                scheduled = c.id in marks.scheduledIds, reserveLeading = true,
-                                now = now, zone = zone,
-                                onOpen = { onOpen(c.id) }, onActions = { actions = c },
-                            )
+                            AnimatedRow {
+                                ConversationRow(
+                                    conversation = c, projectName = null, waiting = false,
+                                    scheduled = c.id in marks.scheduledIds, reserveLeading = true,
+                                    now = now, zone = zone,
+                                    onOpen = { onOpen(c.id) }, onActions = { actions = c },
+                                )
+                            }
                         }
                     }
                 }
@@ -363,30 +381,38 @@ private fun ProjectPage(
             if (!providerConfigured) SetupBanner(onOpenProvider, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
                 item(key = "instructions") {
-                    InstructionsCard(project.instructions, Modifier.padding(horizontal = 20.dp), onClick = onEditInstructions)
+                    AnimatedRow {
+                        InstructionsCard(project.instructions, Modifier.padding(horizontal = 20.dp), onClick = onEditInstructions)
+                    }
                 }
                 item(key = "label") {
-                    GroupLabel(
-                        stringResource(R.string.conversations_title),
-                        Modifier.padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 4.dp),
-                    )
-                }
-                if (chats.isEmpty()) {
-                    item(key = "empty") {
-                        Text(
-                            stringResource(R.string.conversations_empty),
-                            Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                            style = MaterialTheme.typography.bodyMedium, color = colors.text3,
+                    AnimatedRow {
+                        GroupLabel(
+                            stringResource(R.string.conversations_title),
+                            Modifier.padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 4.dp),
                         )
                     }
                 }
+                if (chats.isEmpty()) {
+                    item(key = "empty") {
+                        AnimatedRow {
+                            Text(
+                                stringResource(R.string.conversations_empty),
+                                Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                style = MaterialTheme.typography.bodyMedium, color = colors.text3,
+                            )
+                        }
+                    }
+                }
                 items(chats, key = { it.id }) { c ->
-                    ConversationRow(
-                        conversation = c, projectName = null,
-                        waiting = c.id in marks.waitingIds, scheduled = c.id in marks.scheduledIds,
-                        reserveLeading = false, now = now, zone = zone,
-                        onOpen = { onOpen(c.id) }, onActions = { actions = c },
-                    )
+                    AnimatedRow {
+                        ConversationRow(
+                            conversation = c, projectName = null,
+                            waiting = c.id in marks.waitingIds, scheduled = c.id in marks.scheduledIds,
+                            reserveLeading = false, now = now, zone = zone,
+                            onOpen = { onOpen(c.id) }, onActions = { actions = c },
+                        )
+                    }
                 }
             }
         }

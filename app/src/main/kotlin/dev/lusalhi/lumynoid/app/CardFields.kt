@@ -235,12 +235,7 @@ internal fun DetailsToggle(expanded: Boolean, onToggle: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium, fontSize = 14.sp),
             color = colors.text2,
         )
-        LucideIcon(
-            if (expanded) R.drawable.ic_lucide_chevron_up else R.drawable.ic_lucide_chevron_down,
-            contentDescription = null,
-            size = 16.dp,
-            tint = colors.text3,
-        )
+        ExpandChevron(expanded, size = 16.dp, tint = colors.text3)
     }
 }
 
