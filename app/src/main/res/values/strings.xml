@@ -17,7 +17,6 @@
     <string name="chat_status_waiting">Waiting for you</string>
     <string name="chat_status_working">Working…</string>
     <string name="chat_see_action_log">See action log</string>
-    <string name="chat_skill_package">Install local npm skill</string>
     <string name="chat_skill_package_invalid">Choose a local zip, .skill or npm archive that contains a SKILL.md file.</string>
     <string name="chat_skill_package_install_failed">Could not request the skill installation.</string>
     <string name="skill_reject_unsupported_format">This file isn’t a zip, .skill or npm archive. Nothing was installed.</string>

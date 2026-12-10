@@ -413,12 +413,14 @@ internal fun dpkgMismatch(before: Map<String, DpkgEntry>, plan: PackagePlan, aft
 }
 
 /**
- * Package tools for project chats and plain chats (AD-27, AD-28). There is one package environment for the whole app: `root` in [environmentDirectory],
- * a copy of the glibc base rootfs made at the first install, with its `root.old`, `.stage-*` and apt state beside it. A plan
- * resolves a request against it; an install applies exactly that plan through a staging copy that replaces `root` by a single
- * rename. A removal plan and a removal work the same way, with `dpkg --purge` on the staging copy. Plans stay per scope in
- * [directories]: `package-plans/<workspaceId>` for a project, `chat-workspaces/<conversationId>/plans` for a plain chat. Tool
- * instances are built per task so that [assess] and [describe], which see only arguments, are bound to the task's scope.
+ * Package tools for project chats and plain chats (AD-27, AD-28). There is one package environment for the whole app: `root` in
+ * [environmentDirectory], a copy of the glibc base rootfs made at the first install, with its `root.old`, `.stage-*` and apt state
+ * beside it. A plan resolves a request against it. A Debian install, and a global pip or npm install, applies exactly that plan
+ * through a staging copy that replaces `root` by a rename swap through `root.old`; a workspace pip or npm install changes only
+ * the workspace's own prefix. A removal plan and a removal work the same way on the staging copy: `dpkg --purge` for Debian, `pip uninstall` for
+ * global pip, and deleting the planned paths for global npm. Plans stay per scope in [directories]: `package-plans/<workspaceId>`
+ * for a project, `chat-workspaces/<conversationId>/plans` for a plain chat. Tool instances are built per task so that [assess]
+ * and [describe], which see only arguments, are bound to the task's scope.
  */
 internal class PackagePlans(
     /** Each scope's plan folder (only its pending `plan.json` and `remove-plan.json`) and, for the run tool, its workspace. */
@@ -530,7 +532,7 @@ internal class PackagePlans(
     }
 
     private fun readMarker(root: Path): Pair<String, String>? {
-        val parts = readSmallFile(root.resolve(ROOT_MARKER), 512L)?.decodeToString()?.trim()?.split(' ') ?: return null
+        val parts = readSmall(root.resolve(ROOT_MARKER), 512L)?.decodeToString()?.trim()?.split(' ') ?: return null
         if (parts.size != 2 || !PackagePlan.ENVIRONMENT_VERSION.matches(parts[0]) || !PlannedPackage.SHA256.matches(parts[1])) return null
         return parts[0] to parts[1]
     }
@@ -542,7 +544,7 @@ internal class PackagePlans(
         return entries[if (ecosystem == Ecosystem.PIP) PIP_RUNTIME else NPM_RUNTIME]?.installed == true
     }
 
-    private fun readStatus(rootfs: Path): ByteArray? = readSmallFile(rootfs.resolve("var/lib/dpkg/status"), STATUS_LIMIT)
+    private fun readStatus(rootfs: Path): ByteArray? = readSmall(rootfs.resolve("var/lib/dpkg/status"), STATUS_LIMIT)
 
     /** The combined state a plan binds ([environmentStateOf]); null without a readable dpkg status. */
     private fun stateOf(rootfs: Path): String? = environmentStateOf(rootfs, STATUS_LIMIT)
@@ -555,15 +557,15 @@ internal class PackagePlans(
 
     /** What the owner asked to install ([ROOT_REQUESTED]), in every ecosystem; lines that are not packages are skipped. */
     private fun readRequested(root: Path): Set<RequestedPackage> =
-        readSmallFile(root.resolve(ROOT_REQUESTED), LIST_LIMIT)?.decodeToString()?.lines()?.mapNotNull(RequestedPackage::parse)?.toSet().orEmpty()
-
-    /** The Debian names the owner asked to install. */
-    private fun readRequestedList(root: Path): Set<String> =
-        readRequested(root).filter { it.ecosystem == Ecosystem.DEB }.map { it.name }.toSet()
+        readSmall(root.resolve(ROOT_REQUESTED), LIST_LIMIT)?.decodeToString()?.lines()?.mapNotNull(RequestedPackage::parse)?.toSet().orEmpty()
 
     /** The names of [ecosystem] the owner asked to install. */
     private fun readRequestedNames(root: Path, ecosystem: Ecosystem): Set<String> =
         readRequested(root).filter { it.ecosystem == ecosystem }.map { it.name }.toSet()
+
+    /** Takes the [removed] names of [ecosystem] off the requested list. */
+    private fun dropRequested(root: Path, ecosystem: Ecosystem, removed: Set<String>) =
+        writeRequested(root, readRequested(root).filter { it.ecosystem != ecosystem || it.name !in removed })
 
     private fun writeRequested(root: Path, entries: Collection<RequestedPackage>) = writeNameList(root, ROOT_REQUESTED, entries.map { it.line }.distinct())
 
@@ -573,7 +575,7 @@ internal class PackagePlans(
      * nothing is protected.
      */
     private fun protectedBase(root: Path): Set<String>? {
-        val listed = readSmallFile(root.resolve(ROOT_BASE), LIST_LIMIT)?.decodeToString()?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }
+        val listed = readSmall(root.resolve(ROOT_BASE), LIST_LIMIT)?.decodeToString()?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }
         if (!listed.isNullOrEmpty() && listed.all(PACKAGE_NAME::matches)) return listed.toSet()
         val base = environment.installer.locate() ?: return null
         return readStatus(base)?.let(::parseDpkgStatus)?.filterValues { it.installed }?.keys?.takeIf { it.isNotEmpty() }
@@ -582,13 +584,6 @@ internal class PackagePlans(
     private fun writeNameList(root: Path, file: String, names: Collection<String>) {
         Files.deleteIfExists(root.resolve(file))
         Files.write(root.resolve(file), names.sorted().joinToString("") { "$it\n" }.encodeToByteArray())
-    }
-
-    /** Null for anything but a readable regular file within [limit]: a program in the root can change its own files. */
-    private fun readSmallFile(file: Path, limit: Long): ByteArray? = try {
-        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > limit) null else Files.readAllBytes(file)
-    } catch (_: IOException) {
-        null
     }
 
     /**
@@ -617,7 +612,7 @@ internal class PackagePlans(
 
     /** The plan digest that owns the apt lists, or null when no plan does (missing, unreadable or malformed owner file). */
     private fun listsOwner(directory: Path): String? =
-        readSmallFile(directory.resolve(APT_LISTS_OWNER), 128L)?.decodeToString()?.trim()?.takeIf(PlannedPackage.SHA256::matches)
+        readSmall(directory.resolve(APT_LISTS_OWNER), 128L)?.decodeToString()?.trim()?.takeIf(PlannedPackage.SHA256::matches)
 
     private inner class PlanTool(private val scope: WorkspaceScope) : Tool {
         override val name = "shell_package_plan"
@@ -1025,8 +1020,7 @@ internal class PackagePlans(
                         val project = realDirectories(stage, GLOBAL_NPM_DIR)
                         // A shrinkwrap would win over the approved lockfile in `npm ci`.
                         deleteEntry(project.resolve(NPM_SHRINKWRAP))
-                        replaceFile(project.resolve("package.json"), checkNotNull(plan.npmManifest))
-                        replaceFile(project.resolve("package-lock.json"), checkNotNull(plan.npmLockfile))
+                        writeNpmProject(project, checkNotNull(plan.npmManifest), checkNotNull(plan.npmLockfile))
                         operations.installNpm(context, stage, scratch, GLOBAL_NPM_GUEST, workspace = null)
                     }
                 }
@@ -1085,8 +1079,7 @@ internal class PackagePlans(
                         val (manifest, lockfile) = npmFilesIn(prefix)
                         // A shrinkwrap would win over the approved lockfile in `npm ci`.
                         deleteEntry(prefix.resolve(NPM_SHRINKWRAP))
-                        replaceFile(prefix.resolve("package.json"), checkNotNull(plan.npmManifest))
-                        replaceFile(prefix.resolve("package-lock.json"), checkNotNull(plan.npmLockfile))
+                        writeNpmProject(prefix, checkNotNull(plan.npmManifest), checkNotNull(plan.npmLockfile))
                         operations.installNpm(context, root, scratch, NPM_PREFIX_GUEST, workspace)?.let {
                             // Best effort: the package list and lockfile go back, so a new plan starts from what was there.
                             restore(prefix.resolve("package.json"), manifest)
@@ -1215,14 +1208,14 @@ internal class PackagePlans(
             val state = stateOf(target.rootfs) ?: return failure(ENVIRONMENT_DAMAGED)
             val requested = request.names
             val resolved = when (request.ecosystem) {
-                Ecosystem.DEB -> resolveRemoval(requested, entries, protectedBase(target.rootfs), readRequestedList(target.rootfs))
+                Ecosystem.DEB -> resolveRemoval(requested, entries, protectedBase(target.rootfs), readRequestedNames(target.rootfs, Ecosystem.DEB))
                 Ecosystem.PIP -> if (entries[PIP_RUNTIME]?.installed != true) {
                     RemovalResolution.Rejected("Removing pip packages needs the Debian package $PIP_RUNTIME, which is not installed.")
                 } else {
-                    resolvePipRemoval(requested, globalPipSites(target.rootfs).flatMap(::readPipDists), readRequestedNames(target.rootfs, Ecosystem.PIP))
+                    resolvePipRemoval(requested, globalPipDists(target.rootfs), readRequestedNames(target.rootfs, Ecosystem.PIP))
                 }
                 Ecosystem.NPM -> {
-                    val lockfile = npmFilesIn(safeChild(target.rootfs, GLOBAL_NPM_DIR)).second
+                    val lockfile = globalNpmLockfile(target.rootfs)
                     if (lockfile == null) {
                         RemovalResolution.Rejected("No npm packages are installed for all chats and projects.")
                     } else {
@@ -1278,10 +1271,10 @@ internal class PackagePlans(
             val removed = (removal.requested + removal.alsoRemoved).map { it.name }.toSet()
             return buildList {
                 if (PYTHON_INTERPRETER in removed) {
-                    globalPipSites(root).flatMap(::readPipDists).forEach { add("pip:${it.name} ${it.version}") }
+                    globalPipDists(root).forEach { add("pip:${it.name} ${it.version}") }
                 }
                 if (NODE_INTERPRETER in removed) {
-                    val lockfile = npmFilesIn(safeChild(root, GLOBAL_NPM_DIR)).second
+                    val lockfile = globalNpmLockfile(root)
                     val lock = lockfile?.let { runCatching { NpmLock.parse(it, registries) }.getOrNull() }
                     lock?.entries?.values?.forEach { add("npm:${it.display} ${it.version}") }
                 }
@@ -1425,18 +1418,18 @@ internal class PackagePlans(
         private suspend fun uninstallPip(plan: RemovalPlan, stage: Path, scratch: Path, context: ToolContext) {
             val operations = language ?: throw MutationFailure("pip packages cannot be removed here.")
             val status = readStatus(stage) ?: throw MutationFailure("The copied environment has no dpkg status.")
-            val before = globalPipSites(stage).flatMap(::readPipDists).map { it.name to it.version }.toSet()
+            val before = globalPipDists(stage).map { it.name to it.version }.toSet()
             val outside = outsideLocalSnapshot(stage)
             operations.uninstallPip(context, stage, scratch, plan.names)?.let { throw MutationFailure(it) }
             outsideLocalChange(outside, outsideLocalSnapshot(stage))?.let {
                 throw MutationFailure("The removal changed files outside /usr/local ($it), so it was refused.")
             }
             if (!readStatus(stage).contentEquals(status)) throw MutationFailure("The removal changed the Debian package state, so it was refused.")
-            val after = globalPipSites(stage).flatMap(::readPipDists).map { it.name to it.version }.toSet()
+            val after = globalPipDists(stage).map { it.name to it.version }.toSet()
             val expected = before.filter { it.first !in plan.names }.toSet()
             if (after != expected) throw MutationFailure("The pip result differs from the plan.")
             val removed = plan.names.toSet()
-            writeRequested(stage, readRequested(stage).filter { it.ecosystem != Ecosystem.PIP || it.name !in removed })
+            dropRequested(stage, Ecosystem.PIP, removed)
         }
 
         /** Deletes the planned paths of the global npm tree on the host: nothing is resolved or downloaded again. */
@@ -1456,11 +1449,10 @@ internal class PackagePlans(
                 throw MutationFailure("The npm packages to remove differ from the plan.")
             }
             pruneNpmTree(project, removal.removedPaths)
-            replaceFile(project.resolve("package.json"), removal.manifest)
-            replaceFile(project.resolve("package-lock.json"), removal.lockfile)
+            writeNpmProject(project, removal.manifest, removal.lockfile)
             linkGlobalNpmBins(stage)
             val removed = plan.requested.map { it.name }.toSet()
-            writeRequested(stage, readRequested(stage).filter { it.ecosystem != Ecosystem.NPM || it.name !in removed })
+            dropRequested(stage, Ecosystem.NPM, removed)
         }
     }
 
@@ -1520,8 +1512,8 @@ internal class PackagePlans(
      */
     private fun planRequest(args: JsonObject): PackageRequest? {
         if (!PLAN_KEYS.containsAll(args.keys)) return null
-        val ecosystem = args["ecosystem"]?.let { stringOf(it)?.let(Ecosystem::of) ?: return null } ?: Ecosystem.DEB
-        val location = args["location"]?.let { stringOf(it)?.let(PackageLocation::of) ?: return null }
+        val ecosystem = args["ecosystem"]?.let { it.stringOrNull()?.let(Ecosystem::of) ?: return null } ?: Ecosystem.DEB
+        val location = args["location"]?.let { it.stringOrNull()?.let(PackageLocation::of) ?: return null }
         if ((ecosystem == Ecosystem.DEB) != (location == null)) return null
         val texts = packageTexts(args["packages"]) ?: return null
         if (ecosystem == Ecosystem.DEB) {
@@ -1540,18 +1532,16 @@ internal class PackagePlans(
      */
     private fun removalRequest(args: JsonObject): PackageRequest? {
         if (!PLAN_KEYS.containsAll(args.keys)) return null
-        val ecosystem = args["ecosystem"]?.let { stringOf(it)?.let(Ecosystem::of) ?: return null } ?: Ecosystem.DEB
-        args["location"]?.let { if (ecosystem == Ecosystem.DEB || stringOf(it) != PackageLocation.GLOBAL.wire) return null }
+        val ecosystem = args["ecosystem"]?.let { it.stringOrNull()?.let(Ecosystem::of) ?: return null } ?: Ecosystem.DEB
+        args["location"]?.let { if (ecosystem == Ecosystem.DEB || it.stringOrNull() != PackageLocation.GLOBAL.wire) return null }
         val names = packageTexts(args["packages"])?.map { LanguageNames.removalName(ecosystem, it) ?: return null } ?: return null
         return PackageRequest(ecosystem, if (ecosystem == Ecosystem.DEB) null else PackageLocation.GLOBAL, names.distinct().sorted())
     }
 
-    private fun stringOf(element: JsonElement): String? = (element as? JsonPrimitive)?.takeIf { it.isString }?.content
-
     private fun packageTexts(element: JsonElement?): List<String>? {
         val array = element as? JsonArray ?: return null
         if (array.isEmpty() || array.size > MAX_REQUEST) return null
-        return array.map { stringOf(it) ?: return null }.distinct().sorted()
+        return array.map { it.stringOrNull() ?: return null }.distinct().sorted()
     }
 
     /** Null for a missing, unreadable, malformed, altered or older-format plan. Never creates anything. */

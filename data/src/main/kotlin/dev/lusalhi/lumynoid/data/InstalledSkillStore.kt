@@ -45,7 +45,6 @@ import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.StandardOpenOption.WRITE
 import java.nio.file.attribute.BasicFileAttributes
-import java.security.MessageDigest
 import java.util.Base64
 
 /**
@@ -78,7 +77,7 @@ internal class InstalledSkillStore(
     override suspend fun active(): List<InstalledSkill> = io { readActive().map { it.skill } }
 
     override suspend fun remove(id: String): Unit = io {
-        if (!isValidId(id)) return@io
+        if (!SkillFrontMatter.isValidName(id)) return@io
         val directory = records.toPath().toAbsolutePath()
         if (Files.deleteIfExists(directory.resolve("$id.json"))) syncDirectory(directory)
         // The skill is removed once its record is gone; a folder left behind is unreferenced and swept at the next start.
@@ -86,7 +85,7 @@ internal class InstalledSkillStore(
     }
 
     override suspend fun read(id: String, path: String): SkillFileRead = io {
-        if (!isValidId(id)) return@io SkillFileRead.SkillNotInstalled
+        if (!SkillFrontMatter.isValidName(id)) return@io SkillFileRead.SkillNotInstalled
         val active = readRecord(records.toPath().resolve("$id.json")) ?: return@io SkillFileRead.SkillNotInstalled
         val entry = active.skill.manifest.entry(path) ?: return@io SkillFileRead.NotListed
         val bytes = try {
@@ -177,11 +176,7 @@ internal class InstalledSkillStore(
         root.parent?.let(::syncDirectory)
         val directory = Files.createDirectories(root.resolve(conversationId))
         syncDirectory(root)
-        val target = directory.resolve(artifact.digest)
-        if (!holdsRevision(target, artifact.manifest)) {
-            deleteTree(target)
-            writeStaged(directory, artifact.folder, target)
-        }
+        ensureRevision(directory, artifact)
         val pointer = buildJsonObject {
             put("format", PLAN_FORMAT)
             put("conversationId", conversationId)
@@ -198,24 +193,8 @@ internal class InstalledSkillStore(
                 })
             }
         }
-        val temporary = Files.createTempFile(directory, ".plan-", ".part")
-        try {
-            FileOutputStream(temporary.toFile()).use { output ->
-                output.write(pointer.toString().encodeToByteArray())
-                output.fd.sync()
-            }
-            publish(temporary, directory.resolve(PLAN))
-        } finally {
-            runCatching { Files.deleteIfExists(temporary) }
-        }
-        runCatching {
-            Files.newDirectoryStream(directory).use { children ->
-                for (child in children) {
-                    val name = child.fileName.toString()
-                    if (name != PLAN && name != artifact.digest) runCatching { deleteTree(child) }
-                }
-            }
-        }
+        writeAtomically(directory, ".plan-", pointer.toString().encodeToByteArray(), directory.resolve(PLAN))
+        deleteChildrenExcept(directory, PLAN, artifact.digest)
     }
 
     private fun readPointer(conversationId: String): JsonObject? {
@@ -227,9 +206,9 @@ internal class InstalledSkillStore(
     /** The plan when `plan.json`, its manifest and its `SKILL.md` agree; null otherwise. Other files are checked at install. */
     private fun readPlan(conversationId: String): SkillInstallPlan? = try {
         val pointer = readPointer(conversationId)
-        val digest = pointer?.string("digest")?.takeIf(digestPattern::matches)
+        val digest = pointer?.string("digest")?.takeIf(SkillManifest::isDigest)
         val source = pointer?.string("source")?.takeIf(SkillArtifact::isValidSource)
-        val commit = pointer?.get("commit")?.let { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
+        val commit = pointer?.string("commit")
         if (pointer == null || digest == null || source == null || (commit != null && !SkillInstallPlan.isCommit(commit))) {
             null
         } else {
@@ -313,33 +292,50 @@ internal class InstalledSkillStore(
         folderRoot.parent?.let(::syncDirectory)
         val skillDirectory = Files.createDirectories(folderRoot.resolve(artifact.id))
         syncDirectory(folderRoot)
-        val target = skillDirectory.resolve(artifact.digest)
-        val created = !holdsRevision(target, artifact.manifest)
-        if (created) {
-            deleteTree(target)
-            writeStaged(skillDirectory, artifact.folder, target)
-        }
-        val temporary = Files.createTempFile(recordDirectory, ".skill-", ".part")
+        val created = ensureRevision(skillDirectory, artifact)
+        val activeRecord = recordDirectory.resolve("${artifact.id}.json")
         try {
-            FileOutputStream(temporary.toFile()).use { output ->
-                output.write(record.toString().encodeToByteArray())
-                output.fd.sync()
-            }
-            publish(temporary, recordDirectory.resolve("${artifact.id}.json"))
+            writeAtomically(recordDirectory, ".skill-", record.toString().encodeToByteArray(), activeRecord)
         } catch (e: Exception) {
             // The record still names the old revision; a folder made for this attempt is not referenced.
-            if (created && readRecord(recordDirectory.resolve("${artifact.id}.json"))?.skill?.digest != artifact.digest) {
-                runCatching { deleteTree(target) }
+            if (created && readRecord(activeRecord)?.skill?.digest != artifact.digest) {
+                runCatching { deleteTree(skillDirectory.resolve(artifact.digest)) }
             }
             throw e
-        } finally {
-            runCatching { Files.deleteIfExists(temporary) }
         }
         // The swap committed: earlier revisions of this skill are no longer referenced. Cleanup is best-effort and must not
         // turn a committed install into a failure; the start-time sweep removes anything left.
+        deleteChildrenExcept(skillDirectory, artifact.digest)
+    }
+
+    /** Writes [content] to a temporary file in [directory], syncs it, then publishes it as [active]. */
+    private fun writeAtomically(directory: Path, prefix: String, content: ByteArray, active: Path) {
+        val temporary = Files.createTempFile(directory, prefix, ".part")
+        try {
+            FileOutputStream(temporary.toFile()).use { output ->
+                output.write(content)
+                output.fd.sync()
+            }
+            publish(temporary, active)
+        } finally {
+            runCatching { Files.deleteIfExists(temporary) }
+        }
+    }
+
+    /** Stages [artifact]'s folder as `<parent>/<digest>` unless it is already there; true when this call wrote it. */
+    private fun ensureRevision(parent: Path, artifact: SkillArtifact): Boolean {
+        val target = parent.resolve(artifact.digest)
+        if (holdsRevision(target, artifact.manifest)) return false
+        deleteTree(target)
+        writeStaged(parent, artifact.folder, target)
+        return true
+    }
+
+    /** Best-effort: deletes every child of [directory] not named in [keep]. */
+    private fun deleteChildrenExcept(directory: Path, vararg keep: String) {
         runCatching {
-            Files.newDirectoryStream(skillDirectory).use { children ->
-                for (child in children) if (child.fileName.toString() != artifact.digest) runCatching { deleteTree(child) }
+            Files.newDirectoryStream(directory).use { children ->
+                for (child in children) if (child.fileName.toString() !in keep) runCatching { deleteTree(child) }
             }
         }
     }
@@ -482,8 +478,8 @@ internal class InstalledSkillStore(
     private fun readRecord(file: Path): Active? {
         val record = readJson(file) ?: return null
         if (record.format() != RECORD_FORMAT) return null
-        val id = record.string("id")?.takeIf { it == file.fileName.toString().removeSuffix(".json") && isValidId(it) } ?: return null
-        val digest = record.string("digest")?.takeIf(digestPattern::matches) ?: return null
+        val id = recordId(record, file) ?: return null
+        val digest = record.string("digest")?.takeIf(SkillManifest::isDigest) ?: return null
         val folder = folders.toPath().resolve(id).resolve(digest)
         return try {
             val manifest = readManifest(folder)?.takeIf { it.digest == digest } ?: return null
@@ -518,7 +514,7 @@ internal class InstalledSkillStore(
     private fun readVerified(path: Path, size: Long, sha256: String): ByteArray? {
         if (!Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).isRegularFile) return null
         val bytes = Files.newInputStream(path, READ, NOFOLLOW_LINKS).use { it.readBounded(size) } ?: return null
-        return bytes.takeIf { it.size.toLong() == size && sha256(it) == sha256 }
+        return bytes.takeIf { it.size.toLong() == size && SkillManifest.sha256(it) == sha256 }
     }
 
     // --- migration from records before 6.13
@@ -546,19 +542,19 @@ internal class InstalledSkillStore(
      * and holds that same SKILL.md. Any old command grant is dropped. Null for a record those checks reject.
      */
     private fun legacyArtifact(file: Path, record: JsonObject): SkillArtifact? {
-        val id = record.string("id")?.takeIf { it == file.fileName.toString().removeSuffix(".json") && isValidId(it) } ?: return null
+        val id = recordId(record, file) ?: return null
         val documentSha256 = record.string("sha256") ?: return null
         val packageKeys = listOf(PACKAGE_KEY, LEGACY_CLI_KEY).filter { it in record }
         val artifact = if (packageKeys.isEmpty()) {
             val document = record.string("document")?.encodeToByteArray(throwOnInvalidSequence = true) ?: return null
-            if (sha256(document) != documentSha256) return null
+            if (SkillManifest.sha256(document) != documentSha256) return null
             SkillArtifact.fromFolder(SkillFolder.of(listOf(SkillFile.of(SkillFolder.SKILL_DOCUMENT, document))))
         } else {
             if ("document" in record || packageKeys.size != 1) return null
             val stored = record[packageKeys.single()] as? JsonObject ?: return null
             val encoded = stored.string("archive")?.takeIf { it.length <= MAX_ENCODED_ARCHIVE_CHARS } ?: return null
             val archive = Base64.getDecoder().decode(encoded)
-            if (sha256(archive) != stored.string("sha256")) return null
+            if (SkillManifest.sha256(archive) != stored.string("sha256")) return null
             val parsed = SkillArtifact.fromArchive(archive, null)
             if (parsed.packageName == null || parsed.folder.file(SkillFolder.SKILL_DOCUMENT)?.sha256 != documentSha256) return null
             // Only the record's own install approval is carried over; reading the archive here is not a local selection.
@@ -594,6 +590,10 @@ internal class InstalledSkillStore(
         }
     }
 
+    /** The record's `id` when it is a valid skill ID that matches the record's file name. */
+    private fun recordId(record: JsonObject, file: Path): String? =
+        record.string("id")?.takeIf { it == file.fileName.toString().removeSuffix(".json") && SkillFrontMatter.isValidName(it) }
+
     private fun JsonObject.string(key: String): String? =
         (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
@@ -613,9 +613,6 @@ internal class InstalledSkillStore(
         const val MAX_MANIFEST_BYTES = 2L * 1024 * 1024
         const val MAX_ENCODED_ARCHIVE_CHARS = (SkillFolder.MAX_ARCHIVE_BYTES + 2) / 3 * 4
 
-        val digestPattern = Regex("[0-9a-f]{64}")
-        private val idPattern = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
-
         // Store instances in this process must not read or replace a record mid-publication.
         val publishLock = Any()
 
@@ -625,10 +622,6 @@ internal class InstalledSkillStore(
 
         /** A conversation ID is one path segment under the plan root. */
         fun isValidConversationId(id: String) = conversationIdPattern.matches(id)
-
-        fun isValidId(id: String) = id.length <= 64 && idPattern.matches(id)
-
-        fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 
         /** Reads at most [limit] bytes; null when the stream holds more. */
         fun InputStream.readBounded(limit: Long): ByteArray? {

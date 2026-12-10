@@ -120,7 +120,7 @@ class SkillTools(private val catalog: SkillCatalog) : ToolProvider {
     private fun parse(args: JsonObject): Request? {
         if (!setOf("skill", "path", "offset").containsAll(args.keys)) return null
         val skill = (args["skill"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-        if (skill.length > 64 || !skillName.matches(skill)) return null
+        if (!SkillFrontMatter.isValidName(skill)) return null
         val path = when (val element = args["path"]) {
             null -> null
             is JsonPrimitive -> element.takeIf { it.isString }?.content?.takeIf { it.length <= SkillFolder.MAX_PATH_CHARS }
@@ -146,6 +146,5 @@ class SkillTools(private val catalog: SkillCatalog) : ToolProvider {
 
     companion object {
         const val PAGE_CHARS = 24_000
-        private val skillName = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
     }
 }

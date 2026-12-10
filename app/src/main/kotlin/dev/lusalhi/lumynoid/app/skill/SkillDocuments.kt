@@ -6,7 +6,6 @@ import android.provider.OpenableColumns
 import dev.lusalhi.lumynoid.app.R
 import dev.lusalhi.lumynoid.core.SkillArchiveRejected
 import dev.lusalhi.lumynoid.core.SkillArchiveRejection
-import dev.lusalhi.lumynoid.core.SkillArtifact
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -36,13 +35,6 @@ internal suspend fun <T> ContentResolver.withSkillDocument(
     }
     decode(data, name)
 }
-
-/** The immutable inputs of one install proposal, read from a document the user picked. */
-internal class SkillInstallProposal(
-    val artifact: SkillArtifact,
-    val source: String,
-    val localDocumentName: String? = null,
-)
 
 /** The sentence a rejected archive shows; every reason has its own (AD-21). */
 internal fun skillRejectionMessage(reason: SkillArchiveRejection): Int = when (reason) {

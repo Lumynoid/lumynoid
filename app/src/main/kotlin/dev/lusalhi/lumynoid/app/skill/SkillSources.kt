@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.app.skill
 import dev.lusalhi.lumynoid.app.web.ResponseTooLargeException
 import dev.lusalhi.lumynoid.app.web.SkillTransport
 import dev.lusalhi.lumynoid.app.web.WebResponse
+import dev.lusalhi.lumynoid.app.web.resolveRedirect
 import dev.lusalhi.lumynoid.app.web.webUri
 import dev.lusalhi.lumynoid.core.SkillArchiveRejected
 import dev.lusalhi.lumynoid.core.SkillArchiveRejection
@@ -10,6 +11,7 @@ import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillFolder
 import dev.lusalhi.lumynoid.core.SkillFolderBuilder
 import dev.lusalhi.lumynoid.core.SkillFrontMatter
+import dev.lusalhi.lumynoid.core.SkillInstallPlan
 import dev.lusalhi.lumynoid.core.SkillPluginOrigin
 import dev.lusalhi.lumynoid.core.SkillPluginPart
 import kotlinx.coroutines.CancellationException
@@ -19,8 +21,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
-import java.net.URI
-import java.net.URISyntaxException
 import java.net.URLEncoder
 import java.nio.charset.CharacterCodingException
 import java.security.MessageDigest
@@ -128,6 +128,15 @@ internal class ResolvedSkill(
     val plugin: SkillPluginOrigin? = null,
 )
 
+/** The string value of [key], or null when it is missing or not a JSON string. */
+internal fun JsonObject.string(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/** The first [limit] characters of this text with every control character replaced by a space. */
+internal fun String.bounded(limit: Int): String = take(limit).map { if (it.isISOControl()) ' ' else it }.joinToString("")
+
+/** One path segment or query value, percent-encoded with `%20` for a space. */
+internal fun encodeSegment(segment: String): String = URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+
 /** One listed skill of a marketplace plugin: the id `skill_install_plan` takes, and its front matter when it could be read. */
 internal class MarketplaceSkillListing(val id: String, val folder: String, val name: String?, val description: String?)
 
@@ -135,9 +144,9 @@ internal class MarketplaceSkillListing(val id: String, val folder: String, val n
 internal class MarketplacePluginListing(
     val name: String,
     val source: String?,
-    val skills: List<MarketplaceSkillListing>,
-    val skipped: List<SkillPluginPart>,
-    val notes: List<String>,
+    val skills: List<MarketplaceSkillListing> = emptyList(),
+    val skipped: List<SkillPluginPart> = emptyList(),
+    val notes: List<String> = emptyList(),
     val reason: String? = null,
     val failure: SkillArchiveRejection? = null,
 )
@@ -170,7 +179,7 @@ internal sealed interface SkillSearchResult {
  */
 internal class SkillSources(private val transport: SkillTransport) {
     suspend fun search(query: String): SkillSearchResult {
-        val url = "$SKILLS_SH_SEARCH?q=" + URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+        val url = "$SKILLS_SH_SEARCH?q=" + encodeSegment(query)
         val response = try {
             fetch(url, setOf(SKILLS_SH), MAX_JSON_BYTES)
         } catch (e: CancellationException) {
@@ -267,13 +276,13 @@ internal class SkillSources(private val transport: SkillTransport) {
             val source = ClaudeMarketplace.source(entry.json, marketplace.pluginRoot)
             if (listed >= MAX_LISTED_SKILLS) {
                 return@map MarketplacePluginListing(
-                    entry.name, describe(source), emptyList(), emptyList(), emptyList(),
+                    entry.name, describe(source),
                     reason = "not read: the listing stops at $MAX_LISTED_SKILLS skills; call again with plugin=${entry.name}",
                 )
             }
             if (source is PluginSource.External && plugin == null && !session.mayRead(source)) {
                 return@map MarketplacePluginListing(
-                    entry.name, describe(source), emptyList(), emptyList(), emptyList(),
+                    entry.name, describe(source),
                     reason = "not read: too many other repositories in one call; call again with plugin=${entry.name}",
                 )
             }
@@ -281,12 +290,12 @@ internal class SkillSources(private val transport: SkillTransport) {
                 pluginContents(marketplace, entry, session)
             } catch (e: SkillArchiveRejected) {
                 // Another repository's failure is this plugin's reason; the rest of the list still stands.
-                return@map MarketplacePluginListing(entry.name, describe(source), emptyList(), emptyList(), emptyList(), failure = e.reason)
+                return@map MarketplacePluginListing(entry.name, describe(source), failure = e.reason)
             }
             val root = contents.root
             val found = contents.skills
             if (root == null || found == null) {
-                return@map MarketplacePluginListing(entry.name, describe(source), emptyList(), emptyList(), emptyList(), contents.reason)
+                return@map MarketplacePluginListing(entry.name, describe(source), reason = contents.reason)
             }
             val skills = ArrayList<MarketplaceSkillListing>()
             for (skill in found.skills) {
@@ -417,7 +426,7 @@ internal class SkillSources(private val transport: SkillTransport) {
     private fun describe(source: PluginSource, root: PluginRoot? = null): String? = when (source) {
         is PluginSource.Local -> "./${source.path}"
         is PluginSource.External -> if (root == null) {
-            "github.com/${source.owner}/${source.repo}"
+            "$GITHUB_HOST/${source.owner}/${source.repo}"
         } else {
             "https://$GITHUB_HOST/${source.owner}/${source.repo}/tree/${root.commit}" + (if (source.path.isEmpty()) "" else "/${source.path}")
         }
@@ -430,7 +439,7 @@ internal class SkillSources(private val transport: SkillTransport) {
             val path = ref.split('/').joinToString("/") { encodeSegment(it) }
             val response = api("https://$API/repos/$owner/$repo/commits/$path")
             return when (response.status) {
-                200 -> ((json(response.body) as? JsonObject)?.string("sha"))?.takeIf { it.matches(SHA) }
+                200 -> ((json(response.body) as? JsonObject)?.string("sha"))?.takeIf(SkillInstallPlan::isCommit)
                     ?: rejected(SkillArchiveRejection.DOWNLOAD_FAILED, "unreadable commit")
                 404 -> rejected(SkillArchiveRejection.REPOSITORY_NOT_FOUND)
                 409, 422 -> null
@@ -480,7 +489,7 @@ internal class SkillSources(private val transport: SkillTransport) {
         suspend fun findSkill(commit: String, tree: GitTree, skillId: String): String {
             val documents = tree.entries.filter { it.type == "blob" && (it.path == SKILL_MD || it.path.endsWith("/$SKILL_MD")) }
                 .map { it.path.removeSuffix(SKILL_MD).removeSuffix("/") }
-                .filter { folder -> folder.split('/').none { it in DROPPED } }
+                .filter { folder -> folder.split('/').none { it in ClaudeMarketplace.DROPPED } }
                 .sortedWith(compareBy<String>({ if (it.isEmpty()) 0 else it.count { char -> char == '/' } + 1 }, { it }))
             documents.firstOrNull { it.substringAfterLast('/') == skillId && it.isNotEmpty() }?.let { return it }
             for (folder in documents.take(MAX_NAME_PROBES)) {
@@ -510,7 +519,7 @@ internal class SkillSources(private val transport: SkillTransport) {
                 when {
                     entry.type == "tree" -> builder.accept(relative, directory = true)?.let(builder::addDirectory)
                     // Links and submodules are refused, as in an archive, even inside dropped folders.
-                    entry.type != "blob" || entry.mode !in FILE_MODES -> rejected(SkillArchiveRejection.LINK_OR_SPECIAL_ENTRY, relative)
+                    !GitTree.isPlainFile(entry) -> rejected(SkillArchiveRejection.LINK_OR_SPECIAL_ENTRY, relative)
                     else -> {
                         val accepted = builder.accept(relative, directory = false) ?: continue
                         val size = entry.size ?: rejected(SkillArchiveRejection.DOWNLOAD_FAILED, "unknown size")
@@ -582,7 +591,7 @@ internal class SkillSources(private val transport: SkillTransport) {
             }
             if (!response.redirects) return response
             if (++redirects > MAX_REDIRECTS) rejected(SkillArchiveRejection.REDIRECT_REJECTED, "too many redirects")
-            val next = response.location?.let { redirectTarget(current, it) }
+            val next = response.location?.let { resolveRedirect(current, it) }
                 ?: rejected(SkillArchiveRejection.REDIRECT_REJECTED, "no valid Location")
             val uri = webUri(next)
             if (uri == null || !next.startsWith("https://") || uri.host.lowercase() !in hosts) {
@@ -617,9 +626,6 @@ internal class SkillSources(private val transport: SkillTransport) {
         const val MAX_LISTED_SKILLS = 200
         const val MAX_EXTERNAL_REPOSITORIES = 8
         private const val MAX_LISTED_DESCRIPTION_CHARS = 300
-        private val SHA = Regex("[0-9a-f]{40}")
-        private val FILE_MODES = GitTree.PLAIN_FILE_MODES
-        private val DROPPED = setOf("__pycache__", "node_modules", "__MACOSX")
 
         /** GitHub's own hosts: a GitHub source may redirect only among them. */
         val GITHUB_HOSTS = setOf(
@@ -633,26 +639,10 @@ internal class SkillSources(private val transport: SkillTransport) {
             else -> setOf(host)
         }
 
-        private fun encodeSegment(segment: String): String =
-            URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
-
         private fun gitBlobSha(bytes: ByteArray): String = MessageDigest.getInstance("SHA-1").run {
             update("blob ${bytes.size}\u0000".encodeToByteArray())
             update(bytes)
             digest().toHexString()
-        }
-
-        private fun redirectTarget(from: String, location: String): String? = try {
-            when {
-                location.isBlank() -> null
-                // URI.resolve treats a query-only reference as a sibling path; HTTP keeps the current path.
-                location.startsWith('?') -> URI(from.substringBefore('#').substringBefore('?') + location).toString()
-                else -> URI(from).resolve(URI(location)).toString()
-            }
-        } catch (_: URISyntaxException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
         }
 
         private fun json(bytes: ByteArray) = try {
@@ -664,11 +654,6 @@ internal class SkillSources(private val transport: SkillTransport) {
         } catch (_: IllegalArgumentException) {
             null
         }
-
-        private fun JsonObject.string(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-        private fun String.bounded(limit: Int): String =
-            take(limit).map { if (it.isISOControl()) ' ' else it }.joinToString("")
 
         private fun rejected(reason: SkillArchiveRejection, detail: String? = null): Nothing =
             throw SkillArchiveRejected(reason, detail)

@@ -91,8 +91,7 @@ class UserlandRuntime internal constructor(
     suspend fun operate(operation: RuntimeOperation, context: ToolContext): ToolOutcome = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val session = try {
-            val workspace = directories.files(checkNotNull(context.scope)).toString()
-            startGlibcGuest(context, operation.argv, mapOf(workspace to "/workspace"), cwd = operation.cwd)
+            startGlibcGuest(context, operation.argv, mapOf(workspaceBind(context)), cwd = operation.cwd)
         } catch (e: UserlandSetupRequired) {
             return@withContext ToolOutcome(e.message.orEmpty(), target = operation.wireName, succeeded = false)
         }
@@ -103,6 +102,10 @@ class UserlandRuntime internal constructor(
             )
         }
     }
+
+    /** The task's workspace (a project's, or a plain chat's scratch) on the host, and where the guest sees it. */
+    private fun workspaceBind(context: ToolContext): Pair<String, String> =
+        directories.files(checkNotNull(context.scope)).toString() to WORKSPACE_GUEST
 
     /**
      * Guest with the task's workspace (a project's, or a plain chat's scratch) at /workspace plus extra PRoot options, binds and environment.
@@ -117,7 +120,7 @@ class UserlandRuntime internal constructor(
         environment: Map<String, String>,
     ): UserlandProcesses.Session = launchGuest(
         context, argv, cwd,
-        mapOf(directories.files(checkNotNull(context.scope)).toString() to "/workspace") + binds,
+        mapOf(workspaceBind(context)) + binds,
         environment, prootOptions,
     )
 

@@ -17,9 +17,9 @@ enum class SkillArchiveFormat { ZIP, NPM }
 internal class SkillArchive(val format: SkillArchiveFormat, val folder: SkillFolder)
 
 /**
- * Reads a local skill archive into a checked [SkillFolder] (AD-21). The format is chosen by magic bytes, never by file name:
- * `PK` for zip and `.skill`, gzip for npm tarballs. Nothing in the archive is executed. Every limit counts the bytes actually
- * inflated; sizes declared in headers are only cross-checked.
+ * Reads a skill archive, picked by the user or downloaded from a link, into a checked [SkillFolder] (AD-21). The format is
+ * chosen by magic bytes, never by file name: `PK` for zip and `.skill`, gzip for npm tarballs. Nothing in the archive is
+ * executed. Every limit counts the bytes actually inflated; sizes declared in headers are only cross-checked.
  */
 internal object SkillArchiveReader {
     fun read(bytes: ByteArray): SkillArchive {

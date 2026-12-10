@@ -242,7 +242,7 @@ class TaskRunner(
     suspend fun submitSkillInstall(conversationId: String, planDigest: String): String {
         checkNotNull(skillCatalog) { "Skill catalog unavailable" }
         checkNotNull(skillPlans) { "Skill plans unavailable" }
-        require(SkillInstallTool.isDigest(planDigest)) { "Invalid plan digest" }
+        require(SkillManifest.isDigest(planDigest)) { "Invalid plan digest" }
         return checkNotNull(enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = SkillInstall(planDigest)))
     }
 

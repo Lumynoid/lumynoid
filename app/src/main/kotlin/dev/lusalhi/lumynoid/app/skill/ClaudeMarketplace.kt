@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.app.skill
 
 import dev.lusalhi.lumynoid.core.SkillFolder
+import dev.lusalhi.lumynoid.core.SkillInstallPlan
 import dev.lusalhi.lumynoid.core.SkillPluginPart
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -84,10 +85,10 @@ internal object ClaudeMarketplace {
     private const val MAX_QUOTED_CHARS = 120
     private const val MAX_REF_CHARS = 255
 
+    /** Cache and OS folders a skill folder never includes. */
     val DROPPED = setOf("__pycache__", "node_modules", "__MACOSX")
     private const val SKILLS = "skills"
     private val COMPONENT_KEYS = listOf("commands", "agents", SKILLS, "hooks", "mcpServers", "lspServers", "outputStyles")
-    private val SHA = Regex("[0-9a-f]{40}")
     private val pluginName = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
     /** How a part is found: its manifest or entry key, and its default folder or file. */
@@ -111,24 +112,23 @@ internal object ClaudeMarketplace {
 
     /** `metadata.pluginRoot` as a repository path, or null when it is absent or leaves the repository. */
     fun pluginRoot(marketplace: JsonObject): String? {
-        val value = ((marketplace["metadata"] as? JsonObject)?.get("pluginRoot") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?: return null
+        val value = (marketplace["metadata"] as? JsonObject)?.string("pluginRoot") ?: return null
         return (relative(if (value == "." || value.startsWith("./")) value else "./$value") as? RelativePath.Inside)?.path
     }
 
     /** The source of one marketplace entry. */
     fun source(entry: JsonObject, pluginRoot: String?): PluginSource = when (val value = entry["source"]) {
         is JsonPrimitive -> if (value.isString) local(value.content, pluginRoot) else PluginSource.Unsupported(UNSUPPORTED)
-        is JsonObject -> when (value.text("source")) {
+        is JsonObject -> when (value.string("source")) {
             "github" -> {
-                val repository = value.text("repo")?.let(::githubRepository)
+                val repository = value.string("repo")?.let(::githubRepository)
                 pinned(value) { commit, ref ->
                     repository?.let { (owner, repo) -> PluginSource.External(owner, repo, commit, ref, "") }
                 }
             }
             "git-subdir" -> {
-                val repository = value.text("url")?.let(::githubRepository)
-                val path = value.text("path")?.let { relative(if (it == "." || it.startsWith("./")) it else "./$it") }
+                val repository = value.string("url")?.let(::githubRepository)
+                val path = value.string("path")?.let { relative(if (it == "." || it.startsWith("./")) it else "./$it") }
                 when {
                     path is RelativePath.Escapes -> PluginSource.Unsupported(LEAVES_REPOSITORY)
                     path !is RelativePath.Inside || repository == null -> PluginSource.Unsupported(UNSUPPORTED)
@@ -269,11 +269,9 @@ internal object ClaudeMarketplace {
 
     /** `sha` when it is a full commit SHA, else `ref`, else the default branch; a malformed pin is not supported. */
     private fun pinned(value: JsonObject, build: (String?, String) -> PluginSource?): PluginSource {
-        val sha = value["sha"]?.let { (it as? JsonPrimitive)?.takeIf { pin -> pin.isString && SHA.matches(pin.content) }?.content }
-        val ref = value["ref"]?.let {
-            (it as? JsonPrimitive)?.takeIf { pin -> pin.isString }?.content
-                ?.takeIf { pin -> pin.length in 1..MAX_REF_CHARS && pin.none { char -> char.isWhitespace() || char.isISOControl() } }
-        }
+        val sha = value.string("sha")?.takeIf(SkillInstallPlan::isCommit)
+        val ref = value.string("ref")
+            ?.takeIf { pin -> pin.length in 1..MAX_REF_CHARS && pin.none { char -> char.isWhitespace() || char.isISOControl() } }
         if (("sha" in value && sha == null) || ("ref" in value && ref == null)) return PluginSource.Unsupported(UNSUPPORTED)
         return build(sha, ref ?: "HEAD") ?: PluginSource.Unsupported(UNSUPPORTED)
     }
@@ -290,11 +288,9 @@ internal object ClaudeMarketplace {
         return paths
     }
 
-    private fun JsonObject.text(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
-
     /** Author text quoted in a note: bounded, without control characters. */
     private fun quote(text: String): String {
         val shown = if (text.isEmpty()) "." else text
-        return "\"" + shown.take(MAX_QUOTED_CHARS).map { if (it.isISOControl()) ' ' else it }.joinToString("") + "\""
+        return "\"" + shown.bounded(MAX_QUOTED_CHARS) + "\""
     }
 }

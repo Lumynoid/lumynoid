@@ -79,7 +79,7 @@ internal fun reject(reason: SkillArchiveRejection, detail: String? = null): Noth
 /** One regular file of a skill folder: its canonical path, raw bytes and executable bit. */
 class SkillFile private constructor(val path: String, private val bytes: ByteArray, val executable: Boolean) {
     val size: Long get() = bytes.size.toLong()
-    val sha256: String = sha256Hex(bytes)
+    val sha256: String = SkillManifest.sha256(bytes)
 
     /** A read-only stream that never exposes the backing array. */
     fun open(): InputStream = object : InputStream() {
@@ -113,7 +113,7 @@ class SkillManifest private constructor(val entries: List<SkillManifestEntry>) {
     private val byPath = entries.associateBy { it.path }
     private val bytes: ByteArray = serialize(entries)
 
-    val digest: String = sha256Hex(bytes)
+    val digest: String = sha256(bytes)
     val totalBytes: Long get() = entries.sumOf { it.size }
 
     fun serialized(): ByteArray = bytes.copyOf()
@@ -129,7 +129,7 @@ class SkillManifest private constructor(val entries: List<SkillManifestEntry>) {
             for (index in sorted.indices) {
                 val entry = sorted[index]
                 require(isCanonicalPath(entry.path)) { "Non-canonical manifest path" }
-                require(entry.size >= 0 && sha256Pattern.matches(entry.sha256)) { "Invalid manifest entry" }
+                require(entry.size >= 0 && isDigest(entry.sha256)) { "Invalid manifest entry" }
                 require(index == 0 || sorted[index - 1].path != entry.path) { "Duplicate manifest path" }
             }
             return SkillManifest(sorted)
@@ -169,6 +169,12 @@ class SkillManifest private constructor(val entries: List<SkillManifestEntry>) {
                 path.split('/').all { isCanonicalSegment(it) && !isSegmentTooLong(it) }
 
         private val sha256Pattern = Regex("[0-9a-f]{64}")
+
+        /** True for a lowercase hex SHA-256: the form of a revision digest and of a manifest entry's hash. */
+        fun isDigest(value: String): Boolean = sha256Pattern.matches(value)
+
+        /** The lowercase hex SHA-256 of [bytes], as used for file hashes and the revision digest. */
+        fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 
         private fun serialize(entries: List<SkillManifestEntry>): ByteArray = buildString {
             append("{\"format\":").append(FORMAT).append(",\"files\":[")
@@ -252,8 +258,6 @@ private fun isSegmentTooLong(segment: String): Boolean = segment.encodeToByteArr
 private fun isCanonicalSegment(segment: String): Boolean =
     segment.isNotEmpty() && segment != "." && segment != ".." &&
         segment.none { it == '\\' || it.isISOControl() || it == ' ' || it == ' ' }
-
-internal fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 
 /**
  * Collects archive entries or a downloaded file list into a [SkillFolder] (AD-21): unsafe paths and duplicates are rejected,

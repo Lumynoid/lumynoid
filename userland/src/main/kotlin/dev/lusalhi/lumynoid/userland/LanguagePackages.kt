@@ -519,6 +519,9 @@ internal fun globalPipSites(root: Path): List<Path> {
     }.map { it.resolve("dist-packages") }.filter { Files.isDirectory(it, NOFOLLOW_LINKS) }
 }
 
+/** Every pip distribution installed in [globalPipSites] of [root]. */
+internal fun globalPipDists(root: Path): List<PipDist> = globalPipSites(root).flatMap(::readPipDists)
+
 /** The guest paths of [globalPipSites]; a run puts them after the workspace prefix in PYTHONPATH. */
 internal fun globalPipGuestSites(root: Path): List<String> = globalPipSites(root).map { "/" + root.relativize(it).toString() }
 
@@ -573,7 +576,7 @@ private const val NPM_BIN_TARGET = "../lib/lumynoid-npm/node_modules/.bin/"
 
 /** The workspace prefixes, as the guest sees them. The host folders come from [WorkspaceDirectories.prefix]. */
 internal const val WORKSPACE_GUEST = "/workspace"
-internal const val PIP_PREFIX_GUEST = "$WORKSPACE_GUEST/.lumynoid/pip"
+internal const val PIP_PREFIX_GUEST = "$WORKSPACE_GUEST/${WorkspaceDirectories.PREFIX_ROOT}/pip"
 
 /** The fresh folder in an install's scratch that a workspace pip install writes to before it is merged into the prefix. */
 internal const val PIP_TARGET_DIR = "target"
@@ -602,7 +605,7 @@ internal fun mergePipTarget(target: Path, prefix: Path) {
     }
 }
 
-internal const val NPM_PREFIX_GUEST = "$WORKSPACE_GUEST/.lumynoid/npm"
+internal const val NPM_PREFIX_GUEST = "$WORKSPACE_GUEST/${WorkspaceDirectories.PREFIX_ROOT}/npm"
 
 /**
  * The resolve hook behind [ESM_NODE_OPTIONS]. Node's `import` ignores NODE_PATH, so a bare name it cannot find the usual way
@@ -836,7 +839,10 @@ internal fun readSmall(file: Path, limit: Long): ByteArray? = try {
     null
 }
 
-private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+/** This element's text when it is a JSON string; null for anything else. */
+internal fun JsonElement.stringOrNull(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+private fun JsonObject.text(key: String): String? = this[key]?.stringOrNull()
 
 /** The requested list in the shared root: one package per line, `pip:` or `npm:` before pip and npm names, Debian names bare. */
 internal data class RequestedPackage(val ecosystem: Ecosystem, val name: String) {
@@ -859,6 +865,15 @@ internal fun npmFilesIn(project: Path?): Pair<String?, String?> {
     if (project == null) return null to null
     return readSmall(project.resolve("package.json"), LanguageOperations.MANIFEST_LIMIT)?.decodeToString() to
         readSmall(project.resolve("package-lock.json"), LanguageOperations.LOCKFILE_LIMIT)?.decodeToString()
+}
+
+/** The lockfile of the global npm packages under [root], without following links; null when there is none. */
+internal fun globalNpmLockfile(root: Path): String? = npmFilesIn(safeChild(root, GLOBAL_NPM_DIR)).second
+
+/** Writes the package list and lockfile of the npm project [project] as new files; links are replaced, never followed. */
+internal fun writeNpmProject(project: Path, manifest: String, lockfile: String) {
+    replaceFile(project.resolve("package.json"), manifest)
+    replaceFile(project.resolve("package-lock.json"), lockfile)
 }
 
 /** What an npm workspace plan binds of its prefix: the package list and lockfile the plan was resolved from. */

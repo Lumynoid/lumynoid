@@ -44,8 +44,10 @@ class SkillArtifact private constructor(
                 source.none { it.isWhitespace() || it.isISOControl() })
 
         /**
-         * Reads a local zip, `.skill` or npm archive the user picked. [fileName] is the picked file's display name, shown on the
-         * card. Throws [SkillArchiveRejected] with a readable reason before any card exists.
+         * Reads a zip, `.skill` or npm archive: one the user picked, or one downloaded from a link. The result is bound to
+         * [LOCAL_SOURCE]; a caller with another source, such as a download, binds its own with [withInstallApproval].
+         * [fileName] is the picked file's display name, shown on the card; null for a download or a migrated record. Throws
+         * [SkillArchiveRejected] with a readable reason before any card exists.
          */
         fun fromArchive(bytes: ByteArray, fileName: String?): SkillArtifact {
             val archive = SkillArchiveReader.read(bytes)
@@ -53,7 +55,7 @@ class SkillArtifact private constructor(
             return fromFolder(archive.folder, packageName).withInstallApproval(LOCAL_SOURCE, fileName)
         }
 
-        /** A folder that already passed the archive checks, such as a migrated pre-6.13 record. */
+        /** A folder that already passed the archive checks: a staged plan, a migrated pre-6.13 record or a repository folder. */
         fun fromFolder(folder: SkillFolder, packageName: String? = null): SkillArtifact {
             val document = checkNotNull(folder.file(SkillFolder.SKILL_DOCUMENT)).open().use { it.readBytes() }
             val front = SkillFrontMatter.parse(document)
@@ -84,6 +86,10 @@ class SkillArtifact private constructor(
 class SkillFrontMatter private constructor(val name: String, val description: String?, val version: String?) {
     companion object {
         private val kebab = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
+
+        /** A skill name or ID: lowercase words joined by single hyphens, at most 64 characters. */
+        fun isValidName(id: String): Boolean = id.length <= 64 && kebab.matches(id)
+
         private val versionPattern = Regex("[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 
         /**
@@ -103,7 +109,7 @@ class SkillFrontMatter private constructor(val name: String, val description: St
                 ?: invalid("Unclosed front matter")
             val fields = YamlBlock(lines.subList(1, end)).mapping()
             val name = (fields["name"] as? Yaml.Scalar)?.text?.trim()
-            if (name == null || name.length > 64 || !kebab.matches(name)) invalid("Invalid name")
+            if (name == null || !isValidName(name)) invalid("Invalid name")
             val description = when (val value = fields["description"]) {
                 null -> null
                 is Yaml.Scalar -> value.text.trim().ifEmpty { null }

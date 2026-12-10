@@ -78,7 +78,7 @@ internal class SkillInstallTool(private val plans: SkillPlanPort, private val co
     private fun digest(args: JsonObject): String? {
         if (args.keys != setOf("plan")) return null
         val value = (args["plan"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-        return value.takeIf(digestPattern::matches)
+        return value.takeIf(SkillManifest::isDigest)
     }
 
     companion object {
@@ -86,9 +86,6 @@ internal class SkillInstallTool(private val plans: SkillPlanPort, private val co
 
         /** The card lists at most this many paths; the full count and the digest still cover every file. */
         const val MAX_CARD_FILES = 200
-        private val digestPattern = Regex("[0-9a-f]{64}")
-
-        fun isDigest(value: String): Boolean = digestPattern.matches(value)
 
         /** The one install card (AD-21): it binds the manifest digest, so a folder with other content is another card. */
         fun installDescription(plan: SkillInstallPlan): UiText = UiText(NAME, buildMap {

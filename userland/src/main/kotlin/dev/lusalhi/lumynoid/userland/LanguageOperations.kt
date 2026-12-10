@@ -26,7 +26,7 @@ internal class LanguageOperations(
         prepare(scratch)
         val target = if (location == PackageLocation.WORKSPACE) listOf("--target", "/tmp/target") else emptyList()
         val argv = PIP + listOf("install", "--dry-run", "--quiet", "--report", "/tmp/report.json") + PIP_COMMON + target + specs.map { it.text }
-        when (val result = guest.run(context, argv, "/tmp", root, mapOf(scratch.toString() to "/tmp"), environment(), PLAN_TIMEOUT_MILLIS)) {
+        when (val result = guest.run(context, argv, "/tmp", root, binds(scratch, null), environment(), PLAN_TIMEOUT_MILLIS)) {
             ProcessResult.Deadline -> return LanguageResolution.Rejected("Resolving the pip packages exceeded its deadline.")
             is ProcessResult.Exited -> if (result.code != 0) return LanguageResolution.Rejected(pipFailureReason(redact(result.output)))
         }
@@ -53,7 +53,7 @@ internal class LanguageOperations(
         Files.write(project.resolve("package.json"), npmManifest(kept).encodeToByteArray())
         if (previousLockfile != null && kept.isNotEmpty()) Files.write(project.resolve("package-lock.json"), previousLockfile.encodeToByteArray())
         val argv = NPM + listOf("install", "--package-lock-only", "--save-exact") + NPM_COMMON + specs.map { it.text }
-        when (val result = guest.run(context, argv, "/tmp/project", root, mapOf(scratch.toString() to "/tmp"), environment(), PLAN_TIMEOUT_MILLIS)) {
+        when (val result = guest.run(context, argv, "/tmp/project", root, binds(scratch, null), environment(), PLAN_TIMEOUT_MILLIS)) {
             ProcessResult.Deadline -> return NpmPlan.Rejected("Resolving the npm packages exceeded its deadline.")
             is ProcessResult.Exited -> if (result.code != 0) return NpmPlan.Rejected(npmFailureReason(redact(result.output)))
         }
@@ -68,8 +68,8 @@ internal class LanguageOperations(
 
     /**
      * Installs exactly the planned wheels into [root] with `--no-deps --require-hashes`: into `/usr/local` for a global plan,
-     * or with `--target` into the workspace prefix when [workspace] (the host folder bound at /workspace) is given. Null on
-     * success, otherwise the reason.
+     * or, when [intoTarget], with `--target` into a fresh folder of [scratch] that the caller merges into the workspace prefix.
+     * Null on success, otherwise the reason.
      */
     suspend fun installPip(context: ToolContext, root: Path, scratch: Path, packages: List<ResolvedPackage>, intoTarget: Boolean): String? {
         prepare(scratch)

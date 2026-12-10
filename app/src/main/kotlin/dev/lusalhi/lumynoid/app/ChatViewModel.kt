@@ -8,7 +8,6 @@ import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import dev.lusalhi.lumynoid.app.skill.SkillInstallProposal
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
@@ -731,19 +730,18 @@ class ChatViewModel internal constructor(
         if (screen.value != Screen.SKILLS) return
         readSkillSelection(R.string.chat_skill_package_invalid, { screen.value == Screen.SKILLS }, read = {
             getApplication<Application>().contentResolver.withSkillDocument(uri, SkillFolder.MAX_ARCHIVE_BYTES) { bytes, name ->
-                val artifact = SkillArtifact.fromArchive(bytes, name)
-                SkillInstallProposal(artifact, SkillArtifact.LOCAL_SOURCE, artifact.localDocumentName)
+                SkillArtifact.fromArchive(bytes, name)
             }
-        }) { proposal ->
+        }) { artifact ->
             startConversation(null)
             val chat = conversation.value
             submitConversationAction(
-                proposal.localDocumentName ?: proposal.artifact.id,
+                artifact.localDocumentName ?: artifact.id,
                 R.string.chat_skill_package_install_failed,
                 maySubmit = { isSameChat(chat) },
             ) { runner, id ->
                 // The same plan and the same skill_install card as an install the agent plans from chat (AD-21).
-                val plan = graph.data.skillPlans.stage(id, proposal.artifact, proposal.source)
+                val plan = graph.data.skillPlans.stage(id, artifact, SkillArtifact.LOCAL_SOURCE)
                 val taskId = runner.submitSkillInstall(id, plan.digest)
                 if (!isSameChat(chat)) runner.cancel(taskId)
             }

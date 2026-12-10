@@ -96,7 +96,8 @@ private class CancellableHtmlInput(bytes: ByteArray, private val job: Job) : Byt
 
 private fun readerFailure(message: String, url: String) = ToolOutcome(message, target = url, succeeded = false)
 
-private fun resolveRedirect(from: String, location: String): String? {
+/** The absolute address a redirect's `Location` points to from [from]; null when it is blank or not a valid reference. */
+internal fun resolveRedirect(from: String, location: String): String? {
     if (location.isBlank()) return null
     return try {
         val target = URI(location)
@@ -104,6 +105,8 @@ private fun resolveRedirect(from: String, location: String): String? {
         if (location.startsWith('?')) from.substringBefore('#').substringBefore('?') + location
         else URI(from).resolve(target).toString()
     } catch (_: URISyntaxException) {
+        null
+    } catch (_: IllegalArgumentException) {
         null
     }
 }
