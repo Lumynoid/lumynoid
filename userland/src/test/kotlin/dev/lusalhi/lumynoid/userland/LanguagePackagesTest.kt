@@ -26,6 +26,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -674,6 +675,7 @@ class LanguagePackagesTest {
         assertEquals("$PIP_PREFIX_GUEST:/usr/local/lib/python3.13/dist-packages", environment.getValue("PYTHONPATH"))
         assertTrue(environment.getValue("NODE_PATH").startsWith("$NPM_PREFIX_GUEST/node_modules:"))
         assertTrue(environment.getValue("NODE_PATH").endsWith("$GLOBAL_NPM_GUEST/node_modules"))
+        assertEquals(ESM_NODE_OPTIONS, environment.getValue("NODE_OPTIONS"))
         assertEquals(PIP_PREFIX_GUEST, environment.getValue("PIP_TARGET"))
         assertEquals(NPM_PREFIX_GUEST, environment.getValue("NPM_CONFIG_PREFIX"))
         assertFalse("PIP_BREAK_SYSTEM_PACKAGES" in environment)
@@ -998,5 +1000,50 @@ class LanguagePackagesTest {
         assertNull(RequestedPackage.parse("gem:rails"))
         assertNull(RequestedPackage.parse("pip:Requests"))
         assertEquals("npm:@types/node", RequestedPackage(Ecosystem.NPM, "@types/node").line)
+    }
+
+    @Test
+    fun theNodeOptionsAreOneWordForNode() {
+        assertTrue(ESM_NODE_OPTIONS.startsWith("--import=data:text/javascript,"))
+        assertTrue(ESM_NODE_OPTIONS.none { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' })
+    }
+
+    /** Runs the real hook when a Node with `module.register` (20.6 or later) is on this machine; skipped otherwise. */
+    @Test
+    fun importFindsNodePathPackagesAfterTheImportersOwn() {
+        fun hasRegister(node: Path): Boolean {
+            val version = ProcessBuilder(node.toString(), "-p", "process.versions.node").start().inputStream.bufferedReader().readText().trim()
+            val (major, minor) = version.split('.').map { it.toInt() }
+            return major > 20 || (major == 20 && minor >= 6)
+        }
+        val node = listOf(System.getProperty("user.home") + "/.local/bin/node", "/usr/local/bin/node", "/usr/bin/node")
+            .map { Path.of(it) }.firstOrNull { Files.isExecutable(it) && hasRegister(it) }
+        assumeTrue("no node 20.6 or later on this machine", node != null)
+        val base = files.newFolder("esm").toPath()
+        fun pkg(folder: String, name: String, file: String, packageJson: String) {
+            val dir = Files.createDirectories(base.resolve(folder).resolve("node_modules").resolve(name))
+            Files.writeString(dir.resolve("package.json"), packageJson)
+            Files.writeString(dir.resolve("index.js"), file)
+        }
+        pkg("prefix", "esm-only", "export default 'prefix';", """{"name":"esm-only","type":"module","exports":{"import":"./index.js"}}""")
+        pkg("global", "esm-only", "export default 'global';", """{"name":"esm-only","type":"module","exports":{"import":"./index.js"}}""")
+        pkg("global", "cjs-one", "module.exports = 'cjs';", """{"name":"cjs-one","main":"index.js"}""")
+        pkg("project", "esm-only", "export default 'own';", """{"name":"esm-only","type":"module","exports":{"import":"./index.js"}}""")
+        val script = "import a from 'esm-only'; import b from 'cjs-one'; console.log(a + ' ' + b);"
+        Files.writeString(base.resolve("main.mjs"), script)
+        Files.writeString(base.resolve("project/main.mjs"), script)
+        Files.writeString(base.resolve("missing.mjs"), "import 'not-installed';")
+        fun run(file: String, options: String = ESM_NODE_OPTIONS): String {
+            val process = ProcessBuilder(node.toString(), base.resolve(file).toString()).redirectErrorStream(true).apply {
+                environment()["NODE_PATH"] = "${base.resolve("prefix/node_modules")}:${base.resolve("global/node_modules")}"
+                environment()["NODE_OPTIONS"] = options
+            }.start()
+            return process.inputStream.bufferedReader().readText().also { process.waitFor() }.trim()
+        }
+        val withoutHook = run("main.mjs", options = "")
+        assertTrue(withoutHook, "ERR_MODULE_NOT_FOUND" in withoutHook)
+        assertEquals("prefix cjs", run("main.mjs"))
+        assertEquals("own cjs", run("project/main.mjs"))
+        assertTrue("ERR_MODULE_NOT_FOUND" in run("missing.mjs"))
     }
 }

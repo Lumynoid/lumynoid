@@ -605,6 +605,47 @@ internal fun mergePipTarget(target: Path, prefix: Path) {
 internal const val NPM_PREFIX_GUEST = "$WORKSPACE_GUEST/.lumynoid/npm"
 
 /**
+ * The resolve hook behind [ESM_NODE_OPTIONS]. Node's `import` ignores NODE_PATH, so a bare name it cannot find the usual way
+ * (from the importing file's own `node_modules` folders upward) is tried again as if imported from inside each NODE_PATH folder,
+ * in order. Other errors, relative paths, URLs and `#` imports are left as they were.
+ */
+private fun nodePathResolve(async: Boolean): String {
+    val (function, wait) = if (async) "async function" to "await " else "function" to ""
+    return """$function resolve(specifier, context, next) {
+  try { return ${wait}next(specifier, context); } catch (error) {
+    if (error?.code !== "ERR_MODULE_NOT_FOUND" || /^[./#]|^[a-z][a-z0-9+.-]*:/i.test(specifier)) throw error;
+    for (const folder of (process.env.NODE_PATH || "").split(":").filter(Boolean)) {
+      try { return ${wait}next(specifier, { ...context, parentURL: pathToFileURL(folder + "/../_.mjs").href }); } catch {}
+    }
+    throw error;
+  }
+}"""
+}
+
+/**
+ * Loads the NODE_PATH fallback above into every node a run starts: in-thread through `module.registerHooks` where Node has it
+ * (22.15 and later, where `module.register` is deprecated), else through `module.register` (Debian trixie's Node 20). It is a
+ * data URL, so there is no file a run could change for the next one; the percent-encoding leaves no space or quote for
+ * NODE_OPTIONS to split on.
+ */
+internal val ESM_NODE_OPTIONS: String = "--import=" + javascriptDataUrl(
+    """import * as module from "node:module";
+import { pathToFileURL } from "node:url";
+if (module.registerHooks) module.registerHooks({ resolve: ${nodePathResolve(async = false)} });
+else module.register("${javascriptDataUrl("import { pathToFileURL } from \"node:url\";\nexport " + nodePathResolve(async = true))}");
+""",
+)
+
+private fun javascriptDataUrl(source: String): String = buildString {
+    append("data:text/javascript,")
+    for (byte in source.encodeToByteArray()) {
+        val value = byte.toInt() and 0xff
+        val char = value.toChar()
+        if (char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char in "-_.~") append(char) else append('%').append("%02X".format(value))
+    }
+}
+
+/**
  * The digest a plan binds: dpkg's status, the global pip records (each `*.dist-info` folder in `/usr/local` with its RECORD)
  * and the global npm package list and lockfile, all read from the environment itself. Null without a readable dpkg status.
  */

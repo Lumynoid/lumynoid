@@ -996,6 +996,10 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         fun pythonRun(module: String) =
             listOf(Call("shell_package_run", """{"program":"python3","args":["-c","import $module; print($module.__version__)"]}"""))
         val nodeRun = listOf(Call("shell_package_run", """{"program":"node","args":["-e","console.log(require('semver').valid('1.2.3'))"]}"""))
+        // Node's `import` ignores NODE_PATH; the run's NODE_OPTIONS hook finds the same folders.
+        fun importRun(module: String, expression: String) = listOf(
+            Call("shell_package_run", """{"program":"node","args":["--input-type=module","-e","import m from '$module'; console.log($expression)"]}"""),
+        )
         val calls = ConcurrentHashMap(
             mapOf(
                 "install" to listOf(setup),
@@ -1005,10 +1009,12 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
                 "run-six-b" to pythonRun("six"),
                 "plan-npm-workspace" to listOf(Call("shell_package_plan", """{"packages":["semver@7.6.3"],"ecosystem":"npm","location":"workspace"}""")),
                 "run-node-b" to nodeRun,
+                "run-import-semver-b" to importRun("semver", "m.valid('1.2.3')"),
                 "run-semver-bin-b" to listOf(Call("shell_package_run", """{"program":"semver","args":["1.2.3"]}""")),
                 "run-node-a" to nodeRun,
                 "plan-npm-global" to listOf(Call("shell_package_plan", """{"packages":["cowsay@1.6.0"],"ecosystem":"npm","location":"global"}""")),
                 "run-cowsay-b" to listOf(Call("shell_package_run", """{"program":"cowsay","args":["hi"]}""")),
+                "run-import-cowsay-b" to importRun("cowsay", "m.say({ text: 'esm' })"),
                 "plan-pip-global" to listOf(Call("shell_package_plan", """{"packages":["idna==3.10"],"ecosystem":"pip","location":"global"}""")),
                 "run-idna-b" to pythonRun("idna"),
                 "plan-npm-global-declined" to listOf(Call("shell_package_plan", """{"packages":["is-number@7.0.0"],"ecosystem":"npm","location":"global"}""")),
@@ -1066,6 +1072,8 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertEquals(stateBefore, environmentStateOf(sharedRoot))
         val (_, nodeB) = approved("run-node-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
         assertTrue(nodeB.output, nodeB.succeeded == true && "1.2.3" in nodeB.output)
+        val (_, importB) = approved("run-import-semver-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(importB.output, importB.succeeded == true && "1.2.3" in importB.output)
         val (_, semverB) = approved("run-semver-bin-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
         assertTrue(semverB.output, semverB.succeeded == true && "1.2.3" in semverB.output)
         val (_, nodeA) = approved("run-node-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
@@ -1077,6 +1085,8 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertTrue(Files.exists(sharedRoot.resolve("usr/local/bin/cowsay"), NOFOLLOW_LINKS))
         val (_, cowsayB) = approved("run-cowsay-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
         assertTrue(cowsayB.output, cowsayB.succeeded == true && "< hi >" in cowsayB.output)
+        val (_, importCowsayB) = approved("run-import-cowsay-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        assertTrue(importCowsayB.output, importCowsayB.succeeded == true && "< esm >" in importCowsayB.output)
         val stateWithCowsay = environmentStateOf(sharedRoot)
 
         // A global pip package installed from A runs in B with no plan, install or download there.

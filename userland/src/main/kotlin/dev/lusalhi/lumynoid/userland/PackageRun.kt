@@ -274,8 +274,8 @@ internal class PackageRunTool(
         /**
          * What every run sees over the guest's base environment (AD-28): the workspace's pip and npm prefixes first, then the
          * shared environment's `/usr/local`, in PATH, PYTHONPATH and NODE_PATH, so a package in both places is taken from the
-         * workspace. A bare `pip install` or `npm install -g` from a run goes to the workspace prefix. `PIP_BREAK_SYSTEM_PACKAGES`
-         * is never set.
+         * workspace. Node's `import` finds the same NODE_PATH folders through [ESM_NODE_OPTIONS]. A bare `pip install` or
+         * `npm install -g` from a run goes to the workspace prefix. `PIP_BREAK_SYSTEM_PACKAGES` is never set.
          */
         fun runEnvironment(root: Path): Map<String, String> = mapOf(
             "PATH" to listOf(
@@ -286,6 +286,7 @@ internal class PackageRunTool(
             "NODE_PATH" to listOf(
                 "$NPM_PREFIX_GUEST/node_modules", "$NPM_PREFIX_GUEST/lib/node_modules", "$GLOBAL_NPM_GUEST/node_modules",
             ).joinToString(":"),
+            "NODE_OPTIONS" to ESM_NODE_OPTIONS,
             "PIP_TARGET" to PIP_PREFIX_GUEST,
             "NPM_CONFIG_PREFIX" to NPM_PREFIX_GUEST,
         )
