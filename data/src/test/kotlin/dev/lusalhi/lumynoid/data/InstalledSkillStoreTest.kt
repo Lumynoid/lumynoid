@@ -4,6 +4,7 @@ import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillFile
 import dev.lusalhi.lumynoid.core.SkillFileRead
 import dev.lusalhi.lumynoid.core.SkillFolder
+import dev.lusalhi.lumynoid.core.SkillPlanInstall
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -329,6 +330,92 @@ class InstalledSkillStoreTest {
         records.resolve("beta.json").writeText(record)
         assertTrue(store().active().isEmpty())
         assertEquals(record, records.resolve("beta.json").readText())
+    }
+
+    // --- install plans (6.14)
+
+    private val plans get() = root.resolve("skill-plans")
+    private val commit = "0123456789abcdef0123456789abcdef01234567"
+    private val githubSource = "https://github.com/example/skills/tree/$commit/alpha"
+
+    @Test fun aStagedPlanReadsBackAndInstallsExactlyItsDigestFromTheStagedFiles() = runTest {
+        val alpha = artifact("alpha", "first", mapOf("scripts/run.py" to "print(1)\n"))
+        val plan = store().stage("chat-1", alpha, githubSource, commit)
+        assertEquals(alpha.digest, plan.digest)
+        assertEquals("alpha", plan.skill)
+        assertEquals("1.0", plan.version)
+        assertEquals(githubSource, plan.source)
+        assertEquals(commit, plan.commit)
+        assertNull(plan.localDocumentName)
+        val directory = plans.resolve("chat-1")
+        assertEquals(setOf("plan.json", alpha.digest), directory.list()!!.toSet())
+        assertContentEquals(alpha.manifest.serialized(), directory.resolve("${alpha.digest}/manifest.json").readBytes())
+
+        // A reopened store reads the same plan; nothing is installed until installPlan.
+        val reopened = store()
+        assertEquals(alpha.manifest.entries, reopened.plan("chat-1")?.manifest?.entries)
+        assertTrue(reopened.active().isEmpty())
+        assertEquals(SkillPlanInstall.INSTALLED, reopened.installPlan("chat-1", alpha.digest))
+        val skill = reopened.active().single()
+        assertEquals(alpha.digest, skill.digest)
+        assertEquals(githubSource, skill.installSource)
+        assertNull(reopened.plan("chat-1"))
+        assertFalse(directory.exists())
+    }
+
+    @Test fun aNewPlanReplacesTheOldOneAndAnotherConversationNeverSeesIt() = runTest {
+        val first = artifact("alpha", "first")
+        val second = artifact("alpha", "second")
+        val store = store()
+        store.stage("chat-1", first, githubSource, commit)
+        store.stage("chat-1", second, SkillArtifact.LOCAL_SOURCE)
+        assertEquals(second.digest, store.plan("chat-1")?.digest)
+        assertEquals(setOf("plan.json", second.digest), plans.resolve("chat-1").list()!!.toSet())
+        assertNull(store.plan("chat-1")?.commit)
+
+        // The plan belongs to chat-1: another conversation has none and cannot install its digest.
+        assertNull(store.plan("chat-2"))
+        assertEquals(SkillPlanInstall.PLAN_CHANGED, store.installPlan("chat-2", second.digest))
+        assertEquals(SkillPlanInstall.PLAN_CHANGED, store.installPlan("chat-1", first.digest))
+        assertTrue(store.active().isEmpty())
+        assertNull(store.plan("../chat-1"))
+        assertFailsWith<IllegalArgumentException> { store.stage("../x", first, githubSource) }
+    }
+
+    @Test fun aChangedPlanFileOrStagedFileIsRefusedAndNothingIsInstalled() = runTest {
+        val alpha = artifact("alpha", "first", mapOf("references/guide.md" to "guide\n"))
+        val store = store()
+        store.stage("chat-1", alpha, githubSource, commit)
+        val pointer = plans.resolve("chat-1/plan.json")
+        val original = pointer.readText()
+
+        // plan.json now names another source: the card no longer matches, and an unknown digest has no plan.
+        pointer.writeText(original.replace(githubSource, "https://github.com/other/skills/tree/$commit/alpha"))
+        assertEquals("https://github.com/other/skills/tree/$commit/alpha", store.plan("chat-1")?.source)
+        pointer.writeText(original.replace(alpha.digest, "f".repeat(64)))
+        assertNull(store.plan("chat-1"))
+        assertEquals(SkillPlanInstall.PLAN_CHANGED, store.installPlan("chat-1", alpha.digest))
+
+        // A staged file edited after the check fails the install.
+        pointer.writeText(original)
+        assertEquals(alpha.digest, store.plan("chat-1")?.digest)
+        plans.resolve("chat-1/${alpha.digest}/files/references/guide.md").writeText("changed\n")
+        assertEquals(SkillPlanInstall.PLAN_CHANGED, store.installPlan("chat-1", alpha.digest))
+        assertTrue(store.active().isEmpty())
+        assertFalse(folders.resolve("alpha").exists())
+    }
+
+    @Test fun plansAreDeletedWithTheirConversationAndSweptWhenTheConversationIsGone() = runTest {
+        val store = store()
+        store.stage("chat-1", artifact("alpha", "first"), githubSource, commit)
+        store.stage("chat-2", artifact("beta", "second"), SkillArtifact.LOCAL_SOURCE)
+        store.stage("chat-3", artifact("gamma", "third"), SkillArtifact.LOCAL_SOURCE)
+        store.deletePlan("chat-1")
+        assertNull(store.plan("chat-1"))
+        assertFalse(plans.resolve("chat-1").exists())
+        store.sweepPlans { setOf("chat-2") }
+        assertEquals(listOf("chat-2"), plans.list()!!.toList())
+        assertEquals("beta", store.plan("chat-2")?.skill)
     }
 
     private fun legacy(name: String): ByteArray =

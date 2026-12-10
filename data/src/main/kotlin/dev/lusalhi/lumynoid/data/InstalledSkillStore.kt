@@ -9,7 +9,10 @@ import dev.lusalhi.lumynoid.core.SkillFolder
 import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.SkillFolderSnapshot
 import dev.lusalhi.lumynoid.core.SkillFrontMatter
+import dev.lusalhi.lumynoid.core.SkillInstallPlan
 import dev.lusalhi.lumynoid.core.SkillManifest
+import dev.lusalhi.lumynoid.core.SkillPlanInstall
+import dev.lusalhi.lumynoid.core.SkillPlanPort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -52,13 +55,18 @@ import java.util.Base64
  * folder is deleted after the swap. Records from before 6.13 (`document`, `package` and the older `cli`) are migrated once
  * per process, before the first read, from their stored bytes without any download; a record that cannot be migrated is
  * kept for the next start and is not active. Folders no record references are swept at the same time.
+ *
+ * Install plans (6.14) live at `<plans>/<conversationId>/`: the checked folder at `<digest>/` (the same `files/` and
+ * `manifest.json` layout, written the same way) and `plan.json`, which names that digest and its source and is replaced
+ * atomically. Staging a new plan replaces the old one. Plans have their own lock, never held together with the catalog's.
  */
 internal class InstalledSkillStore(
     private val records: File,
     private val folders: File,
     private val beforeSyncDirectory: (Path) -> Unit = {},
     private val beforePublish: (Path) -> Unit = {},
-) : SkillCatalog, SkillFolderPort {
+    private val plans: File = records.resolveSibling("skill-plans"),
+) : SkillCatalog, SkillFolderPort, SkillPlanPort {
     private var ready = false
 
     override suspend fun install(artifact: SkillArtifact): Unit = io { publishRevision(artifact) }
@@ -91,6 +99,165 @@ internal class InstalledSkillStore(
                 require(active.skill.manifest.entry(path) != null) { "Not in the manifest" }
                 Files.newInputStream(active.files.resolve(path), READ, NOFOLLOW_LINKS)
             }
+        }
+    }
+
+    // --- install plans
+
+    override suspend fun stage(
+        conversationId: String,
+        artifact: SkillArtifact,
+        source: String,
+        commit: String?,
+    ): SkillInstallPlan {
+        require(isValidConversationId(conversationId)) { "Invalid conversation ID" }
+        require(commit == null || SkillInstallPlan.isCommit(commit)) { "Invalid commit" }
+        val bound = artifact.withInstallApproval(source, artifact.localDocumentName.takeIf { source == SkillArtifact.LOCAL_SOURCE })
+        return withContext(Dispatchers.IO) {
+            synchronized(planLock) {
+                writePlan(conversationId, bound, commit)
+                checkNotNull(readPlan(conversationId)?.takeIf { it.digest == bound.digest }) { "The staged plan did not read back" }
+            }
+        }
+    }
+
+    override fun plan(conversationId: String): SkillInstallPlan? {
+        if (!isValidConversationId(conversationId)) return null
+        return synchronized(planLock) { readPlan(conversationId) }
+    }
+
+    override suspend fun installPlan(conversationId: String, digest: String): SkillPlanInstall {
+        if (!isValidConversationId(conversationId)) return SkillPlanInstall.PLAN_CHANGED
+        // Verify under the plan lock, publish under the catalog's: the two locks are never held together.
+        val artifact = withContext(Dispatchers.IO) {
+            synchronized(planLock) { verifiedPlanArtifact(conversationId, digest) }
+        } ?: return SkillPlanInstall.PLAN_CHANGED
+        install(artifact)
+        withContext(Dispatchers.IO) {
+            synchronized(planLock) {
+                // Drop the plan once installed, unless a newer one replaced it meanwhile.
+                if (readPointer(conversationId)?.string("digest") == digest) runCatching { deleteTree(planDirectory(conversationId)) }
+            }
+        }
+        return SkillPlanInstall.INSTALLED
+    }
+
+    override suspend fun deletePlan(conversationId: String): Unit = withContext(Dispatchers.IO) {
+        if (!isValidConversationId(conversationId)) return@withContext
+        synchronized(planLock) { deleteTree(planDirectory(conversationId)) }
+    }
+
+    override suspend fun sweepPlans(liveConversationIds: suspend () -> Set<String>) {
+        val listed = withContext(Dispatchers.IO) {
+            synchronized(planLock) {
+                val root = plans.toPath()
+                if (!Files.isDirectory(root, NOFOLLOW_LINKS)) emptyList()
+                else Files.newDirectoryStream(root).use { children -> children.map { it.fileName.toString() } }
+            }
+        }
+        if (listed.isEmpty()) return
+        val live = liveConversationIds()
+        withContext(Dispatchers.IO) {
+            synchronized(planLock) {
+                for (name in listed) if (name !in live) runCatching { deleteTree(plans.toPath().resolve(name)) }
+            }
+        }
+    }
+
+    private fun planDirectory(conversationId: String): Path = plans.toPath().toAbsolutePath().resolve(conversationId)
+
+    /** Writes the folder beside `plan.json`, swaps `plan.json` to name it, then deletes the previous plan's folder. */
+    private fun writePlan(conversationId: String, artifact: SkillArtifact, commit: String?) {
+        val root = Files.createDirectories(plans.toPath().toAbsolutePath())
+        root.parent?.let(::syncDirectory)
+        val directory = Files.createDirectories(root.resolve(conversationId))
+        syncDirectory(root)
+        val target = directory.resolve(artifact.digest)
+        if (!holdsRevision(target, artifact.manifest)) {
+            deleteTree(target)
+            writeStaged(directory, artifact.folder, target)
+        }
+        val pointer = buildJsonObject {
+            put("format", PLAN_FORMAT)
+            put("conversationId", conversationId)
+            put("digest", artifact.digest)
+            put("source", checkNotNull(artifact.installSource))
+            artifact.localDocumentName?.let { put("localDocumentName", it) }
+            commit?.let { put("commit", it) }
+            artifact.packageName?.let { put("packageName", it) }
+        }
+        val temporary = Files.createTempFile(directory, ".plan-", ".part")
+        try {
+            FileOutputStream(temporary.toFile()).use { output ->
+                output.write(pointer.toString().encodeToByteArray())
+                output.fd.sync()
+            }
+            publish(temporary, directory.resolve(PLAN))
+        } finally {
+            runCatching { Files.deleteIfExists(temporary) }
+        }
+        runCatching {
+            Files.newDirectoryStream(directory).use { children ->
+                for (child in children) {
+                    val name = child.fileName.toString()
+                    if (name != PLAN && name != artifact.digest) runCatching { deleteTree(child) }
+                }
+            }
+        }
+    }
+
+    private fun readPointer(conversationId: String): JsonObject? {
+        val pointer = readJson(planDirectory(conversationId).resolve(PLAN)) ?: return null
+        if (pointer.format() != PLAN_FORMAT || pointer.string("conversationId") != conversationId) return null
+        return pointer
+    }
+
+    /** The plan when `plan.json`, its manifest and its `SKILL.md` agree; null otherwise. Other files are checked at install. */
+    private fun readPlan(conversationId: String): SkillInstallPlan? = try {
+        val pointer = readPointer(conversationId)
+        val digest = pointer?.string("digest")?.takeIf(digestPattern::matches)
+        val source = pointer?.string("source")?.takeIf(SkillArtifact::isValidSource)
+        val commit = pointer?.get("commit")?.let { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
+        if (pointer == null || digest == null || source == null || (commit != null && !SkillInstallPlan.isCommit(commit))) {
+            null
+        } else {
+            val folder = planDirectory(conversationId).resolve(digest)
+            val manifest = readManifest(folder)?.takeIf { it.digest == digest }
+            val document = manifest?.entry(SkillFolder.SKILL_DOCUMENT)
+            val bytes = document?.let { readVerified(folder.resolve(FILES).resolve(it.path), it.size, it.sha256) }
+            if (manifest == null || bytes == null) {
+                null
+            } else {
+                val front = SkillFrontMatter.parse(bytes)
+                SkillInstallPlan(
+                    conversationId, front.name, front.version, pointer.string("packageName"), source,
+                    pointer.string("localDocumentName").takeIf { source == SkillArtifact.LOCAL_SOURCE }, commit, manifest,
+                )
+            }
+        }
+    } catch (_: IOException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        // Includes a SKILL.md that no longer parses.
+        null
+    }
+
+    /** The plan's whole folder as an artifact after every file matched the manifest; null when the plan is not [digest]. */
+    private fun verifiedPlanArtifact(conversationId: String, digest: String): SkillArtifact? {
+        val plan = readPlan(conversationId)?.takeIf { it.digest == digest } ?: return null
+        val files = planDirectory(conversationId).resolve(digest).resolve(FILES)
+        return try {
+            val folder = SkillFolder.of(plan.manifest.entries.map { entry ->
+                val bytes = readVerified(files.resolve(entry.path), entry.size, entry.sha256) ?: return null
+                SkillFile.of(entry.path, bytes, entry.executable)
+            })
+            SkillArtifact.fromFolder(folder, plan.packageName)
+                .withInstallApproval(plan.source, plan.localDocumentName)
+                .takeIf { it.digest == digest && it.id == plan.skill }
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
         }
     }
 
@@ -404,6 +571,8 @@ internal class InstalledSkillStore(
 
     private companion object {
         const val RECORD_FORMAT = 2
+        const val PLAN_FORMAT = 1
+        const val PLAN = "plan.json"
         const val MANIFEST = "manifest.json"
         const val FILES = "files"
         const val STAGE_PREFIX = ".stage-"
@@ -418,6 +587,13 @@ internal class InstalledSkillStore(
 
         // Store instances in this process must not read or replace a record mid-publication.
         val publishLock = Any()
+
+        // Guards the plans; never taken while publishLock is held, nor publishLock while this is held.
+        val planLock = Any()
+        private val conversationIdPattern = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+        /** A conversation ID is one path segment under the plan root. */
+        fun isValidConversationId(id: String) = conversationIdPattern.matches(id)
 
         fun isValidId(id: String) = id.length <= 64 && idPattern.matches(id)
 

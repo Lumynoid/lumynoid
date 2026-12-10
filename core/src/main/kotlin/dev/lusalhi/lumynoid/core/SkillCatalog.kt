@@ -26,9 +26,7 @@ class SkillArtifact private constructor(
 
     /** Bind an installation decision to this immutable folder and the place it came from. */
     fun withInstallApproval(source: String, localDocumentName: String? = null): SkillArtifact {
-        val validSource = source == LOCAL_SOURCE || source == BUNDLED_SOURCE ||
-            (source.startsWith("https://") && source.length <= 2_048 && source.none { it.isWhitespace() || it.isISOControl() })
-        require(validSource) { "Invalid skill install source" }
+        require(isValidSource(source)) { "Invalid skill install source" }
         val name = localDocumentName?.takeIf { source == LOCAL_SOURCE && it.isSkillDocumentName() }
         return SkillArtifact(id, description, version, folder, packageName, source, name)
     }
@@ -38,6 +36,12 @@ class SkillArtifact private constructor(
         const val BUNDLED_SOURCE = "bundled"
         const val LOCAL_SOURCE = "local-document"
         const val MAX_DESCRIPTION_CHARS = 1_024
+        const val MAX_SOURCE_CHARS = 2_048
+
+        /** Local, bundled, or an HTTPS address of at most [MAX_SOURCE_CHARS] without whitespace or control characters. */
+        fun isValidSource(source: String): Boolean = source == LOCAL_SOURCE || source == BUNDLED_SOURCE ||
+            (source.startsWith("https://") && source.length <= MAX_SOURCE_CHARS &&
+                source.none { it.isWhitespace() || it.isISOControl() })
 
         /**
          * Reads a local zip, `.skill` or npm archive the user picked. [fileName] is the picked file's display name, shown on the
@@ -280,6 +284,67 @@ interface SkillCatalog {
 
     /** One file of the active revision, after checking it against the manifest. */
     suspend fun read(id: String, path: String): SkillFileRead
+}
+
+/**
+ * One conversation's stored install plan (AD-21): the checked folder that `skill_install_plan` or the Skills screen staged,
+ * with the concrete source it came from. The `skill_install` card is built from this record alone, and an install publishes
+ * exactly [digest] from the staged files.
+ */
+class SkillInstallPlan(
+    val conversationId: String,
+    val skill: String,
+    val version: String?,
+    val packageName: String?,
+    /** [SkillArtifact.LOCAL_SOURCE] or the HTTPS source; a GitHub folder is pinned to [commit] in its URL. */
+    val source: String,
+    val localDocumentName: String?,
+    /** The GitHub commit SHA the folder was read at; null for archives. */
+    val commit: String?,
+    val manifest: SkillManifest,
+) {
+    val digest: String get() = manifest.digest
+
+    companion object {
+        private val commitPattern = Regex("[0-9a-f]{40}")
+
+        fun isCommit(value: String): Boolean = commitPattern.matches(value)
+    }
+}
+
+/** What [SkillPlanPort.installPlan] did. */
+enum class SkillPlanInstall {
+    INSTALLED,
+
+    /** The plan is gone or no longer holds the approved digest, so nothing was installed (AD-21). */
+    PLAN_CHANGED,
+}
+
+/** Thrown by the `skill_install` tool to the runner, never across a port: the runner records APPROVAL_CHANGED. */
+class SkillPlanChangedException : Exception("The stored skill plan changed")
+
+/**
+ * The skill owner's install plans (AD-5, AD-21): at most one per conversation, and a new plan replaces the old one. Only the
+ * conversation that staged a plan can install it.
+ */
+interface SkillPlanPort {
+    /** Stores [artifact] as [conversationId]'s plan, bound to [source] and, for a GitHub folder, [commit]. */
+    suspend fun stage(conversationId: String, artifact: SkillArtifact, source: String, commit: String? = null): SkillInstallPlan
+
+    /** The conversation's current plan, read from storage on every call; null when there is none or it cannot be read. */
+    fun plan(conversationId: String): SkillInstallPlan?
+
+    /**
+     * Publishes the conversation's plan into the catalog after checking every staged file against its manifest, then drops
+     * the plan. Returns [SkillPlanInstall.PLAN_CHANGED], installing nothing, when the plan is gone or no longer holds [digest].
+     */
+    suspend fun installPlan(conversationId: String, digest: String): SkillPlanInstall
+
+    /** Removes the conversation's plan, if any; part of deleting the conversation. */
+    suspend fun deletePlan(conversationId: String)
+
+    /** Lists the plans first, then removes those whose conversation [liveConversationIds] does not hold. Best effort. */
+    suspend fun sweepPlans(liveConversationIds: suspend () -> Set<String>)
 }
 
 /** One installed skill's immutable copy, for building per-task working copies in `:userland` (AD-21). */

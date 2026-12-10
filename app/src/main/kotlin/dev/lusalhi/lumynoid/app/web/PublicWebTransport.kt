@@ -32,6 +32,15 @@ internal fun interface WebJsonTransport {
     suspend fun getJson(url: String, braveKey: String?): WebResponse
 }
 
+/** Raw downloads for skill sources (AD-21): the same public-address, no-cookie and no-redirect rules as [WebTransport]. */
+internal fun interface SkillTransport {
+    /** One HTTPS GET of raw bytes, without following redirects. A 2xx body over [maxBytes] throws [ResponseTooLargeException]. */
+    suspend fun getBytes(url: String, maxBytes: Long): WebResponse
+}
+
+/** A 2xx body was larger than the caller's limit; nothing of it is returned. */
+internal class ResponseTooLargeException(message: String) : IOException(message)
+
 internal data class WebResponse(
     val status: Int,
     val location: String? = null,
@@ -40,6 +49,8 @@ internal data class WebResponse(
     val contentRange: String? = null,
     val contentEncodings: List<String> = emptyList(),
     val mcpReply: JsonObject? = null,
+    /** GitHub's `x-ratelimit-remaining`, so a used-up anonymous limit has its own reason. */
+    val rateLimitRemaining: String? = null,
 ) {
     val redirects: Boolean get() = when (status) {
         301, 302, 303, 307, 308 -> true
@@ -51,13 +62,25 @@ internal data class WebResponse(
 }
 
 internal class PublicWebTransport(private val client: OkHttpClient = publicWebClient()) :
-    WebTransport, WebJsonTransport, KeylessSearchTransport {
+    WebTransport, WebJsonTransport, KeylessSearchTransport, SkillTransport {
     override suspend fun get(url: String): WebResponse {
         val destination = webUri(url)?.let { url.toHttpUrlOrNull() }
             ?: throw IOException("Not a public HTTP(S) URL.")
         val request = Request.Builder().url(destination)
             .header("Accept", "text/html, application/xhtml+xml").build()
         return execute(request, ::isHtml, "HTML response exceeds 2 MiB.")
+    }
+
+    override suspend fun getBytes(url: String, maxBytes: Long): WebResponse {
+        val destination = webUri(url)?.takeIf { it.scheme.equals("https", ignoreCase = true) }?.let { url.toHttpUrlOrNull() }
+            ?: throw IOException("Not a public HTTPS URL.")
+        // Identity keeps the bytes exactly as served, so the size cap and any hash cover what the server sent.
+        val request = Request.Builder().url(destination)
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity")
+            .header("User-Agent", "Lumynoid")
+            .build()
+        return execute(request, { true }, "Download exceeds the size limit.", maxBytes = maxBytes)
     }
 
     override suspend fun getJson(url: String, braveKey: String?): WebResponse {
@@ -92,6 +115,7 @@ internal class PublicWebTransport(private val client: OkHttpClient = publicWebCl
         accepts: (String?) -> Boolean,
         oversizedMessage: String,
         readMcpStream: Boolean = false,
+        maxBytes: Long = MAX_BODY_BYTES,
     ): WebResponse = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -103,7 +127,7 @@ internal class PublicWebTransport(private val client: OkHttpClient = publicWebCl
             override fun onResponse(call: Call, response: Response) {
                 val result = try {
                     response.use {
-                        val webResponse = it.toWebResponse(accepts, oversizedMessage, readMcpStream)
+                        val webResponse = it.toWebResponse(accepts, oversizedMessage, readMcpStream, maxBytes)
                         // The RPC reply is complete. Cancel before close can try to drain an open HTTP stream.
                         if (webResponse.mcpReply != null) call.cancel()
                         webResponse
@@ -138,6 +162,7 @@ private fun Response.toWebResponse(
     accepts: (String?) -> Boolean,
     oversizedMessage: String,
     readMcpStream: Boolean,
+    maxBytes: Long,
 ): WebResponse {
     val location = header("Location")
     val contentType = header("Content-Type")
@@ -149,13 +174,13 @@ private fun Response.toWebResponse(
         return WebResponse(code, location, contentType, contentEncodings = encodings, mcpReply = reply)
     }
     val bytes = if (code in 200..299 && accepts(contentType)) {
-        if (body.contentLength() > MAX_BODY_BYTES) throw IOException(oversizedMessage)
+        if (body.contentLength() > maxBytes) throw ResponseTooLargeException(oversizedMessage)
         val source = body.source()
         // OkHttp's transparent gzip decoder sits before this source, so the cap is on decoded bytes.
-        if (source.request(MAX_BODY_BYTES + 1)) throw IOException(oversizedMessage)
+        if (source.request(maxBytes + 1)) throw ResponseTooLargeException(oversizedMessage)
         source.readByteArray(source.buffer.size)
     } else byteArrayOf()
-    return WebResponse(code, location, contentType, bytes, contentRange, encodings)
+    return WebResponse(code, location, contentType, bytes, contentRange, encodings, rateLimitRemaining = header("x-ratelimit-remaining"))
 }
 
 internal const val MAX_BODY_BYTES = 2L * 1024 * 1024

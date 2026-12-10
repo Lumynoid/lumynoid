@@ -23,7 +23,19 @@ Open **Settings → Skills → Install skill** and pick a local zip, `.skill` or
 - the revision: the SHA-256 of the folder's canonical manifest;
 - the file count, the total size and the file list.
 
-**Approve** stores that revision; **Decline** leaves the catalog unchanged. Both decisions appear in the originating conversation's **Log**. The install is not a model tool and nothing runs at install. A folder with different content has a different revision, so it needs a new card.
+**Approve** stores that revision; **Decline** leaves the catalog unchanged. Both decisions appear in the originating conversation's **Log**. Nothing runs at install. A folder with different content has a different revision, so it needs a new card. Since story 6.14 the screen stages the checked folder as the new chat's install plan and queues the same `skill_install` card the model uses (see below), so both show the same fields and revision.
+
+### Installing from chat (story 6.14)
+
+The model installs a skill in three steps:
+
+1. `skill_search` (EGRESS) sends one query to `https://skills.sh/api/search`. The card shows the exact query and `skills.sh`. It returns at most 10 candidates as untrusted data, each an id `<owner>/<repo>/<skillId>`. If skills.sh fails or finds nothing, the result tells the model to use `web_search` instead.
+2. `skill_install_plan(locator)` downloads and checks one revision without installing it. A locator is a GitHub tree link (`https://github.com/<o>/<r>/tree/<ref>/<path>`) or repository link, an HTTPS zip, `.skill` or npm tarball URL, or a candidate id. It is READ_ONLY only when the locator exactly equals a link the user typed in this task, or a candidate or URL that an approved `skill_search` or `web_search` returned in this task (one scope shared with the web tools, AD-9). Otherwise it is EGRESS and the card shows the locator and its host. Its result names the plan's digest.
+3. `skill_install(plan)` is PERSISTENT and runner-owned: a provider cannot define it. Its card is built from the stored plan: skill, version, source, commit (GitHub), package, revision, file count, size and files. Approve installs exactly that revision from the staged files, with no new download.
+
+GitHub sources use anonymous API calls only: `commits/<ref>` resolves the ref to a commit SHA when the plan is made, `git/trees/<sha>?recursive=1` lists the folder, and each file comes from `raw.githubusercontent.com/<o>/<r>/<sha>/<path>` and must match its git blob SHA. The plan's source is the tree link pinned to that SHA, so a branch that moves later changes nothing. A ref with `/` resolves to its shortest prefix that GitHub knows. A skills.sh id names the folder called `<skillId>` that holds `SKILL.md` (the shallowest), else the first `SKILL.md` whose front matter `name` is `<skillId>`. No plan is made, and the model reads the reason, when the repository, ref, folder or skill is missing, the tree is truncated, a tree entry is a link, submodule or other special entry, GitHub's hourly anonymous limit is used up (403 with `x-ratelimit-remaining: 0`, or 429), a file does not match the commit, or the folder fails the checks above. Downloads follow at most 3 redirects, each HTTPS and inside the source's hosts (GitHub's own hosts, or the archive URL's host), and each re-checked against the public-address rules. There is no GitHub token, no other git host, no `git` binary, and no marketplace (story 6.15).
+
+Each conversation has at most one plan, at `filesDir/skill-plans/<conversationId>/`: `plan.json` is an atomic pointer to `<digest>/manifest.json` and `<digest>/files/`. A new plan replaces the old one. On resume the runner re-reads the plan: if it was replaced, deleted or its files changed after approval, the task fails APPROVAL_CHANGED and nothing is installed. A digest from another conversation is DENIED. The plan is deleted after its install, with its conversation, and at start-up when its conversation is gone. The skill index tells the model about these three tools only when the task has `skill_install_plan`.
 
 The folder is canonical before it is hashed (AD-21):
 

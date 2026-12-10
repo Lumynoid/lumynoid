@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.app.web
 
+import dev.lusalhi.lumynoid.app.skill.SkillSourceTools
 import dev.lusalhi.lumynoid.core.FallbackDestinationChangedException
 import dev.lusalhi.lumynoid.core.FallbackTool
 import dev.lusalhi.lumynoid.core.Origin
@@ -26,10 +27,18 @@ import java.net.SocketException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
+/**
+ * `web_search`, `web_read` and, with [skillSources], `skill_search` and `skill_install_plan`. All of them share one per-task
+ * scope (AD-9, AD-21): the links the user typed, plus what approved searches returned.
+ */
 internal class WebTools(
     private val transport: WebTransport,
     private val searchRoute: () -> WebSearchRoute,
+    private val skillSources: SkillSourceTools?,
 ) : ToolProvider {
+    /** The web tools alone, without the skill source tools. */
+    constructor(transport: WebTransport, searchRoute: () -> WebSearchRoute) : this(transport, searchRoute, null)
+
     override fun tools(task: ToolTask): List<Tool> {
         val scope = HashSet<String>()
         if (task.request.origin == Origin.User) {
@@ -39,7 +48,7 @@ internal class WebTools(
                 if (webUri(url) != null) scope.add(url)
             }
         }
-        return listOf(SearchTool(scope, searchRoute()), ReadTool(scope))
+        return listOf(SearchTool(scope, searchRoute()), ReadTool(scope)) + skillSources?.tools(scope).orEmpty()
     }
 
     private inner class SearchTool(private val taskUrls: MutableSet<String>?, private val route: WebSearchRoute) :

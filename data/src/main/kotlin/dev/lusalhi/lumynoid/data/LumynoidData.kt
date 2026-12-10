@@ -16,6 +16,7 @@ import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SkillCatalog
 import dev.lusalhi.lumynoid.core.SkillFolderPort
+import dev.lusalhi.lumynoid.core.SkillPlanPort
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSettings
@@ -52,7 +53,13 @@ class LumynoidData(
 
     private val eventRepository = RoomEventRepository(database.dao(), blobs)
     val events: EventRepository = eventRepository
-    private val conversationRepository = RoomConversationPort(database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces)
+    private val skillStore = InstalledSkillStore(
+        File(appContext.filesDir, "installed-skills"), File(appContext.filesDir, "skills"),
+        plans = File(appContext.filesDir, "skill-plans"),
+    )
+    private val conversationRepository = RoomConversationPort(
+        database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces, skillStore::deletePlan,
+    )
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(
         database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules,
@@ -60,8 +67,10 @@ class LumynoidData(
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())
     val secrets: SecretPort = KeystoreSecretStore(appContext)
-    private val skillStore = InstalledSkillStore(File(appContext.filesDir, "installed-skills"), File(appContext.filesDir, "skills"))
     val skills: SkillCatalog = skillStore
+
+    /** One pending skill install plan per conversation (AD-21), deleted with its conversation. */
+    val skillPlans: SkillPlanPort = skillStore
 
     /** The installed skills' immutable copies, for `:userland` working copies (AD-21). */
     val skillFolders: SkillFolderPort = skillStore

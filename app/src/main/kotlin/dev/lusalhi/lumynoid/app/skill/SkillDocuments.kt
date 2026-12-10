@@ -59,4 +59,11 @@ internal fun skillRejectionMessage(reason: SkillArchiveRejection): Int = when (r
     SkillArchiveRejection.MISSING_SKILL_MD -> R.string.skill_reject_missing_skill_md
     SkillArchiveRejection.INVALID_SKILL_MD -> R.string.skill_reject_invalid_skill_md
     SkillArchiveRejection.INVALID_PACKAGE_JSON -> R.string.skill_reject_invalid_package_json
+    SkillArchiveRejection.REPOSITORY_NOT_FOUND -> R.string.skill_reject_repository_not_found
+    SkillArchiveRejection.FOLDER_NOT_FOUND -> R.string.skill_reject_folder_not_found
+    SkillArchiveRejection.SKILL_NOT_FOUND -> R.string.skill_reject_skill_not_found
+    SkillArchiveRejection.TREE_TRUNCATED -> R.string.skill_reject_tree_truncated
+    SkillArchiveRejection.RATE_LIMITED -> R.string.skill_reject_rate_limited
+    SkillArchiveRejection.DOWNLOAD_FAILED -> R.string.skill_reject_download_failed
+    SkillArchiveRejection.REDIRECT_REJECTED -> R.string.skill_reject_redirect
 }

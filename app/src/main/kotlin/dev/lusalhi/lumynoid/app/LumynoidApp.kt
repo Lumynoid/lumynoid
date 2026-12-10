@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import dev.lusalhi.lumynoid.app.skill.SkillSourceTools
+import dev.lusalhi.lumynoid.app.skill.SkillSources
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
@@ -79,7 +81,9 @@ class AppGraph(private val application: Application) {
     private val webTools by lazy {
         val transport = PublicWebTransport()
         WebTools(
-            transport, configuredWebSearchRoutes(webSearchSettings::snapshot, transport, webSearchSettings::braveKey),
+            transport,
+            configuredWebSearchRoutes(webSearchSettings::snapshot, transport, webSearchSettings::braveKey),
+            SkillSourceTools(SkillSources(transport), data.skillPlans),
         )
     }
 
@@ -165,6 +169,7 @@ class AppGraph(private val application: Application) {
                     data.conversations.workspace(task.conversationId) != null
             },
             skillCatalog = data.skills,
+            skillPlans = data.skillPlans,
             beforeAdmission = ::sweepChatWorkspaces,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
@@ -185,6 +190,8 @@ class AppGraph(private val application: Application) {
     private suspend fun sweepChatWorkspaces() {
         if (Application.getProcessName() != application.packageName) return
         chatWorkspaces.sweep { data.liveConversationIds() }
+        // Plans of chats that are gone, e.g. after a crash mid-delete (AD-21).
+        data.skillPlans.sweepPlans { data.liveConversationIds() }
     }
 
     internal fun adoptLegacyWorkspaces() {

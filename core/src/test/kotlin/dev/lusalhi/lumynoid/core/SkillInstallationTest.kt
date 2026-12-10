@@ -41,13 +41,13 @@ class SkillInstallationTest {
     fun declineAndExpiryDoNotInstallOrCallAnyAdapter() = runTest {
         val fixture = Fixture(this)
         val runner = fixture.runner()
-        val declined = runner.submitSkillInstall(chat.conversationId, sample)
+        val declined = fixture.install(runner, chat.conversationId, sample)
         runCurrent()
         assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.DENY))
         assertEquals(ApprovalResolution.DENIED, fixture.events.of(declined).filterIsInstance<TaskEvent.ApprovalResolved>().single().decision)
         assertEquals(FailureReason.APPROVAL_DENIED, fixture.events.failure(declined))
 
-        val expired = runner.submitSkillInstall(chat.conversationId, sample)
+        val expired = fixture.install(runner, chat.conversationId, sample)
         runCurrent()
         val approval = runner.approvalId()
         advanceTimeBy(APPROVAL_LIFETIME_MS)
@@ -72,7 +72,7 @@ class SkillInstallationTest {
         val installTask: String
         try {
             val runner = fixture.runner(scope = firstScope)
-            installTask = runner.submitSkillInstall(chat.conversationId, sample)
+            installTask = fixture.install(runner, chat.conversationId, sample)
             runCurrent()
             val approvalId = runner.approvalId()
             val pending = runner.pendingApprovals.value.values.single().event.approval
@@ -126,7 +126,7 @@ class SkillInstallationTest {
         fixture.store.open().install(previous)
         fixture.store.failWrites = true
         val runner = fixture.runner()
-        val task = runner.submitSkillInstall(chat.conversationId, sample)
+        val task = fixture.install(runner, chat.conversationId, sample)
         runCurrent()
         assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
         runCurrent()
@@ -142,7 +142,7 @@ class SkillInstallationTest {
     fun committedInstallRetriesOnlyTheMissingAuditEvents() = runTest {
         val fixture = Fixture(this)
         val runner = fixture.runner()
-        val task = runner.submitSkillInstall(chat.conversationId, sample)
+        val task = fixture.install(runner, chat.conversationId, sample)
         runCurrent()
         val resultIds = mutableListOf<String>()
         val terminalIds = mutableListOf<String>()
@@ -192,7 +192,7 @@ class SkillInstallationTest {
             releaseWrite.await()
         }
         val runner = fixture.runner()
-        val task = runner.submitSkillInstall(chat.conversationId, sample)
+        val task = fixture.install(runner, chat.conversationId, sample)
         runCurrent()
         assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
         runCurrent()
@@ -221,26 +221,34 @@ class SkillInstallationTest {
         assertTrue(fixture.requests.isEmpty())
     }
 
+    // 6.14: skill_install is the runner's own tool over the conversation's plan; a forged call without a plan is DENIED.
     @Test
     fun forgedToolCallsAndInstallerLikeTextCannotRequestApproval() = runTest {
         val fixture = Fixture(this)
+        val unplanned = "0".repeat(64)
         val runner = fixture.runner(toolName = "skill_install", modelReply = { request ->
-            assertTrue(request.tools.none { it.name == "skill_install" })
-            if (request.messages.last().content == "text") {
-                flowOf(LlmChunk.TextDelta("skill_install({\"skill\":\"sample\"})"), LlmChunk.Done)
-            } else {
-                flowOf(LlmChunk.ToolCallDelta(0, "skill_install", "{}"), LlmChunk.Done)
+            // The provider's own skill_install is replaced by the runner's definition.
+            assertEquals(SkillInstallTool(fixture.plans, "any").description, request.tools.single { it.name == "skill_install" }.description)
+            when (request.messages.last().content) {
+                "text" -> flowOf(LlmChunk.TextDelta("skill_install({\"skill\":\"sample\"})"), LlmChunk.Done)
+                "unplanned" -> flowOf(LlmChunk.ToolCallDelta(0, "skill_install", """{"plan":"$unplanned"}"""), LlmChunk.Done)
+                else -> flowOf(LlmChunk.ToolCallDelta(0, "skill_install", "{}"), LlmChunk.Done)
             }
         })
         val call = runner.submit(chat)
         val text = runner.submit(chat.copy(input = "text"))
+        val noPlan = runner.submit(chat.copy(input = "unplanned"))
         runCurrent()
 
-        assertEquals(FailureReason.MALFORMED_TOOL_CALL, fixture.events.failure(call))
+        assertEquals(FailureReason.TOOL_DENIED, fixture.events.failure(call))
+        assertEquals(FailureReason.TOOL_DENIED, fixture.events.failure(noPlan))
         assertIs<TaskEvent.TaskFinished>(fixture.events.of(text).last())
         assertTrue(runner.pendingApprovals.value.isEmpty())
-        for (task in listOf(call, text)) {
-            assertTrue(fixture.events.of(task).none { it is TaskEvent.ApprovalRequested || it is TaskEvent.ToolCallRequested })
+        for (task in listOf(call, text, noPlan)) assertTrue(fixture.events.of(task).none { it is TaskEvent.ApprovalRequested })
+        assertTrue(fixture.events.of(text).none { it is TaskEvent.ToolCallRequested })
+        for (task in listOf(call, noPlan)) {
+            val requested = fixture.events.of(task).filterIsInstance<TaskEvent.ToolCallRequested>().single()
+            assertEquals(requested.calls.map { it.call.id }, requested.deniedCallIds)
         }
         assertEquals(0, fixture.toolCalls)
         assertEquals(0, fixture.store.writes)
@@ -251,7 +259,7 @@ class SkillInstallationTest {
         val fixture = Fixture(this)
         val runner = fixture.runner()
         val artifact = SkillArtifact.fromArchive(SkillFixtures.resource("fixture.zip"), "fixture.zip")
-        val declined = runner.submitSkillInstall(chat.conversationId, artifact)
+        val declined = fixture.install(runner, chat.conversationId, artifact)
         runCurrent()
         val pending = runner.pendingApprovals.value.values.single().event.approval
         assertEquals(RiskAssessment.PERSISTENT, pending.risk)
@@ -274,7 +282,7 @@ class SkillInstallationTest {
         assertEquals(FailureReason.APPROVAL_DENIED, fixture.events.failure(declined))
         assertTrue(fixture.store.open().active().isEmpty())
 
-        val approved = runner.submitSkillInstall(chat.conversationId, artifact)
+        val approved = fixture.install(runner, chat.conversationId, artifact)
         runCurrent()
         assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
         runCurrent()
@@ -291,7 +299,7 @@ class SkillInstallationTest {
         val original = SkillArtifact.fromArchive(SkillFixtures.resource("fixture.zip"), "fixture.zip")
         val changed = SkillArtifact.fromArchive(SkillFixtures.resource("fixture-changed.zip"), "fixture-changed.zip")
         fixture.store.open().install(original)
-        runner.submitSkillInstall(chat.conversationId, changed)
+        fixture.install(runner, chat.conversationId, changed)
         runCurrent()
         val card = runner.pendingApprovals.value.values.single().event.approval.call.description
         assertEquals(JsonPrimitive(SkillFixtures.FIXTURE_CHANGED_DIGEST), card.args["skillRevision"])
@@ -300,7 +308,7 @@ class SkillInstallationTest {
         runCurrent()
         assertEquals(SkillFixtures.FIXTURE_CHANGED_DIGEST, fixture.store.open().active().single().digest)
         // An npm archive names its package on the card.
-        runner.submitSkillInstall(chat.conversationId, SkillArtifact.fromArchive(SkillFixtures.resource("fixture.tgz"), "fixture.tgz"))
+        fixture.install(runner, chat.conversationId, SkillArtifact.fromArchive(SkillFixtures.resource("fixture.tgz"), "fixture.tgz"))
         runCurrent()
         val npmCard = runner.pendingApprovals.value.values.single().event.approval.call.description
         assertEquals(JsonPrimitive("lumynoid-skill-fixture"), npmCard.args["package"])
@@ -335,7 +343,8 @@ class SkillInstallationTest {
         runCurrent()
 
         assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
-        assertEquals(listOf(emptyList<String>()), tools)
+        // Only the runner's own install tool is offered; the provider's skill_run never is.
+        assertEquals(listOf(listOf("skill_install")), tools)
         assertTrue(fixture.requests.single().messages.any { it.role == Role.SYSTEM && "- fixture (/skills/fixture)" in it.content })
         assertEquals(0, fixture.toolCalls)
     }
@@ -368,7 +377,7 @@ class SkillInstallationTest {
         val budget = (ContextAssembler.DEFAULT_CONTEXT_LIMIT * 4L / 5) * 4
         val fixed = (32 + PROJECT_RULES.length) + (32 + oneIndex.length) + (64 + "shell_fixture".length + "Fixture tool".length + 2) + 32
         val request = chat.copy(input = "x".repeat((budget - fixed).toInt()))
-        val runner = fixture.runner()
+        val runner = fixture.runner(withPlans = false)
         val fitting = runner.submit(request)
         runCurrent()
         assertIs<TaskEvent.TaskFinished>(fixture.events.of(fitting).last())
@@ -400,7 +409,7 @@ class SkillInstallationTest {
         val task = runner.submit(chat)
         runCurrent()
         val chatApproval = runner.approvalId()
-        val install = runner.submitSkillInstall(chat.conversationId, sample)
+        val install = fixture.install(runner, chat.conversationId, sample)
         runCurrent()
         val installApproval = runner.pendingApprovals.value.values.single { it.event.taskId == install }.event.approval.id
         assertTrue(runner.resolve(installApproval, ApprovalDecision.APPROVE))
@@ -424,10 +433,10 @@ class SkillInstallationTest {
     fun approvedWorkThatExpiresOrIsCancelledInQueueNeverWrites() = runTest {
         val fixture = Fixture(this)
         val runner = fixture.runner(modelReply = { flow { awaitCancellation() } })
-        val expired = runner.submitSkillInstall(chat.conversationId, sample)
+        val expired = fixture.install(runner, chat.conversationId, sample)
         runCurrent()
         val expiredApproval = runner.approvalId()
-        val cancelled = runner.submitSkillInstall(chat.conversationId, sample)
+        val cancelled = fixture.install(runner, chat.conversationId, sample)
         runCurrent()
         val cancelledApproval = runner.pendingApprovals.value.values.single { it.event.taskId == cancelled }.event.approval.id
         val blocker = runner.submit(chat)
@@ -451,7 +460,7 @@ class SkillInstallationTest {
         val fixture = Fixture(this)
         val firstScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext.job))
         val first = fixture.runner(scope = firstScope)
-        val task = first.submitSkillInstall(chat.conversationId, sample)
+        val task = fixture.install(first, chat.conversationId, sample)
         runCurrent()
         val approvalId = first.approvalId()
         firstScope.cancel()
@@ -464,6 +473,154 @@ class SkillInstallationTest {
         assertEquals(FailureReason.INTERRUPTED, reopened.events.failure(task))
         reopened.assertNoDispatch()
         assertEquals(0, reopened.store.writes)
+    }
+
+    // --- 6.14: the model's skill_install over a stored plan
+
+    private fun installReply(digest: () -> String): (LlmRequest) -> Flow<LlmChunk> = { request ->
+        if (request.messages.last().role == Role.TOOL) flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done)
+        else flowOf(LlmChunk.ToolCallDelta(0, "skill_install", """{"plan":"${digest()}"}"""), LlmChunk.Done)
+    }
+
+    @Test
+    fun theModelInstallsTheApprovedPlanOfItsOwnConversation() = runTest {
+        val fixture = Fixture(this)
+        val plan = fixture.plans.stage(chat.conversationId, sample, GITHUB_SOURCE, COMMIT)
+        val runner = fixture.runner(modelReply = installReply { plan.digest })
+        val task = runner.submit(chat)
+        runCurrent()
+
+        val pending = runner.pendingApprovals.value.values.single().event.approval
+        assertEquals(RiskAssessment.PERSISTENT, pending.risk)
+        assertEquals("skill_install", pending.call.call.name)
+        assertEquals(SkillInstallTool.installDescription(plan), pending.call.description)
+        assertEquals(JsonPrimitive(COMMIT), pending.call.description.args["skillCommit"])
+        assertEquals(JsonPrimitive(GITHUB_SOURCE), pending.call.description.args["source"])
+        assertEquals(JsonPrimitive(sample.digest), pending.call.description.args["skillRevision"])
+        assertEquals(0, fixture.store.writes)
+        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
+        assertEquals(1, fixture.store.writes)
+        assertEquals(sample.digest, fixture.store.open().active().single().digest)
+        assertEquals(true, fixture.events.of(task).filterIsInstance<TaskEvent.ToolResult>().single().outcome.succeeded)
+        assertNull(fixture.plans.plan(chat.conversationId))
+        assertEquals(0, fixture.toolCalls)
+    }
+
+    @Test
+    fun aPlanMadeInConversationAIsDeniedInConversationB() = runTest {
+        val fixture = Fixture(this)
+        val plan = fixture.plans.stage("conversation-a", sample, GITHUB_SOURCE, COMMIT)
+        val runner = fixture.runner(modelReply = installReply { plan.digest })
+        val task = runner.submit(chat.copy(conversationId = "conversation-b"))
+        runCurrent()
+
+        assertEquals(FailureReason.TOOL_DENIED, fixture.events.failure(task))
+        assertTrue(fixture.events.of(task).none { it is TaskEvent.ApprovalRequested })
+        assertTrue(runner.pendingApprovals.value.isEmpty())
+        assertEquals(0, fixture.store.writes)
+        // The plan stays with conversation A.
+        assertEquals(plan.digest, fixture.plans.plan("conversation-a")?.digest)
+    }
+
+    @Test
+    fun aPlanReplacedAfterApprovalFailsApprovalChangedAndInstallsNothing() = runTest {
+        val fixture = Fixture(this)
+        val plan = fixture.plans.stage(chat.conversationId, sample, GITHUB_SOURCE, COMMIT)
+        val runner = fixture.runner(modelReply = installReply { plan.digest })
+        val task = runner.submit(chat)
+        runCurrent()
+        val approval = runner.approvalId()
+        fixture.plans.stage(chat.conversationId, artifact(description = "replaced"), GITHUB_SOURCE, COMMIT)
+        assertTrue(runner.resolve(approval, ApprovalDecision.APPROVE))
+        runCurrent()
+
+        assertEquals(FailureReason.APPROVAL_CHANGED, fixture.events.failure(task))
+        assertEquals(0, fixture.store.writes)
+        assertTrue(fixture.store.open().active().isEmpty())
+    }
+
+    @Test
+    fun aPlanWhoseFilesChangedAfterApprovalFailsApprovalChangedAndInstallsNothing() = runTest {
+        val fixture = Fixture(this)
+        val plan = fixture.plans.stage(chat.conversationId, sample, GITHUB_SOURCE, COMMIT)
+        val runner = fixture.runner(modelReply = installReply { plan.digest })
+        val task = runner.submit(chat)
+        runCurrent()
+        fixture.plans.filesChanged = true
+        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+
+        assertEquals(FailureReason.APPROVAL_CHANGED, fixture.events.failure(task))
+        assertTrue(fixture.events.of(task).any { it is TaskEvent.ToolExecutionDenied })
+        assertEquals(0, fixture.store.writes)
+    }
+
+    @Test
+    fun aScreenPlanReplacedBeforeApprovalFailsApprovalChangedAndInstallsNothing() = runTest {
+        val fixture = Fixture(this)
+        val runner = fixture.runner()
+        val task = fixture.install(runner, chat.conversationId, sample)
+        runCurrent()
+        fixture.plans.stage(chat.conversationId, artifact(description = "replaced"), SkillArtifact.LOCAL_SOURCE)
+        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+
+        assertEquals(FailureReason.APPROVAL_CHANGED, fixture.events.failure(task))
+        assertEquals(0, fixture.store.writes)
+        fixture.assertNoDispatch()
+    }
+
+    @Test
+    fun stoppingDuringTheModelsCommitStillRecordsTheInstallation() = runTest {
+        val fixture = Fixture(this)
+        val releaseWrite = CompletableDeferred<Unit>()
+        var writeStarted = false
+        fixture.store.beforePublish = {
+            writeStarted = true
+            releaseWrite.await()
+        }
+        val plan = fixture.plans.stage(chat.conversationId, sample, GITHUB_SOURCE, COMMIT)
+        val runner = fixture.runner(modelReply = installReply { plan.digest })
+        val task = runner.submit(chat)
+        runCurrent()
+        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+        assertTrue(writeStarted)
+
+        runner.cancel(task)
+        releaseWrite.complete(Unit)
+        runCurrent()
+
+        val result = fixture.events.of(task).filterIsInstance<TaskEvent.ToolResult>().single()
+        assertEquals(true, result.outcome.succeeded)
+        assertEquals(sample.digest, fixture.store.open().active().single().digest)
+    }
+
+    /** The same zip from the Skills screen and from a link: equal content fields and digest; only provenance differs. */
+    @Test
+    fun screenAndAgentCardsForTheSameZipShowTheSameFieldsAndDigest() = runTest {
+        val fixture = Fixture(this)
+        val zip = SkillArtifact.fromArchive(SkillFixtures.resource("fixture.zip"), "fixture.zip")
+        val runner = fixture.runner(modelReply = installReply { checkNotNull(fixture.plans.plan("agent")).digest })
+        fixture.install(runner, "screen", zip)
+        runCurrent()
+        fixture.plans.stage("agent", zip, "https://downloads.example/fixture.zip")
+        runner.submit(chat.copy(conversationId = "agent"))
+        runCurrent()
+
+        val cards = runner.pendingApprovals.value.values.associate { it.conversationId to it.event.approval.call.description }
+        val screen = cards.getValue("screen").args
+        val agent = cards.getValue("agent").args
+        assertEquals(cards.getValue("screen").key, cards.getValue("agent").key)
+        assertEquals(JsonPrimitive(SkillFixtures.FIXTURE_DIGEST), screen["skillRevision"])
+        assertEquals(screen["skillRevision"], agent["skillRevision"])
+        val provenance = setOf("source", "skillSourceDocument")
+        assertEquals(screen.filterKeys { it !in provenance }, agent.filterKeys { it !in provenance })
+        assertEquals(setOf("skillSourceDocument"), screen.keys - agent.keys)
+        assertEquals(JsonPrimitive("https://downloads.example/fixture.zip"), agent["source"])
     }
 
     private fun TaskRunner.approvalId() = pendingApprovals.value.values.single().event.approval.id
@@ -551,9 +708,16 @@ class SkillInstallationTest {
         val events: DurableEvents = DurableEvents(),
     ) {
         val requests = mutableListOf<LlmRequest>()
+        val plans = DurablePlans(store)
         var toolCalls = 0
         var registryReads = 0
         var budgetReads = 0
+
+        /** The Skills screen's path: stage a plan in [conversationId], then queue its install card. */
+        suspend fun install(runner: TaskRunner, conversationId: String, artifact: SkillArtifact, source: String = SkillArtifact.LOCAL_SOURCE): String {
+            val plan = plans.stage(conversationId, artifact, source)
+            return runner.submitSkillInstall(conversationId, plan.digest)
+        }
 
         fun runner(
             scope: CoroutineScope = test.backgroundScope,
@@ -561,6 +725,7 @@ class SkillInstallationTest {
             catalog: SkillCatalog = store.open(),
             extraTools: List<ToolProvider> = emptyList(),
             workspace: ConversationWorkspace = ConversationWorkspace.Project("project"),
+            withPlans: Boolean = true,
             modelReply: (LlmRequest) -> Flow<LlmChunk> = { request ->
                 flowOf(LlmChunk.TextDelta(request.messages.last { it.role == Role.SYSTEM }.content), LlmChunk.Done)
             },
@@ -591,6 +756,7 @@ class SkillInstallationTest {
                 resolveWorkspace = { workspace },
                 instructionsForWorkspace = { PROJECT_RULES },
                 skillCatalog = catalog,
+                skillPlans = if (withPlans) plans else null,
             )
         }
 
@@ -603,7 +769,7 @@ class SkillInstallationTest {
     }
 
     /** Reopening the port rehydrates records by value, not by sharing the installed artifact object. */
-    private class DurableCatalog {
+    class DurableCatalog {
         val records = sortedMapOf<String, SkillArtifact>()
         var writes = 0
         var failWrites = false
@@ -632,6 +798,41 @@ class SkillInstallationTest {
                 val file = artifact.folder.file(path) ?: return SkillFileRead.NotListed
                 return SkillFileRead.Found(file.open().use { it.readBytes() })
             }
+        }
+    }
+
+    /** One plan per conversation, held by value; [installPlan] publishes through the durable catalog. */
+    class DurablePlans(private val store: DurableCatalog) : SkillPlanPort {
+        private val staged = mutableMapOf<String, Pair<SkillArtifact, String?>>()
+        /** Makes the next install find the staged files changed, as if the plan folder was edited after approval. */
+        var filesChanged = false
+
+        override suspend fun stage(conversationId: String, artifact: SkillArtifact, source: String, commit: String?): SkillInstallPlan {
+            staged[conversationId] = artifact.withInstallApproval(source, artifact.localDocumentName) to commit
+            return checkNotNull(plan(conversationId))
+        }
+
+        override fun plan(conversationId: String): SkillInstallPlan? = staged[conversationId]?.let { (artifact, commit) ->
+            SkillInstallPlan(
+                conversationId, artifact.id, artifact.version, artifact.packageName, checkNotNull(artifact.installSource),
+                artifact.localDocumentName, commit, artifact.manifest,
+            )
+        }
+
+        override suspend fun installPlan(conversationId: String, digest: String): SkillPlanInstall {
+            val artifact = staged[conversationId]?.first?.takeIf { it.digest == digest && !filesChanged }
+                ?: return SkillPlanInstall.PLAN_CHANGED
+            store.open().install(artifact)
+            staged.remove(conversationId)
+            return SkillPlanInstall.INSTALLED
+        }
+
+        override suspend fun deletePlan(conversationId: String) {
+            staged.remove(conversationId)
+        }
+
+        override suspend fun sweepPlans(liveConversationIds: suspend () -> Set<String>) {
+            staged.keys.retainAll(liveConversationIds())
         }
     }
 
@@ -668,6 +869,8 @@ class SkillInstallationTest {
 
     private companion object {
         const val PROJECT_RULES = "project rules"
+        const val COMMIT = "0123456789abcdef0123456789abcdef01234567"
+        const val GITHUB_SOURCE = "https://github.com/example/skills/tree/$COMMIT/sample"
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
 
         fun artifact(

@@ -108,6 +108,9 @@ class ChatDesignTest {
             "skill_run" to prim("skill" to "s", "skillCommand" to "c", "skillInput" to "i", "skillInputSha256" to "h", "skillInternet" to "true", extra),
             "web_read" to prim("url" to "https://example.com/page", extra),
             "web_search" to prim("query" to "q", "destination" to "d", extra),
+            // 6.14: the skill source tools.
+            "skill_search" to prim("query" to "pdf", "destination" to "skills.sh", extra),
+            "skill_install_plan" to prim("locator" to "acme/skills/pdf", "host" to "github.com", extra),
         )
         for ((key, args) in kinds) {
             val description = UiText(key, args)
@@ -144,6 +147,34 @@ class ChatDesignTest {
         assertEquals(R.string.tool_skill_read, toolTitle(UiText("skill_read")))
         assertEquals("fixture · local file · 1.0.0", skillMeta("fixture", "local file", "1.0.0", "97e5".repeat(16)))
         assertEquals("legacy · bundled · 97e597e597e5", skillMeta("legacy", "bundled", null, "97e5".repeat(16)))
+    }
+
+    /** 6.14: search and download cards have their own titles and icons; a GitHub install card shows its commit on the face. */
+    @Test
+    fun skillSourceCardsHaveTitlesIconsAndLabelsAndTheCommitIsOnTheInstallCardFace() {
+        for ((key, expected) in mapOf(
+            "skill_search" to (R.string.tool_skill_search to R.drawable.ic_lucide_search),
+            "skill_install_plan" to (R.string.tool_skill_install_plan to R.drawable.ic_lucide_hard_drive_download),
+        )) {
+            assertTrue(key in TOOL_CARD_KEYS)
+            assertEquals(key, expected.first, toolTitle(UiText(key)))
+            assertEquals(key, expected.second, toolIcon(key))
+        }
+        for ((key, label) in mapOf(
+            "locator" to R.string.tool_field_locator,
+            "host" to R.string.tool_field_host,
+            "skillCommit" to R.string.tool_field_skill_commit,
+        )) assertEquals(key, label, fieldLabel(key))
+        val card = UiText("skill_install", prim(
+            "skill" to "pdf", "skillVersion" to "1.0", "source" to "https://github.com/acme/skills/tree/${"a".repeat(40)}/skills/pdf",
+            "skillCommit" to "a".repeat(40), "skillRevision" to "97e5", "skillFileCount" to "3", "skillTotalBytes" to "90",
+            "skillFiles" to "SKILL.md",
+        ))
+        val split = approvalFieldSplit(card, approvalSummaryKeys(card, null))
+        assertEquals(card.args.keys, split.face.toSet())
+        val plan = UiText("skill_install_plan", prim("locator" to "acme/skills/pdf", "host" to "github.com"))
+        assertEquals(listOf("locator", "host"), approvalFieldSplit(plan, approvalSummaryKeys(plan, null)).face)
+        assertEquals(R.string.tool_risk_egress, riskLabelRes(RiskAssessment.EGRESS, "skill_install_plan"))
     }
 
     /** 6.12 removed the skill runtime; chats that hold its cards and FINANCIAL approvals still open with their labels. */

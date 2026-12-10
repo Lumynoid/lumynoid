@@ -76,8 +76,11 @@ class TaskRunner(
     private val skillCatalog: SkillCatalog? = null,
     /** Runs once before crash recovery and before any task is admitted, e.g. the scratch sweep (AD-27). Errors are ignored. */
     private val beforeAdmission: suspend () -> Unit = {},
+    /** Install plans (AD-21). With [skillCatalog], every task gets the runner-owned `skill_install` over its own plan. */
+    private val skillPlans: SkillPlanPort? = null,
 ) : ApprovalPort {
-    private class SkillInstall(val artifact: SkillArtifact)
+    /** A Skills-screen install of the plan its conversation staged. */
+    private class SkillInstall(val planDigest: String)
 
     private class Task(
         val taskId: String,
@@ -232,16 +235,15 @@ class TaskRunner(
         return enqueue(request, limit)
     }
 
-    /** Queues an app-selected immutable folder outside the model conversation and tool registry. */
-    suspend fun submitSkillInstall(
-        conversationId: String,
-        artifact: SkillArtifact,
-        source: String = artifact.installSource ?: SkillArtifact.LOCAL_SOURCE,
-        localDocumentName: String? = artifact.localDocumentName,
-    ): String {
+    /**
+     * Queues the install of the plan the Skills screen staged in [conversationId] (AD-21), outside the model conversation: the
+     * same `skill_install` card and commit as the model's call, read from the stored plan.
+     */
+    suspend fun submitSkillInstall(conversationId: String, planDigest: String): String {
         checkNotNull(skillCatalog) { "Skill catalog unavailable" }
-        val snapshot = artifact.withInstallApproval(source, localDocumentName)
-        return checkNotNull(enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = SkillInstall(snapshot)))
+        checkNotNull(skillPlans) { "Skill plans unavailable" }
+        require(SkillInstallTool.isDigest(planDigest)) { "Invalid plan digest" }
+        return checkNotNull(enqueue(TaskRequest(Origin.User, conversationId, ""), limit = 0, skill = SkillInstall(planDigest)))
     }
 
     private suspend fun enqueue(
@@ -755,6 +757,7 @@ class TaskRunner(
                 task.context.workspaceId?.let { instructionsForWorkspace(it) },
                 skills,
                 canRunSkillScripts = PACKAGE_RUN in registry,
+                canInstallSkills = SKILL_INSTALL_PLAN in registry,
             ).copy(tools = registry.values.map { it.definition })
             ModelTurn(prompt, registry)
         }
@@ -885,7 +888,7 @@ class TaskRunner(
                 }
             } catch (e: Exception) {
                 if (e is SearchApprovalExpiredException) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
-                if (e !is FallbackDestinationChangedException) throw e
+                if (e !is FallbackDestinationChangedException && e !is SkillPlanChangedException) throw e
                 recordToolDenial(task, call.call.id)
                 return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
             }
@@ -918,24 +921,37 @@ class TaskRunner(
         return null
     }
 
-    /** Install is app-origin only, and no skill runtime exists (AD-21): a provider can never expose either name. */
+    /**
+     * No skill runtime exists, and `skill_install` is the runner's own (AD-21): a provider can never expose either name. The
+     * runner's install tool is built for this task's conversation, so it only ever sees that conversation's plan.
+     */
     private fun registryFor(task: Task): Map<String, ToolRegistry.Entry> {
         val snapshot = tools.snapshot(task.context, task.request)
-        return if (SKILL_INSTALL !in snapshot && SKILL_RUN !in snapshot) snapshot
-            else snapshot.filterKeys { it != SKILL_INSTALL && it != SKILL_RUN }
+        val provided = snapshot.filterKeys { it != SKILL_INSTALL && it != SKILL_RUN }
+        val install = installTool(task) ?: return provided
+        return provided + (SKILL_INSTALL to ToolRegistry.Entry(
+            ToolDefinition(install.name, install.description, install.inputSchema), install,
+        ))
     }
 
+    private fun installTool(task: Task): SkillInstallTool? {
+        val plans = skillPlans ?: return null
+        if (skillCatalog == null) return null
+        return SkillInstallTool(plans, task.request.conversationId)
+    }
+
+    /** The Skills screen's install: the runner-owned tool's card and commit, audited without a model turn. */
     private suspend fun runSkillInstall(
         task: Task,
         action: SkillInstall,
         waiting: WaitingApproval?,
     ): SliceResult {
-        val description = installDescription(action.artifact)
+        val tool = checkNotNull(installTool(task)) { "Skill plans unavailable" }
+        val args = JsonObject(mapOf("plan" to JsonPrimitive(action.planDigest)))
         if (waiting == null) {
-            val call = TaskEvent.RequestedToolCall(
-                ToolCall(ids.next(), description.key, JsonObject(description.args).toString()),
-                description,
-            )
+            // The plan was replaced or removed before the card: there is nothing to approve.
+            if (tool.assess(args) != RiskAssessment.PERSISTENT) return SliceResult.Failed(FailureReason.TOOL_DENIED)
+            val call = TaskEvent.RequestedToolCall(ToolCall(ids.next(), SKILL_INSTALL, args.toString()), tool.describe(args))
             appendOrConfirm(task, TaskEvent.ToolCallRequested(
                 ids.next(), task.taskId, clock.nowMillis(), "", listOf(call), auditOnly = true,
             ))
@@ -946,25 +962,26 @@ class TaskRunner(
         if (resolveWorkspace(task.request.conversationId) != task.workspace) {
             return SliceResult.Failed(FailureReason.TOOL_DENIED)
         }
-        if (description != waiting.approval.call.description) return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+        if (tool.assess(args) != waiting.approval.risk || tool.describe(args) != waiting.approval.call.description) {
+            return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+        }
         ensureRunnable(task)
         if (elapsedMillis() >= waiting.elapsedDeadline) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
         // Once a change begins, finish its audit even if cancellation arrives during the commit.
         withContext(NonCancellable) {
+            var reason = FailureReason.SKILL_INSTALL_FAILED
             val outcome = try {
-                checkNotNull(skillCatalog).install(action.artifact)
-                ToolOutcome("Skill installed.", succeeded = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                ToolOutcome("Skill installation failed.", succeeded = false)
+                tool.execute(args, task.context)
+            } catch (_: SkillPlanChangedException) {
+                reason = FailureReason.APPROVAL_CHANGED
+                ToolOutcome("The skill plan changed after approval. Nothing was installed.", succeeded = false)
             }
             val result = TaskEvent.ToolResult(
                 ids.next(), task.taskId, clock.nowMillis(), waiting.approval.call.call.id, outcome, modelCallId = null,
             )
             val terminal = when {
                 outcome.succeeded == true -> TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis())
-                else -> failedEvent(task, FailureReason.SKILL_INSTALL_FAILED)
+                else -> failedEvent(task, reason)
             }
             val resultStored = tryAppendAudit(task, result)
             if (!resultStored || !tryAppendAudit(task, terminal)) {
@@ -975,21 +992,6 @@ class TaskRunner(
         }
         return SliceResult.Recorded
     }
-
-    /** The card binds the manifest digest (AD-21): a folder with any other content is a different card. */
-    private fun installDescription(artifact: SkillArtifact): UiText =
-        UiText(SKILL_INSTALL, buildMap {
-            val manifest = artifact.manifest
-            put("skill", JsonPrimitive(artifact.id))
-            artifact.version?.let { put("skillVersion", JsonPrimitive(it)) }
-            artifact.installSource?.let { put("source", JsonPrimitive(it)) }
-            artifact.localDocumentName?.let { put("skillSourceDocument", JsonPrimitive(it)) }
-            artifact.packageName?.let { put("package", JsonPrimitive(it)) }
-            put("skillRevision", JsonPrimitive(manifest.digest))
-            put("skillFileCount", JsonPrimitive(manifest.entries.size))
-            put("skillTotalBytes", JsonPrimitive(manifest.totalBytes))
-            put("skillFiles", JsonPrimitive(manifest.entries.take(MAX_CARD_FILES).joinToString("\n") { it.path }))
-        })
 
     private suspend fun pauseForBackup(
         task: Task,
@@ -1091,12 +1093,10 @@ class TaskRunner(
     }
 
     private companion object {
-        const val SKILL_INSTALL = "skill_install"
+        const val SKILL_INSTALL = SkillInstallTool.NAME
         const val SKILL_RUN = "skill_run"
+        const val SKILL_INSTALL_PLAN = "skill_install_plan"
         const val PACKAGE_RUN = "shell_package_run"
-
-        /** The card lists at most this many paths; the full count and the digest still cover every file. */
-        const val MAX_CARD_FILES = 200
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
         val REPAIR_INSTRUCTION = LlmMessage(

@@ -228,6 +228,8 @@ internal class RoomConversationPort(
     private val deleteWhenIdle: suspend (String, suspend () -> Unit) -> Boolean,
     /** A plain chat's scratch workspace goes with the chat (AD-27); owned by `:userland`. */
     private val chatWorkspaces: ChatWorkspacePort,
+    /** The chat's pending skill install plan goes with it (AD-21). */
+    private val deleteSkillPlan: suspend (String) -> Unit = {},
 ) : ConversationPort {
 
     private val legacyAdoption = Mutex()
@@ -292,12 +294,13 @@ internal class RoomConversationPort(
     }
 
     /**
-     * Blobs, then the chat's scratch tree, then the row. Keep the row discoverable for retry until its on-disk blobs and its
-     * scratch tree are gone: a failed step throws and leaves the row. A project chat has no scratch tree, so that step is a
-     * no-op for it; the shared package environment is never touched (AD-28).
+     * Blobs, then the chat's skill install plan and scratch tree, then the row. Keep the row discoverable for retry until its
+     * on-disk blobs, plan and scratch tree are gone: a failed step throws and leaves the row. A project chat has no scratch
+     * tree, so that step is a no-op for it; the shared package environment is never touched (AD-28).
      */
     suspend fun deleteOwnedData(id: String) {
         withContext(Dispatchers.IO) { blobs.deleteConversation(id) }
+        deleteSkillPlan(id)
         chatWorkspaces.delete(id)
         dao.deleteConversation(id)
     }

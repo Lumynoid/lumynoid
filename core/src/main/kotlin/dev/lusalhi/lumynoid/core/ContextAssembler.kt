@@ -65,6 +65,8 @@ class ContextAssembler private constructor(
             skills: List<InstalledSkill> = emptyList(),
             /** True only when the task's own tool snapshot holds `shell_package_run`, so the index never promises it. */
             canRunSkillScripts: Boolean = false,
+            /** True only when the task's snapshot holds `skill_install_plan`, so the index names the install path it has. */
+            canInstallSkills: Boolean = false,
         ): ContextRequest {
             val turns = linkedMapOf<String, ContextTurn>()
             var reachedCurrent = false
@@ -81,7 +83,7 @@ class ContextAssembler private constructor(
             val snapshot = ContextAssembler(
                 ContextContributor.Pinned(buildList {
                     instructions?.takeIf { it.isNotBlank() }?.let { add(LlmMessage(Role.SYSTEM, it)) }
-                    SkillIndex.message(skills, canRunSkillScripts)?.let { add(LlmMessage(Role.SYSTEM, it)) }
+                    SkillIndex.message(skills, canRunSkillScripts, canInstallSkills)?.let { add(LlmMessage(Role.SYSTEM, it)) }
                 }),
                 ContextContributor.Trimmable(turns.values.filter { it.completed }, current.project(includeAnswer = false)),
             )
@@ -182,10 +184,11 @@ internal fun TaskEvent.ToolResult.toLlmMessage(): LlmMessage =
  * The one pinned index of installed skills (AD-13, AD-21): name, description and `/skills/<id>` path per skill, never the
  * `SKILL.md` body, which the model reads through `skill_read`. Running scripts is mentioned only when the task can run them.
  * Each entry is bounded by the install checks (name 64, description 1,024 chars); the whole index counts against the
- * request budget like any other pinned message.
+ * request budget like any other pinned message. With no skill installed there is no index; the install tools' own
+ * descriptions then carry the install path.
  */
 internal object SkillIndex {
-    fun message(skills: List<InstalledSkill>, canRunScripts: Boolean): String? {
+    fun message(skills: List<InstalledSkill>, canRunScripts: Boolean, canInstall: Boolean = false): String? {
         if (skills.isEmpty()) return null
         return buildString {
             append("Installed skills. Each skill is a folder with a SKILL.md file of instructions")
@@ -195,6 +198,10 @@ internal object SkillIndex {
             if (canRunScripts) {
                 append(" Programs started with shell_package_run see each skill's files at /skills/<name>; ")
                 append("that copy is fresh for each run and changes to it are discarded.")
+            }
+            if (canInstall) {
+                append(" To install another skill, find it with skill_search or a link, check it with skill_install_plan, ")
+                append("then call skill_install with the plan digest.")
             }
             append("\n")
             for (skill in skills) {

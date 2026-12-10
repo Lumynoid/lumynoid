@@ -33,6 +33,13 @@
     <string name="skill_reject_missing_skill_md">This archive has no SKILL.md file at its top. Nothing was installed.</string>
     <string name="skill_reject_invalid_skill_md">SKILL.md needs front matter with a lowercase name (letters, digits and hyphens, up to 64) and, if present, a description of up to 1,024 characters. Nothing was installed.</string>
     <string name="skill_reject_invalid_package_json">This npm archive needs a package.json with a valid package name. Nothing was installed.</string>
+    <string name="skill_reject_repository_not_found">Repository not found. It may not exist or may not be public. Nothing was installed.</string>
+    <string name="skill_reject_folder_not_found">That branch, tag or folder isn’t in the repository. Nothing was installed.</string>
+    <string name="skill_reject_skill_not_found">No folder of the repository holds that skill. Nothing was installed.</string>
+    <string name="skill_reject_tree_truncated">This repository is too large for GitHub to list whole. Nothing was installed.</string>
+    <string name="skill_reject_rate_limited">GitHub’s hourly limit for requests without an account is used up. Try again later. Nothing was installed.</string>
+    <string name="skill_reject_download_failed">The download failed. Nothing was installed.</string>
+    <string name="skill_reject_redirect">The download redirected to another site or too many times. Nothing was installed.</string>
 
     <string name="conversations_needs_you">Needs you</string>
     <string name="conversations_group_today">Chats · today</string>
@@ -387,6 +394,8 @@
     <string name="tool_web_search">Search the web</string>
     <string name="tool_web_read">Read a web page</string>
     <string name="tool_skill_install">Install skill</string>
+    <string name="tool_skill_search">Search for skills</string>
+    <string name="tool_skill_install_plan">Download a skill to review</string>
     <string name="tool_skill_read">Read skill file</string>
     <string name="tool_skill_run">Run isolated CLI skill</string>
     <string name="tool_skill_account_pair">Connect read-only skill account</string>
@@ -414,6 +423,9 @@
     <string name="tool_field_skill_file_count">Files</string>
     <string name="tool_field_skill_total_bytes">Total size</string>
     <string name="tool_field_skill_files">File list</string>
+    <string name="tool_field_skill_commit">Commit</string>
+    <string name="tool_field_locator">Skill source</string>
+    <string name="tool_field_host">Download host</string>
     <string name="tool_skill_total_bytes">%1$s (%2$d bytes)</string>
     <string name="tool_field_offset">Offset</string>
     <string name="tool_field_financial_asset">Asset</string>

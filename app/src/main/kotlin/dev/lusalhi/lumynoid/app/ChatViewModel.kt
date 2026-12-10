@@ -723,9 +723,9 @@ class ChatViewModel internal constructor(
     }
 
     /**
-     * Skills screen: reads and checks the picked zip, `.skill` or npm archive, then opens a new chat titled after the file
-     * where the `skill_install` approval card waits for the user's decision. A rejected archive shows its reason and
-     * creates no chat, task or record.
+     * Skills screen: reads and checks the picked zip, `.skill` or npm archive, then opens a new chat titled after the file,
+     * stages the folder as that chat's install plan, and queues the `skill_install` card for the user's decision. A rejected
+     * archive shows its reason and creates no chat, task, plan or record.
      */
     internal fun installSkillPackage(uri: Uri) {
         if (screen.value != Screen.SKILLS) return
@@ -742,7 +742,9 @@ class ChatViewModel internal constructor(
                 R.string.chat_skill_package_install_failed,
                 maySubmit = { isSameChat(chat) },
             ) { runner, id ->
-                val taskId = runner.submitSkillInstall(id, proposal.artifact, proposal.source, proposal.localDocumentName)
+                // The same plan and the same skill_install card as an install the agent plans from chat (AD-21).
+                val plan = graph.data.skillPlans.stage(id, proposal.artifact, proposal.source)
+                val taskId = runner.submitSkillInstall(id, plan.digest)
                 if (!isSameChat(chat)) runner.cancel(taskId)
             }
         }

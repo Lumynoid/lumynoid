@@ -33,6 +33,29 @@ enum class SkillArchiveRejection {
     MISSING_SKILL_MD,
     INVALID_SKILL_MD,
     INVALID_PACKAGE_JSON,
+
+    // Download rejections (6.14): no plan is made.
+
+    /** The GitHub repository does not exist or is not public. */
+    REPOSITORY_NOT_FOUND,
+
+    /** The GitHub link names a branch, tag or folder the repository does not have. */
+    FOLDER_NOT_FOUND,
+
+    /** No folder of the repository holds the skills.sh candidate's skill. */
+    SKILL_NOT_FOUND,
+
+    /** GitHub cut the repository's file list short, so the folder cannot be read whole. */
+    TREE_TRUNCATED,
+
+    /** GitHub's hourly limit for requests without an account is used up. */
+    RATE_LIMITED,
+
+    /** The server answered with an error or the connection failed. */
+    DOWNLOAD_FAILED,
+
+    /** A redirect left the source's hosts, or there were too many. */
+    REDIRECT_REJECTED,
 }
 
 /** A typed rejection raised before any install card exists (AD-21). */
@@ -222,11 +245,12 @@ private fun isCanonicalSegment(segment: String): Boolean =
 internal fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 
 /**
- * Collects archive entries into a [SkillFolder] (AD-21): unsafe paths and duplicates are rejected, caches and OS clutter are
- * dropped, the folder root is the one that holds `SKILL.md` (a single top folder is removed when `SKILL.md` is not at the
- * archive root), and inflated bytes count against the limits as they are read.
+ * Collects archive entries or a downloaded file list into a [SkillFolder] (AD-21): unsafe paths and duplicates are rejected,
+ * caches and OS clutter are dropped, the folder root is the one that holds `SKILL.md` (a single top folder is removed when
+ * `SKILL.md` is not at the root), and bytes count against the [SkillFolder] limits as they are added. Call [accept] for every
+ * entry first and add only the paths it returns.
  */
-internal class SkillFolderBuilder {
+class SkillFolderBuilder {
     private val files = LinkedHashMap<String, Pair<ByteArray, Boolean>>()
     private val directories = HashSet<String>()
     private var entries = 0
