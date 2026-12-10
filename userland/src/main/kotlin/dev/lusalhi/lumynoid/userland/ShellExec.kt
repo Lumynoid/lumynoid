@@ -68,6 +68,28 @@ internal class ShellTempFolders(private val root: Path) {
     fun sweep() = forceDeleteTree(root)
 }
 
+/** [element] as text when it is a string of at most [maxBytes] UTF-8 bytes without a NUL character; otherwise null. */
+internal fun boundedText(element: JsonElement?, maxBytes: Int): String? {
+    val primitive = element as? JsonPrimitive ?: return null
+    if (!primitive.isString || primitive.content.length > maxBytes || '\u0000' in primitive.content) return null
+    return primitive.content.takeIf { it.encodeToByteArray().size <= maxBytes }
+}
+
+/** The guest path of a command's working folder: `/workspace`, or the workspace-relative [cwd] below it. */
+internal fun guestWorkingDirectory(cwd: String?): String =
+    if (cwd == null || cwd == ".") WORKSPACE_GUEST else "$WORKSPACE_GUEST/$cwd"
+
+/** The working folder must already exist as a real directory path inside the workspace; links are never followed. */
+internal fun workingFolderProblem(directories: WorkspaceDirectories, scope: WorkspaceScope, cwd: String?): String? {
+    val relative = cwd?.takeIf { it != "." } ?: return null
+    var current = directories.files(scope)
+    for (component in CodingWorkspace.pathComponents(relative).orEmpty()) {
+        current = current.resolve(component)
+        if (!Files.isDirectory(current, NOFOLLOW_LINKS)) return "The working folder does not exist in the workspace. Nothing was started."
+    }
+    return null
+}
+
 /**
  * `shell_exec`: one bash command line (`bash --noprofile --norc -c <command>`) in the packages that every chat and project
  * share (AD-28, AD-29), with this task's workspace at /workspace: the project's, or a plain chat's own scratch workspace
@@ -134,14 +156,9 @@ internal class ShellExecTool(
         return Request(command, cwd, timeout)
     }
 
-    private fun text(element: JsonElement?, maxBytes: Int): String? {
-        val primitive = element as? JsonPrimitive ?: return null
-        if (!primitive.isString || primitive.content.length > maxBytes || '\u0000' in primitive.content) return null
-        return primitive.content.takeIf { it.encodeToByteArray().size <= maxBytes }
-    }
+    private fun text(element: JsonElement?, maxBytes: Int): String? = boundedText(element, maxBytes)
 
-    private fun guestDirectory(request: Request): String =
-        if (request.cwd == null || request.cwd == ".") WORKSPACE_GUEST else "$WORKSPACE_GUEST/${request.cwd}"
+    private fun guestDirectory(request: Request): String = guestWorkingDirectory(request.cwd)
 
     override fun assess(args: JsonObject) = if (parse(args) == null) RiskAssessment.DENIED else RiskAssessment.DESTRUCTIVE
 
@@ -184,7 +201,7 @@ internal class ShellExecTool(
     private fun targetOf(request: Request) = request.command.take(TARGET_LIMIT)
 
     private suspend fun run(request: Request, root: Path, context: ToolContext): ToolOutcome {
-        directoryProblem(request)?.let { return failure(it, request) }
+        workingFolderProblem(directories, scope, request.cwd)?.let { return failure(it, request) }
         // HOME is in the workspace, which the guest can write, and must exist before bash starts.
         directories.home(scope)
         // The skill folders are copied fresh for every call (AD-21); package plans, installs and removals never get /skills.
@@ -201,17 +218,6 @@ internal class ShellExecTool(
             return failure(RESULT_LOST, request)
         }
         return map(request, result)
-    }
-
-    /** The working folder must already exist as a real directory path inside the workspace; links are never followed. */
-    private fun directoryProblem(request: Request): String? {
-        val cwd = request.cwd?.takeIf { it != "." } ?: return null
-        var current = directories.files(scope)
-        for (component in CodingWorkspace.pathComponents(cwd).orEmpty()) {
-            current = current.resolve(component)
-            if (!Files.isDirectory(current, NOFOLLOW_LINKS)) return "The working folder does not exist in the workspace. Nothing was started."
-        }
-        return null
     }
 
     private fun map(request: Request, result: ProcessResult): ToolOutcome = when (result) {
@@ -243,14 +249,14 @@ internal class ShellExecTool(
         const val COMMAND_BYTES = 16 * 1024
         const val MAX_TIMEOUT_SECONDS = 900
         const val DEFAULT_TIMEOUT_SECONDS = 120
-        private const val CWD_LIMIT = 1024
-        private const val TARGET_LIMIT = 200
+        internal const val CWD_LIMIT = 1024
+        internal const val TARGET_LIMIT = 200
         const val SKILLS_GUEST = "/skills"
         const val TMP_GUEST = "/tmp"
         const val HOME_GUEST = "$WORKSPACE_GUEST/${WorkspaceDirectories.PREFIX_ROOT}/${WorkspaceDirectories.HOME_DIRECTORY}"
 
         /** bash without the profile and rc files, so what the app sets in the environment is not overwritten (AD-29). */
-        private val ARGV_PREFIX = listOf("/bin/bash", "--noprofile", "--norc", "-c")
+        internal val ARGV_PREFIX = listOf("/bin/bash", "--noprofile", "--norc", "-c")
 
         /**
          * What every run sees over the guest's base environment (AD-28): the workspace's pip and npm prefixes first, then the

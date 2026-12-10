@@ -1,7 +1,9 @@
 package dev.lusalhi.lumynoid.app
 
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.Application
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
@@ -13,9 +15,12 @@ import dev.lusalhi.lumynoid.app.skill.SkillSources
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
+import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
+import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.ProcessStatus
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.SchedulerPort
@@ -44,6 +49,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -88,7 +95,53 @@ class AppGraph(private val application: Application) {
     }
 
     internal val themeMode = ThemeModeSetting(application)
-    val userland by lazy { UserlandRuntime.create(application, httpClient, data.skillFolders) }
+    val userland by lazy {
+        UserlandRuntime.create(application, httpClient, data.skillFolders)?.also { syncProcessStateSummary(it.backgroundProcesses) }
+    }
+
+    /** What the UI and the foreground service see of background processes; empty without the Linux runtime (non-arm64). */
+    val backgroundProcesses: BackgroundProcessPort get() = userland?.backgroundProcesses ?: EmptyBackgroundProcessPort
+
+    /**
+     * Keeps `ActivityManager.setProcessStateSummary` (API 30+) at the number of RUNNING background processes, so that after
+     * a low-memory kill the next start can tell how many were stopped. Main process only.
+     */
+    private fun syncProcessStateSummary(port: BackgroundProcessPort) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Application.getProcessName() != application.packageName) return
+        val manager = application.getSystemService(ActivityManager::class.java) ?: return
+        agentScope.launch {
+            port.processes.map { list -> list.count { it.status is ProcessStatus.Running } }.distinctUntilChanged().collect { count ->
+                runCatching { manager.setProcessStateSummary(processSummaryOf(count)) }
+            }
+        }
+    }
+
+    private val memoryKill by lazy { MutableStateFlow(readMemoryKillNotice()) }
+
+    /**
+     * How many background processes the last memory kill stopped, or null. Read on first access from the activity, not when
+     * the graph is built: an alarm-started process without a screen must not use up the notice. Kept per process, so a theme
+     * change does not lose the banner before it is dismissed.
+     */
+    internal val memoryKillNotice: StateFlow<Int?> get() = memoryKill.asStateFlow()
+
+    internal fun dismissMemoryKillNotice() {
+        memoryKill.value = null
+    }
+
+    private fun readMemoryKillNotice(): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Application.getProcessName() != application.packageName) return null
+        return runCatching {
+            val manager = application.getSystemService(ActivityManager::class.java) ?: return null
+            val exits = manager.getHistoricalProcessExitReasons(application.packageName, 0, 0)
+                .filter { it.processName == application.packageName }
+                .map { ExitRecord(it.reason == ApplicationExitInfo.REASON_LOW_MEMORY, it.timestamp, it.processStateSummary) }
+            val prefs = application.getSharedPreferences(MEMORY_KILL_PREFS, Context.MODE_PRIVATE)
+            val decision = memoryKillDecision(exits, prefs.getLong(KEY_HANDLED_EXIT, 0L))
+            prefs.edit().putLong(KEY_HANDLED_EXIT, decision.handledUpTo).apply()
+            decision.processCount
+        }.getOrNull()
+    }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
     internal val scheduleResultNotifications = ScheduleResultNotifications(application)
@@ -305,6 +358,8 @@ class AppGraph(private val application: Application) {
         const val SCHEDULE_ONBOARDING_PREFS = "schedule_onboarding"
         const val KEY_SCHEDULE_ONBOARDING_SHOWN = "shown"
         const val KEY_SCHEDULE_ONBOARDING_PENDING = "pending"
+        const val MEMORY_KILL_PREFS = "memory_kill_notice"
+        const val KEY_HANDLED_EXIT = "handled_exit_timestamp"
     }
 }
 

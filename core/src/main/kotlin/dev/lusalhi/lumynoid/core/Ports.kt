@@ -1,6 +1,9 @@
 package dev.lusalhi.lumynoid.core
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -422,6 +425,54 @@ enum class ApprovalDecision { APPROVE, DENY }
 interface ApprovalPort {
     /** Returns true when this decision was recorded for a still-pending, unexpired request. */
     suspend fun resolve(approvalId: String, decision: ApprovalDecision): Boolean
+}
+
+/** Why a background process was stopped. [KILLED_BY_SYSTEM] is a signal death nobody asked for (AD-29). */
+enum class StopReason { AGENT, USER, CHAT_DELETED, PROJECT_DELETED, KILLED_BY_SYSTEM }
+
+sealed interface ProcessStatus {
+    data object Running : ProcessStatus
+
+    /** The process ended on its own with this exit code. */
+    data class Exited(val code: Int) : ProcessStatus
+
+    data class Stopped(val reason: StopReason) : ProcessStatus
+}
+
+/** One entry of the background process registry. Only [ProcessStatus.Running] counts toward the limit and holds the foreground service. */
+data class BackgroundProcess(
+    val processId: String,
+    val conversationId: String,
+    val scope: WorkspaceScope,
+    val command: String,
+    /** The working folder as the guest sees it, for example `/workspace`. */
+    val cwd: String,
+    /** The port the process was declared to listen on; a declaration, not a check. */
+    val port: Int?,
+    val startedAtMillis: Long,
+    val status: ProcessStatus,
+)
+
+/**
+ * The registry of background processes the agent started (AD-29), kept in memory by `:userland`. The UI reads and stops
+ * processes only through this port. Stopping sends SIGTERM to the process group and SIGKILL after a grace period, and a
+ * process that already ended is left alone.
+ */
+interface BackgroundProcessPort {
+    val processes: StateFlow<List<BackgroundProcess>>
+
+    suspend fun stop(processId: String, reason: StopReason)
+    suspend fun stopAll(reason: StopReason)
+    suspend fun stopFor(conversationId: String, reason: StopReason)
+}
+
+/** The port when the Linux runtime is not available (non-arm64): no process ever runs. */
+object EmptyBackgroundProcessPort : BackgroundProcessPort {
+    override val processes: StateFlow<List<BackgroundProcess>> = MutableStateFlow(emptyList<BackgroundProcess>()).asStateFlow()
+
+    override suspend fun stop(processId: String, reason: StopReason) = Unit
+    override suspend fun stopAll(reason: StopReason) = Unit
+    override suspend fun stopFor(conversationId: String, reason: StopReason) = Unit
 }
 
 /** A task that has no terminal event yet: a crash or kill cut it off, or it never started. */

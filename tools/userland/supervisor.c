@@ -99,11 +99,22 @@ int main(int argc, char **argv) {
         if (info.si_pid == child) break;
 
         int ready = poll(&control, 1, 25);
-        if (ready > 0) break;  // EOF, input, or an error ends this task's lifetime.
-        if (ready < 0 && errno != EINTR) {
+        if (ready < 0) {
+            if (errno == EINTR) continue;
             perror("watch control pipe");
             break;
         }
+        if (ready == 0) continue;
+
+        // One byte asks the child's group to stop (SIGTERM) and keeps watching; the owner closes the pipe to end it.
+        char request;
+        ssize_t count = read(STDIN_FILENO, &request, 1);
+        if (count == 1) {
+            kill(-child, SIGTERM);
+            continue;
+        }
+        if (count < 0 && errno == EINTR) continue;
+        break;  // EOF or a read error ends this task's lifetime.
     }
     return reap_tree(child);
 }

@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -727,6 +728,39 @@ fun CrashBanner(onShare: () -> Unit, onDismiss: () -> Unit, modifier: Modifier =
         Row(Modifier.padding(start = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SmallPill(stringResource(R.string.crash_share), onShare)
             SmallPill(stringResource(R.string.crash_dismiss), onDismiss)
+        }
+    }
+}
+
+/** Says that Android closed the app to free memory and stopped [processCount] background processes (AD-29). */
+@Composable
+fun MemoryKillBanner(processCount: Int, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = LumynoidTheme.colors
+    Column(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .background(colors.errorSoft, LumynoidShapes.card)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LucideIcon(R.drawable.ic_lucide_triangle_alert, contentDescription = null, size = 18.dp, tint = colors.error)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.memory_kill_banner_title),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.text,
+                )
+                Text(
+                    pluralStringResource(R.plurals.memory_kill_banner_body, processCount, processCount),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.text2,
+                )
+            }
+        }
+        Row(Modifier.padding(start = 28.dp)) {
+            SmallPill(stringResource(R.string.memory_kill_dismiss), onDismiss)
         }
     }
 }

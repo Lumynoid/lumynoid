@@ -84,7 +84,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Finishes user-requested and scheduled AI answers while the app is in the background." />
+                android:value="Finishes user-requested and scheduled AI answers, and keeps running the background processes (such as a dev server) that the user approved the agent to start, while the app is in the background." />
         </service>
     </application>
 </manifest>

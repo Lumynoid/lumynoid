@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.userland
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
@@ -16,8 +17,10 @@ import dev.lusalhi.lumynoid.core.ToolSessionRelease
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -51,11 +54,22 @@ class UserlandRuntime internal constructor(
     private val processes: UserlandProcesses,
     /** The installed skills' immutable folders; null leaves /skills out of package runs. */
     skills: SkillFolderPort? = null,
+    /** Runs the output drain and exit watcher of every background process. */
+    backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : ToolProvider, ToolSessionRelease {
     private val directories = workspaceDirectories(workspaceRoot)
     private val codingTools = CodingTools(directories)
     private val skillCopies = skills?.let { SkillWorkingCopies(skillCopyRoot(scratchRoot), it) }
     private val shellTemp = ShellTempFolders(shellTempRoot(scratchRoot))
+
+    // Background processes keep their own /skills and /tmp under roots of their own, keyed by process id and never by task, so
+    // releasing a task cannot reach them (AD-29).
+    private val processSkillCopies = skills?.let { SkillWorkingCopies(processSkillRoot(scratchRoot), it) }
+    private val processTemp = ShellTempFolders(processTempRoot(scratchRoot))
+    private val registry = BackgroundProcesses(processLogRoot(scratchRoot), backgroundScope)
+
+    /** The registry of background processes the agent started; the app's UI and service read and stop them here (AD-29). */
+    val backgroundProcesses: BackgroundProcessPort get() = registry
 
     /** Package tools for project chats and plain chats, all on the one shared package environment (AD-28). */
     private val packagePlans = PackagePlans(
@@ -68,6 +82,14 @@ class UserlandRuntime internal constructor(
         },
         skillCopies = skillCopies,
         shellTemp = shellTemp,
+        background = BackgroundProcessSupport(
+            registry,
+            { argv, cwd, root, binds, environment, afterExit ->
+                startDetachedGlibcGuest(argv, binds, root, cwd, environment, afterExit)
+            },
+            processTemp,
+            processSkillCopies,
+        ),
     )
 
     override fun tools(task: ToolTask): List<Tool> =
@@ -86,10 +108,16 @@ class UserlandRuntime internal constructor(
         }
     }
 
-    /** Deletes skill working copies and shell `/tmp` folders a previous process left behind. Called when the runtime is created, before any task. */
+    /**
+     * Deletes skill working copies, shell `/tmp` folders and background process copies and logs a previous app process left
+     * behind (its background processes died with it). Called when the runtime is created, before any task.
+     */
     internal fun sweepScratch() {
         runCatching { skillCopies?.sweep() }
         runCatching { shellTemp.sweep() }
+        runCatching { processSkillCopies?.sweep() }
+        runCatching { processTemp.sweep() }
+        runCatching { forceDeleteTree(processLogRoot(scratchRoot)) }
     }
 
     internal suspend fun deleteWorkspace(id: String) = deleteWorkspace(workspaceRoot, id)
@@ -147,6 +175,29 @@ class UserlandRuntime internal constructor(
         context, argv, cwd, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT + environment, GlibcGuest.PROOT_OPTIONS, root,
     )
 
+    /**
+     * Guest on the glibc rootfs for a background process: like [startGlibcGuest] but under a supervisor that no task owns, so
+     * it is never released with a task (AD-29). [afterExit] runs when the supervisor has exited.
+     */
+    internal fun startDetachedGlibcGuest(
+        argv: List<String>,
+        binds: Map<String, String>,
+        root: Path,
+        cwd: String,
+        environment: Map<String, String>,
+        afterExit: () -> Unit,
+    ): DetachedProcess = launchProot(
+        cwd, argv, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT + environment, GlibcGuest.PROOT_OPTIONS, root,
+    ) { command, directory, env, scratchCleanup ->
+        processes.startDetached(command, directory, env, afterExit = {
+            try {
+                scratchCleanup()
+            } finally {
+                afterExit()
+            }
+        })
+    }
+
     private fun launchGuest(
         context: ToolContext,
         argv: List<String>,
@@ -155,7 +206,23 @@ class UserlandRuntime internal constructor(
         environment: Map<String, String>,
         prootOptions: List<String> = emptyList(),
         root: Path? = null,
-    ): UserlandProcesses.Session {
+    ): UserlandProcesses.Session = launchProot(cwd, argv, binds, environment, prootOptions, root) { command, directory, env, scratchCleanup ->
+        processes.start(context.taskId, command, directory, env, afterExit = scratchCleanup)
+    }
+
+    /**
+     * Builds the PRoot command line and its scratch folder and hands them to [start] with the cleanup of that folder. The
+     * folder is deleted at once if [start] fails.
+     */
+    private fun <T> launchProot(
+        cwd: String,
+        argv: List<String>,
+        binds: Map<String, String>,
+        environment: Map<String, String>,
+        prootOptions: List<String>,
+        root: Path?,
+        start: (command: List<String>, directory: Path, environment: Map<String, String>, scratchCleanup: () -> Unit) -> T,
+    ): T {
         require(binds.keys.none { ':' in it }) { "Invalid guest bind path" }
         // An explicit root never falls back to the shared base rootfs.
         val installed = if (root != null) {
@@ -166,8 +233,7 @@ class UserlandRuntime internal constructor(
         }
         val scratch = Files.createTempDirectory(Files.createDirectories(scratchRoot), "proot-")
         try {
-            return processes.start(
-                context.taskId,
+            return start(
                 listOf(
                     nativeLibraries.resolve("libproot.so").toString(),
                     "--kill-on-exit", "-r", installed.toString(),
@@ -181,7 +247,7 @@ class UserlandRuntime internal constructor(
                     "PROOT_LOADER" to nativeLibraries.resolve("libproot_loader.so").toString(),
                     "PROOT_TMP_DIR" to scratch.toString(),
                 ) + environment,
-                afterExit = { deleteTree(scratch) },
+                { deleteTree(scratch) },
             )
         } catch (e: Exception) {
             deleteTree(scratch)
@@ -196,6 +262,7 @@ class UserlandRuntime internal constructor(
             listOfNotNull(
                 nativeLibraries, workspaceRoot, scratchRoot, glibc.installer.locate(),
                 packageRoot(workspaceRoot), packageEnvironment(workspaceRoot), skillCopyRoot(scratchRoot),
+                processSkillRoot(scratchRoot), processTempRoot(scratchRoot), processLogRoot(scratchRoot),
                 chatWorkspaceRoot(workspaceRoot),
             ),
         )
@@ -290,6 +357,15 @@ class UserlandRuntime internal constructor(
 
         /** `cache/userland/tmp/<taskId>/`: each task's `/tmp` for shell commands, outside the package environment (AD-29). */
         private fun shellTempRoot(scratchRoot: Path): Path = scratchRoot.resolve("tmp")
+
+        /** `cache/userland/process-skills/<processId>/`: a background process's own `/skills` copy, never keyed by task (AD-29). */
+        private fun processSkillRoot(scratchRoot: Path): Path = scratchRoot.resolve("process-skills")
+
+        /** `cache/userland/process-tmp/<processId>/`: a background process's own `/tmp`. */
+        private fun processTempRoot(scratchRoot: Path): Path = scratchRoot.resolve("process-tmp")
+
+        /** `cache/userland/process-logs/<processId>.log`: the capped output of each background process. */
+        private fun processLogRoot(scratchRoot: Path): Path = scratchRoot.resolve("process-logs")
 
         internal fun workspaceRoot(context: Context): Path = context.filesDir.toPath().resolve("workspaces")
 

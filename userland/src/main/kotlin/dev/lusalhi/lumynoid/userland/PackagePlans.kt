@@ -454,6 +454,8 @@ internal class PackagePlans(
     languageGuest: PackageRunGuest? = runGuest,
     /** The per-task `/tmp` of [ShellExecTool]; null leaves the root's own. */
     private val shellTemp: ShellTempFolders? = null,
+    /** The background process registry and its guest for the `shell_process_*` tools; null leaves them out. */
+    private val background: BackgroundProcessSupport? = null,
 ) {
     /**
      * Guards everything that reads or changes the shared environment: plans, install, removal, shell commands and [installedRoot]. A
@@ -465,7 +467,7 @@ internal class PackagePlans(
 
     /**
      * The package tools of a project chat or of a plain chat, which works in its own scratch workspace (AD-27); empty without a
-     * valid scope (a pending legacy chat). [interactive] is false for scheduled tasks, which never get the shell or removal tools:
+     * valid scope (a pending legacy chat). [interactive] is false for scheduled tasks, which never get the shell, background process or removal tools:
      * each command and each removal needs the owner in the chat.
      */
     fun tools(context: ToolContext, interactive: Boolean = true): List<Tool> {
@@ -474,8 +476,9 @@ internal class PackagePlans(
         val tools = listOf(PlanTool(scope), InstallTool(scope))
         if (!interactive) return tools
         val removal = listOf(RemovePlanTool(scope), RemoveTool(scope))
-        val guest = runGuest ?: return tools + removal
-        return tools + removal + ShellExecTool(scope, this, directories, guest, redact, skillCopies, shellTemp)
+        val shell = runGuest?.let { ShellExecTool(scope, this, directories, it, redact, skillCopies, shellTemp) }
+        val processes = background?.let { BackgroundProcessTools.create(scope, this, directories, it, redact) }.orEmpty()
+        return tools + removal + listOfNotNull(shell) + processes
     }
 
     /**

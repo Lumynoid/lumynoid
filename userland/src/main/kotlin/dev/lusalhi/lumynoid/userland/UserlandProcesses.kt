@@ -7,6 +7,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
 
@@ -59,10 +60,10 @@ internal fun readLimited(input: InputStream, limit: OutputLimit): String {
     return head.decodeToString(0, headEnd) + "\n[... $dropped bytes of output omitted ...]\n" + tail.decodeToString(tailBegin)
 }
 
-private fun Byte.isUtf8Continuation() = toInt() and 0xC0 == 0x80
+internal fun Byte.isUtf8Continuation() = toInt() and 0xC0 == 0x80
 
 /** [length], less a final character of [bytes] that is cut off before its last byte. */
-private fun completeUtf8Length(bytes: ByteArray, length: Int): Int {
+internal fun completeUtf8Length(bytes: ByteArray, length: Int): Int {
     var lead = length - 1
     while (lead >= 0 && length - lead < 4 && bytes[lead].isUtf8Continuation()) lead--
     if (lead < 0) return length
@@ -80,6 +81,25 @@ private fun completeUtf8Length(bytes: ByteArray, length: Int): Int {
 internal sealed interface ProcessResult {
     data class Exited(val code: Int, val output: String) : ProcessResult
     data object Deadline : ProcessResult
+}
+
+/**
+ * A process under its own supervisor that no task owns (AD-29): the app keeps its handle, drains [output] and stops it. It is
+ * not in the per-task map, so releasing a task never touches it. It still dies with the app: the supervisor reads the control
+ * pipe, and the pipe closes when the app does.
+ */
+internal interface DetachedProcess {
+    /** stdout and stderr together. Read it for the whole life of the process, or the process blocks on a full pipe. */
+    val output: InputStream
+
+    /** Blocks until the supervisor has killed and reaped everything and returns its exit code (128 + signal for a signal death). */
+    fun waitFor(): Int
+
+    /** Asks the supervisor to send SIGTERM to the process group; it keeps watching. A process that already ended is ignored. */
+    fun terminate()
+
+    /** Ends the supervisor's watch: it kills the whole group with SIGKILL, reaps it and exits. Blocks until then. */
+    fun kill()
 }
 
 internal class UserlandProcesses(private val supervisor: Path) {
@@ -148,6 +168,60 @@ internal class UserlandProcesses(private val supervisor: Path) {
             }
             .start()
         Session(taskId, process, afterExit).also { active.getOrPut(taskId, ::mutableSetOf).add(it) }
+    }
+
+    /** Starts [argv] under a supervisor that belongs to no task; [afterExit] runs once, after the supervisor has exited. */
+    fun startDetached(
+        argv: List<String>,
+        directory: Path,
+        environment: Map<String, String>,
+        afterExit: () -> Unit = {},
+    ): DetachedProcess {
+        val process = ProcessBuilder(listOf(supervisor.toString()) + argv)
+            .directory(directory.toFile())
+            .redirectErrorStream(true)
+            .apply {
+                environment().clear()
+                environment().putAll(environment)
+            }
+            .start()
+        return object : DetachedProcess {
+            private var finished = false
+
+            override val output: InputStream get() = process.inputStream
+
+            override fun waitFor(): Int {
+                val code = process.waitFor()
+                finish()
+                return code
+            }
+
+            override fun terminate() {
+                try {
+                    process.outputStream.run {
+                        write(1)
+                        flush()
+                    }
+                } catch (_: IOException) {
+                    // The supervisor already exited.
+                }
+            }
+
+            override fun kill() {
+                runCatching { process.outputStream.close() }
+                // The supervisor exits only after killing and reaping its children.
+                process.waitFor()
+                finish()
+            }
+
+            private fun finish() {
+                synchronized(this) {
+                    if (finished) return
+                    finished = true
+                }
+                afterExit()
+            }
+        }
     }
 
     suspend fun run(

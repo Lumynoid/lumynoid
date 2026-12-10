@@ -46,6 +46,7 @@ import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_GLOBAL
 import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_PROJECT
 import dev.lusalhi.lumynoid.userland.RUN_CARD_CHAT_WORKSPACE
 import dev.lusalhi.lumynoid.userland.SHELL_EXEC_CARD
+import dev.lusalhi.lumynoid.userland.SHELL_PROCESS_START_CARD
 import kotlinx.serialization.json.JsonPrimitive
 import java.net.URI
 
@@ -77,6 +78,7 @@ internal fun approvalSummaryKeys(description: UiText, scheduleSummary: ScheduleC
         description.key == PACKAGE_CARD_PLAN_REGISTRY || description.key == PACKAGE_CARD_INSTALL_WORKSPACE -> PACKAGE_SUMMARY_FIELDS
     description.key == "package_run" -> PACKAGE_RUN_SUMMARY_FIELDS
     description.key == SHELL_EXEC_CARD -> SHELL_EXEC_SUMMARY_FIELDS
+    description.key == SHELL_PROCESS_START_CARD -> SHELL_PROCESS_START_SUMMARY_FIELDS
     description.key == "package_remove" -> PACKAGE_REMOVE_SUMMARY_FIELDS
     else -> APPROVAL_SUMMARY_FIELDS
 }

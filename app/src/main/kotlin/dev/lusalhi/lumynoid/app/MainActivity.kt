@@ -150,6 +150,8 @@ private fun Root(
     // One directory listing on first composition; Dismiss and a successful relaunch are the only ways it changes.
     var crashReport by remember { mutableStateOf(crashStore.newest()) }
     val report = crashReport
+    val graph = (context.applicationContext as LumynoidApp).graph
+    val memoryKill by graph.memoryKillNotice.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
         if (report != null) {
@@ -169,9 +171,16 @@ private fun Root(
                 modifier = Modifier.statusBarsPadding(),
             )
         }
+        memoryKill?.let { count ->
+            MemoryKillBanner(
+                processCount = count,
+                onDismiss = graph::dismissMemoryKillNotice,
+                modifier = if (report == null) Modifier.statusBarsPadding() else Modifier,
+            )
+        }
         Box(
             Modifier.weight(1f).fillMaxWidth()
-                .then(if (report != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
+                .then(if (report != null || memoryKill != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
         ) {
             Screens(state, viewModel, providers, webSearchSettings, themeMode, onThemeMode)
         }

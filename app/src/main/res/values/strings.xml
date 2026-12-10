@@ -186,6 +186,19 @@
     <string name="notification_channel_task_running">Answer in progress</string>
     <string name="notification_task_running_title">Lumynoid</string>
     <string name="notification_task_running_text">Answering…</string>
+    <string name="notification_channel_background_process">Background processes</string>
+    <string name="notification_background_process_title">Background processes running</string>
+    <string name="notification_background_process_stop_all">Stop all</string>
+    <plurals name="notification_background_process_count">
+        <item quantity="one">%d background process running</item>
+        <item quantity="other">%d background processes running</item>
+    </plurals>
+    <string name="memory_kill_banner_title">Android closed Lumynoid to free memory.</string>
+    <plurals name="memory_kill_banner_body">
+        <item quantity="one">%d background process was stopped.</item>
+        <item quantity="other">%d background processes were stopped.</item>
+    </plurals>
+    <string name="memory_kill_dismiss">Dismiss</string>
 
     <string name="link_dialog_title">Open this link?</string>
     <string name="link_open">Open</string>
@@ -337,6 +350,10 @@
     <string name="tool_package_install_workspace">Install packages into this workspace</string>
     <string name="tool_package_run">Run a program from the installed packages</string>
     <string name="tool_shell_exec">Run a command</string>
+    <string name="tool_shell_process_start">Start a background command</string>
+    <string name="tool_shell_process_logs">Read process log</string>
+    <string name="tool_shell_process_list">List background processes</string>
+    <string name="tool_shell_process_stop">Stop a background process</string>
     <string name="tool_package_remove_plan">Check what removing packages would do</string>
     <string name="tool_package_remove">Remove packages from all chats and projects</string>
     <string name="tool_schedule_create">Create a scheduled task</string>
@@ -390,6 +407,8 @@
     <string name="tool_workspace_this_chat">This chat’s workspace</string>
     <string name="tool_field_plan_digest">Plan digest</string>
     <string name="tool_field_command">Command</string>
+    <string name="tool_field_port">Declared port</string>
+    <string name="tool_field_process_id">Process</string>
     <string name="tool_field_program">Program</string>
     <string name="tool_field_arguments">Arguments (JSON list)</string>
     <string name="tool_field_stdin">Standard input</string>
@@ -476,6 +495,7 @@
     <string name="tool_risk_package_remove">Removes these programs from every chat and project</string>
     <string name="tool_risk_package_run">Runs a program that can read and change this workspace’s files and use the network</string>
     <string name="tool_risk_shell_exec">Runs a command that can read and change this workspace’s files and the shared packages, and use the network</string>
+    <string name="tool_risk_shell_process_start">Starts a command that keeps running in the background after this chat turn, and can read and change this workspace’s files and the shared packages, and use the network</string>
     <string name="tool_risk_persistent">Continues beyond this task</string>
 
     <string name="action_log_title">Action log</string>

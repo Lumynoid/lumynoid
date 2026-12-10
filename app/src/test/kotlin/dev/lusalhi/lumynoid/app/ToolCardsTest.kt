@@ -449,4 +449,27 @@ class ToolCardsTest {
         val old = UiText("package_run", mapOf("program" to JsonPrimitive("node"), "arguments" to JsonPrimitive("[]")))
         assertEquals(PACKAGE_RUN_SUMMARY_FIELDS, approvalSummaryKeys(old, null))
     }
+
+    @Test
+    fun backgroundProcessCardsHaveTitlesIconsRiskLineFieldLabelsAndTheStartCardShowsItsFieldsOnTheFace() {
+        for ((key, title) in mapOf(
+            "shell_process_start" to R.string.tool_shell_process_start,
+            "shell_process_logs" to R.string.tool_shell_process_logs,
+            "shell_process_list" to R.string.tool_shell_process_list,
+            "shell_process_stop" to R.string.tool_shell_process_stop,
+        )) {
+            assertTrue(key, key in TOOL_CARD_KEYS)
+            assertEquals(key, title, toolTitle(UiText(key)))
+            assertNotEquals(key, TOOL_ICON_DEFAULT, toolIcon(key))
+        }
+        assertEquals(R.string.tool_risk_shell_process_start, riskLabelRes(RiskAssessment.DESTRUCTIVE, "shell_process_start"))
+        for (key in listOf("port", "processId", "offset", "command", "directory")) assertNotEquals(key, 0, fieldLabel(key))
+        val args = mapOf(
+            "command" to JsonPrimitive("npm run dev"), "directory" to JsonPrimitive("/workspace"),
+            "port" to JsonPrimitive("5173"), "workspace" to JsonPrimitive("chat"),
+        )
+        val card = UiText("shell_process_start", args)
+        assertEquals(SHELL_PROCESS_START_SUMMARY_FIELDS, approvalSummaryKeys(card, null))
+        assertEquals(args.keys, approvalFieldSplit(card, approvalSummaryKeys(card, null)).face.toSet())
+    }
 }
