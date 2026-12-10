@@ -45,6 +45,7 @@ import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_CHAT
 import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_GLOBAL
 import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_PROJECT
 import dev.lusalhi.lumynoid.userland.RUN_CARD_CHAT_WORKSPACE
+import dev.lusalhi.lumynoid.userland.SHELL_EXEC_CARD
 import kotlinx.serialization.json.JsonPrimitive
 import java.net.URI
 
@@ -75,6 +76,7 @@ internal fun approvalSummaryKeys(description: UiText, scheduleSummary: ScheduleC
     description.key == "package_plan" || description.key == "package_install" ||
         description.key == PACKAGE_CARD_PLAN_REGISTRY || description.key == PACKAGE_CARD_INSTALL_WORKSPACE -> PACKAGE_SUMMARY_FIELDS
     description.key == "package_run" -> PACKAGE_RUN_SUMMARY_FIELDS
+    description.key == SHELL_EXEC_CARD -> SHELL_EXEC_SUMMARY_FIELDS
     description.key == "package_remove" -> PACKAGE_REMOVE_SUMMARY_FIELDS
     else -> APPROVAL_SUMMARY_FIELDS
 }
@@ -90,6 +92,24 @@ internal fun approvalFieldSplit(description: UiText, summaryKeys: Set<String>): 
 private fun callFieldLabel(key: String): String =
     fieldLabel(key).let { if (it == 0) key else stringResource(it) }
 
+/**
+ * [text] with every invisible format character (Unicode category Cf: zero-width, bidi overrides and isolates) and every
+ * control character except newline and tab written as a visible `\u{HEX}`, so the approval card cannot show something
+ * other than what bash receives. Only what is shown changes, never the command that runs.
+ */
+internal fun escapeInvisibleCharacters(text: String): String {
+    val result = StringBuilder(text.length)
+    var index = 0
+    while (index < text.length) {
+        val point = text.codePointAt(index)
+        index += Character.charCount(point)
+        val type = Character.getType(point)
+        val hidden = type == Character.FORMAT.toInt() || (type == Character.CONTROL.toInt() && point != '\n'.code && point != '\t'.code)
+        if (hidden) result.append("\\u{").append(point.toString(16).uppercase()).append('}') else result.appendCodePoint(point)
+    }
+    return result.toString()
+}
+
 /** The text a call field shows, with the fixed phrases for skill grants. Shared by the chat and the action log. */
 @Composable
 internal fun callFieldText(key: String, value: JsonPrimitive): String = when (key) {
@@ -99,6 +119,7 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
         stringResource(R.string.tool_skill_total_bytes, Formatter.formatFileSize(LocalContext.current, bytes), bytes)
     } ?: value.content
     "skillSkippedParts" -> skippedPartsText(value.content)
+    "command" -> escapeInvisibleCharacters(value.content)
     "workspace" -> if (value.content == RUN_CARD_CHAT_WORKSPACE) stringResource(R.string.tool_workspace_this_chat) else value.content
     "location" -> when (value.content) {
         PACKAGE_LOCATION_GLOBAL -> stringResource(R.string.tool_location_global)
@@ -136,7 +157,7 @@ internal fun callFieldScrollHeight(key: String, value: JsonPrimitive): Dp? = whe
     key == "skillAccountReads" || (key == "skillOfflineCommands" && value.content != "[]") -> 240.dp
     key == "source" && value.content.startsWith("https://") -> 112.dp
     key == "packages" || key == "dependencies" || key == "alsoRemoved" || key == "interpreterOrphans" -> 112.dp
-    key == "arguments" || key == "stdin" || key == "skillFiles" -> 160.dp
+    key == "arguments" || key == "stdin" || key == "command" || key == "skillFiles" -> 160.dp
     else -> null
 }
 

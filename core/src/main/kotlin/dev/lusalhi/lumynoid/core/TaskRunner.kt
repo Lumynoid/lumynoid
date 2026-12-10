@@ -756,7 +756,7 @@ class TaskRunner(
                 task.taskId,
                 task.context.workspaceId?.let { instructionsForWorkspace(it) },
                 skills,
-                canRunSkillScripts = PACKAGE_RUN in registry,
+                canRunSkillScripts = SHELL_EXEC in registry,
                 canInstallSkills = SKILL_INSTALL_PLAN in registry,
             ).copy(tools = registry.values.map { it.definition })
             ModelTurn(prompt, registry)
@@ -1096,7 +1096,7 @@ class TaskRunner(
         const val SKILL_INSTALL = SkillInstallTool.NAME
         const val SKILL_RUN = "skill_run"
         const val SKILL_INSTALL_PLAN = "skill_install_plan"
-        const val PACKAGE_RUN = "shell_package_run"
+        const val SHELL_EXEC = "shell_exec"
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
         val REPAIR_INSTRUCTION = LlmMessage(

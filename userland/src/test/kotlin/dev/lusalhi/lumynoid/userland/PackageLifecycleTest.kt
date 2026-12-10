@@ -4,9 +4,7 @@ import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -104,13 +102,7 @@ class PackageLifecycleTest {
         ToolContext("task", conversation, WorkspaceScope.Project(workspace, "project-$workspace"))
 
     private fun run(plans: PackagePlans, context: ToolContext): ToolOutcome = runBlocking {
-        plans.tools(context).single { it.name == "shell_package_run" }.execute(
-            buildJsonObject {
-                put("program", "jq")
-                put("args", JsonArray(listOf(JsonPrimitive("--version"))))
-            },
-            context,
-        )
+        plans.tools(context).single { it.name == "shell_exec" }.execute(buildJsonObject { put("command", "jq --version") }, context)
     }
 
     private fun delete(id: String) = runBlocking { UserlandRuntime.deleteWorkspace(workspaces, id) }
@@ -174,15 +166,12 @@ class PackageLifecycleTest {
     }
 
     @Test
-    fun withNothingInstalledAProjectFailsInsteadOfFallingBackToTheBaseRootfs() {
+    fun withNoBaseRootfsAProjectIsToldToSetUpTheRuntimeAndNothingRuns() {
         project("workspace-b")
-        // The base rootfs is really usable, so a fallback regression would run in it.
-        val baseRootfs = Files.createDirectories(base.resolve("userland-glibc").resolve(spec.version))
-        Files.write(baseRootfs.resolve(".lumynoid-rootfs-sha256"), spec.sha256.encodeToByteArray())
-        assertTrue(RootfsInstaller(base.resolve("userland-glibc"), spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))).locate() != null)
         val outcome = run(plans(), context("workspace-b"))
         assertEquals(false, outcome.succeeded)
-        assertEquals(PackageRunTool.NO_ROOT, outcome.output)
+        assertEquals(ShellExecTool.SETUP_REQUIRED, outcome.output)
+        assertTrue("shell_runtime_setup" in outcome.output)
         assertTrue(calls.isEmpty())
         assertFalse(Files.exists(environment, NOFOLLOW_LINKS))
     }

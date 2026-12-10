@@ -709,35 +709,35 @@ class SkillInstallationTest {
     }
 
     @Test
-    fun theIndexMentionsScriptsOnlyWhenTheTaskCanRunShellPackageRun() = runTest {
+    fun theIndexMentionsScriptsOnlyWhenTheTaskCanRunShellExec() = runTest {
         val fixture = Fixture(this)
         fixture.store.open().install(artifact())
-        val packageRun = ToolProvider {
+        val shellExec = ToolProvider {
             listOf(object : Tool {
-                override val name = "shell_package_run"
+                override val name = "shell_exec"
                 override val description = "Run"
                 override val inputSchema = JsonObject(emptyMap())
                 // As in :userland since 6.17: a plain chat's scratch meets this need too.
                 override val workspaceNeed = WorkspaceNeed.ANY
                 override fun assess(args: JsonObject) = RiskAssessment.PERSISTENT
-                override fun describe(args: JsonObject) = UiText("package_run")
+                override fun describe(args: JsonObject) = UiText("shell_exec")
                 override suspend fun execute(args: JsonObject, context: ToolContext) = ToolOutcome("ran")
             })
         }
         // Without a run tool (no userland on this device) the index promises no scripts.
         fixture.runner().submit(chat)
         runCurrent()
-        fixture.runner(extraTools = listOf(packageRun), workspace = ConversationWorkspace.Plain).submit(chat.copy(conversationId = "plain"))
+        fixture.runner(extraTools = listOf(shellExec), workspace = ConversationWorkspace.Plain).submit(chat.copy(conversationId = "plain"))
         runCurrent()
-        fixture.runner(extraTools = listOf(packageRun)).submit(chat.copy(conversationId = "project"))
+        fixture.runner(extraTools = listOf(shellExec)).submit(chat.copy(conversationId = "project"))
         runCurrent()
         val (none, plain, project) = fixture.requests.map { request -> request.messages.single { it.role == Role.SYSTEM && "Installed skills" in it.content }.content }
         assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunScripts = false), none)
-        assertTrue("skill_read" in none && "shell_package_run" !in none && "script" !in none)
+        assertTrue("skill_read" in none && "shell_exec" !in none && "script" !in none)
         // Plain chats run skill scripts in their own scratch workspace (6.17), so their index mentions them.
         assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunScripts = true), plain)
         assertEquals(plain, project)
-        assertTrue("shell_package_run" in project && "/skills/<name>" in project)
+        assertTrue("shell_exec" in project && "/skills/<name>" in project)
         assertTrue(fixture.requests.flatMap { it.messages }.none { "sample marker" in it.content })
     }
 

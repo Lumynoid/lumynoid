@@ -13,7 +13,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 
 /**
- * Writable per-task copies of the installed skills, bound at `/skills` for `shell_package_run` only (AD-21). Each copy is
+ * Writable per-task copies of the installed skills, bound at `/skills` for `shell_exec` only (AD-21). Each copy is
  * rebuilt from the skill owner's immutable folders as real files (never links), so a program can change its copy but never
  * the approved revision, and the next run, the next task and `skill_read` see the original. A copy lives at
  * `<root>/<taskId>/<skill id>/` until the task's userland is released; leftovers are swept when the runtime is created.

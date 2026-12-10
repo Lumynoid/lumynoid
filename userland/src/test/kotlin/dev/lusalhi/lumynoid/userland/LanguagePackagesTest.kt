@@ -667,8 +667,8 @@ class LanguagePackagesTest {
         assertTrue(Files.isRegularFile(prefix.resolve("node_modules/cowsay/package.json")))
 
         // A run sees the workspace prefixes before /usr/local.
-        val runTool = tool(plans, "shell_package_run", chat())
-        assertTrue(run { runTool.execute(buildJsonObject { put("program", "cowsay") }, chat()) }.succeeded == true)
+        val runTool = tool(plans, "shell_exec", chat())
+        assertTrue(run { runTool.execute(buildJsonObject { put("command", "cowsay") }, chat()) }.succeeded == true)
         val environment = calls.last().environment
         assertTrue(environment.getValue("PATH").startsWith("$PIP_PREFIX_GUEST/bin:$NPM_PREFIX_GUEST/node_modules/.bin:"))
         assertTrue(environment.getValue("PATH").indexOf(NPM_PREFIX_GUEST) < environment.getValue("PATH").indexOf("/usr/local/bin"))
@@ -733,10 +733,10 @@ class LanguagePackagesTest {
         calls.clear()
         val restarted = plans()
         for (context in listOf(project("workspace-b", "project-b"), chat("chat-y"))) {
-            assertTrue(run { tool(restarted, "shell_package_run", context).execute(buildJsonObject { put("program", "cowsay") }, context) }.succeeded == true)
+            assertTrue(run { tool(restarted, "shell_exec", context).execute(buildJsonObject { put("command", "cowsay") }, context) }.succeeded == true)
         }
         assertEquals(2, calls.size)
-        assertTrue(calls.all { it.root == sharedRoot && it.argv == listOf("cowsay") })
+        assertTrue(calls.all { it.root == sharedRoot && it.argv == listOf("/bin/bash", "--noprofile", "--norc", "-c", "cowsay") })
         assertEquals(true, calls.all { "$GLOBAL_NPM_GUEST/node_modules" in it.environment.getValue("NODE_PATH") })
     }
 

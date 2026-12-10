@@ -55,17 +55,19 @@ class UserlandRuntime internal constructor(
     private val directories = workspaceDirectories(workspaceRoot)
     private val codingTools = CodingTools(directories)
     private val skillCopies = skills?.let { SkillWorkingCopies(skillCopyRoot(scratchRoot), it) }
+    private val shellTemp = ShellTempFolders(shellTempRoot(scratchRoot))
 
     /** Package tools for project chats and plain chats, all on the one shared package environment (AD-28). */
     private val packagePlans = PackagePlans(
         directories, packageEnvironment(workspaceRoot), glibc,
         { context, argv, binds, root, timeoutMillis -> startGlibcGuest(context, argv, binds, root).await(timeoutMillis) },
         ::redactHostPaths,
-        // The shared installed root with the binds the run tool chose (/workspace, /skills); only a bounded part of the output is kept.
+        // The shared installed root with the binds the shell tool chose (/workspace, /skills, /tmp); only a bounded part of the output is kept.
         { context, argv, cwd, root, binds, environment, timeoutMillis ->
-            startGlibcGuest(context, argv, binds, root, cwd, environment).await(timeoutMillis, PackageRunTool.OUTPUT_LIMIT)
+            startGlibcGuest(context, argv, binds, root, cwd, environment).await(timeoutMillis, ShellExecTool.OUTPUT_LIMIT)
         },
         skillCopies = skillCopies,
+        shellTemp = shellTemp,
     )
 
     override fun tools(task: ToolTask): List<Tool> =
@@ -76,14 +78,18 @@ class UserlandRuntime internal constructor(
         try {
             processes.release(context.taskId)
         } finally {
-            // The processes that could write the copy are gone; nothing they changed survives the task (AD-14, AD-21).
-            skillCopies?.let { copies -> withContext(NonCancellable + Dispatchers.IO) { runCatching { copies.release(context.taskId) } } }
+            // The processes that could write the copy or the /tmp folder are gone; nothing they changed survives the task (AD-14, AD-21).
+            withContext(NonCancellable + Dispatchers.IO) {
+                skillCopies?.let { copies -> runCatching { copies.release(context.taskId) } }
+                runCatching { shellTemp.release(context.taskId) }
+            }
         }
     }
 
-    /** Deletes skill working copies a previous process left behind. Called when the runtime is created, before any task. */
-    internal fun sweepSkillCopies() {
+    /** Deletes skill working copies and shell `/tmp` folders a previous process left behind. Called when the runtime is created, before any task. */
+    internal fun sweepScratch() {
         runCatching { skillCopies?.sweep() }
+        runCatching { shellTemp.sweep() }
     }
 
     internal suspend fun deleteWorkspace(id: String) = deleteWorkspace(workspaceRoot, id)
@@ -275,12 +281,15 @@ class UserlandRuntime internal constructor(
                 skills,
             ).also {
                 // Only the main process runs tasks; another process must never delete a live task's copy.
-                if (Application.getProcessName() == context.packageName) it.sweepSkillCopies()
+                if (Application.getProcessName() == context.packageName) it.sweepScratch()
             }
         }
 
         /** `cache/userland/skills/<taskId>/`: per-task skill working copies, disposable like the rest of the cache. */
         private fun skillCopyRoot(scratchRoot: Path): Path = scratchRoot.resolve("skills")
+
+        /** `cache/userland/tmp/<taskId>/`: each task's `/tmp` for shell commands, outside the package environment (AD-29). */
+        private fun shellTempRoot(scratchRoot: Path): Path = scratchRoot.resolve("tmp")
 
         internal fun workspaceRoot(context: Context): Path = context.filesDir.toPath().resolve("workspaces")
 

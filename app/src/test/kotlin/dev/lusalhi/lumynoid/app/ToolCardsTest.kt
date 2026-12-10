@@ -415,4 +415,38 @@ class ToolCardsTest {
             assertTrue(key, key in PACKAGE_RUN_SUMMARY_FIELDS)
         }
     }
+
+    @Test
+    fun theCommandFieldShowsInvisibleAndControlCharactersAsVisibleEscapes() {
+        assertEquals("ls | wc -l\n\tdone é 😀", escapeInvisibleCharacters("ls | wc -l\n\tdone é 😀"))
+        assertEquals("a\\u{200B}b", escapeInvisibleCharacters("a\u200Bb"))
+        assertEquals("rm \\u{202E}txt.sh\\u{2066}\\u{2069}", escapeInvisibleCharacters("rm \u202Etxt.sh\u2066\u2069"))
+        assertEquals("a\\u{0}b\\u{1B}[0m\\u{D}\\u{7F}\\u{85}", escapeInvisibleCharacters("a\u0000b\u001B[0m\r\u007F\u0085"))
+        assertEquals("\\u{FEFF}x\\u{E0041}", escapeInvisibleCharacters("\uFEFFx" + String(Character.toChars(0xE0041))))
+    }
+
+    @Test
+    fun shellExecCardHasATitleIconRiskLineAndLabelsForEveryFieldAndOldPackageRunCardsStillResolve() {
+        val card = UiText("shell_exec")
+        assertEquals(R.string.tool_shell_exec, toolTitle(card))
+        assertEquals(R.drawable.ic_lucide_square_terminal, toolIcon("shell_exec"))
+        assertEquals(R.string.tool_risk_shell_exec, riskLabelRes(RiskAssessment.DESTRUCTIVE, "shell_exec"))
+        assertTrue("shell_exec" in TOOL_CARD_KEYS)
+        for (key in listOf("command", "directory", "timeout", "project", "workspace")) {
+            assertNotEquals(key, 0, fieldLabel(key))
+            assertTrue(key, key in SHELL_EXEC_SUMMARY_FIELDS)
+        }
+        val args = mapOf("command" to JsonPrimitive("ls | wc -l"), "directory" to JsonPrimitive("/workspace"), "timeout" to JsonPrimitive("120"), "project" to JsonPrimitive("p"))
+        val description = UiText("shell_exec", args)
+        assertEquals(setOf("command", "directory", "timeout", "project"), approvalFieldSplit(description, approvalSummaryKeys(description, null)).face.toSet())
+        assertEquals(160.dp, callFieldScrollHeight("command", JsonPrimitive("x")))
+
+        // History: events stored before 11.1 keep their title, icon, risk line and summary.
+        assertEquals(R.string.tool_package_run, toolTitle(UiText("package_run")))
+        assertEquals(R.drawable.ic_lucide_square_terminal, toolIcon("package_run"))
+        assertEquals(R.string.tool_risk_package_run, riskLabelRes(RiskAssessment.DESTRUCTIVE, "package_run"))
+        assertTrue("package_run" in TOOL_CARD_KEYS)
+        val old = UiText("package_run", mapOf("program" to JsonPrimitive("node"), "arguments" to JsonPrimitive("[]")))
+        assertEquals(PACKAGE_RUN_SUMMARY_FIELDS, approvalSummaryKeys(old, null))
+    }
 }

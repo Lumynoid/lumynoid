@@ -116,13 +116,13 @@ class UserlandToolsTest {
     fun aPlainChatGetsSetupProbeTheFileToolsAndTheFivePackageTools() {
         val expected = listOf(
             "shell_runtime_setup", "shell_runtime_probe", "shell_read_file", "shell_create_file", "shell_replace_file",
-            "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove", "shell_package_run",
+            "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove", "shell_exec",
         )
         assertEquals(expected, registry(chat("chat-a")))
         assertEquals(expected, registry(context))
         // A scheduled run from a plain chat plans and installs only, in its result conversation's scratch.
         assertEquals(
-            expected - setOf("shell_package_remove_plan", "shell_package_remove", "shell_package_run"),
+            expected - setOf("shell_package_remove_plan", "shell_package_remove", "shell_exec"),
             registry(chat("result-chat"), Origin.Scheduled("schedule")),
         )
         // A chat whose scope is unresolved (pending legacy adoption) gets none of them.

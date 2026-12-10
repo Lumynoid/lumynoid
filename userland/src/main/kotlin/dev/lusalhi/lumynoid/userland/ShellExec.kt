@@ -1,0 +1,287 @@
+package dev.lusalhi.lumynoid.userland
+
+import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.Tool
+import dev.lusalhi.lumynoid.core.ToolContext
+import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import dev.lusalhi.lumynoid.core.WorkspaceScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+
+/**
+ * The run cards' `workspace` value in a plain chat: the command works in this chat's own scratch workspace (AD-27). A project
+ * chat's card carries `project` instead. Stored in events, so it never changes.
+ */
+const val RUN_CARD_CHAT_WORKSPACE = "chat"
+
+/** The `shell_exec` approval card's key. Stored in events, so it never changes. */
+const val SHELL_EXEC_CARD = "shell_exec"
+
+/**
+ * Runs one program in the glibc guest whose root is [root] (the shared installed package environment or its staging copy),
+ * with [binds] (host path to guest path: the task's workspace at /workspace and, when skills are installed, their working copy
+ * at /skills), [cwd] as the working folder and [environment] over the guest's base environment. Cancelling the caller stops the
+ * whole process tree.
+ */
+internal fun interface PackageRunGuest {
+    suspend fun run(
+        context: ToolContext,
+        argv: List<String>,
+        cwd: String,
+        root: Path,
+        binds: Map<String, String>,
+        environment: Map<String, String>,
+        timeoutMillis: Long,
+    ): ProcessResult
+}
+
+/**
+ * Per-task `/tmp` folders for shell commands: `<root>/<taskId>/`, in the cache and never inside the package environment, so a
+ * command cannot fill the shared root with scratch files (AD-29). A folder lives until the task's userland is released;
+ * leftovers are swept when the runtime is created.
+ */
+internal class ShellTempFolders(private val root: Path) {
+    /** The task's folder, created on first use; every command of the task sees the same one. */
+    fun prepare(taskId: String): Path {
+        require(CodingWorkspace.isValidId(taskId)) { "Invalid task id" }
+        return Files.createDirectories(root.resolve(taskId))
+    }
+
+    fun release(taskId: String) {
+        require(CodingWorkspace.isValidId(taskId)) { "Invalid task id" }
+        forceDeleteTree(root.resolve(taskId))
+    }
+
+    /** Deletes every folder, for example after the process died while a task held one. */
+    fun sweep() = forceDeleteTree(root)
+}
+
+/**
+ * `shell_exec`: one bash command line (`bash --noprofile --norc -c <command>`) in the packages that every chat and project
+ * share (AD-28, AD-29), with this task's workspace at /workspace: the project's, or a plain chat's own scratch workspace
+ * (AD-27). The command text is never parsed or filtered by the app: every call needs its own approval card that shows it in
+ * full, and that card is the control (C8).
+ */
+internal class ShellExecTool(
+    private val scope: WorkspaceScope,
+    private val plans: PackagePlans,
+    private val directories: WorkspaceDirectories,
+    private val guest: PackageRunGuest,
+    private val redact: (String) -> String,
+    /** Rebuilds this task's skill working copy for `/skills`; null when no skill store is wired. */
+    private val skills: SkillWorkingCopies? = null,
+    /** The task's `/tmp`; null leaves the root's own `/tmp` in place (only tests that do not look at it). */
+    private val temp: ShellTempFolders? = null,
+) : Tool {
+    override val name = "shell_exec"
+    override val workspaceNeed = WorkspaceNeed.ANY
+    override val description =
+        "Run a bash command line (pipes, &&, redirects, scripts) in the installed Linux packages, which all chats and projects " +
+            "share (see shell_package_install), with this task's workspace (the project's, or this chat's own) at /workspace and " +
+            "the installed skills' folders at /skills/<name> (a fresh copy for each call). Optional cwd is a folder inside the " +
+            "workspace. The command waits for the end and returns the output (the middle of long output is cut) and the exit " +
+            "code. /tmp is private to this task and may be emptied between calls: keep files you need in /workspace. Scripts and servers you start must listen on 127.0.0.1. Every call needs the " +
+            "owner's approval."
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("command", buildJsonObject {
+                put("type", "string")
+                put("minLength", 1)
+                put("maxLength", COMMAND_BYTES)
+            })
+            put("cwd", buildJsonObject {
+                put("type", "string")
+                put("maxLength", CWD_LIMIT)
+            })
+            put("timeoutSeconds", buildJsonObject {
+                put("type", "integer")
+                put("minimum", 1)
+                put("maximum", MAX_TIMEOUT_SECONDS)
+            })
+        })
+        put("additionalProperties", false)
+        put("required", JsonArray(listOf(JsonPrimitive("command"))))
+    }
+
+    private class Request(val command: String, val cwd: String?, val timeoutSeconds: Int)
+
+    /** Null for a request whose form is broken: wrong types, unknown keys, an empty or oversized text or a NUL character. */
+    private fun parse(args: JsonObject): Request? {
+        if (!KEYS.containsAll(args.keys)) return null
+        val command = text(args["command"], COMMAND_BYTES)?.takeIf { it.isNotEmpty() } ?: return null
+        val cwd = if (args["cwd"] == null) null else text(args["cwd"], CWD_LIMIT) ?: return null
+        // A folder that can never be valid is a broken request: no card is shown for it. Existence is checked at run time.
+        if (cwd != null && cwd != "." && CodingWorkspace.pathComponents(cwd) == null) return null
+        val timeout = when (val element = args["timeoutSeconds"]) {
+            null -> DEFAULT_TIMEOUT_SECONDS
+            is JsonPrimitive -> if (element.isString) return null else element.content.toIntOrNull() ?: return null
+            else -> return null
+        }
+        if (timeout !in 1..MAX_TIMEOUT_SECONDS) return null
+        return Request(command, cwd, timeout)
+    }
+
+    private fun text(element: JsonElement?, maxBytes: Int): String? {
+        val primitive = element as? JsonPrimitive ?: return null
+        if (!primitive.isString || primitive.content.length > maxBytes || '\u0000' in primitive.content) return null
+        return primitive.content.takeIf { it.encodeToByteArray().size <= maxBytes }
+    }
+
+    private fun guestDirectory(request: Request): String =
+        if (request.cwd == null || request.cwd == ".") WORKSPACE_GUEST else "$WORKSPACE_GUEST/${request.cwd}"
+
+    override fun assess(args: JsonObject) = if (parse(args) == null) RiskAssessment.DENIED else RiskAssessment.DESTRUCTIVE
+
+    override fun describe(args: JsonObject): UiText {
+        val request = parse(args)
+        return UiText(SHELL_EXEC_CARD, buildMap {
+            put("command", JsonPrimitive(request?.command.orEmpty()))
+            if (request != null) {
+                put("directory", JsonPrimitive(guestDirectory(request)))
+                put("timeout", JsonPrimitive(request.timeoutSeconds.toString()))
+            }
+            // Which workspace the command can change: the project, or this chat's own scratch.
+            when (scope) {
+                is WorkspaceScope.Project -> put("project", JsonPrimitive(scope.projectId))
+                is WorkspaceScope.ChatScratch -> put("workspace", JsonPrimitive(RUN_CARD_CHAT_WORKSPACE))
+            }
+        })
+    }
+
+    override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
+        val request = parse(args) ?: return failure("Invalid command request.")
+        return try {
+            plans.withShellRoot { shell ->
+                when (shell) {
+                    ShellRoot.SetupRequired -> failure(SETUP_REQUIRED, request)
+                    ShellRoot.Damaged -> failure(DAMAGED, request)
+                    is ShellRoot.Ready -> withContext(Dispatchers.IO) { run(request, shell.root, context) }
+                }
+            }
+        } catch (_: IOException) {
+            // The environment could not be created from the base rootfs, or the run could not be prepared; nothing started,
+            // and the lock is already released. A failure after the start is RESULT_LOST, handled in run.
+            failure(NOT_RUN, request)
+        }
+    }
+
+    private fun failure(message: String, request: Request? = null) =
+        ToolOutcome(message, target = request?.let(::targetOf), succeeded = false)
+
+    private fun targetOf(request: Request) = request.command.take(TARGET_LIMIT)
+
+    private suspend fun run(request: Request, root: Path, context: ToolContext): ToolOutcome {
+        directoryProblem(request)?.let { return failure(it, request) }
+        // HOME is in the workspace, which the guest can write, and must exist before bash starts.
+        directories.home(scope)
+        // The skill folders are copied fresh for every call (AD-21); package plans, installs and removals never get /skills.
+        val binds = buildMap {
+            put(directories.files(scope).toString(), WORKSPACE_GUEST)
+            skills?.let { put(it.prepare(context.taskId).toString(), SKILLS_GUEST) }
+            temp?.let { put(it.prepare(context.taskId).toString(), TMP_GUEST) }
+        }
+        val environment = runEnvironment(root) + ("HOME" to HOME_GUEST)
+        // From here the command may have run: a failure reading its result must not say that nothing was run.
+        val result = try {
+            guest.run(context, ARGV_PREFIX + request.command, guestDirectory(request), root, binds, environment, request.timeoutSeconds * 1_000L)
+        } catch (_: IOException) {
+            return failure(RESULT_LOST, request)
+        }
+        return map(request, result)
+    }
+
+    /** The working folder must already exist as a real directory path inside the workspace; links are never followed. */
+    private fun directoryProblem(request: Request): String? {
+        val cwd = request.cwd?.takeIf { it != "." } ?: return null
+        var current = directories.files(scope)
+        for (component in CodingWorkspace.pathComponents(cwd).orEmpty()) {
+            current = current.resolve(component)
+            if (!Files.isDirectory(current, NOFOLLOW_LINKS)) return "The working folder does not exist in the workspace. Nothing was started."
+        }
+        return null
+    }
+
+    private fun map(request: Request, result: ProcessResult): ToolOutcome = when (result) {
+        ProcessResult.Deadline -> failure(
+            "The command exceeded its time limit of ${request.timeoutSeconds} seconds and was stopped with all its child processes.",
+            request,
+        )
+        // The exit status is in the text itself: the model reads only the output.
+        is ProcessResult.Exited -> {
+            val output = redact(result.output)
+            // bash returns 127 for a command it cannot find and 126 for one it cannot execute. A command can return these itself, so "may".
+            val note = if (result.code == 126 || result.code == 127) {
+                "[exit ${result.code}: the command may not exist or may not be executable in the installed packages. " +
+                    "Install it with shell_package_plan and shell_package_install.]"
+            } else {
+                null
+            }
+            val body = "[exit code ${result.code}]\n" + output
+            ToolOutcome(
+                if (note == null) body else if (output.isEmpty()) "$body$note" else "$body\n$note",
+                target = targetOf(request),
+                exitCode = result.code,
+                succeeded = result.code == 0,
+            )
+        }
+    }
+
+    companion object {
+        const val COMMAND_BYTES = 16 * 1024
+        const val MAX_TIMEOUT_SECONDS = 900
+        const val DEFAULT_TIMEOUT_SECONDS = 120
+        private const val CWD_LIMIT = 1024
+        private const val TARGET_LIMIT = 200
+        const val SKILLS_GUEST = "/skills"
+        const val TMP_GUEST = "/tmp"
+        const val HOME_GUEST = "$WORKSPACE_GUEST/${WorkspaceDirectories.PREFIX_ROOT}/${WorkspaceDirectories.HOME_DIRECTORY}"
+
+        /** bash without the profile and rc files, so what the app sets in the environment is not overwritten (AD-29). */
+        private val ARGV_PREFIX = listOf("/bin/bash", "--noprofile", "--norc", "-c")
+
+        /**
+         * What every run sees over the guest's base environment (AD-28): the workspace's pip and npm prefixes first, then the
+         * shared environment's `/usr/local`, in PATH, PYTHONPATH and NODE_PATH, so a package in both places is taken from the
+         * workspace. Node's `import` finds the same NODE_PATH folders through [ESM_NODE_OPTIONS]. A bare `pip install` or
+         * `npm install -g` from a run goes to the workspace prefix. `PIP_BREAK_SYSTEM_PACKAGES` is never set.
+         */
+        fun runEnvironment(root: Path): Map<String, String> = mapOf(
+            "PATH" to listOf(
+                "$PIP_PREFIX_GUEST/bin", "$NPM_PREFIX_GUEST/node_modules/.bin", "$NPM_PREFIX_GUEST/bin",
+                GlibcGuest.ENVIRONMENT.getValue("PATH"),
+            ).joinToString(":"),
+            "PYTHONPATH" to (listOf(PIP_PREFIX_GUEST) + globalPipGuestSites(root)).joinToString(":"),
+            "NODE_PATH" to listOf(
+                "$NPM_PREFIX_GUEST/node_modules", "$NPM_PREFIX_GUEST/lib/node_modules", "$GLOBAL_NPM_GUEST/node_modules",
+            ).joinToString(":"),
+            "NODE_OPTIONS" to ESM_NODE_OPTIONS,
+            "PIP_TARGET" to PIP_PREFIX_GUEST,
+            "NPM_CONFIG_PREFIX" to NPM_PREFIX_GUEST,
+        )
+
+        /** Head and tail of the output a run returns. */
+        val OUTPUT_LIMIT = OutputLimit(32 * 1024, 16 * 1024)
+
+        const val SETUP_REQUIRED =
+            "The Debian base Linux runtime is not set up. Call shell_runtime_setup, then run the command again. Nothing was run."
+        const val DAMAGED = "The package environment is damaged or incomplete. Nothing was run."
+        const val NOT_RUN = "Could not prepare the command run. Nothing was run."
+        const val RESULT_LOST =
+            "The command may have run, but its result could not be read. Check the workspace before running it again."
+
+        private val KEYS = setOf("command", "cwd", "timeoutSeconds")
+    }
+}

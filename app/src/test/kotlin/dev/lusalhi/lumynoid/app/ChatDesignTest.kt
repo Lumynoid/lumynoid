@@ -97,6 +97,7 @@ class ChatDesignTest {
             "package_plan" to prim("packages" to "[]", "dependencies" to "[]", "source" to "s", "environment" to "e", "project" to "p", "plan" to "digest", extra),
             "package_install" to prim("packages" to "[]", "sizeBytes" to "9", "plan" to "digest", "project" to "p", extra),
             "package_run" to prim("program" to "node", "arguments" to "[]", "stdin" to "", "directory" to "/", "timeout" to "5", "project" to "p", extra),
+            "shell_exec" to prim("command" to "ls | wc -l", "directory" to "/workspace", "timeout" to "120", "project" to "p", extra),
             "package_remove" to prim("plan" to "digest", "packages" to "jq 1", "alsoRemoved" to "none", "freedBytes" to "9", "environment" to "e", extra),
             // 6.18: pip and npm cards.
             "package_plan_registry" to prim("packages" to "six", "ecosystem" to "pip", "location" to "global", "registry" to "pypi.org", "environment" to "e", extra),

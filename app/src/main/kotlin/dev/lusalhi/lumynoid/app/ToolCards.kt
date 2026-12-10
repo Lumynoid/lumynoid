@@ -54,6 +54,7 @@ import dev.lusalhi.lumynoid.core.parseToolArguments
 import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
 import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_INSTALL_WORKSPACE
 import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_PLAN_REGISTRY
+import dev.lusalhi.lumynoid.userland.SHELL_EXEC_CARD
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.ZoneId
@@ -75,7 +76,9 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     PACKAGE_CARD_PLAN_REGISTRY -> R.string.tool_package_plan_registry
     "package_install" -> R.string.tool_package_install
     PACKAGE_CARD_INSTALL_WORKSPACE -> R.string.tool_package_install_workspace
+    // History only: shell_package_run is no longer registered (story 11.1); old rows keep their title.
     "package_run" -> R.string.tool_package_run
+    SHELL_EXEC_CARD -> R.string.tool_shell_exec
     "package_remove_plan" -> R.string.tool_package_remove_plan
     "package_remove" -> R.string.tool_package_remove
     ScheduleToolProvider.CARD_CREATE -> R.string.tool_schedule_create
@@ -269,7 +272,9 @@ internal val TOOL_CARD_KEYS = listOf(
     "runtime_setup", "runtime_probe",
     // History only: shell_glibc_setup was removed in 9.12.
     "glibc_setup",
-    "package_plan", "package_install", "package_run", "package_remove_plan", "package_remove",
+    "package_plan", "package_install", "package_remove_plan", "package_remove",
+    // History only: shell_package_run is no longer registered (story 11.1).
+    "package_run", SHELL_EXEC_CARD,
     PACKAGE_CARD_PLAN_REGISTRY, PACKAGE_CARD_INSTALL_WORKSPACE,
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE,
@@ -291,7 +296,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     "shell_replace_file" -> R.drawable.ic_lucide_pencil
     // shell_npm_install and shell_run_script are history only (removed in 9.11).
     "shell_npm_install", "package_install", PACKAGE_CARD_INSTALL_WORKSPACE -> R.drawable.ic_lucide_package
-    "shell_run_script", "package_run" -> R.drawable.ic_lucide_square_terminal
+    "shell_run_script", "package_run", SHELL_EXEC_CARD -> R.drawable.ic_lucide_square_terminal
     // glibc_setup is history only (removed in 9.12).
     "runtime_setup", "glibc_setup" -> R.drawable.ic_lucide_hard_drive_download
     "runtime_probe" -> R.drawable.ic_lucide_terminal
@@ -340,6 +345,7 @@ internal fun ApprovalStatus.labelRes(): Int = when (this) {
 internal fun riskLabelRes(risk: RiskAssessment, descriptionKey: String): Int? = when (risk) {
     RiskAssessment.DESTRUCTIVE -> when (descriptionKey) {
         "package_run" -> R.string.tool_risk_package_run
+        SHELL_EXEC_CARD -> R.string.tool_risk_shell_exec
         "package_remove" -> R.string.tool_risk_package_remove
         else -> R.string.tool_risk_destructive
     }
@@ -661,6 +667,7 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "project" -> R.string.tool_field_project
     "workspace" -> R.string.tool_field_workspace
     "plan" -> R.string.tool_field_plan_digest
+    "command" -> R.string.tool_field_command
     "program" -> R.string.tool_field_program
     "arguments" -> R.string.tool_field_arguments
     "stdin" -> R.string.tool_field_stdin
@@ -736,6 +743,8 @@ internal val PACKAGE_SUMMARY_FIELDS = linkedSetOf(
  * whose workspace it can change: the project, or (`workspace`) this plain chat's own (AD-27).
  */
 internal val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project", "workspace")
+/** A shell command shows its full text, working folder, time limit and whose workspace it can change (AD-29). */
+internal val SHELL_EXEC_SUMMARY_FIELDS = setOf("command", "directory", "timeout", "project", "workspace")
 /** A removal shows on the card face every package it purges, the space it frees and the shared environment it changes. */
 internal val PACKAGE_REMOVE_SUMMARY_FIELDS =
     linkedSetOf("ecosystem", "location", "packages", "alsoRemoved", "interpreterOrphans", "freedBytes", "environment")

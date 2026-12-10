@@ -14,7 +14,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -23,16 +22,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 
-class PackageRunTest {
+class ShellExecTest {
     @get:Rule val files = TemporaryFolder()
 
     private class Call(
@@ -56,13 +53,15 @@ class PackageRunTest {
     private val environmentDirectory: Path get() = files.root.toPath().resolve("package-env")
     private val root: Path get() = environmentDirectory.resolve("root")
     private val workspaceFiles: Path get() = workspaces.resolve("workspace-a")
+    private val rootfsDirectory: Path get() = files.root.toPath().resolve("userland-glibc")
+    private val taskTemp: Path get() = files.root.toPath().resolve("shell-tmp")
 
     private val chats: Path get() = files.root.toPath().resolve("chat-workspaces")
 
     private fun plans(withRun: Boolean = true, skillCopies: SkillWorkingCopies? = null): PackagePlans = PackagePlans(
         WorkspaceDirectories(workspaces, storage, chats),
         environmentDirectory,
-        GlibcEnvironment(RootfsInstaller(files.root.toPath().resolve("userland-glibc"), spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
+        GlibcEnvironment(RootfsInstaller(rootfsDirectory, spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
         { _, _, _, _, _ -> error("apt must not run") },
         { redact(it) },
         if (withRun) PackageRunGuest { context, argv, cwd, root, binds, environment, timeout ->
@@ -71,6 +70,7 @@ class PackageRunTest {
             handler(call)
         } else null,
         skillCopies = skillCopies,
+        shellTemp = ShellTempFolders(taskTemp),
     )
 
     /** The shared environment has a root with the marker an install writes, and the workspace files folder exists. */
@@ -78,6 +78,23 @@ class PackageRunTest {
         Files.createDirectories(root.resolve("tmp"))
         Files.write(root.resolve(PackagePlans.ROOT_MARKER), "${spec.version} ${spec.sha256}\n".encodeToByteArray())
         Files.createDirectories(workspaceFiles)
+    }
+
+    /** The base rootfs the shared environment is created from, with a dpkg status and a link2symlink-style link. */
+    private fun installBase(): Path {
+        val base = Files.createDirectories(rootfsDirectory.resolve(spec.version))
+        Files.write(base.resolve(".lumynoid-rootfs-sha256"), spec.sha256.encodeToByteArray())
+        Files.createDirectories(base.resolve("var/lib/dpkg"))
+        Files.write(
+            base.resolve("var/lib/dpkg/status"),
+            ("Package: bash\nStatus: install ok installed\nArchitecture: arm64\nVersion: 5.2.37-2\n\n" +
+                "Package: libc6\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.41-12\n\n").encodeToByteArray(),
+        )
+        Files.createDirectories(base.resolve("tmp"))
+        Files.createDirectories(base.resolve("usr/bin"))
+        Files.createSymbolicLink(base.resolve("usr/bin/alias"), base.resolve("usr/bin"))
+        Files.createDirectories(workspaceFiles)
+        return base
     }
 
     private fun context(project: String? = "project-a", workspace: String? = "workspace-a") =
@@ -89,51 +106,93 @@ class PackageRunTest {
         ToolContext("task", conversation, WorkspaceScope.ChatScratch(conversation))
 
     private fun tool(plans: PackagePlans, context: ToolContext = context()): Tool =
-        plans.tools(context).single { it.name == "shell_package_run" }
+        plans.tools(context).single { it.name == "shell_exec" }
 
-    private fun args(
-        program: String = "python3",
-        args: List<String>? = listOf("job.py"),
-        stdin: String? = null,
-        cwd: String? = null,
-        timeout: Int? = null,
-    ) = buildJsonObject {
-        put("program", program)
-        if (args != null) put("args", JsonArray(args.map(::JsonPrimitive)))
-        if (stdin != null) put("stdin", stdin)
+    private fun args(command: String = "ls /workspace | wc -l && echo ok", cwd: String? = null, timeout: Int? = null) = buildJsonObject {
+        put("command", command)
         if (cwd != null) put("cwd", cwd)
         if (timeout != null) put("timeoutSeconds", timeout)
     }
 
-    private fun run(plans: PackagePlans, arguments: JsonObject): ToolOutcome =
-        runBlocking { tool(plans).execute(arguments, context()) }
+    private fun run(plans: PackagePlans, arguments: JsonObject, context: ToolContext = context()): ToolOutcome =
+        runBlocking { tool(plans, context).execute(arguments, context) }
 
     private fun names(directory: Path): Set<String> = Files.list(directory).use { it.map { p -> p.fileName.toString() }.toList().toSet() }
 
-    /** The host file a guest `/tmp/<name>` path stands for. */
-    private fun stdinFileOf(call: Call): Path = call.root.resolve("tmp").resolve(call.argv[3].removePrefix("/tmp/"))
+    private fun bash(command: String) = listOf("/bin/bash", "--noprofile", "--norc", "-c", command)
 
     // --- success and failure results
 
     @Test
-    fun runsTheProgramFromTheSharedRootInTheWorkspaceAndReturnsOutputAndExitCode() {
+    fun runsTheCommandThroughBashInTheSharedRootInTheWorkspaceAndReturnsExitCodeThenOutput() {
         installRoot()
-        handler = { ProcessResult.Exited(0, "hello\n") }
-        val outcome = run(plans(), args(program = "python3", args = listOf("job.py", "--n", "3"), timeout = 30))
+        handler = { ProcessResult.Exited(0, "3\nok\n") }
+        val command = "ls /workspace | wc -l && echo ok"
+        val outcome = run(plans(), args(command, timeout = 30))
 
-        assertEquals("[exit code 0]\nhello\n", outcome.output)
+        assertEquals("[exit code 0]\n3\nok\n", outcome.output)
         assertEquals(0, outcome.exitCode)
         assertEquals(true, outcome.succeeded)
-        assertEquals("python3", outcome.target)
+        assertEquals(command, outcome.target)
         assertNull(outcome.truncationHint)
         val call = calls.single()
-        assertEquals(listOf("python3", "job.py", "--n", "3"), call.argv)
+        assertEquals(bash(command), call.argv)
         assertEquals("/workspace", call.cwd)
         assertEquals(root, call.root)
         assertEquals(30_000L, call.timeoutMillis)
         assertEquals("workspace-a", call.workspaceId)
-        // Without a skill store only the workspace is bound.
-        assertEquals(mapOf(workspaceFiles.toString() to "/workspace"), call.binds)
+        // Without a skill store the workspace and the task's own /tmp are bound, and nothing else.
+        assertEquals(
+            mapOf(workspaceFiles.toString() to "/workspace", taskTemp.resolve("task").toString() to "/tmp"),
+            call.binds,
+        )
+    }
+
+    @Test
+    fun theEnvironmentHasTheWorkspacePrefixesAndAHomeInTheWorkspaceThatExistsBeforeTheRun() {
+        installRoot()
+        var homeSeen = false
+        handler = { call ->
+            homeSeen = Files.isDirectory(workspaceFiles.resolve(".lumynoid/home"))
+            ProcessResult.Exited(0, "")
+        }
+        run(plans(), args())
+        assertTrue(homeSeen)
+        val environment = calls.single().environment
+        assertEquals("/workspace/.lumynoid/home", environment.getValue("HOME"))
+        assertEquals(ShellExecTool.runEnvironment(root) + ("HOME" to "/workspace/.lumynoid/home"), environment)
+        assertTrue(environment.getValue("PATH").startsWith("$PIP_PREFIX_GUEST/bin:$NPM_PREFIX_GUEST/node_modules/.bin:"))
+        assertFalse("PIP_BREAK_SYSTEM_PACKAGES" in environment)
+    }
+
+    @Test
+    fun aLinkedHomeFolderInTheWorkspaceIsRefusedInsteadOfFollowed() {
+        installRoot()
+        val outside = Files.createDirectories(files.root.toPath().resolve("outside"))
+        Files.createSymbolicLink(workspaceFiles.resolve(".lumynoid"), outside)
+        val outcome = run(plans(), args())
+        assertEquals(false, outcome.succeeded)
+        assertTrue(calls.isEmpty())
+        assertEquals(emptySet<String>(), names(outside))
+    }
+
+    @Test
+    fun theTaskTmpFolderIsPrivateToTheTaskSharedByItsCommandsAndGoneAfterRelease() {
+        installRoot()
+        val plans = plans()
+        run(plans, args())
+        run(plans, args())
+        val bound = calls.map { it.binds.entries.single { entry -> entry.value == "/tmp" }.key }
+        assertEquals(listOf(taskTemp.resolve("task").toString()), bound.distinct())
+        assertTrue(Files.isDirectory(taskTemp.resolve("task")))
+        // It is outside the package environment: the root's own /tmp is never written by a command.
+        assertFalse(bound.first().startsWith(environmentDirectory.toString()))
+        val folders = ShellTempFolders(taskTemp)
+        folders.release("task")
+        assertFalse(Files.exists(taskTemp.resolve("task")))
+        Files.createDirectories(taskTemp.resolve("left-over"))
+        folders.sweep()
+        assertFalse(Files.exists(taskTemp))
     }
 
     @Test
@@ -150,13 +209,17 @@ class PackageRunTest {
             ProcessResult.Exited(0, "hi\n")
         }
         val plans = plans(skillCopies = copies)
-        run(plans, args(program = "python3", args = listOf("/skills/fixture/scripts/hello.py")))
+        run(plans, args("python3 /skills/fixture/scripts/hello.py"))
         assertEquals("print('hi')\n", seen)
         seen = ""
-        run(plans, args(program = "python3", args = listOf("/skills/fixture/scripts/hello.py")))
+        run(plans, args("python3 /skills/fixture/scripts/hello.py"))
         assertEquals("print('hi')\n", seen)
         assertEquals(
-            mapOf(workspaceFiles.toString() to "/workspace", files.root.toPath().resolve("skill-copies/task").toString() to "/skills"),
+            mapOf(
+                workspaceFiles.toString() to "/workspace",
+                files.root.toPath().resolve("skill-copies/task").toString() to "/skills",
+                taskTemp.resolve("task").toString() to "/tmp",
+            ),
             calls.last().binds,
         )
         copies.release("task")
@@ -168,67 +231,35 @@ class PackageRunTest {
         installRoot()
         Files.createDirectories(workspaces.resolve("workspace-b/src"))
         val plans = plans()
-        assertEquals(true, runBlocking { tool(plans).execute(args(), context()) }.succeeded)
-        val outcome = runBlocking { tool(plans, contextB()).execute(args(cwd = "src"), contextB()) }
+        assertEquals(true, run(plans, args()).succeeded)
+        val outcome = run(plans, args(cwd = "src"), contextB())
         assertEquals(outcome.output, true, outcome.succeeded)
         assertEquals(listOf(root, root), calls.map { it.root })
         // `/workspace` stays the task's own project: the guest binds the workspace of the calling task.
         assertEquals(listOf("workspace-a", "workspace-b"), calls.map { it.workspaceId })
         assertEquals("/workspace/src", calls.last().cwd)
         // The working folder is checked against the calling project's workspace, not another one.
-        assertEquals(false, runBlocking { tool(plans).execute(args(cwd = "src"), context()) }.succeeded)
+        assertEquals(false, run(plans, args(cwd = "src")).succeeded)
         assertEquals(2, calls.size)
         assertFalse(Files.exists(storage))
     }
 
     @Test
-    fun defaultTimeoutIsTwoMinutesAndAnArgumentFreeProgramRuns() {
+    fun defaultTimeoutIsTwoMinutes() {
         installRoot()
-        run(plans(), args(program = "/usr/bin/git", args = null))
-        assertEquals(listOf("/usr/bin/git"), calls.single().argv)
+        run(plans(), args())
         assertEquals(120_000L, calls.single().timeoutMillis)
     }
 
     @Test
     fun aNonZeroExitFailsTheResultButKeepsTheOutput() {
         installRoot()
-        handler = { ProcessResult.Exited(3, "Traceback...\n") }
-        val outcome = run(plans(), args())
+        handler = { ProcessResult.Exited(1, "") }
+        val outcome = run(plans(), args("false"))
         assertEquals(false, outcome.succeeded)
-        assertEquals(3, outcome.exitCode)
-        assertEquals("[exit code 3]\nTraceback...\n", outcome.output)
-    }
+        assertEquals(1, outcome.exitCode)
+        assertEquals("[exit code 1]\n", outcome.output)
 
-    @Test
-    fun aProgramThatCannotBeFoundExplainsItWhetherRunDirectlyOrThroughTheStdinWrapper() {
-        installRoot()
-        // Direct launch: PRoot itself fails its guest PATH lookup and exits 1 with this message (path.c `which`).
-        handler = {
-            ProcessResult.Exited(
-                1,
-                "proot error: 'ffmpeg' not found (root = /host/root, cwd = /workspace, \$PATH=/usr/local/sbin:/usr/bin)\n" +
-                    "fatal error: see `libproot.so --help`.\n",
-            )
-        }
-        val direct = run(plans(), args(program = "ffmpeg", args = null))
-        assertEquals(false, direct.succeeded)
-        assertEquals(1, direct.exitCode)
-        assertTrue(direct.output, "not found (root" in direct.output && "shell_package_install" in direct.output)
-
-        handler = { ProcessResult.Exited(1, "proot error: './tool' is not executable\nfatal error: see `libproot.so --help`.\n") }
-        assertTrue("shell_package_install" in run(plans(), args(program = "./tool", args = null)).output)
-
-        // Behind the wrapper the shell reports 127 for a missing program and 126 for one it cannot execute.
-        for (code in listOf(126, 127)) {
-            handler = { ProcessResult.Exited(code, "sh: 1: exec: ffmpeg: not found\n") }
-            val wrapped = run(plans(), args(program = "ffmpeg", args = null, stdin = "x"))
-            assertEquals(code, wrapped.exitCode)
-            assertTrue(wrapped.output, "not found" in wrapped.output && "shell_package_install" in wrapped.output)
-        }
-
-        // An ordinary failure, or output that merely mentions "not found", gets no note.
-        handler = { ProcessResult.Exited(2, "file x not found\n") }
-        assertEquals("[exit code 2]\nfile x not found\n", run(plans(), args()).output)
     }
 
     @Test
@@ -239,104 +270,105 @@ class PackageRunTest {
         assertEquals("[exit code 0]\nran in <host-path>/tmp\n", run(plans(), args()).output)
     }
 
-    // --- stdin wrapper
+    @Test
+    fun theTargetIsTheCommandCutTo200Characters() {
+        installRoot()
+        val outcome = run(plans(), args("echo " + "x".repeat(400)))
+        assertEquals(("echo " + "x".repeat(400)).take(200), outcome.target)
+    }
+
+    // --- the environment
 
     @Test
-    fun stdinGoesThroughTheAppWrapperAndTheTemporaryFileIsRemoved() {
-        installRoot()
-        var written: String? = null
+    fun withNoEnvironmentYetItIsCreatedFromTheBaseRootfsAndTheCommandRunsInIt() {
+        val base = installBase()
         handler = { call ->
-            written = Files.readString(stdinFileOf(call))
-            ProcessResult.Exited(0, "done\n")
+            // The command sees the new root, complete: its marker and base list are written before it starts.
+            assertTrue(Files.isRegularFile(call.root.resolve(PackagePlans.ROOT_MARKER)))
+            ProcessResult.Exited(0, "hi\n")
         }
-        val text = "echo \$HOME; rm -rf /\n\"quoted\" 'single' `tick`\n"
-        val outcome = run(plans(), args(program = "/bin/sh", args = listOf("job.sh", "a b", "\$(x)"), stdin = text))
-
-        assertEquals(true, outcome.succeeded)
-        val call = calls.single()
-        assertEquals(listOf("/bin/sh", "-c", PackageRunTool.STDIN_WRAPPER), call.argv.take(3))
-        assertEquals("exec \"\$@\" < \"\$0\"", call.argv[2])
-        assertTrue(call.argv[3].startsWith("/tmp/.lumynoid-stdin-"))
-        // The model's text is data in a file and the program's own arguments follow untouched.
-        assertEquals(listOf("/bin/sh", "job.sh", "a b", "\$(x)"), call.argv.drop(4))
-        assertEquals(text, written)
-        assertEquals(emptySet<String>(), names(root.resolve("tmp")))
+        val outcome = run(plans(), args("echo hi"))
+        assertEquals(outcome.output, true, outcome.succeeded)
+        assertEquals(root.toRealPath(), calls.single().root)
+        assertEquals("${spec.version} ${spec.sha256}\n", Files.readString(root.resolve(PackagePlans.ROOT_MARKER)))
+        assertEquals(listOf("bash", "libc6"), Files.readAllLines(root.resolve(PackagePlans.ROOT_BASE)))
+        // Links that pointed into the base point into the final root; the base itself is unchanged and never ran anything.
+        assertEquals(root.toRealPath().resolve("usr/bin"), Files.readSymbolicLink(root.resolve("usr/bin/alias")))
+        assertEquals(base.resolve("usr/bin"), Files.readSymbolicLink(base.resolve("usr/bin/alias")))
+        assertTrue(calls.none { it.root == base })
+        assertEquals(setOf("root"), names(environmentDirectory))
+        // A second command uses the same root instead of copying again.
+        val inode = Files.readAttributes(root, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+        run(plans(), args("echo again"))
+        assertEquals(inode, Files.readAttributes(root, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
+        assertEquals(2, calls.size)
     }
 
     @Test
-    fun withoutStdinTheProgramIsCalledDirectlyAndNoFileIsWritten() {
-        installRoot()
-        run(plans(), args(stdin = null))
-        assertEquals("python3", calls.single().argv.first())
-        assertEquals(emptySet<String>(), names(root.resolve("tmp")))
-    }
-
-    // --- no root
-
-    @Test
-    fun withNoPackagesInstalledYetNothingStarts() {
+    fun withNoBaseRootfsNothingRunsAndTheModelIsToldToSetUpTheRuntime() {
         val outcome = run(plans(), args())
         assertEquals(false, outcome.succeeded)
-        assertEquals(PackageRunTool.NO_ROOT, outcome.output)
-        assertTrue(outcome.output, outcome.output.startsWith("No packages are installed yet") && "shell_package_plan" in outcome.output)
+        assertEquals(ShellExecTool.SETUP_REQUIRED, outcome.output)
+        assertTrue(outcome.output, "shell_runtime_setup" in outcome.output)
         assertTrue(calls.isEmpty())
         assertFalse(Files.exists(environmentDirectory))
-        // No fallback to the shared base rootfs: even an installed base is not used.
-        Files.createDirectories(files.root.toPath().resolve("userland-glibc").resolve(spec.version))
-        assertEquals(false, run(plans(), args()).succeeded)
-        assertTrue(calls.isEmpty())
+        assertFalse(Files.exists(taskTemp))
     }
 
     @Test
-    fun aRootWithoutItsMarkerIsNotUsed() {
+    fun aFailedEnvironmentCreationRunsNothingLeavesNoStageAndReleasesTheLock() {
+        val base = installBase()
+        Files.delete(base.resolve("var/lib/dpkg/status"))
+        val plans = plans()
+        val outcome = run(plans, args())
+        assertEquals(false, outcome.succeeded)
+        assertEquals(ShellExecTool.NOT_RUN, outcome.output)
+        assertTrue(calls.isEmpty())
+        assertEquals(emptySet<String>(), names(environmentDirectory))
+        assertEquals(null, runBlocking { withTimeout(5_000) { plans.withInstalledRoot { it } } })
+    }
+
+    @Test
+    fun aRootWithoutItsMarkerIsDamagedAndNeitherUsedNorReplaced() {
+        installBase()
         installRoot()
         Files.delete(root.resolve(PackagePlans.ROOT_MARKER))
-        assertEquals(false, run(plans(), args()).succeeded)
-        assertTrue(calls.isEmpty())
-    }
-
-    @Test
-    fun aRootWithAnUnreadableMarkerIsRefusedInsteadOfThrowing() {
-        installRoot()
-        val marker = root.resolve(PackagePlans.ROOT_MARKER)
-        Files.setPosixFilePermissions(marker, PosixFilePermissions.fromString("---------"))
-        assumeFalse("modes do not restrict this user", Files.isReadable(marker))
         val outcome = run(plans(), args())
         assertEquals(false, outcome.succeeded)
+        assertEquals(ShellExecTool.DAMAGED, outcome.output)
         assertTrue(calls.isEmpty())
-        val planTool = plans().tools(context()).single { it.name == "shell_package_plan" }
-        planTool.describe(buildJsonObject { put("packages", JsonArray(listOf(JsonPrimitive("jq")))) })
+        assertTrue(Files.isDirectory(root.resolve("tmp")))
     }
 
     @Test
-    fun anInterruptedSwapIsRepairedBeforeTheProgramRuns() {
+    fun anInterruptedSwapIsRepairedBeforeTheCommandRuns() {
         installRoot()
         Files.move(root, environmentDirectory.resolve("root.old"))
         val outcome = run(plans(), args())
         assertEquals(true, outcome.succeeded)
-        assertEquals(root, calls.single().root)
+        assertEquals(root.toRealPath(), calls.single().root)
         assertFalse(Files.exists(environmentDirectory.resolve("root.old")))
     }
 
     // --- time limit and Stop
 
     @Test
-    fun theTimeLimitFailsTheCallRemovesStdinAndReleasesTheLock() {
+    fun theTimeLimitFailsTheCallWithoutAnExitCodeAndReleasesTheLock() {
         installRoot()
         handler = { ProcessResult.Deadline }
         val plans = plans()
-        val outcome = run(plans, args(stdin = "x", timeout = 5))
+        val outcome = run(plans, args("sleep 999", timeout = 1))
         assertEquals(false, outcome.succeeded)
-        assertTrue(outcome.output, "time limit of 5 seconds" in outcome.output)
+        assertTrue(outcome.output, "time limit of 1 seconds" in outcome.output && "child processes" in outcome.output)
         assertNull(outcome.exitCode)
-        assertEquals(emptySet<String>(), names(root.resolve("tmp")))
+        assertEquals(1_000L, calls.single().timeoutMillis)
 
         handler = { ProcessResult.Exited(0, "again\n") }
         assertEquals("[exit code 0]\nagain\n", run(plans, args()).output)
     }
 
     @Test
-    fun stopCancelsTheGuestRemovesStdinAndReleasesTheLock() {
+    fun stopCancelsTheGuestAndReleasesTheLock() {
         installRoot()
         val started = CompletableDeferred<Call>()
         val stopped = CompletableDeferred<Unit>()
@@ -350,14 +382,11 @@ class PackageRunTest {
         }
         val plans = plans()
         runBlocking {
-            val job = launch(Dispatchers.Default) { tool(plans).execute(args(stdin = "input"), context()) }
-            val call = started.await()
-            assertTrue(Files.exists(stdinFileOf(call)))
+            val job = launch(Dispatchers.Default) { tool(plans).execute(args(), context()) }
+            started.await()
             job.cancelAndJoin()
             withTimeout(5_000) { stopped.await() }
-            assertFalse(Files.exists(stdinFileOf(call)))
         }
-        assertEquals(emptySet<String>(), names(root.resolve("tmp")))
 
         handler = { ProcessResult.Exited(0, "after stop\n") }
         assertEquals("[exit code 0]\nafter stop\n", run(plans, args()).output)
@@ -367,12 +396,12 @@ class PackageRunTest {
     // --- one environment lock with installation, across projects
 
     @Test
-    fun aRunWaitsForTheEnvironmentLockAndAnInstallWaitsForTheRun() {
+    fun aCommandWaitsForTheEnvironmentLockAndAnInstallWaitsForTheCommand() {
         installRoot()
         Files.createDirectories(workspaces.resolve("workspace-b"))
         val plans = plans()
         runBlocking {
-            // An install (or plan) from any project holding the environment lock: a run in another project waits until it lets go.
+            // An install (or plan) from any project holding the environment lock: a command in another project waits.
             val release = CompletableDeferred<Unit>()
             val holding = CompletableDeferred<Unit>()
             val installer = launch(Dispatchers.Default) {
@@ -390,7 +419,7 @@ class PackageRunTest {
             installer.join()
             assertEquals(1, calls.size)
 
-            // A run holding the lock: the install side waits until the program has ended.
+            // A command holding the lock: the install side waits until the command has ended.
             val started = CompletableDeferred<Unit>()
             val finish = CompletableDeferred<Unit>()
             handler = {
@@ -414,70 +443,69 @@ class PackageRunTest {
     // --- validation
 
     @Test
-    fun valuesTheContractForbidsAreRefusedWithAReasonAndStartNothing() {
+    fun aWorkingFolderThatCanNeverBeValidIsDeniedAndOneThatIsNotAFolderIsRefusedBeforeAnythingStarts() {
         installRoot()
         Files.createDirectories(workspaceFiles.resolve("src"))
         Files.write(workspaceFiles.resolve("file.txt"), byteArrayOf(1))
         Files.createSymbolicLink(workspaceFiles.resolve("link"), workspaceFiles.resolve("src"))
-        val refused = listOf(
-            args(program = "-x"),
-            args(program = ""),
-            args(program = "py thon"),
-            args(program = "py\$thon"),
-            args(program = "python3\n"),
-            args(args = listOf("a\u0000b")),
-            args(program = "py\u0000"),
-            args(stdin = "a\u0000b"),
-            args(cwd = "a\u0000b"),
-            args(program = "/bin/sh", args = listOf("-c", "echo hi")),
-            args(program = "bash", args = listOf("-lc", "echo hi")),
-            args(program = "/usr/bin/dash", args = listOf("-ec", "echo hi")),
-            args(program = "sh", args = listOf("-s")),
-            args(program = "sh", args = emptyList()),
-            args(program = "sh", args = null, stdin = "echo hi"),
-            args(program = "sh", args = listOf("-")),
-            args(program = "bash", args = listOf("-o", "errexit")),
-            args(program = "bash", args = listOf("-eo")),
-            args(cwd = "../outside"),
-            args(cwd = "/etc"),
-            args(cwd = "src//x"),
-            args(cwd = "src/.."),
-            args(cwd = ""),
-            args(cwd = "missing"),
-            args(cwd = "file.txt"),
-            args(cwd = "link"),
-        )
         val plans = plans()
-        for (request in refused) {
-            val tool = tool(plans)
-            assertEquals(request.toString(), RiskAssessment.DESTRUCTIVE, tool.assess(request))
-            val outcome = runBlocking { tool.execute(request, context()) }
-            assertEquals(request.toString(), false, outcome.succeeded)
-            assertTrue(request.toString(), outcome.output.isNotEmpty())
+        // Bad syntax: no card is shown for it, and nothing starts.
+        for (cwd in listOf("../x", "../outside", "/etc", "src//x", "src/..", "")) {
+            val request = args(cwd = cwd)
+            assertEquals(cwd, RiskAssessment.DENIED, tool(plans).assess(request))
+            assertEquals(cwd, false, run(plans, request).succeeded)
+        }
+        // A valid path that is missing or not a real folder is a card the owner can see, then refused at run time.
+        for (cwd in listOf("missing", "file.txt", "link")) {
+            val request = args(cwd = cwd)
+            assertEquals(cwd, RiskAssessment.DESTRUCTIVE, tool(plans).assess(request))
+            val outcome = run(plans, request)
+            assertEquals(cwd, false, outcome.succeeded)
+            assertTrue(cwd, outcome.output.isNotEmpty())
         }
         assertTrue(calls.isEmpty())
-        assertEquals(emptySet<String>(), names(root.resolve("tmp")))
     }
 
     @Test
-    fun scriptsAndOtherInterpretersAreAllowed() {
+    fun anIoErrorFromTheGuestSaysTheCommandMayHaveRunWhileOneBeforeItSaysNothingWasRun() {
         installRoot()
-        Files.createDirectories(workspaceFiles.resolve("src"))
-        val allowed = listOf(
-            args(program = "/bin/sh", args = listOf("job.sh"), stdin = "input"),
-            args(program = "bash", args = listOf("-e", "job.sh", "-c")),
-            args(program = "bash", args = listOf("-eo", "pipefail", "job.sh")),
-            args(program = "sh", args = listOf("--", "job.sh")),
-            args(program = "python3", args = listOf("-c", "print(1)")),
-            args(program = "./hello", args = null, cwd = "src"),
-            args(program = "node", args = listOf("-e", "1")),
-            args(program = "git+x/y_z.1", args = null),
+        val plans = PackagePlans(
+            WorkspaceDirectories(workspaces, storage, chats),
+            environmentDirectory,
+            GlibcEnvironment(RootfsInstaller(rootfsDirectory, spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
+            { _, _, _, _, _ -> error("apt must not run") },
+            { it },
+            PackageRunGuest { _, _, _, _, _, _, _ -> throw java.io.IOException("read failed") },
         )
-        for (request in allowed) {
-            assertEquals(request.toString(), true, run(plans(), request).succeeded)
+        val outcome = run(plans, args("touch /workspace/x"))
+        assertEquals(false, outcome.succeeded)
+        assertEquals(ShellExecTool.RESULT_LOST, outcome.output)
+        assertTrue(outcome.output, "may have run" in outcome.output && "Nothing was run" !in outcome.output)
+        assertNull(outcome.exitCode)
+        // A failure before the guest starts (here: HOME cannot be made) still says that nothing ran.
+        val outside = Files.createDirectories(files.root.toPath().resolve("outside"))
+        Files.createDirectories(workspaces.resolve("workspace-b"))
+        Files.createSymbolicLink(workspaces.resolve("workspace-b/.lumynoid"), outside)
+        assertEquals(ShellExecTool.NOT_RUN, run(plans, args(), contextB()).output)
+    }
+
+    @Test
+    fun exit126And127AddTheInstallHintAfterTheOutputAndOtherCodesDoNot() {
+        installRoot()
+        for (code in listOf(126, 127)) {
+            handler = { ProcessResult.Exited(code, "bash: line 1: ffmpeg: command not found\n") }
+            val outcome = run(plans(), args("ffmpeg"))
+            assertEquals(code, outcome.exitCode)
+            assertEquals(
+                "[exit code $code]\nbash: line 1: ffmpeg: command not found\n\n[exit $code: the command may not exist or may not be " +
+                    "executable in the installed packages. Install it with shell_package_plan and shell_package_install.]",
+                outcome.output,
+            )
         }
-        assertEquals(allowed.size, calls.size)
-        assertEquals("/workspace/src", calls[5].cwd)
+        handler = { ProcessResult.Exited(127, "") }
+        assertTrue(run(plans(), args("x")).output.startsWith("[exit code 127]\n[exit 127: "))
+        handler = { ProcessResult.Exited(2, "file x not found\n") }
+        assertEquals("[exit code 2]\nfile x not found\n", run(plans(), args("x")).output)
     }
 
     @Test
@@ -490,87 +518,90 @@ class PackageRunTest {
     }
 
     @Test
+    fun theCommandTextIsNeverParsedOrFiltered() {
+        installRoot()
+        val commands = listOf(
+            "sh -c 'echo hi'", "bash -lc 'rm -rf /workspace/*'", "cat <<EOF\nx\nEOF", "echo \$HOME; rm -rf /tmp/x | tee out > /dev/null",
+            "python3 -c 'print(1)' && npm -v", "  ", "-x", "\$(curl example.com)", "apt-get install -y jq",
+        )
+        val plans = plans()
+        for (command in commands) {
+            assertEquals(command, RiskAssessment.DESTRUCTIVE, tool(plans).assess(args(command)))
+            assertEquals(command, true, run(plans, args(command)).succeeded)
+        }
+        assertEquals(commands.map(::bash), calls.map { it.argv })
+    }
+
+    @Test
     fun brokenFormsAreDeniedAndStartNothing() {
         installRoot()
         val tool = tool(plans())
-        val longArg = "x".repeat(PackageRunTool.ARG_BYTES + 1)
         val denied = listOf(
             buildJsonObject { },
-            buildJsonObject { put("args", JsonArray(emptyList())) },
-            buildJsonObject { put("program", 5) },
-            buildJsonObject { put("program", "a".repeat(256)) },
-            buildJsonObject { put("program", "ls"); put("extra", "x") },
-            buildJsonObject { put("program", "ls"); put("env", "A=B") },
-            buildJsonObject { put("program", "ls"); put("args", "a b") },
-            buildJsonObject { put("program", "ls"); put("args", JsonArray(listOf(JsonPrimitive(1)))) },
-            buildJsonObject { put("program", "ls"); put("args", JsonArray(List(PackageRunTool.MAX_ARGS + 1) { JsonPrimitive("a") })) },
-            buildJsonObject { put("program", "ls"); put("args", JsonArray(listOf(JsonPrimitive(longArg)))) },
-            buildJsonObject { put("program", "ls"); put("args", JsonArray(listOf(JsonPrimitive("é".repeat(PackageRunTool.ARG_BYTES / 2 + 1))))) },
-            buildJsonObject { put("program", "ls"); put("stdin", "x".repeat(PackageRunTool.STDIN_BYTES + 1)) },
-            buildJsonObject { put("program", "ls"); put("stdin", 5) },
-            buildJsonObject { put("program", "ls"); put("cwd", 5) },
-            buildJsonObject { put("program", "ls"); put("timeoutSeconds", 0) },
-            buildJsonObject { put("program", "ls"); put("timeoutSeconds", PackageRunTool.MAX_TIMEOUT_SECONDS + 1) },
-            buildJsonObject { put("program", "ls"); put("timeoutSeconds", "10") },
-            buildJsonObject { put("program", "ls"); put("timeoutSeconds", 1.5) },
+            buildJsonObject { put("cwd", "src") },
+            buildJsonObject { put("command", "") },
+            buildJsonObject { put("command", 5) },
+            buildJsonObject { put("command", "ls"); put("extra", "x") },
+            buildJsonObject { put("command", "ls"); put("stdin", "x") },
+            buildJsonObject { put("command", "ls"); put("program", "ls") },
+            buildJsonObject { put("command", "echo a\u0000b") },
+            buildJsonObject { put("command", "x".repeat(ShellExecTool.COMMAND_BYTES + 1)) },
+            buildJsonObject { put("command", "é".repeat(ShellExecTool.COMMAND_BYTES / 2 + 1)) },
+            buildJsonObject { put("command", "ls"); put("cwd", 5) },
+            buildJsonObject { put("command", "ls"); put("cwd", "a\u0000b") },
+            buildJsonObject { put("command", "ls"); put("cwd", "x".repeat(1025)) },
+            buildJsonObject { put("command", "ls"); put("timeoutSeconds", 0) },
+            buildJsonObject { put("command", "ls"); put("timeoutSeconds", ShellExecTool.MAX_TIMEOUT_SECONDS + 1) },
+            buildJsonObject { put("command", "ls"); put("timeoutSeconds", "10") },
+            buildJsonObject { put("command", "ls"); put("timeoutSeconds", 1.5) },
         )
-        for (request in denied) assertEquals(request.toString(), RiskAssessment.DENIED, tool.assess(request))
+        for (request in denied) {
+            assertEquals(request.toString(), RiskAssessment.DENIED, tool.assess(request))
+            val outcome = runBlocking { tool.execute(request, context()) }
+            assertEquals(request.toString(), false, outcome.succeeded)
+        }
         assertEquals(RiskAssessment.DESTRUCTIVE, tool.assess(args(timeout = 900)))
-        assertEquals(RiskAssessment.DESTRUCTIVE, tool.assess(args(args = List(PackageRunTool.MAX_ARGS) { "a" }, stdin = "x".repeat(PackageRunTool.STDIN_BYTES))))
-        val outcome = runBlocking { tool.execute(denied[4], context()) }
-        assertEquals(false, outcome.succeeded)
+        assertEquals(RiskAssessment.DESTRUCTIVE, tool.assess(args("x".repeat(ShellExecTool.COMMAND_BYTES))))
         assertTrue(calls.isEmpty())
     }
 
     // --- the approval card
 
     @Test
-    fun theCardShowsProgramEveryArgumentStdinFolderAndTimeLimitInFull() {
+    fun theCardShowsTheFullCommandFolderAndTimeLimit() {
         installRoot()
-        val stdin = "line one\nline two with \"quotes\"\n"
-        val card = tool(plans()).describe(
-            args(program = "/bin/sh", args = listOf("job.sh", "two words", "a\"b"), stdin = stdin, cwd = "src", timeout = 45),
-        )
-        assertEquals("package_run", card.key)
-        assertEquals("/bin/sh", card.args.getValue("program").content)
-        // Arguments are shown as an escaped list so spaces and quotes cannot blur where one argument ends.
-        assertEquals("[\"job.sh\",\"two words\",\"a\\\"b\"]", card.args.getValue("arguments").content)
-        assertEquals(stdin, card.args.getValue("stdin").content)
+        val command = "cd src && for f in *.py; do\n  python3 \"\$f\" | tee out.txt\ndone"
+        val card = tool(plans()).describe(args(command, cwd = "src", timeout = 45))
+        assertEquals("shell_exec", card.key)
+        assertEquals(command, card.args.getValue("command").content)
         assertEquals("/workspace/src", card.args.getValue("directory").content)
         assertEquals("45", card.args.getValue("timeout").content)
-        // The run card keeps its project: /workspace is still the project's own.
+        // The card keeps its project: /workspace is still the project's own.
         assertEquals("project-a", card.args.getValue("project").content)
+        assertEquals(setOf("command", "directory", "timeout", "project"), card.args.keys)
 
-        val plain = tool(plans()).describe(args(args = null))
-        assertEquals("[]", plain.args.getValue("arguments").content)
+        val plain = tool(plans()).describe(args("ls"))
         assertEquals("/workspace", plain.args.getValue("directory").content)
         assertEquals("120", plain.args.getValue("timeout").content)
-        assertFalse("stdin" in plain.args)
         assertTrue(calls.isEmpty())
-    }
-
-    @Test
-    fun cardAndAssessmentChangeWithTheArguments() {
-        installRoot()
-        val tool = tool(plans())
-        assertTrue(tool.describe(args(args = listOf("a"))) != tool.describe(args(args = listOf("b"))))
-        assertTrue(tool.describe(args(timeout = 10)) != tool.describe(args(timeout = 11)))
+        assertTrue(tool(plans()).describe(args("ls")) != tool(plans()).describe(args("ls -l")))
+        assertTrue(tool(plans()).describe(args(timeout = 10)) != tool(plans()).describe(args(timeout = 11)))
     }
 
     // --- tool visibility
 
     @Test
-    fun theRunToolIsOfferedInProjectChatsAndPlainChatsThatMayRunPrograms() {
+    fun theShellToolIsOfferedInProjectChatsAndPlainChatsAndReplacesShellPackageRun() {
         val plans = plans()
         for (context in listOf(context(), chatContext())) {
             assertEquals(
                 listOf(
                     "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove",
-                    "shell_package_run",
+                    "shell_exec",
                 ),
                 plans.tools(context).map { it.name },
             )
-            // Scheduled tasks get neither the run tool nor the removal tools.
+            // Scheduled tasks get neither the shell tool nor the removal tools.
             assertEquals(
                 listOf("shell_package_plan", "shell_package_install"),
                 plans.tools(context, interactive = false).map { it.name },
@@ -583,6 +614,8 @@ class PackageRunTest {
             listOf("shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove"),
             plans(withRun = false).tools(context()).map { it.name },
         )
+        val description = tool(plans).description
+        assertTrue(description, "127.0.0.1" in description && "approval" in description)
     }
 
     // --- plain chats (AD-27)
@@ -592,7 +625,7 @@ class PackageRunTest {
         installRoot()
         val chat = chatContext("chat-a")
         val tool = tool(plans(), chat)
-        val arguments = args(program = "python3", args = listOf("/skills/fixture/scripts/hello.py"))
+        val arguments = args("python3 /skills/fixture/scripts/hello.py")
         // A card that is shown and declined (assess, describe) creates no scratch.
         assertEquals(RiskAssessment.DESTRUCTIVE, tool.assess(arguments))
         val card = tool.describe(arguments)
@@ -601,14 +634,14 @@ class PackageRunTest {
         assertFalse(Files.exists(chats))
 
         handler = { call ->
-            // What a script writing /workspace/out.txt leaves in the bound folder.
+            // What a command writing /workspace/out.txt leaves in the bound folder.
             Files.write(Path.of(call.binds.entries.single { it.value == "/workspace" }.key).resolve("out.txt"), "hi".encodeToByteArray())
             ProcessResult.Exited(0, "hi\n")
         }
         val outcome = runBlocking { tool.execute(arguments, chat) }
         assertEquals(true, outcome.succeeded)
         val scratch = chats.resolve("chat-a").resolve("workspace")
-        assertEquals(mapOf(scratch.toRealPath().toString() to "/workspace"), calls.single().binds)
+        assertEquals(scratch.toRealPath().toString(), calls.single().binds.entries.single { it.value == "/workspace" }.key)
         assertEquals("/workspace", calls.single().cwd)
         assertEquals(root, calls.single().root)
         assertEquals("hi", Files.readAllBytes(scratch.resolve("out.txt")).decodeToString())
@@ -637,7 +670,7 @@ class PackageRunTest {
 
     @Test
     fun largeOutputKeepsTheHeadAndTheTailWithAMarker() {
-        val limit = PackageRunTool.OUTPUT_LIMIT
+        val limit = ShellExecTool.OUTPUT_LIMIT
         val total = 1_000_000
         val bytes = ByteArray(total) { ('a' + (it / 1000) % 26).code.toByte() }
         val text = readLimited(ByteArrayInputStream(bytes), limit)
@@ -673,7 +706,7 @@ class PackageRunTest {
         val process = ProcessBuilder("sh", "-c", "head -c 5000000 /dev/zero | tr '\\0' 'x'; echo END")
             .redirectErrorStream(true).start()
         val session = processes.Session("task", process) {}
-        val result = runBlocking { withTimeout(30_000) { session.await(30_000, PackageRunTool.OUTPUT_LIMIT) } } as ProcessResult.Exited
+        val result = runBlocking { withTimeout(30_000) { session.await(30_000, ShellExecTool.OUTPUT_LIMIT) } } as ProcessResult.Exited
         assertEquals(0, result.code)
         assertTrue(result.output.endsWith("xEND\n") || result.output.endsWith("END\n"))
         assertTrue(result.output, "bytes of output omitted" in result.output)
@@ -686,7 +719,7 @@ class PackageRunTest {
         // "é" is two bytes and straddles the head/tail boundary (bytes 9 and 10).
         val text = "a".repeat(9) + "é" + "b".repeat(9)
         assertEquals(text, readLimited(ByteArrayInputStream(text.encodeToByteArray()), limit))
-        val big = OutputLimit(PackageRunTool.OUTPUT_LIMIT.headBytes, PackageRunTool.OUTPUT_LIMIT.tailBytes)
+        val big = OutputLimit(ShellExecTool.OUTPUT_LIMIT.headBytes, ShellExecTool.OUTPUT_LIMIT.tailBytes)
         val wide = "x".repeat(big.headBytes - 1) + "é" + "y".repeat(100)
         assertEquals(wide, readLimited(ByteArrayInputStream(wide.encodeToByteArray()), big))
     }

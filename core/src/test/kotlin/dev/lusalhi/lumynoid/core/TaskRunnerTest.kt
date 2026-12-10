@@ -178,6 +178,22 @@ class TaskRunnerTest {
     }
 
     @Test
+    fun aScheduledTaskSnapshotHidesTheScheduleToolsTheShellExecAndEveryShellProcessTool() {
+        fun tool(name: String) = FixtureTool(name, workspaceNeed = WorkspaceNeed.ANY) { _, _ -> error("Tools must not execute during registration") }
+        val names = listOf(
+            "shell_exec", "shell_process_start", "shell_process_logs", "shell_process_list", "shell_process_stop",
+            "schedule_create", "shell_package_plan", "shell_read_file",
+        )
+        val registry = ToolRegistry(listOf(ToolProvider { names.map(::tool) }))
+        val scratch = ToolContext("task", "chat", WorkspaceScope.ChatScratch("chat"))
+        assertEquals(names.toSet(), registry.snapshot(scratch, TaskRequest(Origin.User, "chat", "")).keys)
+        assertEquals(
+            setOf("shell_package_plan", "shell_read_file"),
+            registry.snapshot(scratch, TaskRequest(Origin.Scheduled("schedule"), "chat", "")).keys,
+        )
+    }
+
+    @Test
     fun aPlainChatTaskCarriesItsScratchScopeAndNoProjectIds() = runnerTest { scope ->
         val events = InMemoryEvents()
         val contexts = mutableListOf<ToolContext>()

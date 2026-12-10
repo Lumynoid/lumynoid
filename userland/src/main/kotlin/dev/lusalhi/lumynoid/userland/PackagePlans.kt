@@ -66,6 +66,18 @@ internal fun interface AptGuest {
     suspend fun run(context: ToolContext, argv: List<String>, binds: Map<String, String>, root: Path?, timeoutMillis: Long): ProcessResult
 }
 
+/** What [PackagePlans.withShellRoot] hands to a shell command. */
+internal sealed interface ShellRoot {
+    /** The shared package environment's `root`, ready for the command. */
+    class Ready(val root: Path) : ShellRoot
+
+    /** There is no base rootfs to create the environment from: the model must call `shell_runtime_setup`. */
+    data object SetupRequired : ShellRoot
+
+    /** `root` exists without a valid marker; it is neither used nor replaced. */
+    data object Damaged : ShellRoot
+}
+
 internal data class PlannedPackage(
     val name: String,
     val version: String,
@@ -430,19 +442,21 @@ internal class PackagePlans(
     private val environment: GlibcEnvironment,
     private val guest: AptGuest,
     private val redact: (String) -> String = { it },
-    /** Starts programs from the shared `root` for [PackageRunTool]; null leaves the run tool out. */
+    /** Starts commands from the shared `root` for [ShellExecTool]; null leaves the shell tool out. */
     private val runGuest: PackageRunGuest? = null,
     /** Free bytes on the volume holding a path; a removal first checks that its staging copy fits. */
     private val usableSpace: (Path) -> Long = ::freeSpaceOf,
-    /** Per-task skill copies bound at /skills for [PackageRunTool] only; null binds no /skills. */
+    /** Per-task skill copies bound at /skills for [ShellExecTool] only; null binds no /skills. */
     private val skillCopies: SkillWorkingCopies? = null,
     /** Where pip and npm resolutions may point (PyPI and the npm registry); only a test replaces it. */
     private val registries: PackageRegistries = PackageRegistries.DEFAULT,
     /** Runs pip and npm for plans, installs and removals; null refuses pip and npm requests. */
     languageGuest: PackageRunGuest? = runGuest,
+    /** The per-task `/tmp` of [ShellExecTool]; null leaves the root's own. */
+    private val shellTemp: ShellTempFolders? = null,
 ) {
     /**
-     * Guards everything that reads or changes the shared environment: plans, install, removal, run and [installedRoot]. A
+     * Guards everything that reads or changes the shared environment: plans, install, removal, shell commands and [installedRoot]. A
      * workspace pip or npm install holds it too, as a run does, though it changes no part of the environment.
      */
     private val lock = Mutex()
@@ -451,8 +465,8 @@ internal class PackagePlans(
 
     /**
      * The package tools of a project chat or of a plain chat, which works in its own scratch workspace (AD-27); empty without a
-     * valid scope (a pending legacy chat). [interactive] is false for scheduled tasks, which never get the run or removal tools:
-     * each run and each removal needs the owner in the chat.
+     * valid scope (a pending legacy chat). [interactive] is false for scheduled tasks, which never get the shell or removal tools:
+     * each command and each removal needs the owner in the chat.
      */
     fun tools(context: ToolContext, interactive: Boolean = true): List<Tool> {
         val scope = context.scope?.takeIf { WorkspaceDirectories.isValid(it, needProject = true) } ?: return emptyList()
@@ -461,7 +475,7 @@ internal class PackagePlans(
         if (!interactive) return tools
         val removal = listOf(RemovePlanTool(scope), RemoveTool(scope))
         val guest = runGuest ?: return tools + removal
-        return tools + removal + PackageRunTool(scope, this, directories, guest, redact, skillCopies)
+        return tools + removal + ShellExecTool(scope, this, directories, guest, redact, skillCopies, shellTemp)
     }
 
     /**
@@ -482,6 +496,45 @@ internal class PackagePlans(
             directory.resolve(ROOT_DIR).takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) && readMarker(it) != null }
         }
         block(root)
+    }
+
+    /**
+     * Runs [block] with the root a shell command runs in, under the environment lock for as long as [block] takes, so an
+     * install or removal waits for the command (AD-28, AD-29). An interrupted swap is repaired first. When the shared
+     * environment does not exist yet, it is created from a copy of the base rootfs, as the first install does (copy, marker,
+     * base package list, atomic commit); the base rootfs itself is never a root. Never call [withInstalledRoot] or
+     * [installedRoot] inside [block]: the lock is not reentrant. A failure to create the environment throws [IOException]
+     * with the lock released and [block] not run.
+     */
+    suspend fun <T> withShellRoot(block: suspend (ShellRoot) -> T): T = lock.withLock {
+        block(withContext(Dispatchers.IO) { shellRoot() })
+    }
+
+    private suspend fun shellRoot(): ShellRoot {
+        val existing = existingEnvironmentDirectory()
+        if (existing != null) {
+            recover(existing)
+            sharedTargetOf(existing)?.let { return ShellRoot.Ready(it.rootfs) }
+            // A root without a valid marker is never replaced: it may hold what the owner installed.
+            if (environmentRootOf(existing) != null) return ShellRoot.Damaged
+        }
+        val base = environment.installer.locate() ?: return ShellRoot.SetupRequired
+        val directory = environmentDirectory()
+        recover(directory)
+        val stage = Files.createTempDirectory(directory, STAGE_PREFIX)
+        try {
+            copyRootfsTree(base, stage)
+            val names = readStatus(stage)?.let(::parseDpkgStatus)?.keys ?: throw IOException("The base system has no readable dpkg status.")
+            retargetLinks(stage, stage.toString(), directory.resolve(ROOT_DIR).toString())
+            writeMarker(stage, environment.spec.version, environment.spec.sha256)
+            writeNameList(stage, ROOT_BASE, names)
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) { commit(directory, stage) }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { forceDeleteTree(stage) } }
+        }
+        val created = sharedTargetOf(directory) ?: throw IOException("The new package environment is unreadable.")
+        return ShellRoot.Ready(created.rootfs)
     }
 
     private fun failure(message: String) = ToolOutcome(message, succeeded = false)
@@ -1098,7 +1151,7 @@ internal class PackagePlans(
                         append("Installed ").append(plan.resolved.size).append(' ').append(plan.ecosystem.wire).append(" package(s) in ")
                         append(if (plan.scope is WorkspaceScope.Project) "this project's" else "this chat's")
                         append(" workspace at ").append(if (plan.ecosystem == Ecosystem.PIP) PIP_PREFIX_GUEST else NPM_PREFIX_GUEST)
-                        append(" (plan ").append(plan.digest).append("). Programs run with shell_package_run find them first.\n")
+                        append(" (plan ").append(plan.digest).append("). Commands run with shell_exec find them first.\n")
                         plan.resolved.forEach { append(it.name).append(' ').append(it.version).append('\n') }
                     }.trim(),
                     target = plan.digest, succeeded = true,

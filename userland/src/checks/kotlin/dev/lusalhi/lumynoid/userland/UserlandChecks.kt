@@ -904,10 +904,10 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             mapOf(
                 "install" to listOf(setup),
                 "plan-a" to listOf(Call("shell_package_plan", """{"packages":["jq"]}""")),
-                "run-b-version" to listOf(Call("shell_package_run", """{"program":"jq","args":["--version"]}""")),
-                "run-b-workspace" to listOf(Call("shell_package_run", """{"program":"jq","args":["-c",".","/workspace/marker.json"]}""")),
+                "run-b-version" to listOf(Call("shell_exec", """{"command":"jq --version"}""")),
+                "run-b-workspace" to listOf(Call("shell_exec", """{"command":"jq -c . /workspace/marker.json"}""")),
                 "remove-plan-b" to listOf(Call("shell_package_remove_plan", """{"packages":["jq"]}""")),
-                "run-a-after" to listOf(Call("shell_package_run", """{"program":"jq","args":["--version"]}""")),
+                "run-a-after" to listOf(Call("shell_exec", """{"command":"jq --version"}""")),
             ),
         )
         val runner = fixture.runner(calls)
@@ -953,11 +953,11 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val statusAfterInstall = sha256(dpkgStatus())
 
         // Project B runs it with its own workspace at /workspace, and nothing is planned, fetched or installed again.
-        val (versionCard, version) = approved("run-b-version", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (versionCard, version) = approved("run-b-version", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertEquals(projectB, versionCard.args.getValue("project").jsonPrimitive.content)
         assertEquals(tail(version.output, 20), true, version.succeeded)
         assertTrue(version.output, "jq-1." in version.output)
-        val (_, read) = approved("run-b-workspace", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, read) = approved("run-b-workspace", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertEquals(tail(read.output, 20), true, read.succeeded)
         assertTrue(read.output, """{"project":"b"}""" in read.output && """{"project":"a"}""" !in read.output)
         assertEquals(statusAfterInstall, sha256(dpkgStatus()))
@@ -975,10 +975,10 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertTrue(!hasJq())
         assertTrue(Files.notExists(sharedRoot.resolve("usr/bin/jq"), NOFOLLOW_LINKS))
 
-        // Project A can no longer run it: the program is missing from the one environment.
-        val (_, after) = approved("run-a-after", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
+        // Project A can no longer run it: the command is missing from the one environment (bash exits 127).
+        val (_, after) = approved("run-a-after", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertEquals(after.output, false, after.succeeded)
-        assertTrue(after.output, after.exitCode != 0 && "may not exist" in after.output)
+        assertTrue(after.output, after.exitCode == 127 && "not found" in after.output && "may not exist" in after.output)
         fixture.assertScratchEmpty()
 
         buildString {
@@ -994,11 +994,11 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
 
     suspend fun languagePackagesStayInTheirWorkspaceOrAreSharedUntilRemoved(): String = withFixture(glibc = true) { fixture ->
         fun pythonRun(module: String) =
-            listOf(Call("shell_package_run", """{"program":"python3","args":["-c","import $module; print($module.__version__)"]}"""))
-        val nodeRun = listOf(Call("shell_package_run", """{"program":"node","args":["-e","console.log(require('semver').valid('1.2.3'))"]}"""))
+            listOf(Call("shell_exec", """{"command":"python3 -c \"import $module; print($module.__version__)\""}"""))
+        val nodeRun = listOf(Call("shell_exec", """{"command":"node -e \"console.log(require('semver').valid('1.2.3'))\""}"""))
         // Node's `import` ignores NODE_PATH; the run's NODE_OPTIONS hook finds the same folders.
         fun importRun(module: String, expression: String) = listOf(
-            Call("shell_package_run", """{"program":"node","args":["--input-type=module","-e","import m from '$module'; console.log($expression)"]}"""),
+            Call("shell_exec", """{"command":"node --input-type=module -e \"import m from '$module'; console.log($expression)\""}"""),
         )
         val calls = ConcurrentHashMap(
             mapOf(
@@ -1010,10 +1010,10 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
                 "plan-npm-workspace" to listOf(Call("shell_package_plan", """{"packages":["semver@7.6.3"],"ecosystem":"npm","location":"workspace"}""")),
                 "run-node-b" to nodeRun,
                 "run-import-semver-b" to importRun("semver", "m.valid('1.2.3')"),
-                "run-semver-bin-b" to listOf(Call("shell_package_run", """{"program":"semver","args":["1.2.3"]}""")),
+                "run-semver-bin-b" to listOf(Call("shell_exec", """{"command":"semver 1.2.3"}""")),
                 "run-node-a" to nodeRun,
                 "plan-npm-global" to listOf(Call("shell_package_plan", """{"packages":["cowsay@1.6.0"],"ecosystem":"npm","location":"global"}""")),
-                "run-cowsay-b" to listOf(Call("shell_package_run", """{"program":"cowsay","args":["hi"]}""")),
+                "run-cowsay-b" to listOf(Call("shell_exec", """{"command":"cowsay hi"}""")),
                 "run-import-cowsay-b" to importRun("cowsay", "m.say({ text: 'esm' })"),
                 "plan-pip-global" to listOf(Call("shell_package_plan", """{"packages":["idna==3.10"],"ecosystem":"pip","location":"global"}""")),
                 "run-idna-b" to pythonRun("idna"),
@@ -1061,31 +1061,31 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertTrue(Files.isRegularFile(workspaceAFiles.resolve(".lumynoid/pip/six.py"), NOFOLLOW_LINKS))
         assertEquals(stateBefore, environmentStateOf(sharedRoot))
         assertEquals(listOf("root"), environment.toFile().list()?.sorted())
-        val (_, sixA) = approved("run-six-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, sixA) = approved("run-six-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(sixA.output, sixA.succeeded == true && "1.17.0" in sixA.output)
-        val (_, sixB) = approved("run-six-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, sixB) = approved("run-six-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(sixB.output, sixB.succeeded != true && "ModuleNotFoundError" in sixB.output)
 
         // A workspace npm package is in project B only: both its module and its command.
         planAndInstall("plan-npm-workspace", workspaceB, projectB, PackagePlans.CARD_PLAN_REGISTRY, PackagePlans.CARD_INSTALL_WORKSPACE)
         assertTrue(Files.isRegularFile(workspaceBFiles.resolve(".lumynoid/npm/node_modules/semver/package.json"), NOFOLLOW_LINKS))
         assertEquals(stateBefore, environmentStateOf(sharedRoot))
-        val (_, nodeB) = approved("run-node-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, nodeB) = approved("run-node-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(nodeB.output, nodeB.succeeded == true && "1.2.3" in nodeB.output)
-        val (_, importB) = approved("run-import-semver-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, importB) = approved("run-import-semver-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(importB.output, importB.succeeded == true && "1.2.3" in importB.output)
-        val (_, semverB) = approved("run-semver-bin-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, semverB) = approved("run-semver-bin-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(semverB.output, semverB.succeeded == true && "1.2.3" in semverB.output)
-        val (_, nodeA) = approved("run-node-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, nodeA) = approved("run-node-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(nodeA.output, nodeA.succeeded != true && "Cannot find module" in nodeA.output)
 
         // A global npm package installed from A: its command runs in B with no plan, install or download there.
         val (npmGlobalCard, _) = planAndInstall("plan-npm-global", workspaceA, projectA, PackagePlans.CARD_PLAN_REGISTRY, "package_install")
         assertEquals(PACKAGE_LOCATION_GLOBAL, npmGlobalCard.args.getValue("location").jsonPrimitive.content)
         assertTrue(Files.exists(sharedRoot.resolve("usr/local/bin/cowsay"), NOFOLLOW_LINKS))
-        val (_, cowsayB) = approved("run-cowsay-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, cowsayB) = approved("run-cowsay-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(cowsayB.output, cowsayB.succeeded == true && "< hi >" in cowsayB.output)
-        val (_, importCowsayB) = approved("run-import-cowsay-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, importCowsayB) = approved("run-import-cowsay-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(importCowsayB.output, importCowsayB.succeeded == true && "< esm >" in importCowsayB.output)
         val stateWithCowsay = environmentStateOf(sharedRoot)
 
@@ -1095,7 +1095,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertEquals(listOf("root"), environment.toFile().list()?.sorted())
         val stateWithIdna = environmentStateOf(sharedRoot)
         assertNotEquals(stateWithCowsay, stateWithIdna)
-        val (_, idnaB) = approved("run-idna-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, idnaB) = approved("run-idna-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(idnaB.output, idnaB.succeeded == true && "3.10" in idnaB.output)
 
         // A global npm install declined at its install card changes nothing.
@@ -1119,7 +1119,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val (removeCard, removed) = approved("remove-idna", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "package_remove")
         assertEquals(tail(removed.output, 20), true, removed.succeeded)
         assertEquals("pip", removeCard.args.getValue("ecosystem").jsonPrimitive.content)
-        val (_, idnaA) = approved("run-idna-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "package_run")
+        val (_, idnaA) = approved("run-idna-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(idnaA.output, idnaA.succeeded != true && "ModuleNotFoundError" in idnaA.output)
         fixture.assertScratchEmpty()
 
@@ -1162,7 +1162,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         val context = ToolContext("skill-task", "conversation", WorkspaceScope.Project("workspace"))
 
         suspend fun guest(script: String): ProcessResult.Exited {
-            val binds = GLIBC_BINDS + (copies.prepare(context.taskId).toString() to PackageRunTool.SKILLS_GUEST)
+            val binds = GLIBC_BINDS + (copies.prepare(context.taskId).toString() to ShellExecTool.SKILLS_GUEST)
             val session = fixture.runtime.startWorkspaceGuest(
                 context, listOf("/bin/sh", "-c", script), "/workspace", GLIBC_PROOT_OPTIONS, binds, GLIBC_ENVIRONMENT + fixture.guestEnvironment,
             )
@@ -1396,7 +1396,9 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         }
 
         fun assertScratchEmpty() {
-            assertEquals(emptyList<String>(), scratch.toFile().list()?.toList().orEmpty())
+            // The parent of the per-task shell /tmp folders stays after release, but must hold nothing.
+            assertEquals(emptyList<String>(), scratch.toFile().list()?.toList().orEmpty().filter { it != "tmp" })
+            assertEquals(emptyList<String>(), scratch.resolve("tmp").toFile().list()?.toList().orEmpty())
         }
 
         private fun pids() = pidFiles.map { it.toFile().readText().trim().toInt() }

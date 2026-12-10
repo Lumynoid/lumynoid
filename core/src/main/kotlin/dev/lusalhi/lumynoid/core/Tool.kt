@@ -161,7 +161,7 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
         if (providers.isEmpty()) return emptyMap()
         return buildMap {
             val task = ToolTask(context, request)
-            val allowScheduleTools = request.origin !is Origin.Scheduled
+            val interactive = request.origin !is Origin.Scheduled
             var hiddenNames: MutableSet<String>? = null
             for (provider in providers) {
                 for (tool in provider.tools(task)) {
@@ -174,7 +174,8 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
                         WorkspaceNeed.PROJECT -> context.scope !is WorkspaceScope.Project
                         WorkspaceNeed.ANY -> context.scope == null
                     }
-                    if (scopeMissing || (!allowScheduleTools && name.startsWith("schedule_"))) {
+                    // Scheduled tasks never get the schedule tools or the free shell (AD-6, AD-29): every command needs the owner.
+                    if (scopeMissing || (!interactive && (name.startsWith("schedule_") || name == SHELL_EXEC || name.startsWith(SHELL_PROCESS_PREFIX)))) {
                         val hidden = hiddenNames ?: HashSet<String>().also { hiddenNames = it }
                         hidden.add(name)
                         continue
@@ -189,6 +190,8 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
     private companion object {
         val namePattern = Regex("[a-z][a-z0-9_]{0,63}")
         val ownerPrefixes = listOf("shell_", "web_", "skill_", "schedule_")
+        const val SHELL_EXEC = "shell_exec"
+        const val SHELL_PROCESS_PREFIX = "shell_process_"
     }
 }
 

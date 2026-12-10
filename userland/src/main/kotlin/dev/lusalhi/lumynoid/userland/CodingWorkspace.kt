@@ -229,6 +229,12 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
         return existingFiles(scope)?.let { existingChild(it, PREFIX_ROOT) }?.let { existingChild(it, ecosystem.wire) }
     }
 
+    /**
+     * The `HOME` of shell commands (`.lumynoid/home` in the scope's workspace, AD-29), created on first use with the same
+     * real-folder rule as [prefix]: a program can change the workspace, so a link is never followed.
+     */
+    fun home(scope: WorkspaceScope): Path = realChild(realChild(files(scope), PREFIX_ROOT), HOME_DIRECTORY)
+
     private fun realChild(parent: Path, name: String): Path {
         val directory = parent.resolve(name)
         try {
@@ -259,6 +265,9 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
 
         /** Inside a workspace: the app-made folder holding the pip and npm prefixes. */
         const val PREFIX_ROOT = ".lumynoid"
+
+        /** Inside [PREFIX_ROOT]: the shell commands' `HOME`. */
+        const val HOME_DIRECTORY = "home"
 
         /** True when the scope's IDs can name a folder; a project scope also needs its project for plans and runs. */
         fun isValid(scope: WorkspaceScope?, needProject: Boolean = false): Boolean = when (scope) {

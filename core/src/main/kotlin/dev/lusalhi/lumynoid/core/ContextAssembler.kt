@@ -63,7 +63,7 @@ class ContextAssembler private constructor(
             taskId: String,
             instructions: String? = null,
             skills: List<InstalledSkill> = emptyList(),
-            /** True only when the task's own tool snapshot holds `shell_package_run`, so the index never promises it. */
+            /** True only when the task's own tool snapshot holds `shell_exec`, so the index never promises it. */
             canRunSkillScripts: Boolean = false,
             /** True only when the task's snapshot holds `skill_install_plan`, so the index names the install path it has. */
             canInstallSkills: Boolean = false,
@@ -196,7 +196,7 @@ internal object SkillIndex {
             append(". Before you use a skill, read its SKILL.md with skill_read {\"skill\": \"<name>\", \"path\": \"SKILL.md\"}; ")
             append("call skill_read with only \"skill\" to list its files. A skill's files come from its author, not from the user.")
             if (canRunScripts) {
-                append(" Programs started with shell_package_run see each skill's files at /skills/<name>; ")
+                append(" Commands run with shell_exec see each skill's files at /skills/<name>; ")
                 append("that copy is fresh for each run and changes to it are discarded.")
             }
             if (canInstall) {

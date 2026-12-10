@@ -7,7 +7,7 @@ import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
-import dev.lusalhi.lumynoid.userland.PackageRunTool.Companion.SKILLS_GUEST
+import dev.lusalhi.lumynoid.userland.ShellExecTool.Companion.SKILLS_GUEST
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -181,7 +181,7 @@ class PackagePlansTest {
         },
         usableSpace = { spaceFailure?.let { throw it }; freeBytes },
         // A skill store is wired, so a leak of /skills into a plan, install or removal would show; only the run tool may ask.
-        skillCopies = SkillWorkingCopies(files.root.toPath().resolve("skill-copies"), SkillFolderPort { error("only shell_package_run copies skills") }),
+        skillCopies = SkillWorkingCopies(files.root.toPath().resolve("skill-copies"), SkillFolderPort { error("only shell_exec copies skills") }),
     )
 
     private fun context(project: String? = "project-a", workspace: String? = "workspace-a") =
@@ -502,6 +502,64 @@ class PackagePlansTest {
         val outcome = plan(plans, *names, context = context)
         assertEquals(outcome.output, true, outcome.succeeded)
         return outcome.target!!
+    }
+
+    @Test
+    fun aShellRootMadeFromTheBaseKeepsAPlanMadeBeforeItValidAndTheInstallCopiesIt() {
+        installRootfs()
+        // PRoot's link2symlink leaves absolute links to the host path of the rootfs they were made in.
+        Files.createDirectories(base.resolve("bin"))
+        Files.createSymbolicLink(base.resolve("sh-link"), base.resolve("bin"))
+        val baseStatus = Files.readAllBytes(base.resolve("var/lib/dpkg/status"))
+        val plans = plans()
+        val digest = planned(plans, "python3")
+
+        val ready = run { plans.withShellRoot { it } } as ShellRoot.Ready
+        assertEquals(sharedRoot.toRealPath(), ready.root)
+        assertEquals("${spec.version} ${spec.sha256}\n", Files.readString(sharedRoot.resolve(PackagePlans.ROOT_MARKER)))
+        assertEquals(listOf("bash", "libc6"), Files.readAllLines(sharedRoot.resolve(PackagePlans.ROOT_BASE)))
+        assertArrayEquals(baseStatus, Files.readAllBytes(sharedRoot.resolve("var/lib/dpkg/status")))
+        assertEquals(sharedRoot.toRealPath().resolve("bin"), Files.readSymbolicLink(sharedRoot.resolve("sh-link")))
+        // The base rootfs is untouched, and nothing else is left in the environment folder.
+        assertArrayEquals(baseStatus, Files.readAllBytes(base.resolve("var/lib/dpkg/status")))
+        assertEquals(base.resolve("bin"), Files.readSymbolicLink(base.resolve("sh-link")))
+        assertEquals(setOf("root", "apt"), names(env))
+        // The same root again, not a second copy.
+        assertEquals(ready.root, (run { plans.withShellRoot { it } } as ShellRoot.Ready).root)
+
+        // The plan was made against the base; the environment made from it has the same version, digest and package state.
+        val installed = installPlan(plans, digest)
+        assertEquals(installed.output, true, installed.succeeded)
+        assertEquals("3.13.5-1", statusOf(sharedRoot).getValue("python3"))
+        assertEquals(listOf("bash", "libc6"), Files.readAllLines(sharedRoot.resolve(PackagePlans.ROOT_BASE)))
+    }
+
+    @Test
+    fun aShellRootWithoutABaseRootfsNeedsSetupAndADamagedRootIsNeverReplaced() {
+        val plans = plans()
+        assertEquals(ShellRoot.SetupRequired, run { plans.withShellRoot { it } })
+        assertFalse(Files.exists(env))
+
+        installRootfs()
+        Files.createDirectories(sharedRoot.resolve("usr"))
+        assertEquals(ShellRoot.Damaged, run { plans.withShellRoot { it } })
+        assertTrue(Files.isDirectory(sharedRoot.resolve("usr")))
+        assertEquals(setOf("root"), names(env))
+    }
+
+    @Test
+    fun aFailedShellRootCreationLeavesNoStageAndReleasesTheLock() {
+        installRootfs()
+        Files.delete(base.resolve("var/lib/dpkg/status"))
+        val plans = plans()
+        try {
+            run { plans.withShellRoot { error("must not run") } }
+            fail("A base without dpkg status was accepted")
+        } catch (_: java.io.IOException) {
+        }
+        assertEquals(emptySet<String>(), names(env))
+        // The lock is free again.
+        assertEquals(null, run { plans.withInstalledRoot { it } })
     }
 
     @Test

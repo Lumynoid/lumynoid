@@ -128,7 +128,7 @@ class SkillToolsTest {
     }
 
     @Test
-    fun theIndexListsNameDescriptionAndPathAndOnlyPromisesScriptsWherePackageRunExists() {
+    fun theIndexListsNameDescriptionAndPathAndOnlyPromisesScriptsWhereShellExecExists() {
         val skills = listOf(
             InstalledSkill("fixture", "Greets.\n  From  Python.", "1.0.0", fixture.manifest, null, null, null),
             InstalledSkill("legacy", null, null, fixture.manifest, null, null, null),
@@ -137,10 +137,10 @@ class SkillToolsTest {
         assertTrue("- fixture (/skills/fixture): Greets. From Python." in plain, plain)
         assertTrue("\n- legacy (/skills/legacy)" in plain, plain)
         assertTrue("skill_read" in plain)
-        assertFalse("shell_package_run" in plain)
+        assertFalse("shell_exec" in plain)
         assertFalse("script" in plain)
         val project = SkillIndex.message(skills, canRunScripts = true)!!
-        assertTrue("shell_package_run" in project)
+        assertTrue("Commands run with shell_exec see each skill's files at /skills/<name>" in project)
         assertTrue("/skills/<name>" in project)
         assertNull(SkillIndex.message(emptyList(), true))
     }
