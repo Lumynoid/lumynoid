@@ -5,6 +5,8 @@ import dev.lusalhi.lumynoid.core.SkillFile
 import dev.lusalhi.lumynoid.core.SkillFileRead
 import dev.lusalhi.lumynoid.core.SkillFolder
 import dev.lusalhi.lumynoid.core.SkillPlanInstall
+import dev.lusalhi.lumynoid.core.SkillPluginOrigin
+import dev.lusalhi.lumynoid.core.SkillPluginPart
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -24,6 +26,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -403,6 +406,54 @@ class InstalledSkillStoreTest {
         assertEquals(SkillPlanInstall.PLAN_CHANGED, store.installPlan("chat-1", alpha.digest))
         assertTrue(store.active().isEmpty())
         assertFalse(folders.resolve("alpha").exists())
+    }
+
+    // --- marketplace plugin origin (6.15)
+
+    @Test fun aPlanKeepsItsMarketplacePluginOriginAndAMalformedOriginIsDroppedWithoutLosingThePlan() = runTest {
+        val alpha = artifact("alpha", "first")
+        val origin = SkillPluginOrigin("acme-market", "docs", listOf(SkillPluginPart.AGENTS, SkillPluginPart.HOOKS))
+        val store = store()
+        assertEquals(origin, store.stage("chat-1", alpha, githubSource, commit, origin).plugin)
+        val pointer = plans.resolve("chat-1/plan.json")
+        val original = Json.parseToJsonElement(pointer.readText()) as JsonObject
+        assertEquals(1, (original["format"] as JsonPrimitive).content.toInt())
+        assertEquals(
+            Json.parseToJsonElement("""{"marketplace":"acme-market","name":"docs","skipped":["agents","hooks"]}"""),
+            original["plugin"],
+        )
+        assertEquals(origin, store().plan("chat-1")?.plugin)
+
+        // Each malformed plugin object reads as no origin; the plan itself still reads, with the same digest and source.
+        val malformed = listOf(
+            "\"plugin\"",
+            """{"marketplace":"acme-market","name":"docs"}""",
+            """{"marketplace":"acme-market","name":"docs","skipped":["agents"],"extra":1}""",
+            """{"marketplace":1,"name":"docs","skipped":[]}""",
+            """{"marketplace":"${"m".repeat(129)}","name":"docs","skipped":[]}""",
+            """{"marketplace":"acme\u0007","name":"docs","skipped":[]}""",
+            """{"marketplace":"acme-market","name":"","skipped":[]}""",
+            """{"marketplace":"acme-market","name":"docs","skipped":["commands","teleport"]}""",
+            """{"marketplace":"acme-market","name":"docs","skipped":["hooks","hooks"]}""",
+            """{"marketplace":"acme-market","name":"docs","skipped":"hooks"}""",
+        )
+        for (value in malformed) {
+            pointer.writeText(JsonObject(original + ("plugin" to Json.parseToJsonElement(value))).toString())
+            val plan = assertNotNull(store.plan("chat-1"), value)
+            assertNull(plan.plugin, value)
+            assertEquals(alpha.digest, plan.digest)
+            assertEquals(githubSource, plan.source)
+        }
+
+        // A plan.json from 6.14, with no plugin object, still reads.
+        pointer.writeText(JsonObject(original - "plugin").toString())
+        assertNull(assertNotNull(store.plan("chat-1")).plugin)
+        assertEquals(SkillPlanInstall.INSTALLED, store.installPlan("chat-1", alpha.digest))
+        assertEquals(alpha.digest, store.active().single().digest)
+
+        // Staging without an origin writes no plugin field.
+        store.stage("chat-2", artifact("beta", "second"), githubSource, commit)
+        assertFalse("plugin" in (Json.parseToJsonElement(plans.resolve("chat-2/plan.json").readText()) as JsonObject))
     }
 
     @Test fun plansAreDeletedWithTheirConversationAndSweptWhenTheConversationIsGone() = runTest {

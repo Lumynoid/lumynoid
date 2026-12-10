@@ -509,6 +509,45 @@ class SkillInstallationTest {
         assertEquals(0, fixture.toolCalls)
     }
 
+    /** 6.15: a marketplace plan's card names the plugin, the marketplace and the plugin parts that are not installed. */
+    @Test
+    fun aMarketplacePlanCardShowsThePluginTheMarketplaceAndTheSkippedParts() = runTest {
+        val fixture = Fixture(this)
+        val origin = SkillPluginOrigin(
+            "acme-market", "document-skills", listOf(SkillPluginPart.HOOKS, SkillPluginPart.COMMANDS, SkillPluginPart.MCP_SERVERS),
+        )
+        val plan = fixture.plans.stage(chat.conversationId, sample, GITHUB_SOURCE, COMMIT, origin)
+        val runner = fixture.runner(modelReply = installReply { plan.digest })
+        val task = runner.submit(chat)
+        runCurrent()
+
+        val card = runner.pendingApprovals.value.values.single().event.approval.call.description
+        assertEquals(SkillInstallTool.installDescription(plan), card)
+        assertEquals(JsonPrimitive("document-skills"), card.args["skillPlugin"])
+        assertEquals(JsonPrimitive("acme-market"), card.args["skillMarketplace"])
+        // Stable tokens in a fixed order, whatever order the resolver found them in.
+        assertEquals(JsonPrimitive("commands,hooks,mcp_servers"), card.args["skillSkippedParts"])
+        assertEquals(JsonPrimitive(COMMIT), card.args["skillCommit"])
+        assertTrue(runner.resolve(runner.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
+        assertEquals(sample.digest, fixture.store.open().active().single().digest)
+
+        // No skipped parts: the field is absent. No plugin: none of the plugin fields.
+        val bare = SkillInstallTool.installDescription(
+            fixture.plans.stage("other", sample, GITHUB_SOURCE, COMMIT, SkillPluginOrigin("m", "p", emptyList())),
+        )
+        val pluginKeys = setOf("skillPlugin", "skillMarketplace", "skillSkippedParts")
+        assertEquals(setOf("skillPlugin", "skillMarketplace"), bare.args.keys.intersect(pluginKeys))
+        val direct = SkillInstallTool.installDescription(fixture.plans.stage("direct", sample, GITHUB_SOURCE, COMMIT))
+        assertTrue(direct.args.keys.intersect(pluginKeys).isEmpty())
+        assertEquals(direct.args, card.args.filterKeys { it !in pluginKeys })
+
+        assertFailsWith<IllegalArgumentException> { SkillPluginOrigin("", "p", emptyList()) }
+        assertFailsWith<IllegalArgumentException> { SkillPluginOrigin("m", "p\u0000", emptyList()) }
+        assertFailsWith<IllegalArgumentException> { SkillPluginOrigin("m", "x".repeat(129), emptyList()) }
+    }
+
     @Test
     fun aPlanMadeInConversationAIsDeniedInConversationB() = runTest {
         val fixture = Fixture(this)
@@ -803,24 +842,33 @@ class SkillInstallationTest {
 
     /** One plan per conversation, held by value; [installPlan] publishes through the durable catalog. */
     class DurablePlans(private val store: DurableCatalog) : SkillPlanPort {
-        private val staged = mutableMapOf<String, Pair<SkillArtifact, String?>>()
+        private class Staged(val artifact: SkillArtifact, val commit: String?, val plugin: SkillPluginOrigin?)
+
+        private val staged = mutableMapOf<String, Staged>()
         /** Makes the next install find the staged files changed, as if the plan folder was edited after approval. */
         var filesChanged = false
 
-        override suspend fun stage(conversationId: String, artifact: SkillArtifact, source: String, commit: String?): SkillInstallPlan {
-            staged[conversationId] = artifact.withInstallApproval(source, artifact.localDocumentName) to commit
+        override suspend fun stage(
+            conversationId: String,
+            artifact: SkillArtifact,
+            source: String,
+            commit: String?,
+            plugin: SkillPluginOrigin?,
+        ): SkillInstallPlan {
+            staged[conversationId] = Staged(artifact.withInstallApproval(source, artifact.localDocumentName), commit, plugin)
             return checkNotNull(plan(conversationId))
         }
 
-        override fun plan(conversationId: String): SkillInstallPlan? = staged[conversationId]?.let { (artifact, commit) ->
+        override fun plan(conversationId: String): SkillInstallPlan? = staged[conversationId]?.let { entry ->
+            val artifact = entry.artifact
             SkillInstallPlan(
                 conversationId, artifact.id, artifact.version, artifact.packageName, checkNotNull(artifact.installSource),
-                artifact.localDocumentName, commit, artifact.manifest,
+                artifact.localDocumentName, entry.commit, artifact.manifest, entry.plugin,
             )
         }
 
         override suspend fun installPlan(conversationId: String, digest: String): SkillPlanInstall {
-            val artifact = staged[conversationId]?.first?.takeIf { it.digest == digest && !filesChanged }
+            val artifact = staged[conversationId]?.artifact?.takeIf { it.digest == digest && !filesChanged }
                 ?: return SkillPlanInstall.PLAN_CHANGED
             store.open().install(artifact)
             staged.remove(conversationId)

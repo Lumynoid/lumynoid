@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.SkillArtifact
+import dev.lusalhi.lumynoid.core.SkillPluginPart
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_INSTALL_WORKSPACE
 import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_PLAN_REGISTRY
@@ -97,6 +98,7 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
     "skillTotalBytes" -> value.content.toLongOrNull()?.let { bytes ->
         stringResource(R.string.tool_skill_total_bytes, Formatter.formatFileSize(LocalContext.current, bytes), bytes)
     } ?: value.content
+    "skillSkippedParts" -> skippedPartsText(value.content)
     "workspace" -> if (value.content == RUN_CARD_CHAT_WORKSPACE) stringResource(R.string.tool_workspace_this_chat) else value.content
     "location" -> when (value.content) {
         PACKAGE_LOCATION_GLOBAL -> stringResource(R.string.tool_location_global)
@@ -110,6 +112,23 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
         else -> value.content
     }
     else -> value.content
+}
+
+/** A marketplace plan's skipped plugin parts (6.15): each known token by its label; an unknown token stays as recorded. */
+@Composable
+private fun skippedPartsText(tokens: String): String {
+    val labels = tokens.split(',').filter { it.isNotEmpty() }.map { token ->
+        when (SkillPluginPart.ofToken(token)) {
+            SkillPluginPart.COMMANDS -> stringResource(R.string.tool_skill_part_commands)
+            SkillPluginPart.AGENTS -> stringResource(R.string.tool_skill_part_agents)
+            SkillPluginPart.HOOKS -> stringResource(R.string.tool_skill_part_hooks)
+            SkillPluginPart.MCP_SERVERS -> stringResource(R.string.tool_skill_part_mcp_servers)
+            SkillPluginPart.LSP_SERVERS -> stringResource(R.string.tool_skill_part_lsp_servers)
+            SkillPluginPart.OUTPUT_STYLES -> stringResource(R.string.tool_skill_part_output_styles)
+            null -> token
+        }
+    }
+    return labels.joinToString(", ")
 }
 
 /** The height after which a field scrolls, or null when the value is shown whole at its natural height. */

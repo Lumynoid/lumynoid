@@ -28,8 +28,8 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 /**
- * `web_search`, `web_read` and, with [skillSources], `skill_search` and `skill_install_plan`. All of them share one per-task
- * scope (AD-9, AD-21): the links the user typed, plus what approved searches returned.
+ * `web_search`, `web_read` and, with [skillSources], `skill_search`, `skill_marketplace` and `skill_install_plan`. All of them
+ * share one per-task scope (AD-9, AD-21): the links the user typed, plus what approved searches and listings returned.
  */
 internal class WebTools(
     private val transport: WebTransport,

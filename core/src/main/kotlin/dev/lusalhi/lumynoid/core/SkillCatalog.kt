@@ -302,6 +302,8 @@ class SkillInstallPlan(
     /** The GitHub commit SHA the folder was read at; null for archives. */
     val commit: String?,
     val manifest: SkillManifest,
+    /** The Claude marketplace plugin the folder was picked from (6.15); null for any other locator. */
+    val plugin: SkillPluginOrigin? = null,
 ) {
     val digest: String get() = manifest.digest
 
@@ -309,6 +311,48 @@ class SkillInstallPlan(
         private val commitPattern = Regex("[0-9a-f]{40}")
 
         fun isCommit(value: String): Boolean = commitPattern.matches(value)
+    }
+}
+
+/** The plugin parts a marketplace install never installs or runs (6.15): only the skill folder is installed. */
+enum class SkillPluginPart(val token: String) {
+    COMMANDS("commands"),
+    AGENTS("agents"),
+    HOOKS("hooks"),
+    MCP_SERVERS("mcp_servers"),
+    LSP_SERVERS("lsp_servers"),
+    OUTPUT_STYLES("output_styles"),
+    ;
+
+    companion object {
+        fun ofToken(token: String): SkillPluginPart? = entries.firstOrNull { it.token == token }
+    }
+}
+
+/**
+ * Where a marketplace skill came from (AD-21, 6.15): the marketplace's and the plugin's names, which are the author's data,
+ * and the parts of that plugin that are not installed, in [SkillPluginPart] order. Names are bounded and free of control
+ * characters; anything else is refused.
+ */
+class SkillPluginOrigin(val marketplace: String, val plugin: String, skippedParts: Collection<SkillPluginPart>) {
+    val skippedParts: List<SkillPluginPart> = SkillPluginPart.entries.filter { it in skippedParts }
+
+    init {
+        require(isValidName(marketplace) && isValidName(plugin)) { "Invalid plugin origin" }
+    }
+
+    override fun equals(other: Any?) = other is SkillPluginOrigin &&
+        other.marketplace == marketplace && other.plugin == plugin && other.skippedParts == skippedParts
+
+    override fun hashCode() = (marketplace.hashCode() * 31 + plugin.hashCode()) * 31 + skippedParts.hashCode()
+
+    override fun toString() = "SkillPluginOrigin($marketplace, $plugin, $skippedParts)"
+
+    companion object {
+        const val MAX_NAME_CHARS = 128
+
+        fun isValidName(name: String): Boolean =
+            name.length in 1..MAX_NAME_CHARS && name.isNotBlank() && name.none { it.isISOControl() } && name.hasVisibleScalars()
     }
 }
 
@@ -328,8 +372,17 @@ class SkillPlanChangedException : Exception("The stored skill plan changed")
  * conversation that staged a plan can install it.
  */
 interface SkillPlanPort {
-    /** Stores [artifact] as [conversationId]'s plan, bound to [source] and, for a GitHub folder, [commit]. */
-    suspend fun stage(conversationId: String, artifact: SkillArtifact, source: String, commit: String? = null): SkillInstallPlan
+    /**
+     * Stores [artifact] as [conversationId]'s plan, bound to [source] and, for a GitHub folder, [commit]; [plugin] records the
+     * marketplace plugin it was picked from.
+     */
+    suspend fun stage(
+        conversationId: String,
+        artifact: SkillArtifact,
+        source: String,
+        commit: String? = null,
+        plugin: SkillPluginOrigin? = null,
+    ): SkillInstallPlan
 
     /** The conversation's current plan, read from storage on every call; null when there is none or it cannot be read. */
     fun plan(conversationId: String): SkillInstallPlan?

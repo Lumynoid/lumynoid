@@ -73,7 +73,8 @@ internal class SkillSourceFixture : SkillTransport {
                 check(segments[0] == "repos") { url }
                 val repo = repos["${segments[1]}/${segments[2]}"] ?: return WebResponse(404)
                 when (segments[3]) {
-                    "commits" -> repo.refs[segments.drop(4).joinToString("/")]?.let { json(buildJsonObject { put("sha", it) }.toString()) }
+                    "commits" -> segments.drop(4).joinToString("/").let { ref -> repo.refs[ref] ?: ref.takeIf { it in repo.commits } }
+                        ?.let { json(buildJsonObject { put("sha", it) }.toString()) }
                         ?: WebResponse(422)
                     "git" -> {
                         check(segments[4] == "trees" && uri.rawQuery == "recursive=1") { url }
@@ -130,6 +131,40 @@ internal class SkillSourceFixture : SkillTransport {
             "skills/pdf/reference.md" to Blob("Reference.\n"),
             "skills/pdf/__pycache__/extract.cpython-312.pyc" to Blob("cache"),
             "skills/docx/SKILL.md" to Blob(document("docx")),
+        )
+
+        // --- Claude marketplace (6.15)
+
+        const val MARKETPLACE_LINK = "https://github.com/acme/market"
+        const val MARKETPLACE_NAME = "acme-market"
+
+        /**
+         * `acme/market`: plugin `alpha` in `./plugins/a` (skills `pdf` and `csv`, plus commands) and plugin `beta` from the
+         * `acme/beta-plugin` repository ([betaPluginRepo]). `plugins/c/skills/secret` exists but belongs to no plugin.
+         */
+        fun marketplaceRepo(marketplace: String = marketplaceJson()): Map<String, Blob> = mapOf(
+            ".claude-plugin/marketplace.json" to Blob(marketplace),
+            "README.md" to Blob("Marketplace\n"),
+            "plugins/a/skills/pdf/SKILL.md" to Blob(document("pdf")),
+            "plugins/a/skills/pdf/reference.md" to Blob("Reference.\n"),
+            "plugins/a/skills/csv/SKILL.md" to Blob(document("csv")),
+            "plugins/a/commands/run.md" to Blob("Run something.\n"),
+            "plugins/c/skills/secret/SKILL.md" to Blob(document("secret")),
+        )
+
+        fun marketplaceJson(plugins: String = """[
+            {"name":"alpha","source":"./plugins/a","description":"Alpha tools"},
+            {"name":"beta","source":{"source":"github","repo":"acme/beta-plugin"}}
+        ]""") = """{"name":"$MARKETPLACE_NAME","owner":{"name":"Acme"},"plugins":$plugins}"""
+
+        /** Plugin `beta`'s own repository: one skill `docx`, plus agents, hooks and an MCP server that are never installed. */
+        fun betaPluginRepo(): Map<String, Blob> = mapOf(
+            ".claude-plugin/plugin.json" to Blob("""{"name":"beta","description":"Beta"}"""),
+            "skills/docx/SKILL.md" to Blob(document("docx", "Write DOCX files.\n")),
+            "skills/docx/scripts/convert.py" to Blob("print('docx')\n", "100755"),
+            "agents/reviewer.md" to Blob("Review.\n"),
+            "hooks/hooks.json" to Blob("{}"),
+            ".mcp.json" to Blob("{}"),
         )
 
         fun searchReply(vararg ids: String = arrayOf(CANDIDATE, OTHER_CANDIDATE)) = json(buildJsonObject {

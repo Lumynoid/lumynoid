@@ -13,11 +13,15 @@ import dev.lusalhi.lumynoid.core.SkillInstallPlan
 import dev.lusalhi.lumynoid.core.SkillManifest
 import dev.lusalhi.lumynoid.core.SkillPlanInstall
 import dev.lusalhi.lumynoid.core.SkillPlanPort
+import dev.lusalhi.lumynoid.core.SkillPluginOrigin
+import dev.lusalhi.lumynoid.core.SkillPluginPart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
@@ -109,13 +113,14 @@ internal class InstalledSkillStore(
         artifact: SkillArtifact,
         source: String,
         commit: String?,
+        plugin: SkillPluginOrigin?,
     ): SkillInstallPlan {
         require(isValidConversationId(conversationId)) { "Invalid conversation ID" }
         require(commit == null || SkillInstallPlan.isCommit(commit)) { "Invalid commit" }
         val bound = artifact.withInstallApproval(source, artifact.localDocumentName.takeIf { source == SkillArtifact.LOCAL_SOURCE })
         return withContext(Dispatchers.IO) {
             synchronized(planLock) {
-                writePlan(conversationId, bound, commit)
+                writePlan(conversationId, bound, commit, plugin)
                 checkNotNull(readPlan(conversationId)?.takeIf { it.digest == bound.digest }) { "The staged plan did not read back" }
             }
         }
@@ -167,7 +172,7 @@ internal class InstalledSkillStore(
     private fun planDirectory(conversationId: String): Path = plans.toPath().toAbsolutePath().resolve(conversationId)
 
     /** Writes the folder beside `plan.json`, swaps `plan.json` to name it, then deletes the previous plan's folder. */
-    private fun writePlan(conversationId: String, artifact: SkillArtifact, commit: String?) {
+    private fun writePlan(conversationId: String, artifact: SkillArtifact, commit: String?, plugin: SkillPluginOrigin?) {
         val root = Files.createDirectories(plans.toPath().toAbsolutePath())
         root.parent?.let(::syncDirectory)
         val directory = Files.createDirectories(root.resolve(conversationId))
@@ -185,6 +190,13 @@ internal class InstalledSkillStore(
             artifact.localDocumentName?.let { put("localDocumentName", it) }
             commit?.let { put("commit", it) }
             artifact.packageName?.let { put("packageName", it) }
+            plugin?.let { origin ->
+                put(PLUGIN_KEY, buildJsonObject {
+                    put("marketplace", origin.marketplace)
+                    put("name", origin.plugin)
+                    put("skipped", buildJsonArray { origin.skippedParts.forEach { add(JsonPrimitive(it.token)) } })
+                })
+            }
         }
         val temporary = Files.createTempFile(directory, ".plan-", ".part")
         try {
@@ -232,6 +244,7 @@ internal class InstalledSkillStore(
                 SkillInstallPlan(
                     conversationId, front.name, front.version, pointer.string("packageName"), source,
                     pointer.string("localDocumentName").takeIf { source == SkillArtifact.LOCAL_SOURCE }, commit, manifest,
+                    pluginOrigin(pointer),
                 )
             }
         }
@@ -240,6 +253,23 @@ internal class InstalledSkillStore(
     } catch (_: IllegalArgumentException) {
         // Includes a SKILL.md that no longer parses.
         null
+    }
+
+    /**
+     * The optional `plugin` object of `plan.json` (6.15), read strictly: exactly `marketplace`, `name` and `skipped`, bounded
+     * names, known part tokens without repeats. Anything else drops the field and keeps the plan.
+     */
+    private fun pluginOrigin(pointer: JsonObject): SkillPluginOrigin? {
+        val value = pointer[PLUGIN_KEY] as? JsonObject ?: return null
+        if (value.keys != setOf("marketplace", "name", "skipped")) return null
+        val marketplace = value.string("marketplace") ?: return null
+        val name = value.string("name") ?: return null
+        val tokens = (value["skipped"] as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { token -> token.isString }?.content }
+            ?: return null
+        val parts = tokens.map { token -> token?.let(SkillPluginPart::ofToken) ?: return null }
+        if (parts.toSet().size != parts.size) return null
+        if (!SkillPluginOrigin.isValidName(marketplace) || !SkillPluginOrigin.isValidName(name)) return null
+        return SkillPluginOrigin(marketplace, name, parts)
     }
 
     /** The plan's whole folder as an artifact after every file matched the manifest; null when the plan is not [digest]. */
@@ -577,6 +607,7 @@ internal class InstalledSkillStore(
         const val FILES = "files"
         const val STAGE_PREFIX = ".stage-"
         const val PACKAGE_KEY = "package"
+        const val PLUGIN_KEY = "plugin"
         const val LEGACY_CLI_KEY = "cli"
         const val MAX_RECORD_BYTES = 4L * 1024 * 1024
         const val MAX_MANIFEST_BYTES = 2L * 1024 * 1024

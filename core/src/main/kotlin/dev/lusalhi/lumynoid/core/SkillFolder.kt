@@ -56,6 +56,17 @@ enum class SkillArchiveRejection {
 
     /** A redirect left the source's hosts, or there were too many. */
     REDIRECT_REJECTED,
+
+    // Claude marketplace rejections (6.15): no list and no plan.
+
+    /** The repository has no `.claude-plugin/marketplace.json`. */
+    MARKETPLACE_NOT_FOUND,
+
+    /** `marketplace.json` does not parse, is too large, or has no `plugins` array. */
+    MARKETPLACE_INVALID,
+
+    /** The marketplace lists no plugin with that name. */
+    PLUGIN_NOT_FOUND,
 }
 
 /** A typed rejection raised before any install card exists (AD-21). */

@@ -99,6 +99,14 @@ internal class SkillInstallTool(private val plans: SkillPlanPort, private val co
             plan.localDocumentName?.let { put("skillSourceDocument", JsonPrimitive(it)) }
             plan.commit?.let { put("skillCommit", JsonPrimitive(it)) }
             plan.packageName?.let { put("package", JsonPrimitive(it)) }
+            plan.plugin?.let { origin ->
+                put("skillPlugin", JsonPrimitive(origin.plugin))
+                put("skillMarketplace", JsonPrimitive(origin.marketplace))
+                // Stable tokens; the app shows each with its own label.
+                if (origin.skippedParts.isNotEmpty()) {
+                    put("skillSkippedParts", JsonPrimitive(origin.skippedParts.joinToString(",") { it.token }))
+                }
+            }
             put("skillRevision", JsonPrimitive(manifest.digest))
             put("skillFileCount", JsonPrimitive(manifest.entries.size))
             put("skillTotalBytes", JsonPrimitive(manifest.totalBytes))

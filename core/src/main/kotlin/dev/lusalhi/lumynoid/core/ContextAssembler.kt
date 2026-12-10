@@ -201,7 +201,8 @@ internal object SkillIndex {
             }
             if (canInstall) {
                 append(" To install another skill, find it with skill_search or a link, check it with skill_install_plan, ")
-                append("then call skill_install with the plan digest.")
+                append("then call skill_install with the plan digest. For a Claude plugin marketplace link, list its skills ")
+                append("with skill_marketplace and pass the chosen id to skill_install_plan.")
             }
             append("\n")
             for (skill in skills) {

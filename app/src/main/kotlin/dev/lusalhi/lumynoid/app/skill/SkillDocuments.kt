@@ -66,4 +66,7 @@ internal fun skillRejectionMessage(reason: SkillArchiveRejection): Int = when (r
     SkillArchiveRejection.RATE_LIMITED -> R.string.skill_reject_rate_limited
     SkillArchiveRejection.DOWNLOAD_FAILED -> R.string.skill_reject_download_failed
     SkillArchiveRejection.REDIRECT_REJECTED -> R.string.skill_reject_redirect
+    SkillArchiveRejection.MARKETPLACE_NOT_FOUND -> R.string.skill_reject_marketplace_not_found
+    SkillArchiveRejection.MARKETPLACE_INVALID -> R.string.skill_reject_marketplace_invalid
+    SkillArchiveRejection.PLUGIN_NOT_FOUND -> R.string.skill_reject_plugin_not_found
 }

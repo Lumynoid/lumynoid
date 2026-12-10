@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.lusalhi.lumynoid.app.SkillSourceFixture.Companion.CANDIDATE
+import dev.lusalhi.lumynoid.app.SkillSourceFixture.Companion.MARKETPLACE_LINK
 import dev.lusalhi.lumynoid.app.SkillSourceFixture.Companion.TREE_LINK
 import dev.lusalhi.lumynoid.app.skill.SkillSourceTools
 import dev.lusalhi.lumynoid.app.skill.SkillSources
@@ -119,6 +120,49 @@ class SkillSourceConfirmationTest {
         assertEquals("No plan was made: repository not found.", result.output)
         assertEquals(null, chat.data.skillPlans.plan(chat.conversationId))
         await("No plan was made: repository not found.")
+    }
+
+    /**
+     * Story 6.15, main path: one message gives a marketplace link and a skill name. The listing and the download run without
+     * a card; the `skill_marketplace` row's output lists both plugins' skills, and the only card is the install card, which
+     * names the plugin, the marketplace and the plugin parts that are not installed.
+     */
+    @Test
+    fun aMarketplaceLinkAndASkillNameInOneMessageShowOnlyTheInstallCard() = withChat { chat ->
+        val market = chat.fixture.repo("acme/market").commit("main", SkillSourceFixture.marketplaceRepo())
+        val beta = chat.fixture.repo("acme/beta-plugin").commit("main", SkillSourceFixture.betaPluginRepo())
+        val pick = "marketplace:acme/market@$market/beta/docx"
+        chat.reply(
+            call("skill_marketplace", """{"locator":"$MARKETPLACE_LINK"}"""),
+            call("skill_install_plan", """{"locator":"$pick"}"""),
+            { request -> call("skill_install", """{"plan":"${planDigest(request)}"}""")(request) },
+            text("Installed docx."),
+        )
+        val id = chat.submit("pasang skill docx dari $MARKETPLACE_LINK")
+        val card = chat.approval()
+        assertEquals("skill_install", card.call.call.name)
+        assertEquals(beta, card.call.description.args.getValue("skillCommit").content)
+
+        // The one card: plugin, marketplace and skipped parts on its face.
+        await(app.getString(R.string.tool_field_skill_skipped_parts), scroll = true)
+        val skipped = listOf(R.string.tool_skill_part_agents, R.string.tool_skill_part_hooks, R.string.tool_skill_part_mcp_servers)
+            .joinToString(", ") { app.getString(it) }
+        await(skipped, scroll = true)
+        await(app.getString(R.string.tool_field_skill_marketplace), scroll = true)
+        await(SkillSourceFixture.MARKETPLACE_NAME, scroll = true)
+        tap(await(app.getString(R.string.approval_approve), scroll = true))
+        val log = chat.finished(id)
+        assertEquals(listOf("skill_install"), log.filterIsInstance<TaskEvent.ApprovalRequested>().map { it.approval.call.call.name })
+        val installed = runBlocking { chat.data.skills.active() }.single()
+        assertEquals("docx", installed.id)
+        assertEquals(card.call.description.args.getValue("skillRevision").content, installed.digest)
+
+        // The approved card is one line now; the listing row above it opens to an output preview of both plugins' skills.
+        tap(clickableAncestor(awaitContaining(app.getString(R.string.tool_skill_marketplace), backward = true)))
+        for (skill in listOf("alpha/csv", "alpha/pdf", "beta/docx")) {
+            awaitContaining("\"id\":\"marketplace:acme/market@$market/$skill\"", backward = true)
+        }
+        assertEquals(null, chat.data.skillPlans.plan(chat.conversationId))
     }
 
     private inner class Chat(val data: LumynoidData, val conversationId: String, scope: CoroutineScope) {
@@ -268,6 +312,24 @@ class SkillSourceConfirmationTest {
             SystemClock.sleep(if (scroll) 350 else 100)
         } while (SystemClock.uptimeMillis() < deadline)
         error("Not visible: $label")
+    }
+
+    /** Waits for a node whose text holds [part], such as one line of a tool's output preview. */
+    private fun awaitContaining(part: String, backward: Boolean = false): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        do {
+            val root = automation.rootInActiveWindow
+            find(root) { it.text?.toString()?.contains(part) == true }?.let { return it }
+            if (backward) find(root) { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            SystemClock.sleep(if (backward) 350 else 100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Not visible: $part")
+    }
+
+    private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        var current: AccessibilityNodeInfo? = node
+        while (current != null && !current.isClickable) current = current.parent
+        return checkNotNull(current) { "No clickable row around ${node.text}" }
     }
 
     private fun find(node: AccessibilityNodeInfo?, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {

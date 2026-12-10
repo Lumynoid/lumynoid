@@ -88,6 +88,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "skill_read" -> R.string.tool_skill_read
     "skill_search" -> R.string.tool_skill_search
     "skill_install_plan" -> R.string.tool_skill_install_plan
+    "skill_marketplace" -> R.string.tool_skill_marketplace
     "skill_run" -> R.string.tool_skill_run
     "skill_account_pair" -> R.string.tool_skill_account_pair
     "skill_account_read" -> R.string.tool_skill_account_read
@@ -273,7 +274,7 @@ internal val TOOL_CARD_KEYS = listOf(
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE,
     "web_search", "web_read",
-    "skill_install", "skill_read", "skill_search", "skill_install_plan",
+    "skill_install", "skill_read", "skill_search", "skill_install_plan", "skill_marketplace",
     // History only: the isolated skill runtime was removed in 6.12.
     "skill_run", "skill_account_pair", "skill_account_read",
     "skill_financial_preview", "skill_financial_execute",
@@ -305,6 +306,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     "skill_read" -> R.drawable.ic_lucide_files
     "skill_search" -> R.drawable.ic_lucide_search
     "skill_install_plan" -> R.drawable.ic_lucide_hard_drive_download
+    "skill_marketplace" -> R.drawable.ic_lucide_scroll_text
     "skill_account_pair", "skill_account_read" -> R.drawable.ic_lucide_key_round
     "skill_financial_preview", "skill_financial_execute" -> R.drawable.ic_lucide_shield_check
     else -> TOOL_ICON_DEFAULT
@@ -688,6 +690,10 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "skillCommit" -> R.string.tool_field_skill_commit
     "locator" -> R.string.tool_field_locator
     "host" -> R.string.tool_field_host
+    "plugin" -> R.string.tool_field_plugin
+    "skillPlugin" -> R.string.tool_field_skill_plugin
+    "skillMarketplace" -> R.string.tool_field_skill_marketplace
+    "skillSkippedParts" -> R.string.tool_field_skill_skipped_parts
     "offset" -> R.string.tool_field_offset
     "skillAccountReads" -> R.string.tool_field_skill_account_reads
     "financialAsset" -> R.string.tool_field_financial_asset
@@ -717,12 +723,12 @@ private val SCHEDULE_SUMMARY_KEYS = setOf(
     ScheduleToolProvider.CARD_DELETE,
 )
 internal val APPROVAL_SUMMARY_FIELDS =
-    setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "locator", "host", "skill", "skillVersion",
+    setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "locator", "host", "plugin", "skill", "skillVersion",
         "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet",
         "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
 /** Skill cards: since 6.13 the revision, file count, total size and file list of the folder; older keys stay for old chats. */
 internal val SKILL_GRANT_SUMMARY_FIELDS = APPROVAL_SUMMARY_FIELDS +
-    setOf("skillSourceDocument", "skillCommit", "skillRevision", "skillFileCount", "skillTotalBytes", "skillFiles",
+    setOf("skillSourceDocument", "skillCommit", "skillPlugin", "skillMarketplace", "skillSkippedParts", "skillRevision", "skillFileCount", "skillTotalBytes", "skillFiles",
         "skillArchiveSha256", "skillSha256", "skillOfflineCommands", "skillAccountReads")
 /**
  * Package cards show what is installed, from where and into which environment on the card face; the digest is a detail. The

@@ -40,6 +40,9 @@
     <string name="skill_reject_rate_limited">GitHub’s hourly limit for requests without an account is used up. Try again later. Nothing was installed.</string>
     <string name="skill_reject_download_failed">The download failed. Nothing was installed.</string>
     <string name="skill_reject_redirect">The download redirected to another site or too many times. Nothing was installed.</string>
+    <string name="skill_reject_marketplace_not_found">This repository has no Claude marketplace. Nothing was installed.</string>
+    <string name="skill_reject_marketplace_invalid">This marketplace’s marketplace.json isn’t valid. Nothing was installed.</string>
+    <string name="skill_reject_plugin_not_found">The marketplace has no plugin with that name. Nothing was installed.</string>
 
     <string name="conversations_needs_you">Needs you</string>
     <string name="conversations_group_today">Chats · today</string>
@@ -396,6 +399,7 @@
     <string name="tool_skill_install">Install skill</string>
     <string name="tool_skill_search">Search for skills</string>
     <string name="tool_skill_install_plan">Download a skill to review</string>
+    <string name="tool_skill_marketplace">List a marketplace’s skills</string>
     <string name="tool_skill_read">Read skill file</string>
     <string name="tool_skill_run">Run isolated CLI skill</string>
     <string name="tool_skill_account_pair">Connect read-only skill account</string>
@@ -426,6 +430,16 @@
     <string name="tool_field_skill_commit">Commit</string>
     <string name="tool_field_locator">Skill source</string>
     <string name="tool_field_host">Download host</string>
+    <string name="tool_field_plugin">Plugin</string>
+    <string name="tool_field_skill_plugin">Plugin</string>
+    <string name="tool_field_skill_marketplace">Marketplace</string>
+    <string name="tool_field_skill_skipped_parts">Not installed from this plugin</string>
+    <string name="tool_skill_part_commands">commands</string>
+    <string name="tool_skill_part_agents">agents</string>
+    <string name="tool_skill_part_hooks">hooks</string>
+    <string name="tool_skill_part_mcp_servers">MCP servers</string>
+    <string name="tool_skill_part_lsp_servers">LSP servers</string>
+    <string name="tool_skill_part_output_styles">output styles</string>
     <string name="tool_skill_total_bytes">%1$s (%2$d bytes)</string>
     <string name="tool_field_offset">Offset</string>
     <string name="tool_field_financial_asset">Asset</string>
