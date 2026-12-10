@@ -1,7 +1,17 @@
 package dev.lusalhi.lumynoid.app
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -121,7 +131,13 @@ internal fun LumynoidIconButton(
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
 ) {
-    IconButton(onClick = onClick, modifier = modifier.size(IconSlot), enabled = enabled) {
+    val interaction = remember { MutableInteractionSource() }
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.size(IconSlot).pressScale(interaction, pressedScale = 0.88f),
+        enabled = enabled,
+        interactionSource = interaction,
+    ) {
         LucideIcon(icon, contentDescription, size = iconSize)
     }
 }
@@ -137,10 +153,12 @@ internal fun PrimaryButton(
     /** An 18 dp icon after the text, such as an arrow. */
     @DrawableRes trailingIcon: Int? = null,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
-        modifier = modifier.height(ButtonHeight),
+        modifier = modifier.height(ButtonHeight).pressScale(interaction),
         enabled = enabled,
+        interactionSource = interaction,
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
@@ -164,10 +182,12 @@ internal fun SecondaryButton(
     @DrawableRes icon: Int? = null,
 ) {
     val colors = LumynoidTheme.colors
+    val interaction = remember { MutableInteractionSource() }
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.height(ButtonHeight),
+        modifier = modifier.height(ButtonHeight).pressScale(interaction),
         enabled = enabled,
+        interactionSource = interaction,
         shape = CircleShape,
         colors = ButtonDefaults.outlinedButtonColors(
             contentColor = colors.text,
@@ -311,10 +331,12 @@ internal fun LumynoidBottomSheet(
 /** The destructive action: 48 dp tall pill in the error colour, for the final Delete in a confirmation sheet. */
 @Composable
 internal fun DangerButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val interaction = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
-        modifier = modifier.height(ButtonHeight),
+        modifier = modifier.height(ButtonHeight).pressScale(interaction),
         enabled = enabled,
+        interactionSource = interaction,
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.error,
@@ -391,12 +413,15 @@ internal fun GroupLabel(text: String, modifier: Modifier = Modifier, color: Colo
 @Composable
 internal fun LumynoidFab(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = LumynoidTheme.colors
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier
+            .pressScale(interaction, pressedScale = 0.94f)
             .shadow(16.dp, CircleShape, ambientColor = Color(0x33000000), spotColor = Color(0x33000000))
             .height(52.dp)
+            .clip(CircleShape)
             .background(colors.signal, CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -624,10 +649,12 @@ internal fun SmallPill(
     @DrawableRes icon: Int? = null,
 ) {
     val colors = LumynoidTheme.colors
+    val interaction = remember { MutableInteractionSource() }
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.height(38.dp),
+        modifier = modifier.height(38.dp).pressScale(interaction),
         enabled = enabled,
+        interactionSource = interaction,
         shape = CircleShape,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.text, disabledContentColor = colors.text3),
         border = BorderStroke(1.dp, colors.borderStrong),
@@ -654,8 +681,11 @@ internal fun LumynoidSwitch(
     contentDescription: String? = null,
 ) {
     val colors = LumynoidTheme.colors
-    val track = if (checked) colors.signal else colors.fillStrong
-    val thumb = if (checked) colors.onSignal else colors.bg
+    val track by animateColorAsState(if (checked) colors.signal else colors.fillStrong, LumynoidMotion.standard(), label = "switch-track")
+    val thumb by animateColorAsState(if (checked) colors.onSignal else colors.bg, LumynoidMotion.standard(), label = "switch-thumb")
+    // 44 dp track, 3 dp padding each side, 20 dp thumb: the thumb travels 18 dp.
+    val travel by animateDpAsState(if (checked) 18.dp else 0.dp, LumynoidMotion.snappy(), label = "switch-thumb-offset")
+    val shadow by animateDpAsState(if (checked) 0.dp else 1.dp, LumynoidMotion.standard(), label = "switch-thumb-shadow")
     Box(
         modifier
             .size(width = 44.dp, height = 26.dp)
@@ -664,12 +694,13 @@ internal fun LumynoidSwitch(
             .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
             .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier)
             .padding(horizontal = 3.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             Modifier
+                .offset(x = travel)
                 .size(20.dp)
-                .then(if (checked) Modifier else Modifier.shadow(1.dp, CircleShape))
+                .shadow(shadow, CircleShape)
                 .background(thumb, CircleShape),
         )
     }
@@ -696,13 +727,20 @@ internal fun <T> LumynoidSegmented(
     ) {
         for (option in options) {
             val isSelected = option == selected
+            val segment by animateColorAsState(
+                if (isSelected) colors.bg else colors.bg.copy(alpha = 0f), LumynoidMotion.standard(), label = "segment",
+            )
+            val lift by animateDpAsState(if (isSelected) 1.dp else 0.dp, LumynoidMotion.standard(), label = "segment-lift")
+            val textColor by animateColorAsState(
+                if (isSelected) colors.text else colors.text2, LumynoidMotion.standard(), label = "segment-text",
+            )
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxSize()
-                    .then(if (isSelected) Modifier.shadow(1.dp, RoundedCornerShape(10.dp)) else Modifier)
+                    .shadow(lift, RoundedCornerShape(10.dp))
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (isSelected) colors.bg else Color.Transparent)
+                    .background(segment)
                     .selectable(selected = isSelected, enabled = enabled, role = role) { onSelect(option) },
                 contentAlignment = Alignment.Center,
             ) {
@@ -711,7 +749,7 @@ internal fun <T> LumynoidSegmented(
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                     ),
-                    color = if (isSelected) colors.text else colors.text2,
+                    color = textColor,
                     maxLines = 1,
                 )
             }
@@ -732,12 +770,14 @@ internal fun BannerCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = LumynoidTheme.colors
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier
             .fillMaxWidth()
+            .pressScale(interaction, pressedScale = 0.98f)
             .clip(LumynoidShapes.card)
             .border(1.dp, colors.borderStrong, LumynoidShapes.card)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -855,6 +895,17 @@ internal fun LumynoidMenu(
                 }
                 .padding(start = MenuShadowSide, end = MenuShadowSide, top = MenuShadowTop, bottom = MenuShadowBottom),
         ) {
+            // Grows out of the corner of the button that opened it.
+            val opened = remember { MutableTransitionState(false).apply { targetState = true } }
+            AnimatedVisibility(
+                visibleState = opened,
+                enter = fadeIn(tween(LumynoidMotion.SHORT)) +
+                    scaleIn(
+                        tween(LumynoidMotion.MEDIUM, easing = LumynoidMotion.EnterEasing),
+                        initialScale = 0.85f,
+                        transformOrigin = TransformOrigin(1f, 0f),
+                    ),
+            ) {
             Column(
                 Modifier
                     .width(272.dp)
@@ -866,6 +917,7 @@ internal fun LumynoidMenu(
                     .padding(vertical = 6.dp),
                 content = content,
             )
+            }
         }
     }
 }

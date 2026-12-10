@@ -223,43 +223,47 @@ private fun ScheduleList(
             ) {
                 if (schedules.isEmpty()) {
                     item(key = "empty") {
-                        Text(
-                            stringResource(R.string.schedules_empty),
-                            Modifier.padding(vertical = 12.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.text3,
-                        )
+                        AnimatedRow {
+                            Text(
+                                stringResource(R.string.schedules_empty),
+                                Modifier.padding(vertical = 12.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.text3,
+                            )
+                        }
                     }
                 }
                 items(schedules, key = { it.id }) { task ->
-                    ScheduledTaskRow(
-                        task = task,
-                        targetLabel = when (val target = resolveScheduleTarget(task.projectId, projectsById)) {
-                            ScheduleTargetDisplay.None -> null
-                            else -> formatScheduleTargetLabel(context, target)
-                        },
-                        canScheduleExactAlarms = canScheduleExactAlarms,
-                        toggling = task.id in togglingIds,
-                        onOpen = { onOpenConversation(task.conversationId) },
-                        onActions = { actionsId = task.id },
-                        onToggle = { checked ->
-                            if (task.id in togglingIds) return@ScheduledTaskRow
-                            togglingIds = togglingIds + task.id
-                            onToggleSchedule(task.id, checked) { result ->
-                                togglingIds = togglingIds - task.id
-                                when (result) {
-                                    is ScheduleUpdateResult.Updated -> if (result.pausedForPermission) {
-                                        Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
+                    AnimatedRow {
+                        ScheduledTaskRow(
+                            task = task,
+                            targetLabel = when (val target = resolveScheduleTarget(task.projectId, projectsById)) {
+                                ScheduleTargetDisplay.None -> null
+                                else -> formatScheduleTargetLabel(context, target)
+                            },
+                            canScheduleExactAlarms = canScheduleExactAlarms,
+                            toggling = task.id in togglingIds,
+                            onOpen = { onOpenConversation(task.conversationId) },
+                            onActions = { actionsId = task.id },
+                            onToggle = { checked ->
+                                if (task.id in togglingIds) return@ScheduledTaskRow
+                                togglingIds = togglingIds + task.id
+                                onToggleSchedule(task.id, checked) { result ->
+                                    togglingIds = togglingIds - task.id
+                                    when (result) {
+                                        is ScheduleUpdateResult.Updated -> if (result.pausedForPermission) {
+                                            Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
+                                        }
+                                        ScheduleUpdateResult.InvalidInput ->
+                                            Toast.makeText(context, R.string.schedule_reenable_past_once, Toast.LENGTH_LONG).show()
+                                        ScheduleUpdateResult.NotFound ->
+                                            Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
+                                        null -> Unit
                                     }
-                                    ScheduleUpdateResult.InvalidInput ->
-                                        Toast.makeText(context, R.string.schedule_reenable_past_once, Toast.LENGTH_LONG).show()
-                                    ScheduleUpdateResult.NotFound ->
-                                        Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
-                                    null -> Unit
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }

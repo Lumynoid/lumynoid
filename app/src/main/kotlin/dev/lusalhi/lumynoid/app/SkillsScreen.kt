@@ -70,72 +70,82 @@ internal fun SkillsScreen(
         )
         LazyColumn(Modifier.weight(1f)) {
             item(key = "intro") {
-                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(
-                        stringResource(R.string.skills_intro),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        color = colors.text2,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth().background(colors.fill, LumynoidShapes.card).padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            Modifier.size(36.dp).background(colors.bg, RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center,
+                AnimatedRow {
+                    Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(
+                            stringResource(R.string.skills_intro),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                            color = colors.text2,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().background(colors.fill, LumynoidShapes.card).padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            LucideIcon(R.drawable.ic_lucide_file_text, contentDescription = null, size = 18.dp, tint = colors.text)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                stringResource(R.string.skills_guidance_title),
-                                style = MaterialTheme.typography.titleMedium, color = colors.text,
-                            )
-                            Text(
-                                stringResource(R.string.skills_guidance_body),
-                                style = MaterialTheme.typography.bodyMedium, color = colors.text2,
-                            )
+                            Box(
+                                Modifier.size(36.dp).background(colors.bg, RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                LucideIcon(R.drawable.ic_lucide_file_text, contentDescription = null, size = 18.dp, tint = colors.text)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.skills_guidance_title),
+                                    style = MaterialTheme.typography.titleMedium, color = colors.text,
+                                )
+                                Text(
+                                    stringResource(R.string.skills_guidance_body),
+                                    style = MaterialTheme.typography.bodyMedium, color = colors.text2,
+                                )
+                            }
                         }
                     }
                 }
             }
             item(key = "installed-label") {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GroupLabel(stringResource(R.string.skills_installed), Modifier.weight(1f))
-                    skills?.let {
-                        Text(
-                            resources.getQuantityString(R.plurals.skills_count, it.size, it.size),
-                            style = MaterialTheme.typography.labelSmall, color = colors.text3,
-                        )
+                AnimatedRow {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GroupLabel(stringResource(R.string.skills_installed), Modifier.weight(1f))
+                        skills?.let {
+                            Text(
+                                resources.getQuantityString(R.plurals.skills_count, it.size, it.size),
+                                style = MaterialTheme.typography.labelSmall, color = colors.text3,
+                            )
+                        }
                     }
+                    HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)
                 }
-                HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.border)
             }
             if (skills != null && skills.isEmpty()) {
                 item(key = "empty") {
-                    Text(
-                        stringResource(R.string.skills_empty),
-                        Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodyMedium, color = colors.text3,
-                    )
+                    AnimatedRow {
+                        Text(
+                            stringResource(R.string.skills_empty),
+                            Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = colors.text3,
+                        )
+                    }
                 }
             }
             items(skills.orEmpty(), key = { "skill:" + it.id }) { skill ->
-                SkillRow(skill, onRemove = { removing = skill.id })
+                AnimatedRow {
+                    SkillRow(skill, onRemove = { removing = skill.id })
+                }
             }
             item(key = "footer") {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    LucideIcon(R.drawable.ic_lucide_info, contentDescription = null, size = 16.dp, tint = colors.text3)
-                    Text(
-                        stringResource(R.string.skills_footer),
-                        style = MaterialTheme.typography.bodySmall, color = colors.text2,
-                    )
+                AnimatedRow {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LucideIcon(R.drawable.ic_lucide_info, contentDescription = null, size = 16.dp, tint = colors.text3)
+                        Text(
+                            stringResource(R.string.skills_footer),
+                            style = MaterialTheme.typography.bodySmall, color = colors.text2,
+                        )
+                    }
                 }
             }
         }

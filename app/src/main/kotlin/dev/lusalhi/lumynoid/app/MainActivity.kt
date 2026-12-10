@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -198,172 +200,210 @@ internal fun Screens(
     val context = LocalContext.current
     // Kept here, above the screen switch, so leaving the chat and coming back does not offer the same setup sheet again.
     var shownSetupSheets by rememberSaveable { mutableStateOf(ArrayList<String>()) }
-    when (state.screen) {
-        Screen.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        }
-        Screen.PROVIDER -> {
-            LaunchedEffect(Unit) { providers.refresh() }
-            ProvidersRoute(
-                providers,
-                canLeave = state.providerConfigured,
-                onLeave = viewModel::closeProvider,
-                onFirstRunDone = viewModel::providerReady,
-                themeMode = themeMode,
-                onThemeMode = onThemeMode,
-            )
-        }
-        Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS -> {
-            // Keep the unsent draft when opening the action log or Web Search settings.
-            val chatSaveable = rememberSaveableStateHolder()
-            var selected by remember(state.conversationId, state.screen, state.approvalFocus) {
-                mutableStateOf<IndexedValue<ArtifactIdentity>?>(null)
+    // Keeps the unsent draft while the action log or Web Search settings is open. Above the animated switch so the
+    // chat and the screen it opened can both be on screen during the transition; dropped once the chat group is left.
+    val chatSaveable = rememberSaveableStateHolder()
+    LaunchedEffect(state.screen) {
+        if (state.screen !in ChatGroup) chatSaveable.removeState(CHAT_STATE_KEY)
+    }
+    var selected by remember(state.conversationId, state.screen, state.approvalFocus) {
+        mutableStateOf<IndexedValue<ArtifactIdentity>?>(null)
+    }
+    val openArtifact: (ArtifactIdentity) -> Unit = { artifact ->
+        artifact.publishedIndex(state.conversationId, state.events)?.let { index ->
+            if (artifact.isHtml()) {
+                context.startActivity(ArtifactHtmlActivity.intent(context, artifact, index))
+            } else {
+                selected = IndexedValue(index, artifact)
             }
-            val openArtifact: (ArtifactIdentity) -> Unit = { artifact ->
-                artifact.publishedIndex(state.conversationId, state.events)?.let { index ->
-                    if (artifact.isHtml()) {
-                        context.startActivity(ArtifactHtmlActivity.intent(context, artifact, index))
+        }
+    }
+    // The last project page, so the project screen keeps its content while it animates away.
+    var lastProject by remember { mutableStateOf(state.projectPage) }
+    if (state.projectPage != null && state.projectPage != lastProject) lastProject = state.projectPage
+
+    AnimatedContent(
+        targetState = state.screen,
+        modifier = Modifier.fillMaxSize(),
+        transitionSpec = { depthTransition(initialState.depth, targetState.depth) },
+        label = "screen",
+    ) { screen ->
+        // Opaque, so the two screens of a transition never show through each other.
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            when (screen) {
+                Screen.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                Screen.PROVIDER -> {
+                    LaunchedEffect(Unit) { providers.refresh() }
+                    ProvidersRoute(
+                        providers,
+                        canLeave = state.providerConfigured,
+                        onLeave = viewModel::closeProvider,
+                        onFirstRunDone = viewModel::providerReady,
+                        themeMode = themeMode,
+                        onThemeMode = onThemeMode,
+                    )
+                }
+                Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS -> {
+                    if (screen == Screen.CHAT) {
+                        chatSaveable.SaveableStateProvider(CHAT_STATE_KEY) {
+                            ChatScreen(
+                                state = state,
+                                onSend = viewModel::send,
+                                onStop = viewModel::stop,
+                                onOpenProvider = viewModel::openProvider,
+                                onOpenWebSearchSettings = viewModel::openWebSearchSettings,
+                                onOpenConversations = viewModel::openConversations,
+                                onNewConversation = viewModel::newConversation,
+                                onApprovalDecision = viewModel::resolveApproval,
+                                onOpenActionLog = viewModel::openActionLog,
+                                onOpenArtifact = openArtifact,
+                                shownSetupSheetIds = shownSetupSheets,
+                                onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
+                            )
+                        }
+                    } else if (screen == Screen.WEB_SEARCH_SETTINGS) {
+                        WebSearchSettingsScreen(webSearchSettings, onBack = viewModel::closeWebSearchSettings)
                     } else {
-                        selected = IndexedValue(index, artifact)
+                        state.conversationId?.let { id ->
+                            ActionLogScreen(
+                                conversationId = id,
+                                events = state.events,
+                                title = state.title,
+                                onBack = viewModel::closeActionLog,
+                                onOpenArtifact = openArtifact,
+                            )
+                        }
                     }
                 }
-            }
-            if (state.screen == Screen.CHAT) {
-                chatSaveable.SaveableStateProvider("chat") {
-                    ChatScreen(
-                        state = state,
-                        onSend = viewModel::send,
-                        onStop = viewModel::stop,
+                Screen.CONVERSATIONS -> {
+                    val marks = rememberConversationMarks(state)
+                    ConversationsScreen(
+                        conversations = state.conversations,
+                        projects = state.projects,
+                        marks = marks,
+                        deletingProjectIds = state.deletingProjectIds,
+                        providerConfigured = state.providerConfigured,
                         onOpenProvider = viewModel::openProvider,
-                        onOpenWebSearchSettings = viewModel::openWebSearchSettings,
-                        onOpenConversations = viewModel::openConversations,
-                        onNewConversation = viewModel::newConversation,
-                        onApprovalDecision = viewModel::resolveApproval,
-                        onOpenActionLog = viewModel::openActionLog,
-                        onOpenArtifact = openArtifact,
-                        shownSetupSheetIds = shownSetupSheets,
-                        onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
+                        onOpen = viewModel::openConversation,
+                        onOpenProject = viewModel::openProject,
+                        onNew = viewModel::newConversation,
+                        onRename = viewModel::renameConversation,
+                        onDelete = viewModel::deleteConversation,
+                        onCreateProject = viewModel::createProject,
+                        onDeleteProject = viewModel::deleteProject,
+                        onSchedules = viewModel::openSchedules,
+                        onSettings = viewModel::openSettings,
+                        onBack = viewModel::closeConversations,
                     )
                 }
-            } else if (state.screen == Screen.WEB_SEARCH_SETTINGS) {
-                WebSearchSettingsScreen(webSearchSettings, onBack = viewModel::closeWebSearchSettings)
-            } else {
-                state.conversationId?.let { id ->
-                    ActionLogScreen(
-                        conversationId = id,
-                        events = state.events,
-                        title = state.title,
-                        onBack = viewModel::closeActionLog,
-                        onOpenArtifact = openArtifact,
-                    )
-                }
-            }
-            val selection = selected
-            val stillPublished = remember(selection, state.conversationId, state.events) {
-                selection?.let { it.value.publishedIndex(state.conversationId, state.events) == it.index } == true
-            }
-            if (selection != null && stillPublished) {
-                ArtifactTextDialog(selection.value, selection.index, onClose = { selected = null })
-            }
-        }
-        Screen.CONVERSATIONS -> {
-            val marks = rememberConversationMarks(state)
-            ConversationsScreen(
-                conversations = state.conversations,
-                projects = state.projects,
-                marks = marks,
-                deletingProjectIds = state.deletingProjectIds,
-                providerConfigured = state.providerConfigured,
-                onOpenProvider = viewModel::openProvider,
-                onOpen = viewModel::openConversation,
-                onOpenProject = viewModel::openProject,
-                onNew = viewModel::newConversation,
-                onRename = viewModel::renameConversation,
-                onDelete = viewModel::deleteConversation,
-                onCreateProject = viewModel::createProject,
-                onDeleteProject = viewModel::deleteProject,
-                onSchedules = viewModel::openSchedules,
-                onSettings = viewModel::openSettings,
-                onBack = viewModel::closeConversations,
-            )
-        }
-        Screen.SCHEDULES -> ScheduleScreen(
-            schedules = state.schedules,
-            projects = state.projects,
-            canScheduleExactAlarms = state.canScheduleExactAlarms,
-            providerConfigured = state.providerConfigured,
-            setupStepsDone = setupStepsDone(
-                state.notificationsGranted, state.canScheduleExactAlarms, state.ignoringBatteryOptimizations,
-            ),
-            onOpenProvider = viewModel::openProvider,
-            onOpenReliabilityGuide = viewModel::openScheduleOnboarding,
-            onCreateSchedule = viewModel::createSchedule,
-            onUpdateSchedule = viewModel::updateSchedule,
-            onToggleSchedule = viewModel::setScheduleEnabled,
-            onDeleteSchedule = viewModel::deleteSchedule,
-            onOpenConversation = viewModel::openConversation,
-            onBack = viewModel::openConversations,
-        )
-        Screen.PROJECT -> {
-            val project = state.projectPage
-            if (project == null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            } else {
-                ProjectScreen(
-                    project = project,
-                    conversations = remember(state.conversations, project.id) {
-                        state.conversations.filter { it.projectId == project.id }
-                    },
-                    marks = rememberConversationMarks(state),
-                    deletingProjectIds = state.deletingProjectIds,
+                Screen.SCHEDULES -> ScheduleScreen(
+                    schedules = state.schedules,
+                    projects = state.projects,
+                    canScheduleExactAlarms = state.canScheduleExactAlarms,
                     providerConfigured = state.providerConfigured,
+                    setupStepsDone = setupStepsDone(
+                        state.notificationsGranted, state.canScheduleExactAlarms, state.ignoringBatteryOptimizations,
+                    ),
                     onOpenProvider = viewModel::openProvider,
-                    onOpen = viewModel::openConversation,
-                    onNew = { viewModel.newProjectConversation(project.id) },
-                    onRename = viewModel::renameConversation,
-                    onDelete = viewModel::deleteConversation,
-                    onSaveInstructions = { instructions, onComplete ->
-                        viewModel.saveProjectInstructions(project.id, instructions, onComplete)
-                    },
-                    onDeleteProject = { viewModel.deleteProject(project.id) },
+                    onOpenReliabilityGuide = viewModel::openScheduleOnboarding,
+                    onCreateSchedule = viewModel::createSchedule,
+                    onUpdateSchedule = viewModel::updateSchedule,
+                    onToggleSchedule = viewModel::setScheduleEnabled,
+                    onDeleteSchedule = viewModel::deleteSchedule,
+                    onOpenConversation = viewModel::openConversation,
                     onBack = viewModel::openConversations,
                 )
+                Screen.PROJECT -> {
+                    val project = state.projectPage ?: lastProject.takeIf { state.screen != Screen.PROJECT }
+                    if (project == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    } else {
+                        ProjectScreen(
+                            project = project,
+                            conversations = remember(state.conversations, project.id) {
+                                state.conversations.filter { it.projectId == project.id }
+                            },
+                            marks = rememberConversationMarks(state),
+                            deletingProjectIds = state.deletingProjectIds,
+                            providerConfigured = state.providerConfigured,
+                            onOpenProvider = viewModel::openProvider,
+                            onOpen = viewModel::openConversation,
+                            onNew = { viewModel.newProjectConversation(project.id) },
+                            onRename = viewModel::renameConversation,
+                            onDelete = viewModel::deleteConversation,
+                            onSaveInstructions = { instructions, onComplete ->
+                                viewModel.saveProjectInstructions(project.id, instructions, onComplete)
+                            },
+                            onDeleteProject = { viewModel.deleteProject(project.id) },
+                            onBack = viewModel::openConversations,
+                        )
+                    }
+                }
+                Screen.SETTINGS -> SettingsScreen(
+                    info = SettingsInfo(
+                        webSearch = webSearchSettings.config().primary.label,
+                        skillCount = state.skills?.size,
+                        taskLimit = state.taskLimit,
+                        notificationsGranted = state.notificationsGranted,
+                        setupStepsDone = setupStepsDone(
+                            state.notificationsGranted, state.canScheduleExactAlarms, state.ignoringBatteryOptimizations,
+                        ),
+                        themeMode = themeMode,
+                    ),
+                    onBack = viewModel::closeSettings,
+                    onProviders = viewModel::openProvider,
+                    onWebSearch = viewModel::openWebSearchSettings,
+                    onSkills = viewModel::openSkills,
+                    // The call limit is edited on the provider screen, next to the models it applies to.
+                    onTaskLimit = viewModel::openProvider,
+                    onNotifications = { openNotificationSettings(context) },
+                    onBattery = viewModel::openScheduleOnboarding,
+                    onThemeMode = onThemeMode,
+                )
+                Screen.SKILLS -> {
+                    val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                        if (uri != null) viewModel.installSkillPackage(uri)
+                    }
+                    SkillsScreen(
+                        skills = state.skills,
+                        onInstall = { packagePicker.launch(arrayOf("*/*")) },
+                        onRemove = viewModel::removeSkill,
+                        onBack = viewModel::closeSkills,
+                    )
+                }
             }
         }
-        Screen.SETTINGS -> SettingsScreen(
-            info = SettingsInfo(
-                webSearch = webSearchSettings.config().primary.label,
-                skillCount = state.skills?.size,
-                taskLimit = state.taskLimit,
-                notificationsGranted = state.notificationsGranted,
-                setupStepsDone = setupStepsDone(
-                    state.notificationsGranted, state.canScheduleExactAlarms, state.ignoringBatteryOptimizations,
-                ),
-                themeMode = themeMode,
-            ),
-            onBack = viewModel::closeSettings,
-            onProviders = viewModel::openProvider,
-            onWebSearch = viewModel::openWebSearchSettings,
-            onSkills = viewModel::openSkills,
-            // The call limit is edited on the provider screen, next to the models it applies to.
-            onTaskLimit = viewModel::openProvider,
-            onNotifications = { openNotificationSettings(context) },
-            onBattery = viewModel::openScheduleOnboarding,
-            onThemeMode = onThemeMode,
-        )
-        Screen.SKILLS -> {
-            val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                if (uri != null) viewModel.installSkillPackage(uri)
-            }
-            SkillsScreen(
-                skills = state.skills,
-                onInstall = { packagePicker.launch(arrayOf("*/*")) },
-                onRemove = viewModel::removeSkill,
-                onBack = viewModel::closeSkills,
-            )
+    }
+
+    if (state.screen in ChatGroup) {
+        val selection = selected
+        val stillPublished = remember(selection, state.conversationId, state.events) {
+            selection?.let { it.value.publishedIndex(state.conversationId, state.events) == it.index } == true
+        }
+        if (selection != null && stillPublished) {
+            ArtifactTextDialog(selection.value, selection.index, onClose = { selected = null })
         }
     }
 }
+
+/** The screens that share the chat's saved state: the chat and the two screens it opens. */
+private val ChatGroup = setOf(Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS)
+
+private const val CHAT_STATE_KEY = "chat"
+
+/**
+ * How deep a screen sits, for the direction of its transition: the chat list is the root, the chat and the pages it
+ * leads to are one level in, and the screens they open are deeper. Loading has no place and only fades.
+ */
+private val Screen.depth: Int
+    get() = when (this) {
+        Screen.LOADING -> -1
+        Screen.CONVERSATIONS -> 0
+        Screen.CHAT, Screen.PROJECT, Screen.SCHEDULES, Screen.SETTINGS -> 1
+        Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS, Screen.SKILLS, Screen.PROVIDER -> 2
+    }
 
 /** The chats that wait for the user, belong to a schedule or are busy, derived once per change of their sources. */
 @Composable

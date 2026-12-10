@@ -431,12 +431,7 @@ internal fun ActivityCard(
                     color = colors.error,
                 )
             }
-            LucideIcon(
-                if (expanded) R.drawable.ic_lucide_chevron_up else R.drawable.ic_lucide_chevron_down,
-                contentDescription = null,
-                size = 16.dp,
-                tint = colors.text3,
-            )
+            ExpandChevron(expanded, size = 16.dp, tint = colors.text3)
         }
         if (scheduleSummary != null) FieldGroup(scheduleItems(scheduleSummary))
         when (status) {
@@ -454,18 +449,20 @@ internal fun ActivityCard(
                 NoteText(stringResource(R.string.tool_no_artifact))
             }
         }
-        if (expanded) {
-            val exclude = scheduleSummary?.excludedCallFieldKeys().orEmpty()
-            val preview = remember(outcome?.output) { outcome?.output?.take(OUTPUT_PREVIEW_LENGTH).orEmpty() }
-            val items = buildList {
-                outcome?.target?.let { add(FieldItem(stringResource(R.string.tool_field_target), it)) }
-                outcome?.exitCode?.let { add(FieldItem(stringResource(R.string.tool_field_exit_code), it.toString())) }
-                addAll(callFieldItems(description, description.args.keys.filter { it !in exclude }))
-                outcome?.sourceUrls?.forEach { add(FieldItem(stringResource(R.string.tool_field_source), it)) }
-                if (preview.isNotEmpty()) add(FieldItem(stringResource(R.string.tool_field_output), preview, maxHeight = 240.dp))
+        ExpandableSection(expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val exclude = scheduleSummary?.excludedCallFieldKeys().orEmpty()
+                val preview = remember(outcome?.output) { outcome?.output?.take(OUTPUT_PREVIEW_LENGTH).orEmpty() }
+                val items = buildList {
+                    outcome?.target?.let { add(FieldItem(stringResource(R.string.tool_field_target), it)) }
+                    outcome?.exitCode?.let { add(FieldItem(stringResource(R.string.tool_field_exit_code), it.toString())) }
+                    addAll(callFieldItems(description, description.args.keys.filter { it !in exclude }))
+                    outcome?.sourceUrls?.forEach { add(FieldItem(stringResource(R.string.tool_field_source), it)) }
+                    if (preview.isNotEmpty()) add(FieldItem(stringResource(R.string.tool_field_output), preview, maxHeight = 240.dp))
+                }
+                FieldGroup(items)
+                if (outcome != null && preview.length < outcome.output.length) NoteText(stringResource(R.string.tool_output_preview))
             }
-            FieldGroup(items)
-            if (outcome != null && preview.length < outcome.output.length) NoteText(stringResource(R.string.tool_output_preview))
         }
     }
 }
@@ -532,7 +529,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                 FieldGroup(faceItems)
                 if (detailItems.isNotEmpty()) {
                     DetailsToggle(expanded) { expanded = !expanded }
-                    if (expanded) FieldGroup(detailItems)
+                    ExpandableSection(expanded) { FieldGroup(detailItems) }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton(
@@ -581,20 +578,17 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                     color = colors.text3,
                     modifier = Modifier.weight(1f),
                 )
-                LucideIcon(
-                    if (expanded) R.drawable.ic_lucide_chevron_up else R.drawable.ic_lucide_chevron_down,
-                    contentDescription = null,
-                    size = 16.dp,
-                    tint = colors.text3,
-                )
+                ExpandChevron(expanded, size = 16.dp, tint = colors.text3)
             }
-            if (expanded) {
-                FieldGroup(faceItems)
-                val riskRes = riskLabelRes(approval.risk, description.key)
-                val riskItems = if (riskRes == null) emptyList() else {
-                    listOf(FieldItem(stringResource(R.string.tool_field_risk), stringResource(riskRes)))
+            ExpandableSection(expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FieldGroup(faceItems)
+                    val riskRes = riskLabelRes(approval.risk, description.key)
+                    val riskItems = if (riskRes == null) emptyList() else {
+                        listOf(FieldItem(stringResource(R.string.tool_field_risk), stringResource(riskRes)))
+                    }
+                    FieldGroup(detailItems + riskItems)
                 }
-                FieldGroup(detailItems + riskItems)
             }
         }
     }
