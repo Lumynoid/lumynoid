@@ -143,7 +143,7 @@ adb install -t -r userland/build/outputs/apk/androidTest/debug/userland-debug-an
 adb shell am instrument -w dev.lusalhi.lumynoid.userland.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-For a phone-only check, build `./gradlew :userland-check:assembleDebug`. Install `tools/userland-check/build/outputs/apk/debug/userland-check-debug.apk`, open **Lumynoid Test**, and tap **Jalankan tes**. It runs the eight offline runtime and coding checks; run the instrumentation suite above for workspace deletion. **Hapus fixture lama** opens Android's uninstall confirmation for the instrumentation APK, not for the main Lumynoid app.
+For a phone-only check, build `./gradlew :userland-check:assembleDebug`. Install `tools/userland-check/build/outputs/apk/debug/userland-check-debug.apk`, open **Lumynoid Test**, and tap **Jalankan tes 9.1 (glibc)** for the six Debian runtime and package checks, or **Jalankan semua tes** for every check it holds, including the runtime and coding checks, pip and npm packages and the npm one-worker checks. The Debian and package checks need internet. Each result shows the check's findings beside it. Run the instrumentation suite above for workspace deletion. **Hapus fixture lama** opens Android's uninstall confirmation for the instrumentation APK, not for the main Lumynoid app.
 
 ### Projects: one-tap handset checks
 
