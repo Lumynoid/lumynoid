@@ -147,7 +147,11 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         fixture.sourceMode = SourceMode.ALTERED
         val altered = fixture.submit(runner, "altered")
         fixture.approve(runner, altered)
-        assertTrue(fixture.terminal(altered) is TaskEvent.TaskFailed)
+        // A failed setup is a failed tool result the model answers from, not a failed task.
+        assertTrue(fixture.terminal(altered) is TaskEvent.TaskFinished)
+        val rejected = fixture.results(altered).single()
+        assertEquals(false, rejected.succeeded)
+        assertTrue(rejected.output, "checksum" in rejected.output && "Nothing was installed" in rejected.output)
         assertEquals(1, fixture.opens.get())
         fixture.assertNoInstall()
 
