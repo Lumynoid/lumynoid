@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.room3.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.ConversationPort
 import dev.lusalhi.lumynoid.core.DEFAULT_MAX_LLM_CALLS
+import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
 import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.ProjectPort
@@ -42,6 +44,8 @@ class LumynoidData(
     /** Plain chats' scratch workspaces, deleted with their chat (AD-27). */
     chatWorkspaces: ChatWorkspacePort,
     deleteProjectSchedules: (suspend (String) -> Unit)? = null,
+    /** Background processes stop with their chat or project (AD-29). Called when needed, so the Linux runtime is not built early. */
+    processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val database: LumynoidDatabase =
@@ -58,11 +62,11 @@ class LumynoidData(
         plans = File(appContext.filesDir, "skill-plans"),
     )
     private val conversationRepository = RoomConversationPort(
-        database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces, skillStore::deletePlan,
+        database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces, skillStore::deletePlan, processes,
     )
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(
-        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules,
+        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes,
     )
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())

@@ -149,6 +149,10 @@ internal fun ChatScreen(
     /** Approval ids whose setup sheet was already offered. The caller keeps them across screens. */
     shownSetupSheetIds: List<String> = emptyList(),
     onSetupSheetShown: (String) -> Unit = {},
+    /** The latest output of the open process row in the list; null while no row is open. */
+    processLog: ProcessLogTail? = null,
+    onStopProcess: (String) -> Unit = {},
+    onWatchProcessLog: (String?) -> Unit = {},
 ) {
     val colors = LumynoidTheme.colors
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
@@ -186,6 +190,18 @@ internal fun ChatScreen(
                 onApprovalDecision(sheetRow.event.id, it)
             },
             onDismiss = { sheetApprovalId = null },
+        )
+    }
+
+    val strip = processStrip(state.processes)
+    var showProcesses by rememberSaveable(state.conversationId) { mutableStateOf(false) }
+    if (showProcesses && strip != null) {
+        BackgroundProcessSheet(
+            processes = state.processes,
+            log = processLog,
+            onStop = onStopProcess,
+            onWatchLog = onWatchProcessLog,
+            onDismiss = { showProcesses = false },
         )
     }
 
@@ -281,6 +297,8 @@ internal fun ChatScreen(
             }
         }
 
+        // Shown whenever the chat has processes, so they can be seen and stopped even without a provider.
+        if (strip != null) ProcessStripRow(strip, onClick = { showProcesses = true })
         if (!state.providerConfigured) {
             // An empty chat already shows the prompt and its button above.
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))

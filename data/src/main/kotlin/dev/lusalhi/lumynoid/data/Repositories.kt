@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.data
 
 import dev.lusalhi.lumynoid.core.ActiveModel
+import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.Conversation
@@ -8,6 +9,7 @@ import dev.lusalhi.lumynoid.core.ConversationPort
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
+import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
 import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.ModelProfile
@@ -20,6 +22,7 @@ import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretRef
+import dev.lusalhi.lumynoid.core.StopReason
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
@@ -163,6 +166,8 @@ internal class RoomProjectPort(
     private val withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     private val deleteWorkspace: suspend (String) -> Unit,
     private val deleteProjectSchedules: (suspend (String) -> Unit)? = null,
+    /** Read when used, never captured: the app builds this port before the Linux runtime exists (AD-29). */
+    private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
 ) : ProjectPort {
     private val cleaning = ConcurrentHashMap.newKeySet<String>()
 
@@ -189,6 +194,9 @@ internal class RoomProjectPort(
         try {
             var target: ProjectEntity? = null
             var busy = false
+            var members = emptyList<String>()
+            // Read before the gate is entered and off the caller's thread: the first read may build the Linux runtime.
+            val port = withContext(Dispatchers.IO) { processes() }
             withLifecycle { pending ->
                 val project = dao.project(id) ?: return@withLifecycle
                 if (deleteProjectSchedules == null && dao.hasScheduledTaskForProject(id)) {
@@ -202,14 +210,23 @@ internal class RoomProjectPort(
                     }
                     dao.markProjectDeleting(id)
                 }
+                // Inside the gate this only records the refusal; waiting for the processes happens outside it. Also on resume.
+                members = dao.projectConversationIds(id)
+                members.forEach { port.blockStarts(it) }
                 target = project
             }
             if (busy) return false
             val project = target ?: return true
-            deleteProjectSchedules?.invoke(id)
-            for (chatId in dao.projectConversationIds(id)) conversations.deleteOwnedData(chatId)
-            deleteWorkspace(project.workspaceId)
-            dao.deleteProject(id)
+            try {
+                deleteProjectSchedules?.invoke(id)
+                // Every process of every member ends before any chat data or the workspace is deleted (AD-29).
+                for (chatId in members) conversations.stopConversationWork(chatId, StopReason.PROJECT_DELETED)
+                for (chatId in dao.projectConversationIds(id)) conversations.deleteOwnedData(chatId)
+                deleteWorkspace(project.workspaceId)
+                dao.deleteProject(id)
+            } finally {
+                members.forEach { port.unblockStarts(it) }
+            }
             return true
         } finally {
             cleaning.remove(id)
@@ -230,6 +247,8 @@ internal class RoomConversationPort(
     private val chatWorkspaces: ChatWorkspacePort,
     /** The chat's pending skill install plan goes with it (AD-21). */
     private val deleteSkillPlan: suspend (String) -> Unit = {},
+    /** Read when used, never captured: the app builds this port before the Linux runtime exists (AD-29). */
+    private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
 ) : ConversationPort {
 
     private val legacyAdoption = Mutex()
@@ -278,19 +297,53 @@ internal class RoomConversationPort(
 
     /**
      * Removes only chat-owned data. Shared project workspaces and unadopted legacy files are not
-     * owned by this deletion. The idle gate keeps new submissions out through cleanup.
+     * owned by this deletion. Three phases (AD-27, AD-29): inside the gate the deletable checks run and, if they pass, new
+     * process starts are refused; outside it the chat's processes are stopped and awaited; then the idle gate keeps new
+     * submissions out through the data deletion. A busy gate or a failure lifts the refusal again.
      */
     override suspend fun delete(id: String): Boolean {
+        // Read before the gate is entered and off the caller's thread: the first read may build the Linux runtime.
+        val port = withContext(Dispatchers.IO) { processes() }
         var deletable = true
-        val idle = deleteWhenIdle(id) {
-            val row = dao.conversationWorkspace(id) ?: return@deleteWhenIdle
+        var blocked = false
+        var idle = true
+        withLifecycle { pending ->
+            if (id in pending) {
+                idle = false
+                return@withLifecycle
+            }
+            val row = dao.conversationWorkspace(id) ?: return@withLifecycle
             if (!row.hasResolvedScope() || dao.hasScheduledTaskForConversation(id)) {
                 deletable = false
-                return@deleteWhenIdle
+                return@withLifecycle
             }
-            deleteOwnedData(id)
+            port.blockStarts(id)
+            blocked = true
         }
-        return idle && deletable
+        if (!idle || !deletable) return false
+        if (!blocked) return true
+        try {
+            stopConversationWork(id, StopReason.CHAT_DELETED)
+            val idleAgain = deleteWhenIdle(id) {
+                val row = dao.conversationWorkspace(id) ?: return@deleteWhenIdle
+                if (!row.hasResolvedScope() || dao.hasScheduledTaskForConversation(id)) {
+                    deletable = false
+                    return@deleteWhenIdle
+                }
+                deleteOwnedData(id)
+            }
+            return idleAgain && deletable
+        } finally {
+            port.unblockStarts(id)
+        }
+    }
+
+    /**
+     * Ends the background processes of one conversation and waits for them. Never call it inside the admission gate (AD-29).
+     * Story 11.4 revokes the conversation's shell grant here too.
+     */
+    suspend fun stopConversationWork(id: String, reason: StopReason) {
+        processes().stopFor(id, reason)
     }
 
     /**
@@ -303,6 +356,8 @@ internal class RoomConversationPort(
         deleteSkillPlan(id)
         chatWorkspaces.delete(id)
         dao.deleteConversation(id)
+        // The row is gone, so its ended processes and logs have nothing left to belong to (AD-29).
+        processes().forget(id)
     }
 
     /** Every conversation that exists, for the start sweep of scratch trees: each row counts as live. */

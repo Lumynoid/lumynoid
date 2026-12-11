@@ -67,6 +67,7 @@ class AppGraph(private val application: Application) {
         deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(application, id) },
         chatWorkspaces = chatWorkspaces,
         deleteProjectSchedules = { id -> scheduleManager.cancelAndDeleteForProject(id) },
+        processes = { backgroundProcesses },
     )
 
     private val httpClient = HttpClient(OkHttp) {

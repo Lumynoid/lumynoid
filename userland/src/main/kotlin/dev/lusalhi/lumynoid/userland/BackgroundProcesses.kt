@@ -76,6 +76,8 @@ internal class BackgroundProcesses(
     private val graceMillis: Long = STOP_GRACE_MILLIS,
     private val logCapacity: Int = ProcessLog.CAPACITY,
     private val maxRunning: Int = MAX_RUNNING,
+    /** Applied to a log tail before the UI sees it, so host paths never reach the screen. */
+    private val redact: (String) -> String = { it },
 ) : BackgroundProcessPort {
     /** One process the registry knows. [status] changes only under the registry lock. */
     internal class Entry(
@@ -106,6 +108,9 @@ internal class BackgroundProcesses(
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>()
     private val reservations = LinkedHashMap<String, Reservation>()
+
+    /** Conversations being deleted: [reserve] refuses them. Under [lock]. The delete paths lift it when they end (an app exit also clears it). */
+    private val blocked = HashSet<String>()
     private val state = MutableStateFlow<List<BackgroundProcess>>(emptyList())
 
     override val processes: StateFlow<List<BackgroundProcess>> = state.asStateFlow()
@@ -115,6 +120,7 @@ internal class BackgroundProcesses(
      * started, and a [port] already declared by one of them is refused. Release the slot with [release] if nothing starts.
      */
     fun reserve(conversationId: String, port: Int?): Reserved = synchronized(lock) {
+        if (conversationId in blocked) return Reserved.Refused("This chat is being deleted. Nothing was started.")
         val running = entries.values.count { it.status is ProcessStatus.Running } + reservations.size
         if (running >= maxRunning) {
             return Reserved.Refused(
@@ -242,6 +248,37 @@ internal class BackgroundProcesses(
         entries.values.filter { it.conversationId == conversationId }.map { it.snapshot() }
     }
 
+    override fun blockStarts(conversationId: String) {
+        synchronized(lock) { blocked.add(conversationId) }
+    }
+
+    override fun unblockStarts(conversationId: String) {
+        synchronized(lock) { blocked.remove(conversationId) }
+    }
+
+    override suspend fun forget(conversationId: String) {
+        val gone = synchronized(lock) {
+            val ended = entries.values.filter { it.conversationId == conversationId && it.status !is ProcessStatus.Running }
+            ended.forEach { entries.remove(it.processId) }
+            if (ended.isNotEmpty()) publish()
+            ended
+        }
+        if (gone.isEmpty()) return
+        withContext(NonCancellable + Dispatchers.IO) { gone.forEach { it.log.delete() } }
+    }
+
+    override suspend fun logTail(conversationId: String, processId: String): String? {
+        val entry = find(conversationId, processId) ?: return null
+        return withContext(Dispatchers.IO) {
+            try {
+                redact(entry.log.read(null, LOG_TAIL_BYTES).bytes.decodeToString())
+            } catch (_: IOException) {
+                // A poll can race forget deleting the file.
+                null
+            }
+        }
+    }
+
     override suspend fun stop(processId: String, reason: StopReason) {
         val entry = synchronized(lock) {
             reservations[processId]?.let { if (it.stopReason == null) it.stopReason = reason }
@@ -295,6 +332,9 @@ internal class BackgroundProcesses(
         const val MAX_RUNNING = 5
         const val STOP_GRACE_MILLIS = 5_000L
         private const val DRAIN_WAIT_MILLIS = 2_000L
+
+        /** How much of a process's output the UI shows. */
+        const val LOG_TAIL_BYTES = 8 * 1024
 
         /** The supervisor reports a signal death as 128 plus the signal. */
         private const val SIGNAL_EXIT_BASE = 128

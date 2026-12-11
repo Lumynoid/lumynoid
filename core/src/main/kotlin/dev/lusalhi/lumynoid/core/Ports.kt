@@ -464,6 +464,24 @@ interface BackgroundProcessPort {
     suspend fun stop(processId: String, reason: StopReason)
     suspend fun stopAll(reason: StopReason)
     suspend fun stopFor(conversationId: String, reason: StopReason)
+
+    /**
+     * Refuses every new start for [conversationId] until [unblockStarts] (a conversation is being deleted). Plain and
+     * non-suspending, so it is safe inside the admission gate (AD-27). It stops nothing that already runs.
+     */
+    fun blockStarts(conversationId: String)
+
+    /** Lifts [blockStarts]. The delete paths call it when they end, whether the delete succeeded, was refused as busy, or failed. */
+    fun unblockStarts(conversationId: String)
+
+    /** Drops the ended entries of [conversationId] from [processes] and deletes their log files. Running ones are left alone. */
+    suspend fun forget(conversationId: String)
+
+    /**
+     * The last 8 KiB of the process's output as text, host paths redacted the way the tool does. Never starts or ends inside
+     * a UTF-8 character. Null when the process is not [conversationId]'s, or its log is gone.
+     */
+    suspend fun logTail(conversationId: String, processId: String): String?
 }
 
 /** The port when the Linux runtime is not available (non-arm64): no process ever runs. */
@@ -473,6 +491,10 @@ object EmptyBackgroundProcessPort : BackgroundProcessPort {
     override suspend fun stop(processId: String, reason: StopReason) = Unit
     override suspend fun stopAll(reason: StopReason) = Unit
     override suspend fun stopFor(conversationId: String, reason: StopReason) = Unit
+    override fun blockStarts(conversationId: String) = Unit
+    override fun unblockStarts(conversationId: String) = Unit
+    override suspend fun forget(conversationId: String) = Unit
+    override suspend fun logTail(conversationId: String, processId: String): String? = null
 }
 
 /** A task that has no terminal event yet: a crash or kill cut it off, or it never started. */

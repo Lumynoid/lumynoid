@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
+import dev.lusalhi.lumynoid.core.BackgroundProcess
+import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
@@ -23,12 +25,18 @@ import dev.lusalhi.lumynoid.core.InstalledSkill
 import dev.lusalhi.lumynoid.core.SkillArchiveRejected
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillFolder
+import dev.lusalhi.lumynoid.core.StopReason
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.TaskSchedule
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,12 +45,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -86,6 +97,8 @@ data class ChatState(
     val skills: List<InstalledSkill>? = null,
     /** The saved maximum of AI calls per task, read when Settings opens; null until then. */
     val taskLimit: Int? = null,
+    /** The open conversation's background processes in start order, running and ended (AD-29). */
+    val processes: List<BackgroundProcess> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -230,8 +243,47 @@ class ChatViewModel internal constructor(
         )
     }
 
-    val state: StateFlow<ChatState> = combine(chatState, skills, taskLimit) { chat, skills, taskLimit ->
-        chat.copy(skills = skills, taskLimit = taskLimit)
+    /** The registry port, read off the main thread: the first read may build the Linux runtime. Null when that fails. */
+    private val processPort: Deferred<BackgroundProcessPort?> = viewModelScope.async(Dispatchers.IO) {
+        try {
+            graph.backgroundProcesses
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+    private val openChatId = conversation.map { it.id }.distinctUntilChanged()
+
+    // Starts empty, so the chat state never waits for the runtime to be built.
+    private val allProcesses = flow { processPort.await()?.let { emitAll(it.processes) } }
+        .onStart { emit(emptyList()) }
+    private val chatProcesses = combine(openChatId, allProcesses) { id, all -> processesOf(all, id) }.distinctUntilChanged()
+
+    /** The process whose output is open in the list; null while no row is open. */
+    private val watchedProcess = MutableStateFlow<String?>(null)
+
+    /** The latest output of the open row, read about once a second while the row is open and nowhere else. */
+    internal val processLog: StateFlow<ProcessLogTail?> = combine(openChatId, watchedProcess, ::Pair).flatMapLatest { (chatId, processId) ->
+        if (chatId == null || processId == null) {
+            flowOf<ProcessLogTail?>(null)
+        } else {
+            flow<ProcessLogTail?> {
+                val port = processPort.await()
+                if (port == null) {
+                    emit(ProcessLogTail(processId, ""))
+                    return@flow
+                }
+                while (true) {
+                    emit(ProcessLogTail(processId, port.logTail(chatId, processId).orEmpty()))
+                    delay(LOG_REFRESH_MILLIS)
+                }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), null)
+
+    val state: StateFlow<ChatState> = combine(chatState, skills, taskLimit, chatProcesses) { chat, skills, taskLimit, processes ->
+        chat.copy(skills = skills, taskLimit = taskLimit, processes = processes)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
@@ -721,6 +773,18 @@ class ChatViewModel internal constructor(
         agent.runner.value?.cancel(taskId)
     }
 
+    /** The list's Stop: ends one of the open chat's processes. It takes up to the grace period, so it holds no lock. */
+    fun stopProcess(processId: String) {
+        val chatId = conversation.value.id ?: return
+        if (state.value.processes.none { it.processId == processId && it.conversationId == chatId }) return
+        viewModelScope.launch { processPort.await()?.stop(processId, StopReason.USER) }
+    }
+
+    /** Names the row of the process list that is open, or null when none is; only then is its output read. */
+    fun watchProcessLog(processId: String?) {
+        watchedProcess.value = processId
+    }
+
     /**
      * Skills screen: reads and checks the picked zip, `.skill` or npm archive, then opens a new chat titled after the file,
      * stages the folder as that chat's install plan, and queues the `skill_install` card for the user's decision. A rejected
@@ -836,5 +900,6 @@ class ChatViewModel internal constructor(
         const val PROMOTED_COMPOSER = "promoted_composer"
         const val PROMOTED_CHAT_ID = "chat_id"
         const val COMPOSER_KEY = "composer_key"
+        const val LOG_REFRESH_MILLIS = 1_000L
     }
 }

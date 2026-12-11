@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -207,6 +208,7 @@ internal fun Screens(
     onThemeMode: (ThemeMode) -> Unit,
 ) {
     val context = LocalContext.current
+    val processLog by viewModel.processLog.collectAsStateWithLifecycle()
     // Kept here, above the screen switch, so leaving the chat and coming back does not offer the same setup sheet again.
     var shownSetupSheets by rememberSaveable { mutableStateOf(ArrayList<String>()) }
     // Keeps the unsent draft while the action log or Web Search settings is open. Above the animated switch so the
@@ -270,6 +272,9 @@ internal fun Screens(
                                 onOpenArtifact = openArtifact,
                                 shownSetupSheetIds = shownSetupSheets,
                                 onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
+                                processLog = processLog,
+                                onStopProcess = viewModel::stopProcess,
+                                onWatchProcessLog = viewModel::watchProcessLog,
                             )
                         }
                     } else if (screen == Screen.WEB_SEARCH_SETTINGS) {

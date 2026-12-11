@@ -866,4 +866,83 @@ class BackgroundProcessesTest {
         assertEquals(1, stopped.port)
         assertTrue(stopped.startedAtMillis > 0)
     }
+
+    // --- block, forget, log tail (11.3)
+
+    @Test
+    fun aBlockedConversationIsRefusedForTheModelAndOnlyThatConversation() {
+        installRoot()
+        val registry = registry()
+        registry.blockStarts("chat-a")
+        val refused = registry.reserve("chat-a", null) as Reserved.Refused
+        assertEquals("This chat is being deleted. Nothing was started.", refused.message)
+        assertTrue(registry.reserve("chat-b", null) is Reserved.Ok)
+
+        script = printing("x")
+        val outcome = start(plans(registry), "npm run dev")
+        assertEquals(false, outcome.succeeded)
+        assertTrue(outcome.output, "being deleted" in outcome.output)
+        assertTrue(launched.isEmpty())
+        assertTrue(registry.processes.value.isEmpty())
+
+        registry.unblockStarts("chat-a")
+        assertTrue(registry.reserve("chat-a", null) is Reserved.Ok)
+    }
+
+    @Test
+    fun forgetDropsTheEndedEntriesAndLogsOfOneConversationAndKeepsRunningOnes() {
+        installRoot()
+        val registry = registry()
+        val plans = plans(registry)
+        script = { FakeProcess().also { p -> p.print("up\n"); p.onTerminate = { it.finish(143) } } }
+        val gone = idOf(start(plans, "gone"))
+        val running = idOf(start(plans, "running"))
+        val other = idOf(start(plans, "other", context = context("chat-b")))
+        runBlocking { registry.stop(gone, StopReason.USER); registry.stop(other, StopReason.USER) }
+        assertTrue(Files.exists(logRoot.resolve("$gone.log")))
+
+        runBlocking { registry.forget("chat-a") }
+
+        assertEquals(listOf(running, other), registry.processes.value.map(BackgroundProcess::processId))
+        assertFalse(Files.exists(logRoot.resolve("$gone.log")))
+        assertTrue(Files.exists(logRoot.resolve("$other.log")))
+        assertEquals(ProcessStatus.Running, statusOf(registry, running))
+        assertNull(runBlocking { registry.logTail("chat-a", gone) })
+    }
+
+    @Test
+    fun logTailChecksOwnershipTakesTheLastEightKibAndNeverSplitsACharacter() {
+        installRoot()
+        val registry = registry()
+        val plans = plans(registry)
+        val noise = "a".repeat(20_000)
+        // The tail begins inside a three-byte character: 8191 bytes of it fit before the window, so the window starts mid-character.
+        val text = noise + "界".repeat(3000)
+        script = { FakeProcess().also { it.print(text) } }
+        val id = idOf(start(plans, "x"))
+        await("the log") { registry.logTailBlocking("chat-a", id).length > 100 }
+
+        val tail = registry.logTailBlocking("chat-a", id)
+        assertTrue(tail.encodeToByteArray().size <= 8 * 1024)
+        assertTrue(tail.isNotEmpty())
+        assertFalse(tail.contains('\uFFFD'))
+        assertTrue(tail.all { it == '界' })
+        // Another conversation's process is not visible here, nor is an unknown one.
+        assertNull(runBlocking { registry.logTail("chat-b", id) })
+        assertNull(runBlocking { registry.logTail("chat-a", "nope") })
+    }
+
+    @Test
+    fun logTailRedactsWhatTheRedactFunctionHides() {
+        installRoot()
+        val registry = BackgroundProcesses(logRoot, scope, graceMillis = 150, redact = { it.replace("/data/secret", "<host>") })
+        val plans = plans(registry)
+        script = printing("listening on /data/secret/app\n")
+        val id = idOf(start(plans, "x"))
+        await("the log") { registry.logTailBlocking("chat-a", id).isNotEmpty() }
+        assertEquals("listening on <host>/app\n", registry.logTailBlocking("chat-a", id))
+    }
+
+    private fun BackgroundProcesses.logTailBlocking(conversationId: String, processId: String): String =
+        runBlocking { logTail(conversationId, processId) }.orEmpty()
 }

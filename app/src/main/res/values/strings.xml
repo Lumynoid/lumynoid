@@ -193,6 +193,23 @@
         <item quantity="one">%d background process running</item>
         <item quantity="other">%d background processes running</item>
     </plurals>
+    <plurals name="process_strip_running">
+        <item quantity="one">%d background process running</item>
+        <item quantity="other">%d background processes running</item>
+    </plurals>
+    <string name="process_strip_ended">Background processes: %d ended</string>
+    <string name="process_strip_description">Show background processes</string>
+    <string name="process_sheet_title">Background processes</string>
+    <string name="process_status_running">Running</string>
+    <string name="process_status_exited">Exited with code %d</string>
+    <string name="process_status_stopped_user">Stopped by you</string>
+    <string name="process_status_stopped_agent">Stopped by the agent</string>
+    <string name="process_status_stopped_chat_deleted">Stopped, chat deleted</string>
+    <string name="process_status_stopped_project_deleted">Stopped, project deleted</string>
+    <string name="process_status_stopped_system">Stopped by Android</string>
+    <string name="process_port">Port %d</string>
+    <string name="process_stop">Stop</string>
+    <string name="process_log_empty">No output yet.</string>
     <string name="memory_kill_banner_title">Android closed Lumynoid to free memory.</string>
     <plurals name="memory_kill_banner_body">
         <item quantity="one">%d background process was stopped.</item>

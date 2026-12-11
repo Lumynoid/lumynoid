@@ -66,7 +66,7 @@ class UserlandRuntime internal constructor(
     // releasing a task cannot reach them (AD-29).
     private val processSkillCopies = skills?.let { SkillWorkingCopies(processSkillRoot(scratchRoot), it) }
     private val processTemp = ShellTempFolders(processTempRoot(scratchRoot))
-    private val registry = BackgroundProcesses(processLogRoot(scratchRoot), backgroundScope)
+    private val registry = BackgroundProcesses(processLogRoot(scratchRoot), backgroundScope, redact = ::redactHostPaths)
 
     /** The registry of background processes the agent started; the app's UI and service read and stop them here (AD-29). */
     val backgroundProcesses: BackgroundProcessPort get() = registry
