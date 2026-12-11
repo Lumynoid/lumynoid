@@ -558,6 +558,8 @@ internal fun DeleteSheet(
 /**
  * A text field with the label above it: 1 dp strong border, 1.5 dp signal border while focused, an error line below.
  * One line and 48 dp tall by default; [minLines] above 1 makes it a multi-line box that grows.
+ * [fill] makes the box take the height its parent gives the field (pass a `weight` in [modifier]). Use it with
+ * [minLines] above 1.
  */
 @Composable
 internal fun OnboardingField(
@@ -575,6 +577,7 @@ internal fun OnboardingField(
     shape: Shape = LumynoidShapes.field,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    fill: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = LumynoidTheme.colors
@@ -598,12 +601,21 @@ internal fun OnboardingField(
         visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         decorationBox = { inner ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                if (fill) Modifier.fillMaxSize() else Modifier,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(label, style = MaterialTheme.typography.labelMedium, color = colors.text2)
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .then(if (singleLine) Modifier.height(48.dp) else Modifier.heightIn(min = 48.dp))
+                        .then(
+                            when {
+                                singleLine -> Modifier.height(48.dp)
+                                fill -> Modifier.weight(1f).heightIn(min = 48.dp)
+                                else -> Modifier.heightIn(min = 48.dp)
+                            },
+                        )
                         .border(
                             width = if (focused && errorText == null) 1.5.dp else 1.dp,
                             color = when {

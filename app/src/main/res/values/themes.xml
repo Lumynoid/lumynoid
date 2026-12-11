@@ -9,13 +9,5 @@
         <item name="android:navigationBarColor">@color/lumynoid_bg</item>
         <item name="android:windowLightStatusBar">@bool/lumynoid_light_bars</item>
         <item name="android:windowLightNavigationBar">@bool/lumynoid_light_bars</item>
-        <item name="android:datePickerDialogTheme">@style/Theme.Lumynoid.PickerDialog</item>
-        <item name="android:timePickerDialogTheme">@style/Theme.Lumynoid.PickerDialog</item>
-    </style>
-
-    <!-- The framework date/time pickers in ScheduleScreen open without a theme id, so they read these two items. -->
-    <style name="Theme.Lumynoid.PickerDialog" parent="android:Theme.Material.Light.Dialog">
-        <item name="android:colorAccent">@color/lumynoid_signal</item>
-        <item name="android:colorBackground">@color/lumynoid_bg</item>
     </style>
 </resources>

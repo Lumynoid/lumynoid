@@ -661,6 +661,11 @@
     <string name="schedule_repeat_label">Repeat</string>
     <string name="schedule_date_label">Date</string>
     <string name="schedule_at_label">At</string>
+    <string name="schedule_picker_ok">OK</string>
+    <string name="schedule_picker_date_title">Select date</string>
+    <string name="schedule_picker_time_title">Select time</string>
+    <string name="schedule_picker_switch_to_keyboard">Switch to typing the time</string>
+    <string name="schedule_picker_switch_to_dial">Switch to the clock dial</string>
     <string name="schedule_info_conversation">Each run is added to this task’s own conversation</string>
     <string name="schedule_info_notification">You get a notification with the result</string>
     <string name="schedule_selected">Selected</string>

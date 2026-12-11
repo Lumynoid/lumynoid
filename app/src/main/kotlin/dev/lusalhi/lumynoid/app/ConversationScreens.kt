@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -759,14 +758,19 @@ private fun InstructionsEditor(
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
             color = colors.text2,
         )
-        OutlinedTextField(
+        OnboardingField(
+            label = stringResource(R.string.project_instructions_label),
             value = draft,
             onValueChange = { draft = it; failed = false },
-            label = { Text(stringResource(R.string.project_instructions_label)) },
-            modifier = Modifier.fillMaxWidth().weight(1f),
+            errorText = when {
+                overLimit -> stringResource(R.string.project_instructions_over_limit, ProjectPort.MAX_INSTRUCTION_CODE_POINTS)
+                failed -> stringResource(R.string.project_instructions_save_failed)
+                else -> null
+            },
             enabled = !saving,
-            isError = overLimit || failed,
-            shape = LumynoidShapes.field,
+            minLines = 3,
+            fill = true,
+            modifier = Modifier.weight(1f),
         )
         Text(
             stringResource(
@@ -777,19 +781,6 @@ private fun InstructionsEditor(
             style = LumynoidTheme.mono.copy(fontSize = 12.sp),
             color = if (overLimit) colors.error else colors.text3,
         )
-        if (overLimit) {
-            Text(
-                stringResource(R.string.project_instructions_over_limit, ProjectPort.MAX_INSTRUCTION_CODE_POINTS),
-                Modifier.padding(top = 4.dp),
-                style = MaterialTheme.typography.bodySmall, color = colors.error,
-            )
-        } else if (failed) {
-            Text(
-                stringResource(R.string.project_instructions_save_failed),
-                Modifier.padding(top = 4.dp),
-                style = MaterialTheme.typography.bodySmall, color = colors.error,
-            )
-        }
         Spacer(Modifier.height(16.dp))
     }
 }

@@ -26,7 +26,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
@@ -51,6 +55,55 @@ class ScheduleSupportTest {
         assertTrue("Expected 3:07 PM in $twelve", twelve.endsWith("3:07 PM"))
         assertEquals("15:07", Formatters.formatTime(15, 7, is24Hour = true, locale = Locale.US))
         assertEquals("3:07 PM", Formatters.formatTime(15, 7, is24Hour = false, locale = Locale.US))
+    }
+
+    private fun millisOf(zone: ZoneId, y: Int, mo: Int, d: Int, h: Int, mi: Int, sec: Int = 0, nano: Int = 0): Long =
+        ZonedDateTime.of(y, mo, d, h, mi, sec, nano, zone).toInstant().toEpochMilli()
+
+    private fun utcMidnight(y: Int, mo: Int, d: Int): Long =
+        ZonedDateTime.of(y, mo, d, 0, 0, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+
+    @Test
+    fun pickedDateKeepsLocalTimeInJakarta() {
+        val zone = ZoneId.of("Asia/Jakarta")
+        val trigger = millisOf(zone, 2026, 12, 20, 9, 30, sec = 41, nano = 5_000_000)
+        val updated = triggerWithPickedDate(trigger, zone, utcMidnight(2026, 12, 25))
+        assertEquals(millisOf(zone, 2026, 12, 25, 9, 30), updated)
+    }
+
+    @Test
+    fun pickedDateIsTheTappedDayInFarOffsetZones() {
+        for (id in listOf("Pacific/Kiritimati", "Pacific/Pago_Pago")) {
+            val zone = ZoneId.of(id)
+            val trigger = millisOf(zone, 2026, 12, 20, 23, 45)
+            val updated = Instant.ofEpochMilli(triggerWithPickedDate(trigger, zone, utcMidnight(2026, 12, 25))).atZone(zone)
+            assertEquals(id, LocalDate.of(2026, 12, 25), updated.toLocalDate())
+            assertEquals(id, LocalTime.of(23, 45), updated.toLocalTime())
+        }
+    }
+
+    @Test
+    fun datePickerSeedIsUtcMidnightOfTheLocalDay() {
+        val zone = ZoneId.of("Pacific/Kiritimati")
+        val trigger = millisOf(zone, 2026, 12, 20, 0, 10)
+        assertEquals(utcMidnight(2026, 12, 20), datePickerSeedMillis(trigger, zone))
+        val west = ZoneId.of("Pacific/Pago_Pago")
+        assertEquals(utcMidnight(2026, 12, 20), datePickerSeedMillis(millisOf(west, 2026, 12, 20, 23, 50), west))
+    }
+
+    @Test
+    fun pickedTimeKeepsTheDayAndZeroesSeconds() {
+        val zone = ZoneId.of("Asia/Jakarta")
+        val trigger = millisOf(zone, 2026, 12, 20, 9, 30, sec = 41, nano = 5_000_000)
+        assertEquals(millisOf(zone, 2026, 12, 20, 18, 5), triggerWithPickedTime(trigger, zone, 18, 5))
+    }
+
+    @Test
+    fun confirmingAnUnchangedValueInADaylightSavingOverlapKeepsTheOffset() {
+        val zone = ZoneId.of("America/New_York")
+        val second = ZonedDateTime.of(2027, 11, 7, 1, 30, 0, 0, zone).withLaterOffsetAtOverlap().toInstant().toEpochMilli()
+        assertEquals(second, triggerWithPickedTime(second, zone, 1, 30))
+        assertEquals(second, triggerWithPickedDate(second, zone, utcMidnight(2027, 11, 7)))
     }
 
     @Test

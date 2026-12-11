@@ -1,7 +1,5 @@
 package dev.lusalhi.lumynoid.app
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.Context
 import android.text.format.DateFormat
 import android.widget.Toast
@@ -33,9 +31,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TimeInput
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
@@ -48,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -57,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
@@ -66,7 +77,12 @@ import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.isPaused
 import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
@@ -796,49 +812,40 @@ private fun ScheduleTimingFields(
     onToggleDay: (ScheduleDayOfWeek) -> Unit,
 ) {
     val context = LocalContext.current
-    val selectedDateTime = remember(triggerAtMillis, zoneId) {
-        Instant.ofEpochMilli(triggerAtMillis).atZone(ZoneId.of(zoneId))
-    }
+    val zone = remember(zoneId) { ZoneId.of(zoneId) }
+    val selectedDateTime = remember(triggerAtMillis, zone) { Instant.ofEpochMilli(triggerAtMillis).atZone(zone) }
 
-    fun pickDate() {
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                val updated = selectedDateTime
-                    .withYear(year)
-                    .withMonth(month + 1)
-                    .withDayOfMonth(dayOfMonth)
-                    .withSecond(0)
-                    .withNano(0)
-                onTriggerChange(updated.toInstant().toEpochMilli())
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var showTimePicker by rememberSaveable { mutableStateOf(false) }
+    val is24Hour = DateFormat.is24HourFormat(context)
+
+    // The form can turn read-only (saving) while a picker is open; the picker goes with it.
+    if (showDatePicker && enabled) {
+        ScheduleDatePickerDialog(
+            initialUtcMillis = datePickerSeedMillis(triggerAtMillis, zone),
+            onDismiss = { showDatePicker = false },
+            onConfirm = { picked ->
+                showDatePicker = false
+                onTriggerChange(triggerWithPickedDate(triggerAtMillis, zone, picked))
             },
-            selectedDateTime.year,
-            selectedDateTime.monthValue - 1,
-            selectedDateTime.dayOfMonth,
-        ).show()
+        )
     }
-
-    fun pickTime() {
-        val currentHour = if (selectedKind == ScheduleKind.ONCE) selectedDateTime.hour else recurringHour
-        val currentMinute = if (selectedKind == ScheduleKind.ONCE) selectedDateTime.minute else recurringMinute
-        TimePickerDialog(
-            context,
-            { _, hourOfDay, minute ->
-                if (selectedKind == ScheduleKind.ONCE) {
-                    val updated = selectedDateTime
-                        .withHour(hourOfDay)
-                        .withMinute(minute)
-                        .withSecond(0)
-                        .withNano(0)
-                    onTriggerChange(updated.toInstant().toEpochMilli())
+    if (showTimePicker && enabled) {
+        val onceKind = selectedKind == ScheduleKind.ONCE
+        ScheduleTimePickerDialog(
+            initialHour = if (onceKind) selectedDateTime.hour else recurringHour,
+            initialMinute = if (onceKind) selectedDateTime.minute else recurringMinute,
+            is24Hour = is24Hour,
+            onDismiss = { showTimePicker = false },
+            onConfirm = { hour, minute ->
+                showTimePicker = false
+                if (onceKind) {
+                    onTriggerChange(triggerWithPickedTime(triggerAtMillis, zone, hour, minute))
                 } else {
-                    onTimeChange(hourOfDay, minute)
+                    onTimeChange(hour, minute)
                 }
             },
-            currentHour,
-            currentMinute,
-            DateFormat.is24HourFormat(context),
-        ).show()
+        )
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -851,14 +858,14 @@ private fun ScheduleTimingFields(
                     label = stringResource(R.string.schedule_date_label),
                     icon = R.drawable.ic_lucide_calendar_clock,
                     value = date,
-                    onClick = ::pickDate,
+                    onClick = { showDatePicker = true },
                     enabled = enabled,
                 )
                 PickerField(
                     label = stringResource(R.string.schedule_at_label),
                     icon = R.drawable.ic_lucide_clock,
                     value = Formatters.formatTime(context, selectedDateTime.hour, selectedDateTime.minute),
-                    onClick = ::pickTime,
+                    onClick = { showTimePicker = true },
                     trailingText = zoneId,
                     enabled = enabled,
                 )
@@ -867,7 +874,7 @@ private fun ScheduleTimingFields(
                 label = stringResource(R.string.schedule_at_label),
                 icon = R.drawable.ic_lucide_clock,
                 value = Formatters.formatTime(context, recurringHour, recurringMinute),
-                onClick = ::pickTime,
+                onClick = { showTimePicker = true },
                 trailingText = zoneId,
                 enabled = enabled,
             )
@@ -880,7 +887,7 @@ private fun ScheduleTimingFields(
                     label = stringResource(R.string.schedule_at_label),
                     icon = R.drawable.ic_lucide_clock,
                     value = Formatters.formatTime(context, recurringHour, recurringMinute),
-                    onClick = ::pickTime,
+                    onClick = { showTimePicker = true },
                     trailingText = zoneId,
                     enabled = enabled,
                 )
@@ -925,4 +932,147 @@ internal fun defaultOnceTriggerMillis(nowMillis: Long, zoneId: ZoneId = ZoneId.s
     val base = now.plusMinutes(2).truncatedTo(ChronoUnit.MINUTES)
     val candidate = if (base.toInstant().toEpochMilli() > nowMillis) base else base.plusMinutes(1)
     return candidate.toInstant().toEpochMilli()
+}
+
+/** The tapped day of the M3 date picker. It reports that day as UTC midnight, so read it as a date and never as an instant in the schedule zone. */
+internal fun pickedLocalDate(utcMidnightMillis: Long): LocalDate =
+    Instant.ofEpochMilli(utcMidnightMillis).atZone(ZoneOffset.UTC).toLocalDate()
+
+/** The value that makes the M3 date picker open on the schedule's local day. */
+internal fun datePickerSeedMillis(triggerAtMillis: Long, zoneId: ZoneId): Long =
+    Instant.ofEpochMilli(triggerAtMillis).atZone(zoneId).toLocalDate()
+        .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+/** The trigger moved to the picked day, keeping its local time of day (seconds and nanos zeroed). */
+internal fun triggerWithPickedDate(triggerAtMillis: Long, zoneId: ZoneId, pickedUtcMidnightMillis: Long): Long {
+    val time = Instant.ofEpochMilli(triggerAtMillis).atZone(zoneId).toLocalTime().withSecond(0).withNano(0)
+    return atLocal(LocalDateTime.of(pickedLocalDate(pickedUtcMidnightMillis), time), zoneId, triggerAtMillis)
+}
+
+/** The trigger moved to [hour]:[minute] on its own local day, seconds and nanos zeroed. */
+internal fun triggerWithPickedTime(triggerAtMillis: Long, zoneId: ZoneId, hour: Int, minute: Int): Long {
+    val date = Instant.ofEpochMilli(triggerAtMillis).atZone(zoneId).toLocalDate()
+    return atLocal(LocalDateTime.of(date, LocalTime.of(hour, minute)), zoneId, triggerAtMillis)
+}
+
+/** [local] in [zoneId] as millis. In a daylight-saving overlap it keeps the offset the old trigger had, so confirming an unchanged value changes nothing. */
+private fun atLocal(local: LocalDateTime, zoneId: ZoneId, oldTriggerMillis: Long): Long {
+    val oldOffset = zoneId.rules.getOffset(Instant.ofEpochMilli(oldTriggerMillis))
+    return ZonedDateTime.ofLocal(local, zoneId, oldOffset).toInstant().toEpochMilli()
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScheduleDatePickerDialog(initialUtcMillis: Long, onDismiss: () -> Unit, onConfirm: (Long) -> Unit) {
+    val colors = LumynoidTheme.colors
+    val state = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextAction(
+                stringResource(R.string.schedule_picker_ok),
+                onClick = { state.selectedDateMillis?.let(onConfirm) },
+                color = colors.signalText,
+                enabled = state.selectedDateMillis != null,
+            )
+        },
+        dismissButton = { TextAction(stringResource(R.string.conversation_cancel), onDismiss, color = colors.text2) },
+        colors = DatePickerDefaults.colors(containerColor = colors.bg),
+    ) {
+        DatePicker(
+            state = state,
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            title = {
+                Text(
+                    stringResource(R.string.schedule_picker_date_title),
+                    Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.text2,
+                )
+            },
+            colors = DatePickerDefaults.colors(
+                containerColor = colors.bg,
+                titleContentColor = colors.text2,
+                headlineContentColor = colors.text,
+                weekdayContentColor = colors.text3,
+                subheadContentColor = colors.text2,
+                navigationContentColor = colors.text,
+                yearContentColor = colors.text,
+                disabledYearContentColor = colors.text3,
+                currentYearContentColor = colors.signalText,
+                selectedYearContentColor = colors.onSignal,
+                disabledSelectedYearContentColor = colors.text3,
+                selectedYearContainerColor = colors.signal,
+                disabledSelectedYearContainerColor = colors.fillStrong,
+                dayContentColor = colors.text,
+                disabledDayContentColor = colors.text3,
+                selectedDayContentColor = colors.onSignal,
+                disabledSelectedDayContentColor = colors.text3,
+                selectedDayContainerColor = colors.signal,
+                disabledSelectedDayContainerColor = colors.fillStrong,
+                todayContentColor = colors.signalText,
+                todayDateBorderColor = colors.signal,
+                dividerColor = colors.border,
+            ),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScheduleTimePickerDialog(
+    initialHour: Int,
+    initialMinute: Int,
+    is24Hour: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    val state = rememberTimePickerState(initialHour = initialHour, initialMinute = initialMinute, is24Hour = is24Hour)
+    var typing by rememberSaveable { mutableStateOf(false) }
+    val pickerColors = TimePickerDefaults.colors(
+        clockDialColor = colors.fill,
+        clockDialSelectedContentColor = colors.onSignal,
+        clockDialUnselectedContentColor = colors.text,
+        selectorColor = colors.signal,
+        containerColor = colors.bg,
+        periodSelectorBorderColor = colors.borderStrong,
+        periodSelectorSelectedContainerColor = colors.signal,
+        periodSelectorUnselectedContainerColor = Color.Transparent,
+        periodSelectorSelectedContentColor = colors.onSignal,
+        periodSelectorUnselectedContentColor = colors.text2,
+        timeSelectorSelectedContainerColor = colors.signal,
+        timeSelectorUnselectedContainerColor = colors.fill,
+        timeSelectorSelectedContentColor = colors.onSignal,
+        timeSelectorUnselectedContentColor = colors.text,
+    )
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(shape = LumynoidShapes.card, color = colors.bg, contentColor = colors.text) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp)) {
+                Text(
+                    stringResource(R.string.schedule_picker_time_title),
+                    Modifier.padding(bottom = 20.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.text2,
+                )
+                if (typing) TimeInput(state = state, colors = pickerColors) else TimePicker(state = state, colors = pickerColors)
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LumynoidIconButton(
+                        icon = if (typing) R.drawable.ic_lucide_clock else R.drawable.ic_lucide_keyboard,
+                        contentDescription = stringResource(
+                            if (typing) R.string.schedule_picker_switch_to_dial else R.string.schedule_picker_switch_to_keyboard,
+                        ),
+                        onClick = { typing = !typing },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TextAction(stringResource(R.string.conversation_cancel), onDismiss, color = colors.text2)
+                    TextAction(
+                        stringResource(R.string.schedule_picker_ok),
+                        onClick = { onConfirm(state.hour, state.minute) },
+                        color = colors.signalText,
+                    )
+                }
+            }
+        }
+    }
 }
