@@ -52,7 +52,7 @@ class UserlandRuntime internal constructor(
     private val scratchRoot: Path,
     private val glibc: GlibcEnvironment,
     private val processes: UserlandProcesses,
-    /** The installed skills' immutable folders; null leaves /skills out of package runs. */
+    /** The installed skills' immutable folders; null leaves /skills out of shell commands and background processes. */
     skills: SkillFolderPort? = null,
     /** Runs the output drain and exit watcher of every background process. */
     backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -84,8 +84,8 @@ class UserlandRuntime internal constructor(
         shellTemp = shellTemp,
         background = BackgroundProcessSupport(
             registry,
-            { argv, cwd, root, binds, environment, afterExit ->
-                startDetachedGlibcGuest(argv, binds, root, cwd, environment, afterExit)
+            { argv, cwd, root, binds, environment ->
+                startDetachedGlibcGuest(argv, binds, root, cwd, environment)
             },
             processTemp,
             processSkillCopies,
@@ -177,7 +177,7 @@ class UserlandRuntime internal constructor(
 
     /**
      * Guest on the glibc rootfs for a background process: like [startGlibcGuest] but under a supervisor that no task owns, so
-     * it is never released with a task (AD-29). [afterExit] runs when the supervisor has exited.
+     * it is never released with a task (AD-29).
      */
     internal fun startDetachedGlibcGuest(
         argv: List<String>,
@@ -185,17 +185,10 @@ class UserlandRuntime internal constructor(
         root: Path,
         cwd: String,
         environment: Map<String, String>,
-        afterExit: () -> Unit,
     ): DetachedProcess = launchProot(
         cwd, argv, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT + environment, GlibcGuest.PROOT_OPTIONS, root,
     ) { command, directory, env, scratchCleanup ->
-        processes.startDetached(command, directory, env, afterExit = {
-            try {
-                scratchCleanup()
-            } finally {
-                afterExit()
-            }
-        })
+        processes.startDetached(command, directory, env, afterExit = scratchCleanup)
     }
 
     private fun launchGuest(

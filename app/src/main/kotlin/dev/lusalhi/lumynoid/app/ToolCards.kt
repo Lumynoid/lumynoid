@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -282,7 +282,8 @@ internal val TOOL_CARD_KEYS = listOf(
     "glibc_setup",
     "package_plan", "package_install", "package_remove_plan", "package_remove",
     // History only: shell_package_run is no longer registered (story 11.1).
-    "package_run", SHELL_EXEC_CARD,
+    "package_run",
+    SHELL_EXEC_CARD,
     SHELL_PROCESS_START_CARD, SHELL_PROCESS_LOGS_CARD, SHELL_PROCESS_LIST_CARD, SHELL_PROCESS_STOP_CARD,
     PACKAGE_CARD_PLAN_REGISTRY, PACKAGE_CARD_INSTALL_WORKSPACE,
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
@@ -763,8 +764,8 @@ internal val PACKAGE_SUMMARY_FIELDS = linkedSetOf(
     "ecosystem", "location", "packages", "dependencies", "resolvedCount", "registry", "source", "sizeBytes", "environment",
 )
 /**
- * A program run shows everything it will do on the card face: program, each argument, stdin, working folder, time limit, and
- * whose workspace it can change: the project, or (`workspace`) this plain chat's own (AD-27).
+ * History only: the `package_run` card of the removed shell_package_run tool (story 11.1) showed everything the program would do
+ * on the card face: program, each argument, stdin, working folder, time limit, and whose workspace it could change.
  */
 internal val PACKAGE_RUN_SUMMARY_FIELDS = setOf("program", "arguments", "stdin", "directory", "timeout", "project", "workspace")
 /** A shell command shows its full text, working folder, time limit and whose workspace it can change (AD-29). */

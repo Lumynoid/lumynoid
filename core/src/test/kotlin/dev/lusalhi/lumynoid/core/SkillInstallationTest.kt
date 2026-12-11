@@ -106,7 +106,7 @@ class SkillInstallationTest {
         val task = runner.submit(chat.copy(conversationId = "new-chat"))
         runner.submit(chat)
         runCurrent()
-        val index = SkillIndex.message(listOf(installed(sample)), canRunScripts = false)!!
+        val index = SkillIndex.message(listOf(installed(sample)), canRunShell = false)!!
         val expected = listOf(
             LlmMessage(Role.SYSTEM, PROJECT_RULES),
             LlmMessage(Role.SYSTEM, index),
@@ -732,10 +732,10 @@ class SkillInstallationTest {
         fixture.runner(extraTools = listOf(shellExec)).submit(chat.copy(conversationId = "project"))
         runCurrent()
         val (none, plain, project) = fixture.requests.map { request -> request.messages.single { it.role == Role.SYSTEM && "Installed skills" in it.content }.content }
-        assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunScripts = false), none)
+        assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunShell = false), none)
         assertTrue("skill_read" in none && "shell_exec" !in none && "script" !in none)
         // Plain chats run skill scripts in their own scratch workspace (6.17), so their index mentions them.
-        assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunScripts = true), plain)
+        assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunShell = true), plain)
         assertEquals(plain, project)
         assertTrue("shell_exec" in project && "/skills/<name>" in project)
         assertTrue(fixture.requests.flatMap { it.messages }.none { "sample marker" in it.content })

@@ -15,7 +15,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -79,13 +78,6 @@ private fun strictSchema(properties: JsonObject, required: List<String> = emptyL
     if (required.isNotEmpty()) put("required", JsonArray(required.map(::JsonPrimitive)))
 }
 
-/** [element] as an integer in [range] (a JSON number, never a string), or null. */
-private fun integerIn(element: JsonElement?, range: LongRange): Long? {
-    val primitive = element as? JsonPrimitive ?: return null
-    if (primitive.isString) return null
-    return primitive.content.toLongOrNull()?.takeIf { it in range }
-}
-
 private fun processFailure(message: String, target: String? = null) = ToolOutcome(message, target = target, succeeded = false)
 
 /** The longest process id a request may carry. */
@@ -138,9 +130,7 @@ internal class ProcessStartTool(
     /** Null for a request whose form is broken: wrong types, unknown keys, an empty or oversized text, a NUL or a bad port. */
     private fun parse(args: JsonObject): Request? {
         if (!KEYS.containsAll(args.keys)) return null
-        val command = boundedText(args["command"], ShellExecTool.COMMAND_BYTES)?.takeIf { it.isNotEmpty() } ?: return null
-        val cwd = if (args["cwd"] == null) null else boundedText(args["cwd"], ShellExecTool.CWD_LIMIT) ?: return null
-        if (cwd != null && cwd != "." && CodingWorkspace.pathComponents(cwd) == null) return null
+        val (command, cwd) = commandAndFolder(args) ?: return null
         val port = if (args["port"] == null) null else integerIn(args["port"], 1L..MAX_PORT.toLong())?.toInt() ?: return null
         return Request(command, cwd, port)
     }
@@ -155,15 +145,12 @@ internal class ProcessStartTool(
                 put("directory", JsonPrimitive(guestWorkingDirectory(request.cwd)))
                 request.port?.let { put("port", JsonPrimitive(it.toString())) }
             }
-            when (scope) {
-                is WorkspaceScope.Project -> put("project", JsonPrimitive(scope.projectId))
-                is WorkspaceScope.ChatScratch -> put("workspace", JsonPrimitive(RUN_CARD_CHAT_WORKSPACE))
-            }
+            putWorkspace(scope)
         })
     }
 
     private fun failure(message: String, request: Request? = null) =
-        processFailure(message, request?.command?.take(ShellExecTool.TARGET_LIMIT))
+        processFailure(message, request?.let { commandTarget(it.command) })
 
     private sealed interface Launch {
         class Refused(val message: String) : Launch
@@ -232,13 +219,13 @@ internal class ProcessStartTool(
     }
 
     private fun launch(request: Request, reservation: Reservation, root: Path, binds: Map<String, String>): BackgroundProcesses.Entry {
-        val environment = ShellExecTool.runEnvironment(root) + ("HOME" to ShellExecTool.HOME_GUEST)
+        val environment = ShellExecTool.guestEnvironment(root)
         val cwd = guestWorkingDirectory(request.cwd)
         return support.registry.launch(
             reservation, scope, request.command, cwd,
             cleanup = { cleanupRoots(reservation.processId) },
         ) {
-            support.guest.start(ShellExecTool.ARGV_PREFIX + request.command, cwd, root, binds, environment) {}
+            support.guest.start(ShellExecTool.ARGV_PREFIX + request.command, cwd, root, binds, environment)
         }
     }
 
@@ -278,7 +265,7 @@ internal class ProcessStartTool(
         }
         return ToolOutcome(
             if (text.isEmpty()) header else "$header\n$text",
-            target = request.command.take(ShellExecTool.TARGET_LIMIT),
+            target = commandTarget(request.command),
             exitCode = (status as? ProcessStatus.Exited)?.code,
             succeeded = status == ProcessStatus.Running || status == ProcessStatus.Exited(0),
         )

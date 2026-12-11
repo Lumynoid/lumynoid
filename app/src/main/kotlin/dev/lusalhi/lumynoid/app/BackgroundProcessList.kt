@@ -53,10 +53,13 @@ internal sealed interface ProcessStrip {
 internal fun processesOf(all: List<BackgroundProcess>, chatId: String?): List<BackgroundProcess> =
     if (chatId == null) emptyList() else all.filter { it.conversationId == chatId }
 
+/** How many of [processes] are RUNNING. */
+internal fun runningCount(processes: List<BackgroundProcess>): Int = processes.count { it.status is ProcessStatus.Running }
+
 /** The strip for a chat's processes, or null when it has none: the strip is only shown when there is something to list. */
 internal fun processStrip(processes: List<BackgroundProcess>): ProcessStrip? {
     if (processes.isEmpty()) return null
-    val running = processes.count { it.status is ProcessStatus.Running }
+    val running = runningCount(processes)
     return if (running > 0) ProcessStrip.Running(running) else ProcessStrip.Ended(processes.size)
 }
 

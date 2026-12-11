@@ -435,7 +435,7 @@ internal fun dpkgMismatch(before: Map<String, DpkgEntry>, plan: PackagePlan, aft
  * and [describe], which see only arguments, are bound to the task's scope.
  */
 internal class PackagePlans(
-    /** Each scope's plan folder (only its pending `plan.json` and `remove-plan.json`) and, for the run tool, its workspace. */
+    /** Each scope's plan folder (only its pending `plan.json` and `remove-plan.json`) and, for the shell tools, its workspace. */
     private val directories: WorkspaceDirectories,
     /** `package-env`: the shared package environment. */
     private val environmentDirectory: Path,
@@ -443,7 +443,7 @@ internal class PackagePlans(
     private val guest: AptGuest,
     private val redact: (String) -> String = { it },
     /** Starts commands from the shared `root` for [ShellExecTool]; null leaves the shell tool out. */
-    private val runGuest: PackageRunGuest? = null,
+    private val shellGuest: ShellGuest? = null,
     /** Free bytes on the volume holding a path; a removal first checks that its staging copy fits. */
     private val usableSpace: (Path) -> Long = ::freeSpaceOf,
     /** Per-task skill copies bound at /skills for [ShellExecTool] only; null binds no /skills. */
@@ -451,15 +451,16 @@ internal class PackagePlans(
     /** Where pip and npm resolutions may point (PyPI and the npm registry); only a test replaces it. */
     private val registries: PackageRegistries = PackageRegistries.DEFAULT,
     /** Runs pip and npm for plans, installs and removals; null refuses pip and npm requests. */
-    languageGuest: PackageRunGuest? = runGuest,
+    languageGuest: ShellGuest? = shellGuest,
     /** The per-task `/tmp` of [ShellExecTool]; null leaves the root's own. */
     private val shellTemp: ShellTempFolders? = null,
     /** The background process registry and its guest for the `shell_process_*` tools; null leaves them out. */
     private val background: BackgroundProcessSupport? = null,
 ) {
     /**
-     * Guards everything that reads or changes the shared environment: plans, install, removal, shell commands and [installedRoot]. A
-     * workspace pip or npm install holds it too, as a run does, though it changes no part of the environment.
+     * Guards everything that reads or changes the shared environment: plans, install, removal, shell commands, background process
+     * starts and the [installedRoot] queries. A workspace pip or npm install holds it too, as a shell command does, though it
+     * changes no part of the environment.
      */
     private val lock = Mutex()
 
@@ -476,23 +477,24 @@ internal class PackagePlans(
         val tools = listOf(PlanTool(scope), InstallTool(scope))
         if (!interactive) return tools
         val removal = listOf(RemovePlanTool(scope), RemoveTool(scope))
-        val shell = runGuest?.let { ShellExecTool(scope, this, directories, it, redact, skillCopies, shellTemp) }
+        val shell = shellGuest?.let { ShellExecTool(scope, this, directories, it, redact, skillCopies, shellTemp) }
         val processes = background?.let { BackgroundProcessTools.create(scope, this, directories, it, redact) }.orEmpty()
         return tools + removal + listOfNotNull(shell) + processes
     }
 
     /**
-     * The shared installed root, or null when nothing is installed yet. Runs under the environment lock, so it waits for an
-     * install in progress and first repairs an interrupted rename.
+     * Test query: the shared installed root, or null when nothing is installed yet. It never creates the environment, unlike
+     * [withShellRoot]. Runs under the environment lock, so it waits for an install in progress and first repairs an
+     * interrupted rename.
      */
-    suspend fun installedRoot(): Path? = withInstalledRoot { it }
+    internal suspend fun installedRoot(): Path? = withInstalledRoot { it }
 
     /**
-     * Runs [block] with the shared installed root (null when nothing is installed) while holding the environment lock that
-     * installs and plans also take, so a program never runs in a root that is being swapped and an install waits for the
-     * program. An interrupted swap is repaired first.
+     * Test query: runs [block] with the shared installed root (null when nothing is installed) while holding the environment
+     * lock that installs and plans also take, so a test can observe the lock or the root without creating the environment.
+     * Production code runs programs through [withShellRoot]. An interrupted swap is repaired first.
      */
-    suspend fun <T> withInstalledRoot(block: suspend (Path?) -> T): T = lock.withLock {
+    internal suspend fun <T> withInstalledRoot(block: suspend (Path?) -> T): T = lock.withLock {
         val root = withContext(Dispatchers.IO) {
             val directory = existingEnvironmentDirectory() ?: return@withContext null
             recover(directory)

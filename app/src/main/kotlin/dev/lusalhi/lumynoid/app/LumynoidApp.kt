@@ -20,7 +20,6 @@ import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
 import dev.lusalhi.lumynoid.core.Origin
-import dev.lusalhi.lumynoid.core.ProcessStatus
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.SchedulerPort
@@ -69,7 +68,7 @@ class AppGraph(private val application: Application) {
         deleteProjectSchedules = { id -> scheduleManager.cancelAndDeleteForProject(id) },
         processes = { backgroundProcesses },
         // Only an existing runner can hold a grant; building one here would just give a fresh runner with none.
-        revokeShellGrant = { id -> if (runnerHandle.isInitialized()) runnerHandle.value.revokeConversationGrant(id) },
+        revokeConversationGrant = { id -> if (runnerHandle.isInitialized()) runnerHandle.value.revokeConversationGrant(id) },
     )
 
     private val httpClient = HttpClient(OkHttp) {
@@ -118,7 +117,7 @@ class AppGraph(private val application: Application) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Application.getProcessName() != application.packageName) return
         val manager = application.getSystemService(ActivityManager::class.java) ?: return
         agentScope.launch {
-            port.processes.map { list -> list.count { it.status is ProcessStatus.Running } }.distinctUntilChanged().collect { count ->
+            port.processes.map(::runningCount).distinctUntilChanged().collect { count ->
                 runCatching { manager.setProcessStateSummary(processSummaryOf(count)) }
             }
         }

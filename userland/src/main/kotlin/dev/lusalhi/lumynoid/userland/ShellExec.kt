@@ -21,21 +21,21 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /**
- * The run cards' `workspace` value in a plain chat: the command works in this chat's own scratch workspace (AD-27). A project
+ * The shell cards' `workspace` value in a plain chat: the command works in this chat's own scratch workspace (AD-27). A project
  * chat's card carries `project` instead. Stored in events, so it never changes.
  */
-const val RUN_CARD_CHAT_WORKSPACE = "chat"
+const val CARD_CHAT_WORKSPACE = "chat"
 
 /** The `shell_exec` approval card's key. Stored in events, so it never changes. */
 const val SHELL_EXEC_CARD = "shell_exec"
 
 /**
  * Runs one program in the glibc guest whose root is [root] (the shared installed package environment or its staging copy),
- * with [binds] (host path to guest path: the task's workspace at /workspace and, when skills are installed, their working copy
- * at /skills), [cwd] as the working folder and [environment] over the guest's base environment. Cancelling the caller stops the
- * whole process tree.
+ * with [binds] (host path to guest path, chosen by the caller: for `shell_exec` the task's workspace at /workspace, the skills'
+ * working copy at /skills and the task's own /tmp; pip and npm bind their own folders), [cwd] as the working folder and
+ * [environment] over the guest's base environment. Cancelling the caller stops the whole process tree.
  */
-internal fun interface PackageRunGuest {
+internal fun interface ShellGuest {
     suspend fun run(
         context: ToolContext,
         argv: List<String>,
@@ -48,20 +48,21 @@ internal fun interface PackageRunGuest {
 }
 
 /**
- * Per-task `/tmp` folders for shell commands: `<root>/<taskId>/`, in the cache and never inside the package environment, so a
- * command cannot fill the shared root with scratch files (AD-29). A folder lives until the task's userland is released;
- * leftovers are swept when the runtime is created.
+ * `/tmp` folders for shell commands: `<root>/<id>/`, in the cache and never inside the package environment, so a command cannot
+ * fill the shared root with scratch files (AD-29). The id is a task's, for `shell_exec`, or a background process's own, under
+ * a root of its own. A folder lives until its task's userland is released or its process has ended; leftovers are swept when
+ * the runtime is created.
  */
 internal class ShellTempFolders(private val root: Path) {
-    /** The task's folder, created on first use; every command of the task sees the same one. */
-    fun prepare(taskId: String): Path {
-        require(CodingWorkspace.isValidId(taskId)) { "Invalid task id" }
-        return Files.createDirectories(root.resolve(taskId))
+    /** The folder of [id], created on first use; every command of a task sees the same one. */
+    fun prepare(id: String): Path {
+        require(CodingWorkspace.isValidId(id)) { "Invalid task id" }
+        return Files.createDirectories(root.resolve(id))
     }
 
-    fun release(taskId: String) {
-        require(CodingWorkspace.isValidId(taskId)) { "Invalid task id" }
-        forceDeleteTree(root.resolve(taskId))
+    fun release(id: String) {
+        require(CodingWorkspace.isValidId(id)) { "Invalid task id" }
+        forceDeleteTree(root.resolve(id))
     }
 
     /** Deletes every folder, for example after the process died while a task held one. */
@@ -73,6 +74,36 @@ internal fun boundedText(element: JsonElement?, maxBytes: Int): String? {
     val primitive = element as? JsonPrimitive ?: return null
     if (!primitive.isString || primitive.content.length > maxBytes || '\u0000' in primitive.content) return null
     return primitive.content.takeIf { it.encodeToByteArray().size <= maxBytes }
+}
+
+/** [element] as an integer in [range] (a JSON number, never a string), or null. */
+internal fun integerIn(element: JsonElement?, range: LongRange): Long? {
+    val primitive = element as? JsonPrimitive ?: return null
+    if (primitive.isString) return null
+    return primitive.content.toLongOrNull()?.takeIf { it in range }
+}
+
+/** The `command` and optional `cwd` of a shell request. */
+internal data class CommandAndFolder(val command: String, val cwd: String?)
+
+/** The `command` and `cwd` arguments of a shell request, or null when their form is broken (the other keys are checked by the caller). */
+internal fun commandAndFolder(args: JsonObject): CommandAndFolder? {
+    val command = boundedText(args["command"], ShellExecTool.COMMAND_BYTES)?.takeIf { it.isNotEmpty() } ?: return null
+    val cwd = if (args["cwd"] == null) null else boundedText(args["cwd"], ShellExecTool.CWD_LIMIT) ?: return null
+    // A folder that can never be valid is a broken request: no card is shown for it. Existence is checked at run time.
+    if (cwd != null && cwd != "." && CodingWorkspace.pathComponents(cwd) == null) return null
+    return CommandAndFolder(command, cwd)
+}
+
+/** What a tool reports as the target of a command: its first [ShellExecTool.TARGET_LIMIT] characters. */
+internal fun commandTarget(command: String): String = command.take(ShellExecTool.TARGET_LIMIT)
+
+/** Which workspace a shell command can change: the project, or this chat's own scratch. */
+internal fun MutableMap<String, JsonPrimitive>.putWorkspace(scope: WorkspaceScope) {
+    when (scope) {
+        is WorkspaceScope.Project -> put("project", JsonPrimitive(scope.projectId))
+        is WorkspaceScope.ChatScratch -> put("workspace", JsonPrimitive(CARD_CHAT_WORKSPACE))
+    }
 }
 
 /** The guest path of a command's working folder: `/workspace`, or the workspace-relative [cwd] below it. */
@@ -100,14 +131,14 @@ internal class ShellExecTool(
     private val scope: WorkspaceScope,
     private val plans: PackagePlans,
     private val directories: WorkspaceDirectories,
-    private val guest: PackageRunGuest,
+    private val guest: ShellGuest,
     private val redact: (String) -> String,
     /** Rebuilds this task's skill working copy for `/skills`; null when no skill store is wired. */
-    private val skills: SkillWorkingCopies? = null,
+    private val skillCopies: SkillWorkingCopies? = null,
     /** The task's `/tmp`; null leaves the root's own `/tmp` in place (only tests that do not look at it). */
     private val temp: ShellTempFolders? = null,
 ) : Tool {
-    override val name = "shell_exec"
+    override val name = SHELL_EXEC_CARD
     override val workspaceNeed = WorkspaceNeed.ANY
     override val description =
         "Run a bash command line (pipes, &&, redirects, scripts) in the installed Linux packages, which all chats and projects " +
@@ -143,22 +174,14 @@ internal class ShellExecTool(
     /** Null for a request whose form is broken: wrong types, unknown keys, an empty or oversized text or a NUL character. */
     private fun parse(args: JsonObject): Request? {
         if (!KEYS.containsAll(args.keys)) return null
-        val command = text(args["command"], COMMAND_BYTES)?.takeIf { it.isNotEmpty() } ?: return null
-        val cwd = if (args["cwd"] == null) null else text(args["cwd"], CWD_LIMIT) ?: return null
-        // A folder that can never be valid is a broken request: no card is shown for it. Existence is checked at run time.
-        if (cwd != null && cwd != "." && CodingWorkspace.pathComponents(cwd) == null) return null
-        val timeout = when (val element = args["timeoutSeconds"]) {
-            null -> DEFAULT_TIMEOUT_SECONDS
-            is JsonPrimitive -> if (element.isString) return null else element.content.toIntOrNull() ?: return null
-            else -> return null
+        val (command, cwd) = commandAndFolder(args) ?: return null
+        val timeout = if (args["timeoutSeconds"] == null) {
+            DEFAULT_TIMEOUT_SECONDS
+        } else {
+            integerIn(args["timeoutSeconds"], 1L..MAX_TIMEOUT_SECONDS)?.toInt() ?: return null
         }
-        if (timeout !in 1..MAX_TIMEOUT_SECONDS) return null
         return Request(command, cwd, timeout)
     }
-
-    private fun text(element: JsonElement?, maxBytes: Int): String? = boundedText(element, maxBytes)
-
-    private fun guestDirectory(request: Request): String = guestWorkingDirectory(request.cwd)
 
     override fun assess(args: JsonObject) = if (parse(args) == null) RiskAssessment.DENIED else RiskAssessment.DESTRUCTIVE
 
@@ -167,14 +190,10 @@ internal class ShellExecTool(
         return UiText(SHELL_EXEC_CARD, buildMap {
             put("command", JsonPrimitive(request?.command.orEmpty()))
             if (request != null) {
-                put("directory", JsonPrimitive(guestDirectory(request)))
+                put("directory", JsonPrimitive(guestWorkingDirectory(request.cwd)))
                 put("timeout", JsonPrimitive(request.timeoutSeconds.toString()))
             }
-            // Which workspace the command can change: the project, or this chat's own scratch.
-            when (scope) {
-                is WorkspaceScope.Project -> put("project", JsonPrimitive(scope.projectId))
-                is WorkspaceScope.ChatScratch -> put("workspace", JsonPrimitive(RUN_CARD_CHAT_WORKSPACE))
-            }
+            putWorkspace(scope)
         })
     }
 
@@ -196,9 +215,7 @@ internal class ShellExecTool(
     }
 
     private fun failure(message: String, request: Request? = null) =
-        ToolOutcome(message, target = request?.let(::targetOf), succeeded = false)
-
-    private fun targetOf(request: Request) = request.command.take(TARGET_LIMIT)
+        ToolOutcome(message, target = request?.let { commandTarget(it.command) }, succeeded = false)
 
     private suspend fun run(request: Request, root: Path, context: ToolContext): ToolOutcome {
         workingFolderProblem(directories, scope, request.cwd)?.let { return failure(it, request) }
@@ -207,13 +224,13 @@ internal class ShellExecTool(
         // The skill folders are copied fresh for every call (AD-21); package plans, installs and removals never get /skills.
         val binds = buildMap {
             put(directories.files(scope).toString(), WORKSPACE_GUEST)
-            skills?.let { put(it.prepare(context.taskId).toString(), SKILLS_GUEST) }
+            skillCopies?.let { put(it.prepare(context.taskId).toString(), SKILLS_GUEST) }
             temp?.let { put(it.prepare(context.taskId).toString(), TMP_GUEST) }
         }
-        val environment = runEnvironment(root) + ("HOME" to HOME_GUEST)
+        val environment = guestEnvironment(root)
         // From here the command may have run: a failure reading its result must not say that nothing was run.
         val result = try {
-            guest.run(context, ARGV_PREFIX + request.command, guestDirectory(request), root, binds, environment, request.timeoutSeconds * 1_000L)
+            guest.run(context, ARGV_PREFIX + request.command, guestWorkingDirectory(request.cwd), root, binds, environment, request.timeoutSeconds * 1_000L)
         } catch (_: IOException) {
             return failure(RESULT_LOST, request)
         }
@@ -238,7 +255,7 @@ internal class ShellExecTool(
             val body = "[exit code ${result.code}]\n" + output
             ToolOutcome(
                 if (note == null) body else if (output.isEmpty()) "$body$note" else "$body\n$note",
-                target = targetOf(request),
+                target = commandTarget(request.command),
                 exitCode = result.code,
                 succeeded = result.code == 0,
             )
@@ -277,6 +294,9 @@ internal class ShellExecTool(
             "PIP_TARGET" to PIP_PREFIX_GUEST,
             "NPM_CONFIG_PREFIX" to NPM_PREFIX_GUEST,
         )
+
+        /** [runEnvironment] with HOME in the workspace, as every shell command and background process sees it. */
+        fun guestEnvironment(root: Path): Map<String, String> = runEnvironment(root) + ("HOME" to HOME_GUEST)
 
         /** Head and tail of the output a run returns. */
         val OUTPUT_LIMIT = OutputLimit(32 * 1024, 16 * 1024)

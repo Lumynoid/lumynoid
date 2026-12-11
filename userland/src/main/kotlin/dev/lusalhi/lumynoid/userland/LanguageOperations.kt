@@ -12,7 +12,7 @@ import java.nio.file.Path
  * Only Debian's own runtimes run: `python3 -m pip` (python3-pip) and `npm`.
  */
 internal class LanguageOperations(
-    private val guest: PackageRunGuest,
+    private val guest: ShellGuest,
     private val registries: PackageRegistries,
     private val redact: (String) -> String,
 ) {

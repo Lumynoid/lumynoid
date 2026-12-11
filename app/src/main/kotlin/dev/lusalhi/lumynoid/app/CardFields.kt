@@ -39,12 +39,12 @@ import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillPluginPart
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.userland.CARD_CHAT_WORKSPACE
 import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_INSTALL_WORKSPACE
 import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_PLAN_REGISTRY
 import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_CHAT
 import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_GLOBAL
 import dev.lusalhi.lumynoid.userland.PACKAGE_LOCATION_PROJECT
-import dev.lusalhi.lumynoid.userland.RUN_CARD_CHAT_WORKSPACE
 import dev.lusalhi.lumynoid.userland.SHELL_EXEC_CARD
 import dev.lusalhi.lumynoid.userland.SHELL_PROCESS_START_CARD
 import kotlinx.serialization.json.JsonPrimitive
@@ -122,7 +122,7 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
     } ?: value.content
     "skillSkippedParts" -> skippedPartsText(value.content)
     "command" -> escapeInvisibleCharacters(value.content)
-    "workspace" -> if (value.content == RUN_CARD_CHAT_WORKSPACE) stringResource(R.string.tool_workspace_this_chat) else value.content
+    "workspace" -> if (value.content == CARD_CHAT_WORKSPACE) stringResource(R.string.tool_workspace_this_chat) else value.content
     "location" -> when (value.content) {
         PACKAGE_LOCATION_GLOBAL -> stringResource(R.string.tool_location_global)
         PACKAGE_LOCATION_PROJECT -> stringResource(R.string.tool_location_project)

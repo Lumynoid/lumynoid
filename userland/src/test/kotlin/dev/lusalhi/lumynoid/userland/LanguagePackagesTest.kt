@@ -93,11 +93,11 @@ class LanguagePackagesTest {
         GlibcEnvironment(RootfsInstaller(base.resolve("userland-glibc"), spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
         { _, argv, _, root, _ -> if (argv.first() == "/usr/bin/dpkg") purge(checkNotNull(root), argv.drop(2)) else error("apt must not run: $argv") },
         { it },
-        PackageRunGuest { _, argv, cwd, root, binds, environment, _ ->
+        ShellGuest { _, argv, cwd, root, binds, environment, _ ->
             calls += Call(argv, cwd, root, binds, environment)
             ProcessResult.Exited(0, "ran\n")
         },
-        languageGuest = PackageRunGuest { _, argv, cwd, root, binds, environment, _ ->
+        languageGuest = ShellGuest { _, argv, cwd, root, binds, environment, _ ->
             calls += Call(argv, cwd, root, binds, environment)
             fake(argv, cwd, root, binds)
         },

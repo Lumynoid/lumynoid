@@ -107,7 +107,7 @@ class BackgroundProcessesTest {
 
     private val launched = mutableListOf<Launched>()
     private var script: (Int) -> FakeProcess = { FakeProcess() }
-    private val guest = BackgroundGuest { argv, cwd, root, binds, environment, _ ->
+    private val guest = BackgroundGuest { argv, cwd, root, binds, environment ->
         val process = synchronized(launched) { script(launched.size) }
         synchronized(launched) { launched += Launched(process, argv, cwd, root, binds, environment) }
         process
@@ -398,7 +398,7 @@ class BackgroundProcessesTest {
     fun aGuestThatCannotStartLeavesNoSlotFolderOrLog() {
         installRoot()
         val registry = registry()
-        val failing = BackgroundGuest { _, _, _, _, _, _ -> throw java.io.IOException("no proot") }
+        val failing = BackgroundGuest { _, _, _, _, _ -> throw java.io.IOException("no proot") }
         val plans = PackagePlans(
             WorkspaceDirectories(workspaces, base.resolve("package-plans"), base.resolve("chat-workspaces")),
             environmentDirectory,

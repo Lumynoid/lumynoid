@@ -175,7 +175,7 @@ internal class UserlandProcesses(private val supervisor: Path) {
         argv: List<String>,
         directory: Path,
         environment: Map<String, String>,
-        afterExit: () -> Unit = {},
+        afterExit: () -> Unit,
     ): DetachedProcess {
         val process = ProcessBuilder(listOf(supervisor.toString()) + argv)
             .directory(directory.toFile())

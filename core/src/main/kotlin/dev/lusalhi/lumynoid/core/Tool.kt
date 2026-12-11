@@ -10,6 +10,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.regex.Pattern
 
+/** The `shell_exec` tool's name, shared by the tool registry (hidden from scheduled tasks) and the task runner (grants, skill index). */
+internal const val SHELL_EXEC = "shell_exec"
+
 data class ToolDefinition(val name: String, val description: String, val inputSchema: JsonObject)
 
 @Serializable
@@ -175,7 +178,7 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
                         WorkspaceNeed.ANY -> context.scope == null
                     }
                     // Scheduled tasks never get the schedule tools or the free shell (AD-6, AD-29): every command needs the owner.
-                    if (scopeMissing || (!interactive && (name.startsWith("schedule_") || name == SHELL_EXEC || name.startsWith(SHELL_PROCESS_PREFIX)))) {
+                    if (scopeMissing || (!interactive && (name.startsWith(SCHEDULE_PREFIX) || name == SHELL_EXEC || name.startsWith(SHELL_PROCESS_PREFIX)))) {
                         val hidden = hiddenNames ?: HashSet<String>().also { hiddenNames = it }
                         hidden.add(name)
                         continue
@@ -189,8 +192,8 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
 
     private companion object {
         val namePattern = Regex("[a-z][a-z0-9_]{0,63}")
-        val ownerPrefixes = listOf("shell_", "web_", "skill_", "schedule_")
-        const val SHELL_EXEC = "shell_exec"
+        val ownerPrefixes = listOf("shell_", "web_", "skill_", SCHEDULE_PREFIX)
+        const val SCHEDULE_PREFIX = "schedule_"
         const val SHELL_PROCESS_PREFIX = "shell_process_"
     }
 }

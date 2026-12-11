@@ -13,14 +13,15 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 
 /**
- * Writable per-task copies of the installed skills, bound at `/skills` for `shell_exec` only (AD-21). Each copy is
- * rebuilt from the skill owner's immutable folders as real files (never links), so a program can change its copy but never
- * the approved revision, and the next run, the next task and `skill_read` see the original. A copy lives at
- * `<root>/<taskId>/<skill id>/` until the task's userland is released; leftovers are swept when the runtime is created.
+ * Writable copies of the installed skills, bound at `/skills` for `shell_exec` (one per task) and for background processes (one
+ * per process, under a root of its own) only (AD-21). Each copy is rebuilt from the skill owner's immutable folders as real
+ * files (never links), so a program can change its copy but never the approved revision, and the next run, the next task and
+ * `skill_read` see the original. A copy lives at `<root>/<id>/<skill id>/`, where the id is the task's or the process's, until
+ * the task's userland is released or the process has ended; leftovers are swept when the runtime is created.
  */
 internal class SkillWorkingCopies(private val root: Path, private val skills: SkillFolderPort) {
     /**
-     * Rebuilds this task's copy from the immutable folders and returns the directory to bind at `/skills`. A skill whose file
+     * Rebuilds the copy of [taskId] (a task id, or a background process id) from the immutable folders and returns the directory to bind at `/skills`. A skill whose file
      * no longer matches its manifest is left out rather than copied.
      */
     suspend fun prepare(taskId: String): Path {
@@ -41,7 +42,7 @@ internal class SkillWorkingCopies(private val root: Path, private val skills: Sk
         }
     }
 
-    /** Deletes the task's copy; nothing a program wrote there survives. */
+    /** Deletes the copy of [taskId] (a task or process id); nothing a program wrote there survives. */
     fun release(taskId: String) = forceDeleteTree(taskDirectory(taskId))
 
     /** Deletes every copy, for example after the process died while a task held one. */

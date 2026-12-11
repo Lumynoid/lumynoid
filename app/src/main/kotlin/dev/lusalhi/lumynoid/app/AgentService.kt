@@ -16,7 +16,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import dev.lusalhi.lumynoid.core.ApprovalPort
-import dev.lusalhi.lumynoid.core.ProcessStatus
 import dev.lusalhi.lumynoid.core.StopReason
 import dev.lusalhi.lumynoid.core.TaskRunner
 import kotlinx.coroutines.CancellationException
@@ -24,8 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,7 +151,7 @@ class AgentService : Service() {
             // The wake lock times out after an hour; renew it well before, for as long as the service stays foreground.
             wakeLockRenewal = mainScope.launch {
                 while (true) {
-                    delay(WAKE_LOCK_RENEW_MS)
+                    delay(WAKE_LOCK_RENEW_MILLIS)
                     if (foreground) acquireWakeLock()
                 }
             }
@@ -163,7 +162,7 @@ class AgentService : Service() {
     private fun currentPlan(): ForegroundPlan = foregroundPlan(
         activeHandoffs, runner.busy.value,
         hasUnsettledApprovals(runner.pendingApprovals.value.keys, graph.approvalNotifications.settledApprovals.value),
-        graph.backgroundProcesses.processes.value.count { it.status is ProcessStatus.Running },
+        runningCount(graph.backgroundProcesses.processes.value),
     )
 
     private fun acquireWakeLock() {
@@ -171,7 +170,7 @@ class AgentService : Service() {
             val lock = wakeLock ?: (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lumynoid:task").apply { setReferenceCounted(false) }
             wakeLock = lock
-            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+            lock.acquire(WAKE_LOCK_TIMEOUT_MILLIS)
         }
     }
 
@@ -255,8 +254,8 @@ class AgentService : Service() {
         private const val PROCESS_CHANNEL_ID = "background_process"
         private const val NOTIFICATION_ID = 1
         private const val REQUEST_STOP_ALL = 1
-        private const val WAKE_LOCK_TIMEOUT_MS = 60 * 60 * 1000L
-        private const val WAKE_LOCK_RENEW_MS = 50 * 60 * 1000L
+        private const val WAKE_LOCK_TIMEOUT_MILLIS = 60 * 60 * 1000L
+        private const val WAKE_LOCK_RENEW_MILLIS = 50 * 60 * 1000L
         const val EXTRA_SCHEDULE_ID = "schedule_id"
         const val EXTRA_FIRE_AT_MILLIS = "fire_at_millis"
 

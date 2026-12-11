@@ -29,8 +29,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Starts the process of a background command: [argv] (the whole PRoot command line is built by the runtime) in the guest
- * whose root is [root], with [binds], [environment] and the guest folder [cwd]. [afterExit] runs once when the supervisor has
- * exited. A guest keeps its own scratch folder; it never belongs to a task.
+ * whose root is [root], with [binds], [environment] and the guest folder [cwd]. A guest keeps its own scratch folder, which is
+ * deleted when its supervisor has exited; it never belongs to a task.
  */
 internal fun interface BackgroundGuest {
     fun start(
@@ -39,7 +39,6 @@ internal fun interface BackgroundGuest {
         root: Path,
         binds: Map<String, String>,
         environment: Map<String, String>,
-        afterExit: () -> Unit,
     ): DetachedProcess
 }
 

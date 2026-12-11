@@ -127,7 +127,7 @@ class ConversationProcessCleanupTest {
 
     private fun chats(dao: LumynoidDao) = RoomConversationPort(
         dao, UuidV7, Clock { 1L }, EventBlobStore(blobRoot), withLifecycle, deleteWhenIdle, scratch, processes = { processes },
-        revokeShellGrant = { revoked += it },
+        revokeConversationGrant = { revoked += it },
     )
 
     private fun projects(dao: LumynoidDao, chats: RoomConversationPort, deleteWorkspace: suspend (String) -> Unit = { log += "workspace $it" }) =

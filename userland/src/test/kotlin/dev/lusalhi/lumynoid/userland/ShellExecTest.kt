@@ -64,7 +64,7 @@ class ShellExecTest {
         GlibcEnvironment(RootfsInstaller(rootfsDirectory, spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
         { _, _, _, _, _ -> error("apt must not run") },
         { redact(it) },
-        if (withRun) PackageRunGuest { context, argv, cwd, root, binds, environment, timeout ->
+        if (withRun) ShellGuest { context, argv, cwd, root, binds, environment, timeout ->
             val call = Call(argv, cwd, root, timeout, context.workspaceId, binds, environment)
             calls += call
             handler(call)
@@ -475,7 +475,7 @@ class ShellExecTest {
             GlibcEnvironment(RootfsInstaller(rootfsDirectory, spec, RootfsSource { }, UserlandProcesses(Path.of("/nonexistent"))), "https://example.invalid/x"),
             { _, _, _, _, _ -> error("apt must not run") },
             { it },
-            PackageRunGuest { _, _, _, _, _, _, _ -> throw java.io.IOException("read failed") },
+            ShellGuest { _, _, _, _, _, _, _ -> throw java.io.IOException("read failed") },
         )
         val outcome = run(plans, args("touch /workspace/x"))
         assertEquals(false, outcome.succeeded)
@@ -629,7 +629,7 @@ class ShellExecTest {
         // A card that is shown and declined (assess, describe) creates no scratch.
         assertEquals(RiskAssessment.DESTRUCTIVE, tool.assess(arguments))
         val card = tool.describe(arguments)
-        assertEquals(RUN_CARD_CHAT_WORKSPACE, card.args.getValue("workspace").content)
+        assertEquals(CARD_CHAT_WORKSPACE, card.args.getValue("workspace").content)
         assertFalse("project" in card.args)
         assertFalse(Files.exists(chats))
 

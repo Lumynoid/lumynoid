@@ -137,7 +137,7 @@ class TaskRunner(
 
     private val _pendingApprovals = MutableStateFlow<Map<String, PendingApproval>>(emptyMap())
 
-    // Chats whose user allowed all shell commands. In memory only: a new process starts without any (AD-7, AD-29).
+    // Conversations in which the user allowed all shell commands. In memory only: a new process starts without any (AD-7, AD-29).
     private val _conversationGrants = MutableStateFlow<Set<String>>(emptySet())
     /** Completed once crash recovery has closed the tasks of the previous run; submit waits for it. */
     private val recovered = CompletableDeferred<Unit>()
@@ -791,7 +791,7 @@ class TaskRunner(
                 task.taskId,
                 task.context.workspaceId?.let { instructionsForWorkspace(it) },
                 skills,
-                canRunSkillScripts = SHELL_EXEC in registry,
+                canRunShell = SHELL_EXEC in registry,
                 canInstallSkills = SKILL_INSTALL_PLAN in registry,
             ).copy(tools = registry.values.map { it.definition })
             ModelTurn(prompt, registry)
@@ -1138,7 +1138,6 @@ class TaskRunner(
         const val SKILL_INSTALL = SkillInstallTool.NAME
         const val SKILL_RUN = "skill_run"
         const val SKILL_INSTALL_PLAN = "skill_install_plan"
-        const val SHELL_EXEC = "shell_exec"
         const val SHELL_PROCESS_START = "shell_process_start"
         val GRANTABLE_TOOLS = setOf(SHELL_EXEC, SHELL_PROCESS_START)
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L

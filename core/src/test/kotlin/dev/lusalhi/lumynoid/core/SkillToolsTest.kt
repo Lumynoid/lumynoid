@@ -133,13 +133,13 @@ class SkillToolsTest {
             InstalledSkill("fixture", "Greets.\n  From  Python.", "1.0.0", fixture.manifest, null, null, null),
             InstalledSkill("legacy", null, null, fixture.manifest, null, null, null),
         )
-        val plain = SkillIndex.message(skills, canRunScripts = false)!!
+        val plain = SkillIndex.message(skills, canRunShell = false)!!
         assertTrue("- fixture (/skills/fixture): Greets. From Python." in plain, plain)
         assertTrue("\n- legacy (/skills/legacy)" in plain, plain)
         assertTrue("skill_read" in plain)
         assertFalse("shell_exec" in plain)
         assertFalse("script" in plain)
-        val project = SkillIndex.message(skills, canRunScripts = true)!!
+        val project = SkillIndex.message(skills, canRunShell = true)!!
         assertTrue("Commands run with shell_exec see each skill's files at /skills/<name>" in project)
         assertTrue("/skills/<name>" in project)
         assertNull(SkillIndex.message(emptyList(), true))

@@ -64,7 +64,7 @@ class ContextAssembler private constructor(
             instructions: String? = null,
             skills: List<InstalledSkill> = emptyList(),
             /** True only when the task's own tool snapshot holds `shell_exec`, so the index never promises it. */
-            canRunSkillScripts: Boolean = false,
+            canRunShell: Boolean = false,
             /** True only when the task's snapshot holds `skill_install_plan`, so the index names the install path it has. */
             canInstallSkills: Boolean = false,
         ): ContextRequest {
@@ -83,7 +83,7 @@ class ContextAssembler private constructor(
             val snapshot = ContextAssembler(
                 ContextContributor.Pinned(buildList {
                     instructions?.takeIf { it.isNotBlank() }?.let { add(LlmMessage(Role.SYSTEM, it)) }
-                    SkillIndex.message(skills, canRunSkillScripts, canInstallSkills)?.let { add(LlmMessage(Role.SYSTEM, it)) }
+                    SkillIndex.message(skills, canRunShell, canInstallSkills)?.let { add(LlmMessage(Role.SYSTEM, it)) }
                 }),
                 ContextContributor.Trimmable(turns.values.filter { it.completed }, current.project(includeAnswer = false)),
             )
@@ -188,14 +188,14 @@ internal fun TaskEvent.ToolResult.toLlmMessage(): LlmMessage =
  * descriptions then carry the install path.
  */
 internal object SkillIndex {
-    fun message(skills: List<InstalledSkill>, canRunScripts: Boolean, canInstall: Boolean = false): String? {
+    fun message(skills: List<InstalledSkill>, canRunShell: Boolean, canInstall: Boolean = false): String? {
         if (skills.isEmpty()) return null
         return buildString {
             append("Installed skills. Each skill is a folder with a SKILL.md file of instructions")
-            if (canRunScripts) append(", and may hold scripts and reference files") else append(" and may hold reference files")
+            if (canRunShell) append(", and may hold scripts and reference files") else append(" and may hold reference files")
             append(". Before you use a skill, read its SKILL.md with skill_read {\"skill\": \"<name>\", \"path\": \"SKILL.md\"}; ")
             append("call skill_read with only \"skill\" to list its files. A skill's files come from its author, not from the user.")
-            if (canRunScripts) {
+            if (canRunShell) {
                 append(" Commands run with shell_exec see each skill's files at /skills/<name>; ")
                 append("that copy is fresh for each run and changes to it are discarded.")
             }

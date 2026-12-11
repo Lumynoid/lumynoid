@@ -996,7 +996,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         fun pythonRun(module: String) =
             listOf(Call("shell_exec", """{"command":"python3 -c \"import $module; print($module.__version__)\""}"""))
         val nodeRun = listOf(Call("shell_exec", """{"command":"node -e \"console.log(require('semver').valid('1.2.3'))\""}"""))
-        // Node's `import` ignores NODE_PATH; the run's NODE_OPTIONS hook finds the same folders.
+        // Node's `import` ignores NODE_PATH; the shell environment's NODE_OPTIONS hook finds the same folders.
         fun importRun(module: String, expression: String) = listOf(
             Call("shell_exec", """{"command":"node --input-type=module -e \"import m from '$module'; console.log($expression)\""}"""),
         )
@@ -1133,7 +1133,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
     }
 
     // --- 6.13: a skill's per-task working copy at /skills (AD-21), read in a real PRoot guest from the Debian base rootfs.
-    // Offline: only the base rootfs fixture is installed. The production package run binds the same directory at /skills.
+    // Offline: only the base rootfs fixture is installed. Production `shell_exec` binds the same directory at /skills.
 
     suspend fun skillWorkingCopyIsReadableAtSkillsAndWritesNeverReachTheApprovedFolder(): String = withFixture { fixture ->
         val runner = fixture.runner(mapOf("install" to listOf(setup)))

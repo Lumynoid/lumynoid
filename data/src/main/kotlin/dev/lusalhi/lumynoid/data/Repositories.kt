@@ -159,6 +159,14 @@ internal class RoomEventRepository(
     }
 }
 
+/**
+ * The background process port of a delete, read before its admission gate is entered and off the caller's thread. [processes] is
+ * read when used and never captured: the app builds the data ports before the Linux runtime exists, and the first read may
+ * build it (AD-29).
+ */
+private suspend fun processPort(processes: () -> BackgroundProcessPort): BackgroundProcessPort =
+    withContext(Dispatchers.IO) { processes() }
+
 internal class RoomProjectPort(
     private val dao: LumynoidDao,
     private val ids: IdGenerator,
@@ -166,7 +174,7 @@ internal class RoomProjectPort(
     private val withLifecycle: suspend (suspend (Set<String>) -> Unit) -> Unit,
     private val deleteWorkspace: suspend (String) -> Unit,
     private val deleteProjectSchedules: (suspend (String) -> Unit)? = null,
-    /** Read when used, never captured: the app builds this port before the Linux runtime exists (AD-29). */
+    /** See [processPort]. */
     private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
 ) : ProjectPort {
     private val cleaning = ConcurrentHashMap.newKeySet<String>()
@@ -195,8 +203,7 @@ internal class RoomProjectPort(
             var target: ProjectEntity? = null
             var busy = false
             var members = emptyList<String>()
-            // Read before the gate is entered and off the caller's thread: the first read may build the Linux runtime.
-            val port = withContext(Dispatchers.IO) { processes() }
+            val port = processPort(processes)
             withLifecycle { pending ->
                 val project = dao.project(id) ?: return@withLifecycle
                 if (deleteProjectSchedules == null && dao.hasScheduledTaskForProject(id)) {
@@ -247,10 +254,10 @@ internal class RoomConversationPort(
     private val chatWorkspaces: ChatWorkspacePort,
     /** The chat's pending skill install plan goes with it (AD-21). */
     private val deleteSkillPlan: suspend (String) -> Unit = {},
-    /** Read when used, never captured: the app builds this port before the Linux runtime exists (AD-29). */
+    /** See [processPort]. */
     private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
     /** Ends the chat's shell grant (AD-29). Must not build the runner: a fresh runner has no grants to end. */
-    private val revokeShellGrant: (String) -> Unit = {},
+    private val revokeConversationGrant: (String) -> Unit = {},
 ) : ConversationPort {
 
     private val legacyAdoption = Mutex()
@@ -304,8 +311,7 @@ internal class RoomConversationPort(
      * submissions out through the data deletion. A busy gate or a failure lifts the refusal again.
      */
     override suspend fun delete(id: String): Boolean {
-        // Read before the gate is entered and off the caller's thread: the first read may build the Linux runtime.
-        val port = withContext(Dispatchers.IO) { processes() }
+        val port = processPort(processes)
         var deletable = true
         var blocked = false
         var idle = true
@@ -315,7 +321,7 @@ internal class RoomConversationPort(
                 return@withLifecycle
             }
             val row = dao.conversationWorkspace(id) ?: return@withLifecycle
-            if (!row.hasResolvedScope() || dao.hasScheduledTaskForConversation(id)) {
+            if (!isDeletable(id, row)) {
                 deletable = false
                 return@withLifecycle
             }
@@ -328,7 +334,7 @@ internal class RoomConversationPort(
             stopConversationWork(id, StopReason.CHAT_DELETED)
             val idleAgain = deleteWhenIdle(id) {
                 val row = dao.conversationWorkspace(id) ?: return@deleteWhenIdle
-                if (!row.hasResolvedScope() || dao.hasScheduledTaskForConversation(id)) {
+                if (!isDeletable(id, row)) {
                     deletable = false
                     return@deleteWhenIdle
                 }
@@ -345,7 +351,7 @@ internal class RoomConversationPort(
      * admission gate (AD-29).
      */
     suspend fun stopConversationWork(id: String, reason: StopReason) {
-        revokeShellGrant(id)
+        revokeConversationGrant(id)
         processes().stopFor(id, reason)
     }
 
@@ -362,11 +368,15 @@ internal class RoomConversationPort(
         // The row is gone, so its ended processes and logs have nothing left to belong to (AD-29).
         processes().forget(id)
         // A task admitted between the phases of the delete may have been granted since; the chat is gone, so is its grant.
-        revokeShellGrant(id)
+        revokeConversationGrant(id)
     }
 
     /** Every conversation that exists, for the start sweep of scratch trees: each row counts as live. */
     suspend fun liveConversationIds(): Set<String> = dao.conversationIds().toSet()
+
+    /** A chat is deletable once its workspace scope is resolved and no scheduled task belongs to it. */
+    private suspend fun isDeletable(id: String, row: ConversationWorkspaceRow): Boolean =
+        row.hasResolvedScope() && !dao.hasScheduledTaskForConversation(id)
 
     private fun ConversationWorkspaceRow.hasResolvedScope(): Boolean =
         !legacyWorkspacePending && (projectId == null || workspaceId != null)
