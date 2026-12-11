@@ -61,6 +61,16 @@ class UserlandInstrumentedTest {
     fun languagePackagesStayInTheirWorkspaceOrAreSharedUntilRemoved() =
         runCheck { it.languagePackagesStayInTheirWorkspaceOrAreSharedUntilRemoved() }
 
+    /** Needs INTERNET: the runtimes come from deb.debian.org. */
+    @Test
+    fun nodeRunsWithOneLibuvWorker() =
+        runCheck { it.nodeRunsWithOneLibuvWorker() }
+
+    /** Needs INTERNET: npm fetches express from registry.npmjs.org. */
+    @Test
+    fun npmInstallTimeWithOneLibuvWorker() =
+        runCheck { it.npmInstallTimeWithOneLibuvWorker() }
+
     @Test
     fun companionDeleteWorkspaceUsesProductionRootsOffline() = runBlocking {
         // Offline cleanup must also work where the arm64 runtime is unavailable.

@@ -1138,6 +1138,105 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         }
     }
 
+    // --- npm and the PRoot link2symlink race: every glibc guest run starts Node with one libuv worker (UV_THREADPOOL_SIZE=1).
+    // Needs arm64 and INTERNET: the runtimes come from deb.debian.org and express from registry.npmjs.org.
+
+    /** Plans and installs the Debian [packages] in a project chat through the production package tools, approving both cards. */
+    private suspend fun installDebianPackages(fixture: Fixture, runner: TaskRunner, calls: MutableMap<String, List<Call>>, packages: String) {
+        calls["plan-$packages"] = listOf(Call("shell_package_plan", """{"packages":["$packages"]}"""))
+        val planned = approvedResult(fixture, runner, "plan-$packages")
+        assertEquals(tail(planned.output, 30), true, planned.succeeded)
+        calls["install-$packages"] = listOf(Call("shell_package_install", """{"plan":"${checkNotNull(planned.target)}"}"""))
+        val installed = approvedResult(fixture, runner, "install-$packages")
+        assertEquals(tail(installed.output, 30), true, installed.succeeded)
+    }
+
+    /** Submits [message] in project A's chat, approves its one card and returns its one result. */
+    private suspend fun approvedResult(fixture: Fixture, runner: TaskRunner, message: String): ToolOutcome {
+        val task = fixture.submit(runner, message, "workspace", "project-a")
+        assertTrue(runner.resolve(fixture.approval(task).approval.id, ApprovalDecision.APPROVE))
+        assertTrue(message, fixture.terminal(task) is TaskEvent.TaskFinished)
+        return fixture.results(task).single()
+    }
+
+    private fun shellExecCall(command: String, timeoutSeconds: Int) =
+        Call("shell_exec", buildJsonObject { put("command", command); put("timeoutSeconds", timeoutSeconds) }.toString())
+
+    suspend fun nodeRunsWithOneLibuvWorker(): String = withFixture(glibc = true) { fixture ->
+        val printVariable = """node -e "console.log('uv=' + process.env.UV_THREADPOOL_SIZE)""""
+        val calls = ConcurrentHashMap(
+            mapOf(
+                "install" to listOf(setup),
+                "print-default" to listOf(shellExecCall(printVariable, 120)),
+                "print-override" to listOf(shellExecCall("UV_THREADPOOL_SIZE=4 $printVariable", 120)),
+            ),
+        )
+        val runner = fixture.runner(calls)
+        Files.write(fixture.workspace.resolve("race.js"), RACE_SCRIPT.toByteArray())
+        fixture.install(runner)
+        installDebianPackages(fixture, runner, calls, "npm")
+
+        val default = approvedResult(fixture, runner, "print-default")
+        assertTrue(default.output, default.succeeded == true && "uv=1" in default.output.lines().map { it.trim() })
+        val override = approvedResult(fixture, runner, "print-override")
+        assertTrue(override.output, override.succeeded == true && "uv=4" in override.output.lines().map { it.trim() })
+
+        /** Runs the 960-move race in a shell command; returns the failure count (every outcome except `ok`), the `ok` count and the report line. */
+        suspend fun race(label: String, prefix: String): Triple<Int, Int, String> {
+            calls["race-$label"] = listOf(shellExecCall("${prefix}node /workspace/race.js $label", 600))
+            val result = approvedResult(fixture, runner, "race-$label")
+            val report = result.output.lines().firstOrNull { it.startsWith("$label ") }
+            assertTrue("The race $label printed no report: ${tail(result.output, 20)}", report != null)
+            val counts = Regex(""""([^"]+)":(\d+)""").findAll(report!!).associate { it.groupValues[1] to it.groupValues[2].toInt() }
+            return Triple(counts.filterKeys { it != "ok" }.values.sum(), counts["ok"] ?: 0, report)
+        }
+
+        val runs = (1..3).map { race("one-$it", "") }
+        val unrestricted = race("four", "UV_THREADPOOL_SIZE=4 ")
+        fixture.assertScratchEmpty()
+        runs.forEachIndexed { index, (failures, ok, report) ->
+            assertEquals("Race ${index + 1}: $report", 0, failures)
+            assertEquals("Race ${index + 1}: $report", 960, ok)
+        }
+
+        buildString {
+            appendLine("Node di shell_exec: UV_THREADPOOL_SIZE bawaan = 1; UV_THREADPOOL_SIZE=4 di perintah menang (4).")
+            runs.forEachIndexed { index, (failures, _, report) -> appendLine("Balapan 960 pemindahan, 1 worker, putaran ${index + 1}: gagal $failures; $report") }
+            append("Pembanding (tidak diuji), UV_THREADPOOL_SIZE=4: gagal ${unrestricted.first}; ${unrestricted.third}")
+        }
+    }
+
+    suspend fun npmInstallTimeWithOneLibuvWorker(): String = withFixture(glibc = true) { fixture ->
+        val calls = ConcurrentHashMap(mapOf("install" to listOf(setup)))
+        val runner = fixture.runner(calls)
+        fixture.install(runner)
+        installDebianPackages(fixture, runner, calls, "npm")
+
+        /** One timed `npm install` of express with a fresh folder and cache; [prefix] sets the environment of that one command. */
+        suspend fun timedInstall(label: String, prefix: String): Triple<String, Int, Long> {
+            val script = "mkdir -p /workspace/inst-$label && cd /workspace/inst-$label && " +
+                "s=\$(date +%s%N); ${prefix}npm install --no-audit --no-fund --cache /tmp/cache-$label express@4.21.2 >/tmp/npm-$label.log 2>&1; " +
+                "rc=\$?; e=\$(date +%s%N); echo \"timing $label rc=\$rc ms=\$(( (e - s) / 1000000 ))\"; tail -n 6 /tmp/npm-$label.log"
+            calls["install-$label"] = listOf(shellExecCall(script, 900))
+            val result = approvedResult(fixture, runner, "install-$label")
+            val match = Regex("""timing $label rc=(\d+) ms=(\d+)""").find(result.output)
+            assertTrue("No timing for $label: ${tail(result.output, 20)}", match != null)
+            return Triple(label, match!!.groupValues[1].toInt(), match.groupValues[2].toLong())
+        }
+
+        val results = listOf(
+            timedInstall("default-1", ""), timedInstall("four-1", "UV_THREADPOOL_SIZE=4 "),
+            timedInstall("default-2", ""), timedInstall("four-2", "UV_THREADPOOL_SIZE=4 "),
+        )
+        fixture.assertScratchEmpty()
+        results.filter { it.first.startsWith("default") }.forEach { (label, code, _) -> assertEquals("npm install $label exit code", 0, code) }
+
+        buildString {
+            appendLine("npm install express@4.21.2, cache baru tiap putaran (waktu di dalam guest):")
+            results.forEach { (label, code, millis) -> appendLine("$label: exit $code, $millis ms") }
+        }.trimEnd()
+    }
+
     // --- 6.13: a skill's per-task working copy at /skills (AD-21), read in a real PRoot guest from the Debian base rootfs.
     // Offline: only the base rootfs fixture is installed. Production `shell_exec` binds the same directory at /skills.
 
@@ -1631,6 +1730,21 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         // Fake root (apt and dpkg refuse to run otherwise) and hard links as symlinks (the app data directory may refuse link()).
         val GLIBC_PROOT_OPTIONS = GlibcGuest.PROOT_OPTIONS
         val GLIBC_BINDS = GlibcGuest.BINDS
+        /** The 960-move cache simulation: link, then unlink the source and chmod the link at once, as npm's cache does. */
+        val RACE_SCRIPT = """
+const fs = require('fs/promises');
+(async () => {
+  const base = '/tmp/race-' + process.argv[2]; const counts = {};
+  await fs.rm(base, { recursive: true, force: true }); await fs.mkdir(base + '/tmp', { recursive: true });
+  for (let i = 0; i < 960; i += 8) await Promise.all(Array.from({ length: 8 }, async (_, j) => {
+    const n = i + j, src = base + '/tmp/s' + n, dir = base + '/c/' + (n % 16) + '/' + n;
+    await fs.mkdir(dir, { recursive: true }); await fs.writeFile(src, 'x'.repeat(1000 + n));
+    try { await fs.link(src, dir + '/f'); await Promise.all([fs.unlink(src), fs.chmod(dir + '/f', 0o444)]); counts.ok = (counts.ok || 0) + 1; }
+    catch (e) { const k = e.code + ':' + e.syscall; counts[k] = (counts[k] || 0) + 1; }
+  }));
+  console.log(process.argv[2], JSON.stringify(counts));
+})();
+"""
         val GLIBC_ENVIRONMENT = GlibcGuest.ENVIRONMENT
         /** Set by the first glibc check when only the PROOT_NO_SECCOMP=1 retry works; later glibc fixtures then use it. */
         @Volatile var seccompDisabled = false

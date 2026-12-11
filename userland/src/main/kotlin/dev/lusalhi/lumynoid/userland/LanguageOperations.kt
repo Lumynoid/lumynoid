@@ -140,7 +140,8 @@ internal class LanguageOperations(
 
         /**
          * What every pip and npm call of the package tools runs with: HOME, temporary files, the npm cache and npm's config
-         * files in the scratch at /tmp, pip's config files off, and no bytecode written into the environment. Never
+         * files in the scratch at /tmp, pip's config files off, and no bytecode written into the environment. The base guest
+         * environment adds `UV_THREADPOOL_SIZE=1`, so npm runs with one libuv worker (see [GlibcGuest]). Never
          * `PIP_BREAK_SYSTEM_PACKAGES`: only a global install passes `--break-system-packages` itself.
          */
         fun environment(): Map<String, String> = mapOf(

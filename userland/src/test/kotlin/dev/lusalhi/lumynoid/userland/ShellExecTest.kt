@@ -166,6 +166,15 @@ class ShellExecTest {
     }
 
     @Test
+    fun everyGuestLaunchEnvironmentCarriesOneLibuvWorkerSetOnlyByTheBaseMap() {
+        // shell_exec and shell_process_start launch with the base map plus guestEnvironment; the package tools plus environment().
+        assertEquals("1", (GlibcGuest.ENVIRONMENT + ShellExecTool.guestEnvironment(root))["UV_THREADPOOL_SIZE"])
+        assertEquals("1", (GlibcGuest.ENVIRONMENT + LanguageOperations.environment())["UV_THREADPOOL_SIZE"])
+        assertFalse("UV_THREADPOOL_SIZE" in ShellExecTool.guestEnvironment(root))
+        assertFalse("UV_THREADPOOL_SIZE" in LanguageOperations.environment())
+    }
+
+    @Test
     fun aLinkedHomeFolderInTheWorkspaceIsRefusedInsteadOfFollowed() {
         installRoot()
         val outside = Files.createDirectories(files.root.toPath().resolve("outside"))

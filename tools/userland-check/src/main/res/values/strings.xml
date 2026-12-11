@@ -29,6 +29,8 @@
     <string name="check_glibc_stop">glibc: batal dan timeout menghentikan semua turunan, termasuk apt</string>
     <string name="check_skill_copy">Skill: /skills/&lt;id&gt; terbaca di guest, tulisan skrip tidak mengubah salinan tetap</string>
     <string name="check_language_packages">Paket pip dan npm: di workspace hanya untuk proyeknya, global untuk semua, lalu dihapus</string>
+    <string name="check_node_one_worker">Node: satu worker libuv bawaan, dan balapan 960 pemindahan npm tanpa gagal</string>
+    <string name="check_npm_install_time">npm install express: waktu dengan satu worker libuv dibanding empat (hanya laporan)</string>
     <string name="check_shared_packages">Paket bersama: jq dipasang dari proyek A, jalan di proyek B tanpa unduh ulang, lalu dihapus dari B</string>
     <string name="remove_fixture">Hapus fixture lama</string>
     <string name="no_fixture">Fixture lama tidak terpasang</string>

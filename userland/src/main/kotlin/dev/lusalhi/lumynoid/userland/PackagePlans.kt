@@ -38,7 +38,15 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.BasicFileAttributes
 
-/** How the glibc (Debian stable arm64) rootfs is launched: apt and dpkg need fake root, /proc and an sbin PATH. */
+/**
+ * How the glibc (Debian stable arm64) rootfs is launched: apt and dpkg need fake root, /proc and an sbin PATH.
+ *
+ * [ENVIRONMENT] is the one base map every glibc guest run starts from (package tools, `shell_exec` and background processes).
+ * It sets `UV_THREADPOOL_SIZE=1` so Node runs with a single libuv worker. PRoot's `--link2symlink` keeps a faked hard link's
+ * count in the data file's name, so an `unlink` renames that file; npm's cache runs `unlink(src)` and `chmod(dest)` on two
+ * libuv threads at once, the `chmod` (already resolved to the old name) fails with ENOENT and npm's fallback `rename` fails
+ * too. One worker serializes them. A command's own `UV_THREADPOOL_SIZE=<n> node ...` still wins.
+ */
 internal object GlibcGuest {
     val PROOT_OPTIONS = listOf("-0", "--link2symlink")
     val BINDS = mapOf("/proc" to "/proc", "/dev/urandom" to "/dev/urandom", "/dev/zero" to "/dev/zero")
@@ -47,6 +55,7 @@ internal object GlibcGuest {
         "HOME" to "/root",
         "LANG" to "C",
         "DEBIAN_FRONTEND" to "noninteractive",
+        "UV_THREADPOOL_SIZE" to "1",
     )
 }
 
