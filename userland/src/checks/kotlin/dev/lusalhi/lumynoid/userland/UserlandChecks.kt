@@ -999,7 +999,9 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
     suspend fun languagePackagesStayInTheirWorkspaceOrAreSharedUntilRemoved(): String = withFixture(glibc = true) { fixture ->
         fun pythonRun(module: String) =
             listOf(Call("shell_exec", """{"command":"python3 -c \"import $module; print($module.__version__)\""}"""))
-        val nodeRun = listOf(Call("shell_exec", """{"command":"node -e \"console.log(require('semver').valid('1.2.3'))\""}"""))
+        // Debian's npm depends on node-semver, so `require('semver')` works everywhere: check where it resolves from.
+        val nodeRun = listOf(Call("shell_exec", """{"command":"node -e \"console.log(require.resolve('semver'))\""}"""))
+        val workspaceSemver = "/workspace/.lumynoid/npm/node_modules/semver/"
         // Node's `import` ignores NODE_PATH; the shell environment's NODE_OPTIONS hook finds the same folders.
         fun importRun(module: String, expression: String) = listOf(
             Call("shell_exec", """{"command":"node --input-type=module -e \"import m from '$module'; console.log($expression)\""}"""),
@@ -1075,13 +1077,13 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertTrue(Files.isRegularFile(workspaceBFiles.resolve(".lumynoid/npm/node_modules/semver/package.json"), NOFOLLOW_LINKS))
         assertEquals(stateBefore, environmentStateOf(sharedRoot))
         val (_, nodeB) = approved("run-node-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
-        assertTrue(nodeB.output, nodeB.succeeded == true && "1.2.3" in nodeB.output)
+        assertTrue(nodeB.output, nodeB.succeeded == true && workspaceSemver in nodeB.output)
         val (_, importB) = approved("run-import-semver-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(importB.output, importB.succeeded == true && "1.2.3" in importB.output)
         val (_, semverB) = approved("run-semver-bin-b", workspaceB, projectB, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(semverB.output, semverB.succeeded == true && "1.2.3" in semverB.output)
         val (_, nodeA) = approved("run-node-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "shell_exec")
-        assertTrue(nodeA.output, nodeA.succeeded != true && "Cannot find module" in nodeA.output)
+        assertTrue(nodeA.output, workspaceSemver !in nodeA.output)
 
         // A global npm package installed from A: its command runs in B with no plan, install or download there.
         val (npmGlobalCard, _) = planAndInstall("plan-npm-global", workspaceA, projectA, PackagePlans.CARD_PLAN_REGISTRY, "package_install")
@@ -1129,7 +1131,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
 
         buildString {
             appendLine("pip six di workspace A: jalan di A (${sixA.output.lines().lastOrNull { it.isNotBlank() }}), tidak ada di B.")
-            appendLine("npm semver di workspace B: modul dan perintahnya jalan di B, tidak ada di A.")
+            appendLine("npm semver di workspace B: modul dan perintahnya jalan di B; di A modul itu tidak dari workspace (hanya salinan sistem Debian).")
             appendLine("npm cowsay global dari A: perintahnya jalan di B tanpa unduh ulang.")
             appendLine("pip idna global dari A: jalan di B tanpa unduh ulang; pemasangan npm global ditolak di kartu pasang tanpa perubahan.")
             append("idna dihapus dari B: A tidak bisa mengimpornya lagi.")
