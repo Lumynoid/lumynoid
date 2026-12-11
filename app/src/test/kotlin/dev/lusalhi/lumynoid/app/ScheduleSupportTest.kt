@@ -115,6 +115,37 @@ class ScheduleSupportTest {
         assertEquals(0L, trigger % 60_000L)
     }
 
+    private fun scheduled(schedule: TaskSchedule) = ScheduledTask(
+        id = "s", prompt = "p", schedule = schedule, conversationId = "c", createdAt = 0L,
+    )
+
+    @Test
+    fun aFormWorksInTheDeviceZoneForANewTaskAndInTheStoredZoneForAnEdit() {
+        val device = ZoneId.of("America/Los_Angeles")
+        val jakarta = ZoneId.of("Asia/Jakarta")
+        assertEquals(device, scheduleFormZone(null, device))
+
+        val once = ZonedDateTime.of(2027, 3, 4, 9, 30, 0, 0, jakarta).toInstant().toEpochMilli()
+        val onceZone = scheduleFormZone(scheduled(TaskSchedule.Once(once, "Asia/Jakarta")), device)
+        assertEquals(jakarta, onceZone)
+        // The pickers read the stored 09:30 on the stored date, not 18:30 the previous day.
+        val seeded = Instant.ofEpochMilli(once).atZone(onceZone)
+        assertEquals(LocalDate.of(2027, 3, 4), seeded.toLocalDate())
+        assertEquals(LocalTime.of(9, 30), seeded.toLocalTime())
+        assertEquals(once, triggerWithPickedTime(once, onceZone, 9, 30))
+
+        assertEquals(
+            ZoneId.of("Europe/Berlin"),
+            scheduleFormZone(scheduled(TaskSchedule.Daily(7, 0, "Europe/Berlin")), ZoneId.of("Asia/Jakarta")),
+        )
+        assertEquals(
+            ZoneId.of("Europe/Berlin"),
+            scheduleFormZone(scheduled(TaskSchedule.Weekly(setOf(ScheduleDayOfWeek.MONDAY), 7, 0, "Europe/Berlin")), jakarta),
+        )
+        // A stored id this device cannot read falls back to the device zone instead of crashing the form.
+        assertEquals(device, scheduleFormZone(scheduled(TaskSchedule.Daily(7, 0, "Not/AZone")), device))
+    }
+
     @Test
     fun manifestDeclaresPrivateAlarmReceiverExportedLifecycleReceiverWithFiveBroadcastsAndResultLink() {
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder()

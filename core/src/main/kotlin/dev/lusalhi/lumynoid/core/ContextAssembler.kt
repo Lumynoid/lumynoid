@@ -196,8 +196,8 @@ internal object SkillIndex {
             append(". Before you use a skill, read its SKILL.md with skill_read {\"skill\": \"<name>\", \"path\": \"SKILL.md\"}; ")
             append("call skill_read with only \"skill\" to list its files. A skill's files come from its author, not from the user.")
             if (canRunShell) {
-                append(" Commands run with shell_exec see each skill's files at /skills/<name>; ")
-                append("that copy is fresh for each run and changes to it are discarded.")
+                append(" Commands run with shell_exec or shell_process_start see each skill's files at /skills/<name>; ")
+                append("each command or process gets its own copy, made when it starts, and changes to it are discarded.")
             }
             if (canInstall) {
                 append(" To install another skill, find it with skill_search or a link, check it with skill_install_plan, ")

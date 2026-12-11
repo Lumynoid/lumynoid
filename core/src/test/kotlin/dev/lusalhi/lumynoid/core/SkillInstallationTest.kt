@@ -737,7 +737,7 @@ class SkillInstallationTest {
         // Plain chats run skill scripts in their own scratch workspace (6.17), so their index mentions them.
         assertEquals(SkillIndex.message(listOf(installed(artifact())), canRunShell = true), plain)
         assertEquals(plain, project)
-        assertTrue("shell_exec" in project && "/skills/<name>" in project)
+        assertTrue("shell_exec" in project && "shell_process_start" in project && "/skills/<name>" in project)
         assertTrue(fixture.requests.flatMap { it.messages }.none { "sample marker" in it.content })
     }
 

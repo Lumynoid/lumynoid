@@ -940,10 +940,8 @@ class TaskRunner(
                 viaConversationGrant = viaGrant,
             )
             val recorded = withContext(NonCancellable) {
-                if (model != null) {
-                    append(task, result)
-                } else if (!tryAppendAudit(task, result)) {
-                    // Retry the audit, not an action already dispatched.
+                if (!tryAppendAudit(task, result)) {
+                    // Retry the audit, not an action already dispatched, on the model path and the audit-only path alike.
                     parkActiveTask(task)
                     retryTerminalAudit(task, failedEvent(task, FailureReason.SERVER), result)
                     return@withContext false

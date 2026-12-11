@@ -549,8 +549,8 @@ private fun ScheduleFormScreen(
     val context = LocalContext.current
     val colors = LumynoidTheme.colors
     val key = task?.id ?: NEW_TASK
-    val systemZone = remember { ZoneId.systemDefault() }
-    val initial = remember(key) { initialFormValues(task, systemZone) }
+    val formZone = remember(key) { scheduleFormZone(task, ZoneId.systemDefault()) }
+    val initial = remember(key) { initialFormValues(task, formZone) }
     val activeProjects = remember(projects) { activeScheduleProjects(projects) }
     val projectsById = remember(projects) { projects.associateBy { it.id } }
 
@@ -571,7 +571,7 @@ private fun ScheduleFormScreen(
         }
     }
 
-    val zoneId = ZoneId.systemDefault().id
+    val zoneId = formZone.id
     BackHandler { if (!saving) onClose() }
 
     fun clearInputError() {
@@ -720,6 +720,12 @@ private fun ScheduleFormScreen(
             }
         }
     }
+}
+
+/** The zone a form works in: a new task uses the device zone, an edit keeps the zone its schedule was stored in. */
+internal fun scheduleFormZone(task: ScheduledTask?, system: ZoneId): ZoneId {
+    val stored = task?.schedule?.zone ?: return system
+    return runCatching { ZoneId.of(stored) }.getOrDefault(system)
 }
 
 private class FormValues(val kind: ScheduleKind, val triggerAtMillis: Long, val hour: Int, val minute: Int, val dayMask: Int)

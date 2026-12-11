@@ -50,6 +50,12 @@ internal data class RootfsSpec(val version: String, val asset: String, val size:
     }
 }
 
+/** The stage of a rootfs install that failed, so callers can say what happened without echoing a path or an exception message. */
+internal enum class RootfsFailure { DOWNLOAD, VALIDATION, EXTRACTION }
+
+internal class RootfsInstallException(val failure: RootfsFailure, message: String, cause: Throwable? = null) :
+    IOException(message, cause)
+
 internal fun interface RootfsSource {
     suspend fun transfer(write: (ByteArray, Int) -> Unit)
 }
@@ -116,7 +122,13 @@ internal class RootfsInstaller(
                     val archive = stage.resolve(spec.asset)
                     download(archive)
                     val candidate = Files.createDirectory(stage.resolve("rootfs"))
-                    extractor.extract(taskId, archive, candidate, stage)
+                    try {
+                        extractor.extract(taskId, archive, candidate, stage)
+                    } catch (e: RootfsInstallException) {
+                        throw e
+                    } catch (e: IOException) {
+                        throw RootfsInstallException(RootfsFailure.EXTRACTION, "Rootfs extraction failed", e)
+                    }
                     candidate.resolve(marker.fileName).toFile().writeText(spec.sha256)
                     currentCoroutineContext().ensureActive()
                     deleteTree(installed)
@@ -139,17 +151,31 @@ internal class RootfsInstaller(
         val job = currentCoroutineContext()
         val digest = MessageDigest.getInstance("SHA-256")
         var size = 0L
-        Files.newOutputStream(archive).buffered().use { output ->
-            source.transfer { bytes, count ->
-                job.ensureActive()
-                size += count
-                if (size > spec.size) throw IOException("Rootfs archive exceeds its expected size")
-                digest.update(bytes, 0, count)
-                output.write(bytes, 0, count)
+        try {
+            Files.newOutputStream(archive).buffered().use { output ->
+                source.transfer { bytes, count ->
+                    job.ensureActive()
+                    size += count
+                    if (size > spec.size) {
+                        throw RootfsInstallException(RootfsFailure.VALIDATION, "Rootfs archive exceeds its expected size")
+                    }
+                    digest.update(bytes, 0, count)
+                    output.write(bytes, 0, count)
+                }
             }
+        } catch (e: RootfsInstallException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Network errors are not always IOExceptions (for example an unresolved address), and a full disk or a failed close
+            // is also a download that did not complete, so every other failure of the transfer and the file counts.
+            throw RootfsInstallException(RootfsFailure.DOWNLOAD, "Rootfs download failed", e)
         }
         val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
-        if (size != spec.size || sha256 != spec.sha256) throw IOException("Rootfs archive failed SHA-256 or size validation")
+        if (size != spec.size || sha256 != spec.sha256) {
+            throw RootfsInstallException(RootfsFailure.VALIDATION, "Rootfs archive failed SHA-256 or size validation")
+        }
     }
 }
 

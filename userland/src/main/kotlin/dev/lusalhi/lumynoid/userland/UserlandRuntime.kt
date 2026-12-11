@@ -281,7 +281,19 @@ class UserlandRuntime internal constructor(
 
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
             require(args.isEmpty())
-            glibc.installer.install(context.taskId)
+            try {
+                glibc.installer.install(context.taskId)
+            } catch (e: IOException) {
+                // A cancelled transfer can surface as a plain IOException; cancellation must still propagate.
+                currentCoroutineContext().ensureActive()
+                // Data only: the model sees the kind of failure, never a host path or an exception message.
+                val what = when ((e as? RootfsInstallException)?.failure) {
+                    RootfsFailure.DOWNLOAD -> "The runtime download did not complete."
+                    RootfsFailure.VALIDATION -> "The downloaded runtime archive failed its size or checksum check."
+                    else -> "The runtime could not be unpacked."
+                }
+                return ToolOutcome("$what Nothing was installed. Try again later.", succeeded = false)
+            }
             return ToolOutcome("Installed ${glibc.spec.version}.", target = glibc.spec.version, succeeded = true)
         }
     }

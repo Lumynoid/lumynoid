@@ -140,7 +140,9 @@ class SkillToolsTest {
         assertFalse("shell_exec" in plain)
         assertFalse("script" in plain)
         val project = SkillIndex.message(skills, canRunShell = true)!!
-        assertTrue("Commands run with shell_exec see each skill's files at /skills/<name>" in project)
+        assertTrue("Commands run with shell_exec or shell_process_start see each skill's files at /skills/<name>" in project)
+        assertTrue("each command or process gets its own copy, made when it starts, and changes to it are discarded." in project)
+        assertFalse("fresh for each run" in project)
         assertTrue("/skills/<name>" in project)
         assertNull(SkillIndex.message(emptyList(), true))
     }

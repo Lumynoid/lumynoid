@@ -7,6 +7,8 @@ import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -108,6 +111,88 @@ class UserlandToolsTest {
         assertEquals(spec.version, card.args.getValue("version").content)
         assertEquals(url, card.args.getValue("source").content)
         assertEquals(spec.size.toString(), card.args.getValue("sizeBytes").content)
+    }
+
+    // --- setup failures (data only, no throw)
+
+    private val archive = "rootfs archive bytes".repeat(1_000).encodeToByteArray()
+    private val archiveSpec = RootfsSpec(spec.version, spec.asset, archive.size.toLong(), sha256Hex(archive))
+
+    private fun setupRuntime(source: RootfsSource, extractor: RootfsExtractor = RootfsExtractor { _, _, _, _ -> }) = UserlandRuntime(
+        base.resolve("native"), base.resolve("workspaces"), base.resolve("scratch"),
+        GlibcEnvironment(
+            RootfsInstaller(base.resolve("userland-glibc"), archiveSpec, source, UserlandProcesses(Path.of("/nonexistent")), extractor),
+            url,
+        ),
+        UserlandProcesses(Path.of("/nonexistent")),
+    )
+
+    private fun runSetup(runtime: UserlandRuntime) = runBlocking {
+        runtime.tools(ToolTask(context, TaskRequest(Origin.User, context.conversationId, "hello")))
+            .single { it.name == "shell_runtime_setup" }
+            .execute(JsonObject(emptyMap()), context)
+    }
+
+    private fun serving(bytes: ByteArray) = RootfsSource { write -> write(bytes, bytes.size) }
+
+    @Test
+    fun everyKindOfSetupFailureIsAFailedOutcomeWithNoPathAndNothingInstalled() {
+        val altered = archive.copyOf().also { it[0] = it[0].inc() }
+        val unpack = RootfsExtractor { _, _, _, _ -> throw IOException("tar failed in ${base.resolve("secret")}") }
+        val cases = listOf(
+            "http" to setupRuntime(RootfsSource { throw IOException("Rootfs download returned HTTP 404") }),
+            "network" to setupRuntime(RootfsSource { throw java.net.UnknownHostException("github.com in ${base.resolve("secret")}") }),
+            "size" to setupRuntime(serving(archive + byteArrayOf(1))),
+            "checksum" to setupRuntime(serving(altered)),
+            "extraction" to setupRuntime(serving(archive), unpack),
+        )
+        for ((name, runtime) in cases) {
+            val outcome = runSetup(runtime)
+            assertEquals(name, false, outcome.succeeded)
+            assertTrue("$name: ${outcome.output}", outcome.output.endsWith("Nothing was installed. Try again later."))
+            assertFalse("$name: ${outcome.output}", outcome.output.contains(base.toString()))
+            assertFalse("$name: ${outcome.output}", outcome.output.contains("secret"))
+            assertFalse("$name: ${outcome.output}", outcome.output.contains("HTTP 404") || outcome.output.contains("github.com"))
+            assertFalse(name, Files.exists(base.resolve("userland-glibc").resolve(spec.version)))
+        }
+        assertTrue(runSetup(cases[0].second).output.contains("download"))
+        assertTrue(runSetup(cases[3].second).output.contains("checksum"))
+        assertTrue(runSetup(cases[4].second).output.contains("unpacked"))
+    }
+
+    @Test
+    fun aSuccessfulSetupStillSucceeds() {
+        val outcome = runSetup(setupRuntime(serving(archive)))
+        assertEquals(true, outcome.succeeded)
+        assertEquals("Installed ${spec.version}.", outcome.output)
+    }
+
+    @Test
+    fun aCancelledSetupPropagatesTheCancellation() {
+        val runtime = setupRuntime(RootfsSource { throw CancellationException("cancelled") })
+        assertThrows(CancellationException::class.java) { runSetup(runtime) }
+    }
+
+    @Test
+    fun aCancelledTransferThatSurfacesAsAnIOExceptionStillEndsCancelled() = runBlocking {
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val runtime = setupRuntime(RootfsSource {
+            started.complete(Unit)
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } catch (_: CancellationException) {
+                throw IOException("Canceled")
+            }
+        })
+        val setup = runtime.tools(ToolTask(context, TaskRequest(Origin.User, context.conversationId, "hello")))
+            .single { it.name == "shell_runtime_setup" }
+        var outcome: dev.lusalhi.lumynoid.core.ToolOutcome? = null
+        val job = async { outcome = setup.execute(JsonObject(emptyMap()), context) }
+        started.await()
+        job.cancel()
+        assertThrows(CancellationException::class.java) { runBlocking { job.await() } }
+        assertTrue(job.isCancelled)
+        assertEquals(null, outcome)
     }
 
     // --- plain chats (AD-27)

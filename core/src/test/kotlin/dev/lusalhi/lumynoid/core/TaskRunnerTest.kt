@@ -3121,6 +3121,74 @@ class TaskRunnerTest {
     }
 
     @Test
+    fun aModelPathResultWriteThatFailsOnceIsRetriedThenTheTaskFailsAndTheToolRanOnce() = runnerTest { scope ->
+        val log = InMemoryEvents()
+        var resultAttempts = 0
+        val events = object : EventRepository by log {
+            override suspend fun append(conversationId: String, event: TaskEvent) {
+                if (event is TaskEvent.ToolResult && resultAttempts++ == 0) throw IOException("disk full")
+                log.append(conversationId, event)
+            }
+        }
+        var executions = 0
+        var modelCalls = 0
+        val tool = FixtureTool("web_fixture_egress", RiskAssessment.EGRESS) { _, _ ->
+            executions++
+            ToolOutcome("changed something")
+        }
+        val llm = LlmPort { req -> modelCalls++; toolReply(tool).stream(req) }
+        val runner = TaskRunner(llm, events, scope, tools = registryFor(tool), resolveWorkspace = fixtureWorkspace)
+        val task = runner.submit(request)
+        runCurrent()
+        assertTrue(runner.resolve(log.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+
+        // The tool ran; its result is not stored yet, and the conversation stays pending (delete stays blocked).
+        assertEquals(1, executions)
+        assertTrue(log.state.value.none { it is TaskEvent.ToolResult || it is TaskEvent.TaskFailed })
+        assertEquals(setOf("conv-1"), runner.pendingConversations.value)
+
+        advanceTimeBy(1_500L)
+        advanceUntilIdle()
+        val stored = log.state.value.filter { it.taskId == task }
+        val result = stored.filterIsInstance<TaskEvent.ToolResult>().single()
+        assertEquals("changed something", result.outcome.output)
+        val failure = stored.last()
+        assertIs<TaskEvent.TaskFailed>(failure)
+        assertEquals(FailureReason.SERVER, failure.reason)
+        assertTrue(stored.indexOf(result) < stored.indexOf(failure))
+        assertEquals(1, executions)
+        assertEquals(1, modelCalls)
+        assertEquals(emptySet(), runner.pendingConversations.value)
+    }
+
+    @Test
+    fun aModelPathResultWriteThatReportsAnErrorButCommittedIsTreatedAsStored() = runnerTest { scope ->
+        val log = InMemoryEvents()
+        val events = object : EventRepository by log {
+            override suspend fun append(conversationId: String, event: TaskEvent) {
+                log.append(conversationId, event)
+                if (event is TaskEvent.ToolResult) throw IOException("lost the answer")
+            }
+        }
+        var executions = 0
+        val tool = FixtureTool("web_fixture_egress", RiskAssessment.EGRESS) { _, _ -> executions++; ToolOutcome("approved result") }
+        val llm = LlmPort { sent ->
+            if (sent.messages.last().role == Role.TOOL) flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done)
+            else flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done)
+        }
+        val runner = TaskRunner(llm, events, scope, tools = registryFor(tool), resolveWorkspace = fixtureWorkspace)
+        val task = runner.submit(request)
+        runCurrent()
+        assertTrue(runner.resolve(log.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval.id, ApprovalDecision.APPROVE))
+        advanceUntilIdle()
+
+        assertEquals(1, executions)
+        assertEquals(1, log.state.value.filterIsInstance<TaskEvent.ToolResult>().size)
+        assertIs<TaskEvent.TaskFinished>(log.state.value.last { it.taskId == task })
+    }
+
+    @Test
     fun grantFieldsAreOmittedWhenFalseSoOldEventsStillDecodeAndRoundTripWhenSet() {
         val approval = ToolApproval("a", TaskEvent.RequestedToolCall(ToolCall("c", "shell_exec", "{}"), UiText("k")), RiskAssessment.DESTRUCTIVE, 2L)
         val plain = listOf(
