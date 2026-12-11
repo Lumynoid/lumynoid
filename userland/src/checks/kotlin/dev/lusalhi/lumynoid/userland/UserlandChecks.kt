@@ -1193,6 +1193,34 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         }
     }
 
+    // --- PRoot reports only the first tracee's status: its exit code, or 128 + signal when a signal killed it.
+    // Offline: only the base rootfs fixture is installed. Each row runs `/bin/sh -c` directly in a real PRoot guest.
+
+    suspend fun rootCommandExitStatusIgnoresOtherTracees(): String = withFixture { fixture ->
+        val runner = fixture.runner(mapOf("install" to listOf(setup)))
+        fixture.install(runner)
+        val context = ToolContext("exit-status-task", "conversation", WorkspaceScope.Project("workspace"))
+        val rows = listOf(
+            "exit 0" to 0,
+            "exit 9" to 9,
+            "true & wait; kill -SEGV \$\$" to 139,
+            "kill -TERM \$\$" to 143,
+            "(sleep 1; exit 0) & exit 3" to 3,
+            "(exit 5) & wait; exit 0" to 0,
+        )
+        val report = StringBuilder()
+        for ((script, expected) in rows) {
+            val session = fixture.runtime.startWorkspaceGuest(
+                context, listOf("/bin/sh", "-c", script), "/workspace", GLIBC_PROOT_OPTIONS, GLIBC_BINDS, GLIBC_ENVIRONMENT + fixture.guestEnvironment,
+            )
+            val result = session.await(120_000)
+            assertTrue("The guest hit its deadline for: $script", result is ProcessResult.Exited)
+            assertEquals("Exit code of: $script", expected, (result as ProcessResult.Exited).code)
+            report.appendLine("$script -> $expected")
+        }
+        "Kode keluar PRoot hanya dari perintah utama (128 + sinyal bila dibunuh sinyal):\n" + report.toString().trimEnd()
+    }
+
     private fun seccompNote() =
         if (seccompDisabled) "\nCatatan: cek ini berjalan dengan PROOT_NO_SECCOMP=1 (akselerasi seccomp PRoot mati)." else ""
 

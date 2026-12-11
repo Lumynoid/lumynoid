@@ -11,7 +11,56 @@
  static bool seccomp_after_ptrace_enter = false;
  static bool seccomp_ptrace_event_supported = false;
  
-@@ -526,6 +530,7 @@
+@@ -266,6 +270,10 @@
+ 
+ static int last_exit_status = -1;
+ 
++/* Exit status of the first tracee (vpid 1), the command PRoot was started
++ * with.  Other tracees, such as background children, must not change it. */
++static int root_exit_status = -1;
++
+ /**
+  * Check if this instance of PRoot can *technically* handle @tracee.
+  */
+@@ -305,7 +313,8 @@
+ 
+ /**
+  * Wait then handle any event from any tracee.  This function returns
+- * the exit status of the last terminated program.
++ * the exit status of the first tracee (vpid 1): its exit code, or
++ * 128 + the signal number when a signal killed it.
+  */
+ int event_loop()
+ {
+@@ -457,7 +466,7 @@
+ 		(void) restart_tracee(tracee, signal);
+ 	}
+ 
+-	return last_exit_status;
++	return root_exit_status;
+ }
+ 
+ /**
+@@ -503,6 +512,8 @@
+ 
+ 	if (WIFEXITED(tracee_status)) {
+ 		last_exit_status = WEXITSTATUS(tracee_status);
++		if (tracee->vpid == 1)
++			root_exit_status = last_exit_status;
+ 		VERBOSE(tracee, 1,
+ 			"vpid %" PRIu64 ": exited with status %d",
+ 			tracee->vpid, last_exit_status);
+@@ -513,6 +524,9 @@
+ 		VERBOSE(tracee, (int) (tracee->vpid != 1),
+ 			"vpid %" PRIu64 ": terminated with signal %d",
+ 			tracee->vpid, WTERMSIG(tracee_status));
++		/* Same convention as a shell: 128 + signal number.  */
++		if (tracee->vpid == 1)
++			root_exit_status = 128 + WTERMSIG(tracee_status);
+ 		terminate_tracee(tracee);
+ 	}
+ 	else if (WIFSTOPPED(tracee_status)) {
+@@ -526,6 +540,7 @@
  		case SIGTRAP: {
  			const unsigned long default_ptrace_options = (
  				PTRACE_O_TRACESYSGOOD	|
@@ -19,7 +68,7 @@
  				PTRACE_O_TRACEFORK	|
  				PTRACE_O_TRACEVFORK	|
  				PTRACE_O_TRACEVFORKDONE	|
-@@ -812,7 +817,17 @@
+@@ -812,7 +827,17 @@
  			}
  			break;
  
@@ -38,12 +87,12 @@
  			/* Stop this tracee until PRoot has received
  			 * the EVENT_*FORK|CLONE notification.  */
  			if (tracee->exe == NULL) {
-@@ -833,6 +848,8 @@
- 				signal = 0;
+@@ -834,6 +859,8 @@
  			}
  			break;
-+
-+		}
  
++		}
++
  		case SIGSYS: {
  			siginfo_t siginfo = {};
+ 			ptrace(PTRACE_GETSIGINFO, tracee->pid, NULL, &siginfo);

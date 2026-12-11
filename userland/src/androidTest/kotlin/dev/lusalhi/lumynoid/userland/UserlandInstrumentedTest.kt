@@ -47,6 +47,10 @@ class UserlandInstrumentedTest {
     fun skillWorkingCopyIsReadableAtSkillsAndWritesNeverReachTheApprovedFolder() =
         runCheck { it.skillWorkingCopyIsReadableAtSkillsAndWritesNeverReachTheApprovedFolder() }
 
+    @Test
+    fun rootCommandExitStatusIgnoresOtherTracees() =
+        runCheck { it.rootCommandExitStatusIgnoresOtherTracees() }
+
     /** Needs INTERNET: the production package tools fetch jq from deb.debian.org. */
     @Test
     fun sharedPackageInstalledInOneProjectRunsInAnotherUntilRemoved() =
