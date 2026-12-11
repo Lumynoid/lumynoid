@@ -274,6 +274,7 @@ internal fun Screens(
                                 onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
                                 processLog = processLog,
                                 onStopProcess = viewModel::stopProcess,
+                                onRevokeShellGrant = viewModel::revokeShellGrant,
                                 onWatchProcessLog = viewModel::watchProcessLog,
                             )
                         }

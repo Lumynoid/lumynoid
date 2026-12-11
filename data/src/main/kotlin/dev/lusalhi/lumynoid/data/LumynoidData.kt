@@ -46,6 +46,8 @@ class LumynoidData(
     deleteProjectSchedules: (suspend (String) -> Unit)? = null,
     /** Background processes stop with their chat or project (AD-29). Called when needed, so the Linux runtime is not built early. */
     processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
+    /** A deleted chat loses its shell grant (AD-29). Must only reach a runner that already exists. */
+    revokeShellGrant: (String) -> Unit = {},
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val database: LumynoidDatabase =
@@ -63,6 +65,7 @@ class LumynoidData(
     )
     private val conversationRepository = RoomConversationPort(
         database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces, skillStore::deletePlan, processes,
+        revokeShellGrant,
     )
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(

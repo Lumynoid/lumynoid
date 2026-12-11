@@ -349,6 +349,10 @@
     <string name="approval_inactive">No longer pending</string>
     <string name="approval_approve">Approve</string>
     <string name="approval_deny">Decline</string>
+    <string name="approval_allow_all">Allow all commands in this chat</string>
+    <string name="approval_approved_all">Approved · all commands in this chat</string>
+    <string name="grant_strip_label">Commands run without asking in this chat</string>
+    <string name="grant_strip_revoke">Revoke</string>
     <string name="approval_save_failed">Could not confirm the decision. Check the card and try again if it is still pending.</string>
 
     <string name="tool_read_file">Read a workspace file</string>
@@ -523,6 +527,7 @@
         <item quantity="other">%d actions</item>
     </plurals>
     <string name="action_log_allowed">You allowed it</string>
+    <string name="action_log_via_grant">Ran without a card: commands are allowed in this chat</string>
     <string name="action_log_empty">No actions recorded in this conversation yet.</string>
     <string name="action_notice_finished">Task finished.</string>
     <string name="action_notice_rejected">The provider returned an invalid tool call; it was discarded. (AI call %1$d)</string>

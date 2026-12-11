@@ -142,6 +142,8 @@ sealed class TaskEvent {
         val outcome: ToolOutcome,
         /** The original assistant call ID, or null for an audit-only outcome. */
         val modelCallId: String? = callId,
+        /** The call ran without a card because the user allowed all commands in this chat (AD-29). */
+        val viaConversationGrant: Boolean = false,
     ) : TaskEvent()
 
     /** A previously requested call was denied when its risk was checked again. */
@@ -181,6 +183,8 @@ sealed class TaskEvent {
         override val taskId: String,
         override val at: Long,
         val approval: ToolApproval,
+        /** The card may offer "Allow all commands in this chat" (AD-29). */
+        val conversationGrantOffered: Boolean = false,
     ) : TaskEvent()
 
     @Serializable
@@ -192,6 +196,8 @@ sealed class TaskEvent {
         val approvalId: String,
         val callId: String,
         val decision: ApprovalResolution,
+        /** The user also allowed all later shell commands in this chat (AD-29). */
+        val conversationGrant: Boolean = false,
     ) : TaskEvent()
 
     @Serializable

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -153,6 +154,7 @@ internal fun ChatScreen(
     processLog: ProcessLogTail? = null,
     onStopProcess: (String) -> Unit = {},
     onWatchProcessLog: (String?) -> Unit = {},
+    onRevokeShellGrant: () -> Unit = {},
 ) {
     val colors = LumynoidTheme.colors
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
@@ -299,6 +301,8 @@ internal fun ChatScreen(
 
         // Shown whenever the chat has processes, so they can be seen and stopped even without a provider.
         if (strip != null) ProcessStripRow(strip, onClick = { showProcesses = true })
+        // Below the process strip when both show. Only while the grant is active (AD-29).
+        if (state.shellGrant) ShellGrantStrip(onRevoke = onRevokeShellGrant)
         if (!state.providerConfigured) {
             // An empty chat already shows the prompt and its button above.
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
@@ -320,6 +324,28 @@ internal fun ChatScreen(
                 onStop = onStop,
             )
         }
+    }
+}
+
+/** The one-line strip while all commands of the chat run without a card: an icon, what is on, and Revoke. */
+@Composable
+internal fun ShellGrantStrip(onRevoke: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = LumynoidTheme.colors
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 20.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LucideIcon(R.drawable.ic_lucide_terminal, contentDescription = null, size = 16.dp, tint = colors.text2)
+        Text(
+            stringResource(R.string.grant_strip_label),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        SmallPill(stringResource(R.string.grant_strip_revoke), onClick = onRevoke)
     }
 }
 

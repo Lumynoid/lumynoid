@@ -165,6 +165,12 @@ private fun ActionEntry(row: ActionLogRow.Action, zone: ZoneId, onOpen: () -> Un
                         Text(stringResource(R.string.action_log_allowed), style = SmallStatus, color = colors.signalText)
                     }
                 }
+                if (row.viaConversationGrant) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LucideIcon(R.drawable.ic_lucide_terminal, contentDescription = null, size = 12.dp, tint = colors.text2)
+                        Text(stringResource(R.string.action_log_via_grant), style = SmallStatus, color = colors.text2)
+                    }
+                }
                 if (status != ActionStatus.SUCCEEDED) {
                     Text(stringResource(status.labelRes()), style = SmallStatus, color = status.color())
                 }
@@ -248,6 +254,9 @@ private fun ActionDetail(
                             style = MaterialTheme.typography.labelLarge,
                             color = if (status == ActionStatus.SUCCEEDED) colors.signalText else status.color(),
                         )
+                        if (row.viaConversationGrant) {
+                            Text(stringResource(R.string.action_log_via_grant), style = MaterialTheme.typography.bodySmall, color = colors.text2)
+                        }
                         if (scheduleSummary != null) {
                             ScheduleSummaryBlock(scheduleSummary, selectablePrompt = false)
                             CallFields(row.call.description, exclude = scheduleSummary.excludedCallFieldKeys())

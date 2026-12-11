@@ -128,6 +128,36 @@ class ToolCardsTest {
     }
 
     @Test
+    fun theAllowAllOptionFollowsTheRequestAndAClosedCardSaysWhenItWasUsed() {
+        val shell = TaskEvent.RequestedToolCall(ToolCall("shell-call", "shell_exec", "{}"), UiText("shell_exec"))
+        val approval = ToolApproval("approval", shell, RiskAssessment.DESTRUCTIVE, 12_000L)
+        fun rows(offered: Boolean, vararg extra: TaskEvent) = chatRows(
+            listOf(TaskEvent.ApprovalRequested("request", "task", 1L, approval, conversationGrantOffered = offered)) + extra,
+        ).filterIsInstance<ChatRow.Approval>().single()
+        fun resolved(grant: Boolean) =
+            TaskEvent.ApprovalResolved("resolution", "task", 2L, approval.id, "shell-call", ApprovalResolution.APPROVED, conversationGrant = grant)
+
+        // The card shows the third option exactly when the stored request says it was offered.
+        assertTrue(rows(true).event.conversationGrantOffered)
+        assertFalse(rows(false).event.conversationGrantOffered)
+        // An older stored request has no flag and offers nothing.
+        val old = TaskEventJson.decode(
+            TaskEventJson.encode(TaskEvent.ApprovalRequested("request", "task", 1L, approval)),
+        ) as TaskEvent.ApprovalRequested
+        assertFalse(old.conversationGrantOffered)
+
+        val withGrant = rows(true, resolved(true))
+        val plain = rows(true, resolved(false))
+        assertTrue(withGrant.conversationGrant)
+        assertFalse(plain.conversationGrant)
+        assertEquals(ApprovalStatus.APPROVED, approvalStatus(withGrant, 12_000L, 5L))
+        assertEquals(R.string.approval_approved_all, ApprovalStatus.APPROVED.labelRes(withGrant.conversationGrant))
+        assertEquals(R.string.approval_approved, ApprovalStatus.APPROVED.labelRes(plain.conversationGrant))
+        // Only an approval can say it; the other outcomes keep their own labels.
+        assertEquals(R.string.approval_denied, ApprovalStatus.DENIED.labelRes(true))
+    }
+
+    @Test
     fun scheduleCardTitlesAndFieldLabelsMapAllScheduleKeys() {
         assertEquals(R.string.tool_schedule_create, toolTitle(UiText(ScheduleToolProvider.CARD_CREATE)))
         assertEquals(R.string.tool_schedule_list, toolTitle(UiText(ScheduleToolProvider.CARD_LIST)))

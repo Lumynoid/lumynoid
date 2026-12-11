@@ -2827,4 +2827,317 @@ class TaskRunnerTest {
         assertTrue(TaskEventJson.encode(failed).contains("\"reason\":\"route_exhausted\""))
         assertEquals(failed, TaskEventJson.decode(TaskEventJson.encode(failed)))
     }
+
+    // ---- Allow all commands in one chat (AD-7, AD-29) ----
+
+    private class ShellRig(
+        val events: InMemoryEvents,
+        val runner: TaskRunner,
+        val ran: MutableList<String>,
+        val requests: MutableList<LlmRequest>,
+    )
+
+    /** Each model request n answers with the n-th round of (tool name, arguments) calls, then plain text. */
+    private fun scriptedRounds(requests: MutableList<LlmRequest>, vararg rounds: List<Pair<String, String>>) = LlmPort { sent ->
+        val round = rounds.getOrNull(requests.size)
+        requests += sent
+        flow {
+            if (round == null) {
+                emit(LlmChunk.TextDelta("done"))
+            } else {
+                round.forEachIndexed { index, (name, args) -> emit(LlmChunk.ToolCallDelta(index, name, args)) }
+            }
+            emit(LlmChunk.Done)
+        }
+    }
+
+    private fun shellRig(
+        scope: CoroutineScope,
+        vararg rounds: List<Pair<String, String>>,
+        events: InMemoryEvents = InMemoryEvents(),
+        eventsPort: EventRepository = events,
+        /** Every task makes this one call, then answers: for tests that run several tasks. */
+        oneShot: Pair<String, String>? = null,
+    ): ShellRig {
+        val ran = mutableListOf<String>()
+        fun tool(name: String) = FixtureTool(name, RiskAssessment.DESTRUCTIVE, workspaceNeed = WorkspaceNeed.ANY) { _, context ->
+            ran += "$name@${context.conversationId}"
+            ToolOutcome("ran $name")
+        }
+        val requests = mutableListOf<LlmRequest>()
+        val registry = ToolRegistry(listOf(ToolProvider { listOf(tool("shell_exec"), tool("shell_process_start"), tool("shell_other_write")) }))
+        val llm = if (oneShot == null) scriptedRounds(requests, *rounds) else LlmPort { sent ->
+            requests += sent
+            flow {
+                if (sent.messages.last().role == Role.TOOL) {
+                    emit(LlmChunk.TextDelta("done"))
+                } else {
+                    emit(LlmChunk.ToolCallDelta(0, oneShot.first, oneShot.second))
+                }
+                emit(LlmChunk.Done)
+            }
+        }
+        val runner = TaskRunner(
+            llm, eventsPort, scope, Clock { 1L }, Counter(), registry, resolveWorkspace = fixtureWorkspace,
+        )
+        return ShellRig(events, runner, ran, requests)
+    }
+
+    private fun ShellRig.approvalRequests() = events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>()
+
+    private fun ShellRig.results() = events.state.value.filterIsInstance<TaskEvent.ToolResult>()
+
+    private suspend fun TestScope.allowAll(rig: ShellRig, index: Int = 0) {
+        val request = rig.approvalRequests()[index]
+        assertTrue(rig.runner.resolve(request.approval.id, ApprovalDecision.APPROVE_FOR_CONVERSATION))
+        runCurrent()
+    }
+
+    private val SHELL = "shell_exec" to "{}"
+
+    @Test
+    fun onlyShellCardsOfUserTasksOfferTheConversationGrant() = runnerTest { scope ->
+        val rig = shellRig(scope, listOf(SHELL), listOf("shell_process_start" to "{}"), listOf("shell_other_write" to "{}"))
+        rig.runner.submit(request)
+        runCurrent()
+        assertTrue(rig.approvalRequests().single().conversationGrantOffered)
+        assertTrue(rig.runner.resolve(rig.approvalRequests().single().approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+        assertTrue(rig.approvalRequests()[1].conversationGrantOffered)
+        assertTrue(rig.runner.resolve(rig.approvalRequests()[1].approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+        assertEquals("shell_other_write", rig.approvalRequests()[2].approval.call.call.name)
+        assertFalse(rig.approvalRequests()[2].conversationGrantOffered)
+    }
+
+    @Test
+    fun allowAllRunsTheCallAndTheLaterShellCallsOfThatChatWithoutACard() = runnerTest { scope ->
+        val rig = shellRig(scope, listOf(SHELL), listOf(SHELL), listOf("shell_process_start" to "{}"), listOf(SHELL))
+        val task = rig.runner.submit(request)
+        runCurrent()
+        assertTrue(rig.runner.conversationGrants.value.isEmpty())
+        allowAll(rig)
+
+        val resolved = rig.events.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single()
+        assertEquals(ApprovalResolution.APPROVED, resolved.decision)
+        assertTrue(resolved.conversationGrant)
+        assertEquals(setOf("conv-1"), rig.runner.conversationGrants.value)
+        assertEquals(1, rig.approvalRequests().size)
+        assertEquals(listOf("shell_exec@conv-1", "shell_exec@conv-1", "shell_process_start@conv-1", "shell_exec@conv-1"), rig.ran)
+        // The card's own call ran under its approval, the three later ones under the grant.
+        assertEquals(listOf(false, true, true, true), rig.results().map { it.viaConversationGrant })
+        assertIs<TaskEvent.TaskFinished>(rig.events.state.value.last { it.taskId == task })
+    }
+
+    @Test
+    fun aPlainApproveRecordsNoGrant() = runnerTest { scope ->
+        val rig = shellRig(scope, listOf(SHELL), listOf(SHELL))
+        rig.runner.submit(request)
+        runCurrent()
+        assertTrue(rig.runner.resolve(rig.approvalRequests().single().approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+        assertFalse(rig.events.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().conversationGrant)
+        assertTrue(rig.runner.conversationGrants.value.isEmpty())
+        // The second shell call asks again.
+        assertEquals(2, rig.approvalRequests().size)
+    }
+
+    @Test
+    fun anotherChatStillAsks() = runnerTest { scope ->
+        val rig = shellRig(scope, oneShot = SHELL)
+        rig.runner.submit(request)
+        runCurrent()
+        allowAll(rig)
+        rig.runner.submit(TaskRequest(Origin.User, "conv-2", "other chat"))
+        runCurrent()
+        val card = rig.approvalRequests().last()
+        assertEquals(2, rig.approvalRequests().size)
+        assertEquals("conv-2", rig.events.conversations[card.taskId])
+        assertEquals(setOf("conv-1"), rig.runner.conversationGrants.value)
+    }
+
+    @Test
+    fun anotherToolInAGrantedChatStillAsks() = runnerTest { scope ->
+        val rig = shellRig(scope, listOf(SHELL), listOf("shell_other_write" to "{}"))
+        rig.runner.submit(request)
+        runCurrent()
+        allowAll(rig)
+        val other = rig.approvalRequests().last()
+        assertEquals(2, rig.approvalRequests().size)
+        assertEquals("shell_other_write", other.approval.call.call.name)
+        assertEquals(listOf("shell_exec@conv-1"), rig.ran)
+    }
+
+    @Test
+    fun inOneBatchTheShellCallRunsAndTheOtherToolPauses() = runnerTest { scope ->
+        val rig = shellRig(scope, listOf(SHELL), listOf(SHELL, "shell_other_write" to "{}"))
+        rig.runner.submit(request)
+        runCurrent()
+        allowAll(rig)
+
+        assertEquals(listOf("shell_exec@conv-1", "shell_exec@conv-1"), rig.ran)
+        assertEquals(listOf(false, true), rig.results().map { it.viaConversationGrant })
+        val pending = rig.runner.pendingApprovals.value.values.single().event
+        assertEquals("shell_other_write", pending.approval.call.call.name)
+        assertFalse(pending.conversationGrantOffered)
+        // A resumed call runs under its own approval, never under the grant.
+        assertTrue(rig.runner.resolve(pending.approval.id, ApprovalDecision.APPROVE))
+        advanceUntilIdle()
+        assertEquals(listOf(false, true, false), rig.results().map { it.viaConversationGrant })
+    }
+
+    @Test
+    fun aDeniedShellCallIsDeniedEvenInAGrantedChat() = runnerTest { scope ->
+        val rig = shellRig(scope, listOf(SHELL), listOf("shell_exec" to """{"unexpected":"x"}"""))
+        val task = rig.runner.submit(request)
+        runCurrent()
+        allowAll(rig)
+        assertEquals(1, rig.approvalRequests().size)
+        assertEquals(listOf("shell_exec@conv-1"), rig.ran)
+        assertEquals(FailureReason.TOOL_DENIED, assertIs<TaskEvent.TaskFailed>(rig.events.state.value.last { it.taskId == task }).reason)
+    }
+
+    @Test
+    fun aGrantCannotBeUsedOnACardThatDidNotOfferIt() = runnerTest { scope ->
+        val rig = shellRig(scope, listOf("shell_other_write" to "{}"))
+        rig.runner.submit(request)
+        runCurrent()
+        val card = rig.approvalRequests().single()
+        val before = rig.events.state.value.size
+        assertFalse(rig.runner.resolve(card.approval.id, ApprovalDecision.APPROVE_FOR_CONVERSATION))
+        runCurrent()
+        assertEquals(before, rig.events.state.value.size)
+        assertTrue(rig.runner.pendingApprovals.value.containsKey(card.id))
+        assertTrue(rig.runner.conversationGrants.value.isEmpty())
+        // The card still answers to its real options.
+        assertTrue(rig.runner.resolve(card.approval.id, ApprovalDecision.APPROVE))
+    }
+
+    @Test
+    fun aScheduledTaskNeverGetsTheGrantOfferOrTheBypass() = runnerTest { scope ->
+        val rig = shellRig(scope, listOf(SHELL), listOf(SHELL))
+        rig.runner.submit(request)
+        runCurrent()
+        allowAll(rig)
+        assertEquals(setOf("conv-1"), rig.runner.conversationGrants.value)
+        val shellRuns = rig.ran.size
+
+        // The registry hides the shell tools from a scheduled task (AD-29); even if the model names one, nothing runs.
+        rig.requests.clear()
+        val scheduled = rig.runner.submit(TaskRequest(Origin.Scheduled("sched-1"), "conv-1", "scheduled", runKey = "run-1"))
+        advanceUntilIdle()
+        assertEquals(shellRuns, rig.ran.size)
+        assertTrue(rig.requests.all { sent -> sent.tools.none { it.name == "shell_exec" || it.name == "shell_process_start" } })
+        assertTrue(rig.approvalRequests().none { it.taskId == scheduled && it.conversationGrantOffered })
+        assertTrue(rig.results().none { it.taskId == scheduled && it.viaConversationGrant })
+    }
+
+    @Test
+    fun revokeEndsTheGrantAtOnceAndTheNextShellCallAsksAgain() = runnerTest { scope ->
+        val rig = shellRig(scope, oneShot = SHELL)
+        rig.runner.submit(request)
+        runCurrent()
+        allowAll(rig)
+        assertEquals(setOf("conv-1"), rig.runner.conversationGrants.value)
+        assertEquals(1, rig.approvalRequests().size)
+
+        rig.runner.revokeConversationGrant("conv-1")
+        assertTrue(rig.runner.conversationGrants.value.isEmpty())
+        rig.runner.submit(TaskRequest(Origin.User, "conv-1", "again"))
+        runCurrent()
+        assertEquals(2, rig.approvalRequests().size)
+        assertTrue(rig.approvalRequests().last().conversationGrantOffered)
+    }
+
+    @Test
+    fun aWriteConfirmedAbsentRecordsNoGrantAndTheCardStaysPendingForAnotherTry() = runnerTest { scope ->
+        val log = InMemoryEvents()
+        var failResolution = true
+        val events = object : EventRepository by log {
+            override suspend fun append(conversationId: String, event: TaskEvent) {
+                if (event is TaskEvent.ApprovalResolved && failResolution) {
+                    failResolution = false
+                    throw IOException("disk full")
+                }
+                log.append(conversationId, event)
+            }
+        }
+        val rig = shellRig(scope, listOf(SHELL), listOf(SHELL), events = log, eventsPort = events)
+        rig.runner.submit(request)
+        runCurrent()
+        val card = rig.approvalRequests().single()
+        assertFailsWith<IOException> { rig.runner.resolve(card.approval.id, ApprovalDecision.APPROVE_FOR_CONVERSATION) }
+        assertTrue(rig.runner.conversationGrants.value.isEmpty())
+        assertTrue(log.state.value.none { it is TaskEvent.ApprovalResolved })
+        assertTrue(rig.runner.pendingApprovals.value.containsKey(card.id))
+
+        advanceTimeBy(1_500L)
+        runCurrent()
+        assertTrue(rig.runner.conversationGrants.value.isEmpty())
+
+        assertTrue(rig.runner.resolve(card.approval.id, ApprovalDecision.APPROVE_FOR_CONVERSATION))
+        advanceUntilIdle()
+        assertTrue(log.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().conversationGrant)
+        assertEquals(setOf("conv-1"), rig.runner.conversationGrants.value)
+        assertEquals(listOf(false, true), rig.results().map { it.viaConversationGrant })
+    }
+
+    @Test
+    fun aWriteWithUnknownOutcomeGrantsOnlyWhenTheRetryConfirmsTheStoredEvent() = runnerTest { scope ->
+        val log = InMemoryEvents()
+        var unreliable = true
+        val events = object : EventRepository by log {
+            override suspend fun append(conversationId: String, event: TaskEvent) {
+                if (event is TaskEvent.ApprovalResolved && unreliable) {
+                    // The storage reports an error although the event was committed, and cannot be read back right now.
+                    log.append(conversationId, event)
+                    throw IOException("lost the answer")
+                }
+                // Like the database, a repeated event ID is stored once.
+                if (log.state.value.none { it.id == event.id }) log.append(conversationId, event)
+            }
+
+            override suspend fun history(conversationId: String): List<TaskEvent> {
+                if (unreliable && log.state.value.any { it is TaskEvent.ApprovalResolved }) {
+                    unreliable = false
+                    throw IOException("cannot read back")
+                }
+                return log.history(conversationId)
+            }
+        }
+        val rig = shellRig(scope, listOf(SHELL), listOf(SHELL), events = log, eventsPort = events)
+        rig.runner.submit(request)
+        runCurrent()
+        val card = rig.approvalRequests().single()
+        assertFailsWith<IOException> { rig.runner.resolve(card.approval.id, ApprovalDecision.APPROVE_FOR_CONVERSATION) }
+        // Nothing is granted while the outcome of the write is unknown.
+        assertTrue(rig.runner.conversationGrants.value.isEmpty())
+
+        advanceTimeBy(1_500L)
+        advanceUntilIdle()
+        assertTrue(log.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().conversationGrant)
+        assertEquals(setOf("conv-1"), rig.runner.conversationGrants.value)
+        assertEquals(listOf(false, true), rig.results().map { it.viaConversationGrant })
+    }
+
+    @Test
+    fun grantFieldsAreOmittedWhenFalseSoOldEventsStillDecodeAndRoundTripWhenSet() {
+        val approval = ToolApproval("a", TaskEvent.RequestedToolCall(ToolCall("c", "shell_exec", "{}"), UiText("k")), RiskAssessment.DESTRUCTIVE, 2L)
+        val plain = listOf(
+            TaskEvent.ApprovalRequested("r", "t", 1L, approval),
+            TaskEvent.ApprovalResolved("x", "t", 1L, "a", "c", ApprovalResolution.APPROVED),
+            TaskEvent.ToolResult("y", "t", 1L, "c", ToolOutcome("ok")),
+        )
+        for (event in plain) {
+            val text = TaskEventJson.encode(event)
+            assertFalse(text.contains("onversationGrant") || text.contains("viaConversationGrant"), text)
+            assertEquals(event, TaskEventJson.decode(text))
+        }
+        val granted = listOf(
+            TaskEvent.ApprovalRequested("r", "t", 1L, approval, conversationGrantOffered = true),
+            TaskEvent.ApprovalResolved("x", "t", 1L, "a", "c", ApprovalResolution.APPROVED, conversationGrant = true),
+            TaskEvent.ToolResult("y", "t", 1L, "c", ToolOutcome("ok"), viaConversationGrant = true),
+        )
+        for (event in granted) assertEquals(event, TaskEventJson.decode(TaskEventJson.encode(event)))
+    }
 }

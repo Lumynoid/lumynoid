@@ -41,6 +41,9 @@ class ConversationProcessCleanupTest {
 
     private val log = mutableListOf<String>()
 
+    /** Conversations whose shell grant was revoked (AD-29), in order. Kept apart from [log]. */
+    private val revoked = mutableListOf<String>()
+
     /** True while the fake admission gate is held. */
     private var inGate = false
 
@@ -60,6 +63,7 @@ class ConversationProcessCleanupTest {
         override suspend fun stopFor(conversationId: String, reason: StopReason) {
             assertFalse(inGate, "stopFor must run outside the admission gate")
             assertTrue(conversationId in blocked, "starts must be refused while the processes stop")
+            assertTrue(conversationId in revoked, "the shell grant ends before the processes stop")
             log += "stop $conversationId $reason"
             onStop(conversationId)
         }
@@ -123,6 +127,7 @@ class ConversationProcessCleanupTest {
 
     private fun chats(dao: LumynoidDao) = RoomConversationPort(
         dao, UuidV7, Clock { 1L }, EventBlobStore(blobRoot), withLifecycle, deleteWhenIdle, scratch, processes = { processes },
+        revokeShellGrant = { revoked += it },
     )
 
     private fun projects(dao: LumynoidDao, chats: RoomConversationPort, deleteWorkspace: suspend (String) -> Unit = { log += "workspace $it" }) =
@@ -154,6 +159,63 @@ class ConversationProcessCleanupTest {
             log,
         )
         assertTrue(db.dao().conversationIds().isEmpty())
+        db.close()
+    }
+
+    @Test
+    fun deletingAChatRevokesItsShellGrantAndANeighbourKeepsIt() = runTest {
+        val db = open()
+        val port = chats(db.dao())
+        val chat = port.create("granted")
+        val neighbour = port.create("neighbour")
+
+        assertTrue(port.delete(chat.id))
+
+        // Revoked before the processes stop and again once the data is gone; ending a grant twice is harmless.
+        assertEquals(setOf(chat.id), revoked.toSet())
+        assertTrue(neighbour.id !in revoked)
+        db.close()
+    }
+
+    @Test
+    fun aGrantMadeBetweenThePhasesIsRevokedOnceTheChatDataIsDeleted() = runTest {
+        val db = open()
+        val port = chats(db.dao())
+        val chat = port.create("granted late")
+        // After the processes stopped, a task is admitted and the user grants all commands; the chat is then deleted anyway.
+        processes.onStop = { revoked.clear() }
+
+        assertTrue(port.delete(chat.id))
+
+        assertEquals(listOf(chat.id), revoked)
+        db.close()
+    }
+
+    @Test
+    fun deletingAProjectRevokesTheShellGrantOfEveryMember() = runTest {
+        val db = open()
+        val port = chats(db.dao())
+        val projects = projects(db.dao(), port)
+        val project = assertNotNull(projects.create("P"))
+        val first = port.create("one", project.id)
+        val second = port.create("two", project.id)
+
+        assertTrue(projects.delete(project.id))
+
+        assertEquals(setOf(first.id, second.id), revoked.toSet())
+        db.close()
+    }
+
+    @Test
+    fun aBusyChatKeepsItsShellGrant() = runTest {
+        val db = open()
+        val port = chats(db.dao())
+        val chat = port.create("busy")
+        pending += chat.id
+
+        assertFalse(port.delete(chat.id))
+
+        assertEquals(emptyList(), revoked)
         db.close()
     }
 

@@ -7,6 +7,7 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolArtifact
 import dev.lusalhi.lumynoid.core.ToolCall
@@ -20,6 +21,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -36,8 +38,8 @@ class ActionLogTest {
     private fun requested(id: String, taskId: String, vararg calls: TaskEvent.RequestedToolCall, denied: List<String> = emptyList()) =
         TaskEvent.ToolCallRequested(id, taskId, 1L, "", calls.toList(), denied)
 
-    private fun result(id: String, taskId: String, callId: String, outcome: ToolOutcome) =
-        TaskEvent.ToolResult(id, taskId, 2L, callId, outcome)
+    private fun result(id: String, taskId: String, callId: String, outcome: ToolOutcome, viaConversationGrant: Boolean = false) =
+        TaskEvent.ToolResult(id, taskId, 2L, callId, outcome, viaConversationGrant = viaConversationGrant)
 
     private fun actions(events: List<TaskEvent>) = actionLogRows(events).filterIsInstance<ActionLogRow.Action>()
 
@@ -190,6 +192,25 @@ class ActionLogTest {
                 result("x", "t", "a", ToolOutcome("done", succeeded = true)),
             ),
         )
+    }
+
+    @Test
+    fun aCallThatRanUnderTheChatGrantIsMarkedAndAnOrdinaryOneIsNot() {
+        val events = listOf(
+            requested("r1", "t", call("a")),
+            result("x1", "t", "a", ToolOutcome("one", succeeded = true), viaConversationGrant = true),
+            requested("r2", "t", call("b")),
+            result("x2", "t", "b", ToolOutcome("two", succeeded = true)),
+        )
+        val rows = actions(events)
+
+        assertEquals(listOf(true, false), rows.map { it.viaConversationGrant })
+        // A stored result without its request keeps the marker too.
+        val orphan = actions(listOf(result("x3", "t", "lost", ToolOutcome("three"), viaConversationGrant = true))).single()
+        assertTrue(orphan.viaConversationGrant)
+        // An older stored result has no marker.
+        val oldResult = TaskEventJson.decode(TaskEventJson.encode(result("x4", "t", "a", ToolOutcome("four"))))
+        assertFalse((oldResult as TaskEvent.ToolResult).viaConversationGrant)
     }
 
     @Test

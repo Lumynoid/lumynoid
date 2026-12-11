@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -109,6 +110,8 @@ class TaskRunner(
         val elapsedDeadline: Long,
         val resolutionId: String,
         val requestEventId: String,
+        /** The card offers "Allow all commands in this chat" (AD-29). */
+        val grantOffered: Boolean = false,
     ) {
         var expiryJob: Job? = null
         var resolution: TaskEvent.ApprovalResolved? = null
@@ -133,6 +136,9 @@ class TaskRunner(
     private val _pendingConversations = MutableStateFlow<Set<String>?>(null)
 
     private val _pendingApprovals = MutableStateFlow<Map<String, PendingApproval>>(emptyMap())
+
+    // Chats whose user allowed all shell commands. In memory only: a new process starts without any (AD-7, AD-29).
+    private val _conversationGrants = MutableStateFlow<Set<String>>(emptySet())
     /** Completed once crash recovery has closed the tasks of the previous run; submit waits for it. */
     private val recovered = CompletableDeferred<Unit>()
 
@@ -149,6 +155,9 @@ class TaskRunner(
 
     /** Live approvals keyed by request event ID; historical requests are never restored as live. */
     val pendingApprovals: StateFlow<Map<String, PendingApproval>> = _pendingApprovals.asStateFlow()
+
+    /** Conversations in which `shell_exec` and `shell_process_start` run without a card (AD-29). */
+    val conversationGrants: StateFlow<Set<String>> = _conversationGrants.asStateFlow()
 
     init {
         scope.launch {
@@ -326,12 +335,16 @@ class TaskRunner(
 
     override suspend fun resolve(approvalId: String, decision: ApprovalDecision): Boolean = approvalLock.withLock {
         val waiting = approvals[approvalId] ?: return@withLock false
+        val grant = decision == ApprovalDecision.APPROVE_FOR_CONVERSATION
+        // A card that did not offer the grant cannot be answered with it, and nothing is recorded.
+        if (grant && !waiting.grantOffered) return@withLock false
         val requested = when (decision) {
-            ApprovalDecision.APPROVE -> ApprovalResolution.APPROVED
+            ApprovalDecision.APPROVE, ApprovalDecision.APPROVE_FOR_CONVERSATION -> ApprovalResolution.APPROVED
             ApprovalDecision.DENY -> ApprovalResolution.DENIED
         }
         try {
-            resolveWaiting(waiting, requested) == requested
+            // A stored resolution from a failed write is kept as it was; it only counts when it says the same about the grant.
+            resolveWaiting(waiting, requested, grant) == requested && waiting.resolution?.conversationGrant == grant
         } catch (e: Exception) {
             waiting.expiryJob?.cancel()
             waiting.expiryJob = scope.launch {
@@ -431,6 +444,17 @@ class TaskRunner(
         }
     }
 
+    override fun revokeConversationGrant(conversationId: String) {
+        _conversationGrants.update { it - conversationId }
+    }
+
+    /** `shell_exec` and `shell_process_start` of a user task can carry the grant; scheduled tasks never see it (AD-7, AD-29). */
+    private fun offersConversationGrant(task: Task, toolName: String): Boolean =
+        toolName in GRANTABLE_TOOLS && task.request.origin !is Origin.Scheduled
+
+    private fun grantCovers(task: Task, toolName: String): Boolean =
+        offersConversationGrant(task, toolName) && task.request.conversationId in _conversationGrants.value
+
     private fun isCancelled(task: Task): Boolean = synchronized(stateLock) { task.cancelled }
 
     private suspend fun ensureRunnable(task: Task) {
@@ -443,9 +467,12 @@ class TaskRunner(
         withContext(NonCancellable) {
             val now = clock.nowMillis()
             val approval = ToolApproval(ids.next(), paused.call, paused.risk, now + APPROVAL_LIFETIME_MS)
-            val event = TaskEvent.ApprovalRequested(ids.next(), task.taskId, now, approval)
+            val offered = offersConversationGrant(task, paused.call.call.name)
+            val event = TaskEvent.ApprovalRequested(ids.next(), task.taskId, now, approval, conversationGrantOffered = offered)
             val elapsedDeadline = elapsedMillis() + APPROVAL_LIFETIME_MS
-            val waiting = WaitingApproval(task, approval, paused.continuation, elapsedDeadline, ids.next(), event.id)
+            val waiting = WaitingApproval(
+                task, approval, paused.continuation, elapsedDeadline, ids.next(), event.id, grantOffered = offered,
+            )
             appendOrConfirm(task, event)
             approvals[approval.id] = waiting
             _pendingApprovals.value += event.id to PendingApproval(
@@ -495,6 +522,7 @@ class TaskRunner(
     private suspend fun resolveWaiting(
         waiting: WaitingApproval,
         requested: ApprovalResolution? = null,
+        grant: Boolean = false,
     ): ApprovalResolution? = withContext(NonCancellable) {
         val task = waiting.task
         val approval = waiting.approval
@@ -505,12 +533,19 @@ class TaskRunner(
                 elapsedMillis() >= waiting.elapsedDeadline -> ApprovalResolution.EXPIRED
                 else -> requested ?: return@withContext null
             }
-            TaskEvent.ApprovalResolved(waiting.resolutionId, task.taskId, now, approval.id, approval.call.call.id, decision).also {
+            TaskEvent.ApprovalResolved(
+                waiting.resolutionId, task.taskId, now, approval.id, approval.call.call.id, decision,
+                conversationGrant = grant && decision == ApprovalResolution.APPROVED,
+            ).also {
                 // Keep the same decision and event ID if the database cannot confirm the write.
                 waiting.resolution = it
             }
         }
         appendOrConfirm(task, resolution) { waiting.resolution = null }
+        // Only after the event is stored, so memory and the log agree even across a crash or a retried write.
+        if (resolution.conversationGrant && resolution.decision == ApprovalResolution.APPROVED) {
+            _conversationGrants.update { it + task.request.conversationId }
+        }
         approvals.remove(approval.id)
         _pendingApprovals.value -= waiting.requestEventId
         waiting.expiryJob?.cancel()
@@ -845,6 +880,7 @@ class TaskRunner(
             val call = round.fallback ?: original
             val risk = call.tool.assess(call.args)
             val approvalDeadline = resumedApproval?.elapsedDeadline
+            var viaGrant = false
             if (resumedApproval != null) {
                 val approval = resumedApproval.approval
                 if (risk == RiskAssessment.DENIED) recordToolDenial(task, call.call.id)
@@ -871,8 +907,13 @@ class TaskRunner(
                         recordToolDenial(task, call.call.id)
                         return SliceResult.Failed(FailureReason.TOOL_DENIED)
                     }
-                    RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS, RiskAssessment.PERSISTENT ->
-                        return SliceResult.Paused(call.describe(), risk, Continuation(model, round))
+                    RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS, RiskAssessment.PERSISTENT -> {
+                        // Fresh calls of a model round only: a resumed call has its own approval, and audit-only rounds keep theirs.
+                        if (model == null || !grantCovers(task, call.call.name)) {
+                            return SliceResult.Paused(call.describe(), risk, Continuation(model, round))
+                        }
+                        viaGrant = true
+                    }
                 }
             }
             ensureRunnable(task)
@@ -896,6 +937,7 @@ class TaskRunner(
             val result = TaskEvent.ToolResult(
                 ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
                 modelCallId = if (failedSearch == null && model != null) original.call.id else null,
+                viaConversationGrant = viaGrant,
             )
             val recorded = withContext(NonCancellable) {
                 if (model != null) {
@@ -1097,6 +1139,8 @@ class TaskRunner(
         const val SKILL_RUN = "skill_run"
         const val SKILL_INSTALL_PLAN = "skill_install_plan"
         const val SHELL_EXEC = "shell_exec"
+        const val SHELL_PROCESS_START = "shell_process_start"
+        val GRANTABLE_TOOLS = setOf(SHELL_EXEC, SHELL_PROCESS_START)
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
         val REPAIR_INSTRUCTION = LlmMessage(

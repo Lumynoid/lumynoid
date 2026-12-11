@@ -420,11 +420,20 @@ interface TaskSettings {
     suspend fun saveMaxLlmCalls(limit: Int): Boolean
 }
 
-enum class ApprovalDecision { APPROVE, DENY }
+enum class ApprovalDecision {
+    APPROVE,
+    DENY,
+
+    /** Approves this call and every later `shell_exec` and `shell_process_start` of the same chat (AD-29). Only valid on a card that offers it. */
+    APPROVE_FOR_CONVERSATION,
+}
 
 interface ApprovalPort {
     /** Returns true when this decision was recorded for a still-pending, unexpired request. */
     suspend fun resolve(approvalId: String, decision: ApprovalDecision): Boolean
+
+    /** Ends the chat's shell grant at once (AD-29). Plain and non-suspending, so it is safe from any caller. */
+    fun revokeConversationGrant(conversationId: String)
 }
 
 /** Why a background process was stopped. [KILLED_BY_SYSTEM] is a signal death nobody asked for (AD-29). */

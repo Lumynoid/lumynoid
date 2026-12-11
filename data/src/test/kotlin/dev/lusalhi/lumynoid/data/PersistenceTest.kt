@@ -237,6 +237,49 @@ class PersistenceTest {
     }
 
     @Test
+    fun shellGrantFieldsRoundTripAndEventsWithoutThemStillDecode() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val db = open(file)
+        try {
+            val conversation = conversationPort(db.dao()).create("grants")
+            val events = repository(db.dao())
+            val call = TaskEvent.RequestedToolCall(ToolCall("shell-call", "shell_exec", "{}"), UiText("card.shell"))
+            val approval = ToolApproval("shell-approval", call, RiskAssessment.DESTRUCTIVE, 43_200_002L)
+            // Stored the way an older version wrote them: the new fields are at their defaults and are not written.
+            val old = listOf(
+                TaskEvent.ApprovalRequested("old-request", "old", 2L, approval),
+                TaskEvent.ApprovalResolved("old-resolution", "old", 3L, approval.id, call.call.id, ApprovalResolution.APPROVED),
+                TaskEvent.ToolResult("old-result", "old", 4L, call.call.id, ToolOutcome("ran")),
+            )
+            val granted = listOf(
+                TaskEvent.ApprovalRequested("new-request", "new", 5L, approval, conversationGrantOffered = true),
+                TaskEvent.ApprovalResolved(
+                    "new-resolution", "new", 6L, approval.id, call.call.id, ApprovalResolution.APPROVED, conversationGrant = true,
+                ),
+                TaskEvent.ToolResult("new-result", "new", 7L, call.call.id, ToolOutcome("ran"), viaConversationGrant = true),
+            )
+            for (taskId in listOf("old", "new")) {
+                events.createTask(taskId, TaskRequest(Origin.User, conversation.id, "x"), 1L, workspaceId = null)
+            }
+            for (event in old + granted) events.append(conversation.id, event)
+
+            val payloads = db.dao().events(conversation.id).map { it.payload }
+            assertTrue(payloads.take(3).none { it.contains("onversationGrant") })
+            assertTrue(payloads.drop(3).all { it.contains("\"conversationGrant") || it.contains("\"viaConversationGrant") })
+            assertEquals(old + granted, events.history(conversation.id))
+            val stored = events.history(conversation.id)
+            assertFalse((stored[0] as TaskEvent.ApprovalRequested).conversationGrantOffered)
+            assertFalse((stored[1] as TaskEvent.ApprovalResolved).conversationGrant)
+            assertFalse((stored[2] as TaskEvent.ToolResult).viaConversationGrant)
+            assertTrue((stored[3] as TaskEvent.ApprovalRequested).conversationGrantOffered)
+            assertTrue((stored[4] as TaskEvent.ApprovalResolved).conversationGrant)
+            assertTrue((stored[5] as TaskEvent.ToolResult).viaConversationGrant)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun recoveryClosesPersistedApprovalRequestsAndResolutionsWithoutReplayingEither() = runTest {
         val file = folder.newFile("lumynoid.db")
         val first = open(file)

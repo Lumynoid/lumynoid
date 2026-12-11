@@ -99,6 +99,8 @@ data class ChatState(
     val taskLimit: Int? = null,
     /** The open conversation's background processes in start order, running and ended (AD-29). */
     val processes: List<BackgroundProcess> = emptyList(),
+    /** The user allowed all shell commands in the open conversation; the chat shows it with Revoke (AD-29). */
+    val shellGrant: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -149,6 +151,7 @@ class ChatViewModel internal constructor(
     // A notification can open the live approval before the activity binds to the service.
     private val approvals = agent.runner.flatMapLatest { it?.pendingApprovals ?: graph.runner.pendingApprovals }
     private val pending = agent.runner.flatMapLatest { it?.pendingConversations ?: flowOf(null) }
+    private val grants = agent.runner.flatMapLatest { it?.conversationGrants ?: graph.runner.conversationGrants }
 
     private val conversations = graph.data.conversations.observeAll()
     private val projects = graph.data.projects.observeAll()
@@ -282,8 +285,12 @@ class ChatViewModel internal constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), null)
 
-    val state: StateFlow<ChatState> = combine(chatState, skills, taskLimit, chatProcesses) { chat, skills, taskLimit, processes ->
-        chat.copy(skills = skills, taskLimit = taskLimit, processes = processes)
+    // Read against the same state's conversationId, so the strip and Revoke always speak about the chat in the header.
+    val state: StateFlow<ChatState> = combine(chatState, skills, taskLimit, chatProcesses, grants) { chat, skills, taskLimit, processes, grants ->
+        chat.copy(
+            skills = skills, taskLimit = taskLimit, processes = processes,
+            shellGrant = chat.conversationId?.let { it in grants } == true,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
@@ -771,6 +778,14 @@ class ChatViewModel internal constructor(
     fun stop() {
         val taskId = state.value.runningTaskId ?: return
         agent.runner.value?.cancel(taskId)
+    }
+
+    /** The strip's Revoke: the open chat's next shell command shows a card again, at once (AD-29). */
+    fun revokeShellGrant() {
+        val current = state.value
+        val chatId = current.conversationId?.takeIf { current.shellGrant } ?: return
+        val port: ApprovalPort = agent.runner.value ?: graph.runner
+        port.revokeConversationGrant(chatId)
     }
 
     /** The list's Stop: ends one of the open chat's processes. It takes up to the grace period, so it holds no lock. */

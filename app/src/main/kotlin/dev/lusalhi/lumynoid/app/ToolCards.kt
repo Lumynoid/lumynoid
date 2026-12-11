@@ -343,9 +343,9 @@ internal fun approvalStatus(row: ChatRow.Approval, elapsedDeadline: Long?, now: 
 }
 
 @StringRes
-internal fun ApprovalStatus.labelRes(): Int = when (this) {
+internal fun ApprovalStatus.labelRes(conversationGrant: Boolean = false): Int = when (this) {
     ApprovalStatus.PENDING -> R.string.approval_required
-    ApprovalStatus.APPROVED -> R.string.approval_approved
+    ApprovalStatus.APPROVED -> if (conversationGrant) R.string.approval_approved_all else R.string.approval_approved
     ApprovalStatus.DENIED -> R.string.approval_denied
     ApprovalStatus.EXPIRED -> R.string.approval_expired
     ApprovalStatus.CANCELLED -> R.string.approval_cancelled
@@ -562,6 +562,15 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                         modifier = Modifier.weight(1f).height(44.dp),
                     )
                 }
+                // Only a card of `shell_exec` or `shell_process_start` offers it (AD-29).
+                if (row.event.conversationGrantOffered) {
+                    TextAction(
+                        stringResource(R.string.approval_allow_all),
+                        onClick = { onDecision(ApprovalDecision.APPROVE_FOR_CONVERSATION) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colors.text2,
+                    )
+                }
             }
         }
     } else {
@@ -587,7 +596,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                 }
                 LucideIcon(icon, null, size = 14.dp, tint = tint)
                 Text(
-                    stringResource(status.labelRes()),
+                    stringResource(status.labelRes(row.conversationGrant)),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.text,
                 )

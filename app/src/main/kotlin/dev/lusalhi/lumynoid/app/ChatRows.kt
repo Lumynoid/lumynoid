@@ -35,6 +35,8 @@ internal sealed interface ChatRow {
         val event: TaskEvent.ApprovalRequested,
         val resolution: ApprovalResolution? = null,
         val closed: Boolean = false,
+        /** The user answered with "Allow all commands in this chat" (AD-29). */
+        val conversationGrant: Boolean = false,
     ) : ChatRow {
         override val key get() = event.id
 
@@ -82,7 +84,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
                 val row = get(index) as ChatRow.Approval
                 if (row.event.approval.id != event.approvalId || row.event.approval.call.call.id != event.callId) continue
                 approvalRows.remove(event.taskId)
-                set(index, row.copy(resolution = event.decision))
+                set(index, row.copy(resolution = event.decision, conversationGrant = event.conversationGrant))
             }
             else -> Unit
         }
@@ -111,6 +113,8 @@ internal sealed interface ActionLogRow {
         val denial: CallDenial? = null,
         val approvalId: String? = null,
         val approvalResolution: ApprovalResolution? = null,
+        /** The call ran without a card because the user allowed all commands in its chat (AD-29). */
+        val viaConversationGrant: Boolean = false,
         val taskEnd: TaskEvent? = null,
         /** When the call was recorded (epoch milliseconds): its request, else the first record that names it. */
         val at: Long = 0,
@@ -213,7 +217,12 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
             is TaskEvent.ToolResult -> {
                 val index = actionIndex(event.taskId, event.callId)
                 if (index != null) {
-                    set(index, (get(index) as ActionLogRow.Action).copy(outcome = event.outcome, resultEventId = event.id))
+                    set(
+                        index,
+                        (get(index) as ActionLogRow.Action).copy(
+                            outcome = event.outcome, resultEventId = event.id, viaConversationGrant = event.viaConversationGrant,
+                        ),
+                    )
                 } else {
                     // The request record is missing; keep the real result evidence as an unknown call.
                     actions[event.taskId to event.callId] = size
@@ -224,6 +233,7 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                             call = TaskEvent.RequestedToolCall(ToolCall(event.callId, "", "{}"), UiText("")),
                             outcome = event.outcome,
                             resultEventId = event.id,
+                            viaConversationGrant = event.viaConversationGrant,
                             at = event.at,
                         ),
                     )

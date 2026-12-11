@@ -249,6 +249,8 @@ internal class RoomConversationPort(
     private val deleteSkillPlan: suspend (String) -> Unit = {},
     /** Read when used, never captured: the app builds this port before the Linux runtime exists (AD-29). */
     private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
+    /** Ends the chat's shell grant (AD-29). Must not build the runner: a fresh runner has no grants to end. */
+    private val revokeShellGrant: (String) -> Unit = {},
 ) : ConversationPort {
 
     private val legacyAdoption = Mutex()
@@ -339,10 +341,11 @@ internal class RoomConversationPort(
     }
 
     /**
-     * Ends the background processes of one conversation and waits for them. Never call it inside the admission gate (AD-29).
-     * Story 11.4 revokes the conversation's shell grant here too.
+     * Revokes the conversation's shell grant, then ends its background processes and waits for them. Never call it inside the
+     * admission gate (AD-29).
      */
     suspend fun stopConversationWork(id: String, reason: StopReason) {
+        revokeShellGrant(id)
         processes().stopFor(id, reason)
     }
 
@@ -358,6 +361,8 @@ internal class RoomConversationPort(
         dao.deleteConversation(id)
         // The row is gone, so its ended processes and logs have nothing left to belong to (AD-29).
         processes().forget(id)
+        // A task admitted between the phases of the delete may have been granted since; the chat is gone, so is its grant.
+        revokeShellGrant(id)
     }
 
     /** Every conversation that exists, for the start sweep of scratch trees: each row counts as live. */

@@ -68,6 +68,8 @@ class AppGraph(private val application: Application) {
         chatWorkspaces = chatWorkspaces,
         deleteProjectSchedules = { id -> scheduleManager.cancelAndDeleteForProject(id) },
         processes = { backgroundProcesses },
+        // Only an existing runner can hold a grant; building one here would just give a fresh runner with none.
+        revokeShellGrant = { id -> if (runnerHandle.isInitialized()) runnerHandle.value.revokeConversationGrant(id) },
     )
 
     private val httpClient = HttpClient(OkHttp) {
@@ -198,7 +200,8 @@ class AppGraph(private val application: Application) {
         )
     }
     val scheduler: SchedulerPort get() = scheduleManager
-    val runner: TaskRunner by lazy {
+    // Kept as a handle so revoking a deleted chat's shell grant can tell whether a runner (and so any grant) exists yet.
+    private val runnerHandle: Lazy<TaskRunner> = lazy {
         TaskRunner(
             llm, data.events, agentScope,
             tools = ToolRegistry(listOfNotNull(userland, ScheduleToolProvider(scheduleManager), webTools, SkillTools(data.skills))),
@@ -227,6 +230,7 @@ class AppGraph(private val application: Application) {
             beforeAdmission = ::sweepChatWorkspaces,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
+    val runner: TaskRunner get() = runnerHandle.value
 
     private suspend fun scheduleNotificationTitle(scheduleId: String): String? = try {
         data.scheduledTasks.get(scheduleId)?.prompt?.let(ConversationTitle::from)
