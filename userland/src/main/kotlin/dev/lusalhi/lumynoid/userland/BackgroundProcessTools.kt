@@ -101,6 +101,7 @@ internal class ProcessStartTool(
             "server or a file watcher. It runs like shell_exec (the installed Linux packages, this task's workspace at /workspace, " +
             "the installed skills' folders at /skills/<name>), but with its own private /tmp. The command must stay in the " +
             "foreground: do not use &, nohup or daemonizing, because whatever is left when the main command exits is killed. " +
+            NO_TERMINAL_NOTE +
             "Servers must listen on 127.0.0.1. Optional port (1-65535) declares the port it listens on; nothing checks it, and " +
             "a port that another running process declared is refused. At most ${BackgroundProcesses.MAX_RUNNING} processes run " +
             "at once. The call returns the process id and the first output. Read more with shell_process_logs, list with " +

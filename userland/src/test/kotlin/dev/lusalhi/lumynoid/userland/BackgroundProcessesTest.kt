@@ -809,6 +809,7 @@ class BackgroundProcessesTest {
         // The command stays in the foreground, and servers listen on loopback.
         assertTrue(start.description.contains("127.0.0.1"))
         assertTrue(start.description.contains("foreground"))
+        assertTrue(start.description.contains("no interactive terminal"))
         for (tool in listOf(start, logs, list, stop)) assertEquals("object", tool.inputSchema.getValue("type").let { (it as JsonPrimitive).content })
         for (tool in listOf(start, logs, list, stop)) assertEquals(JsonPrimitive(false), tool.inputSchema.getValue("additionalProperties"))
     }

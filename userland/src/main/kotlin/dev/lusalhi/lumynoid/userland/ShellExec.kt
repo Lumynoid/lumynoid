@@ -29,6 +29,12 @@ const val CARD_CHAT_WORKSPACE = "chat"
 /** The `shell_exec` approval card's key. Stored in events, so it never changes. */
 const val SHELL_EXEC_CARD = "shell_exec"
 
+/** Shared by shell_exec and shell_process_start: the supervisor gives the guest /dev/null as stdin and pipes for output. */
+internal const val NO_TERMINAL_NOTE =
+    "This tool provides no interactive terminal: stdin defaults to /dev/null (pipes and input redirections inside the " +
+        "command still work) and output is captured, not sent to a TTY. Use the program's documented non-interactive, " +
+        "headless or no-pager options when it would otherwise wait for input or show a menu. "
+
 /**
  * Runs one program in the glibc guest whose root is [root] (the shared installed package environment or its staging copy),
  * with [binds] (host path to guest path, chosen by the caller: for `shell_exec` the task's workspace at /workspace, the skills'
@@ -145,8 +151,8 @@ internal class ShellExecTool(
             "share (see shell_package_install), with this task's workspace (the project's, or this chat's own) at /workspace and " +
             "the installed skills' folders at /skills/<name> (a fresh copy for each call). Optional cwd is a folder inside the " +
             "workspace. The command waits for the end and returns the output (the middle of long output is cut) and the exit " +
-            "code. /tmp is private to this task and may be emptied between calls: keep files you need in /workspace. Scripts and servers you start must listen on 127.0.0.1. Every call needs the " +
-            "owner's approval."
+            "code. /tmp is private to this task and may be emptied between calls: keep files you need in /workspace. Scripts and servers you start must listen on 127.0.0.1. " +
+            NO_TERMINAL_NOTE + "Every call needs the owner's approval."
     override val inputSchema = buildJsonObject {
         put("type", "object")
         put("properties", buildJsonObject {

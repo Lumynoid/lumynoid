@@ -625,6 +625,7 @@ class ShellExecTest {
         )
         val description = tool(plans).description
         assertTrue(description, "127.0.0.1" in description && "approval" in description)
+        assertTrue(description, "no interactive terminal" in description && "redirections inside the command still work" in description)
     }
 
     // --- plain chats (AD-27)
