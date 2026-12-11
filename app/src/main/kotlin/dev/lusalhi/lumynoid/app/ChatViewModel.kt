@@ -674,6 +674,7 @@ class ChatViewModel internal constructor(
                     Toast.makeText(getApplication(), R.string.project_delete_failed, Toast.LENGTH_SHORT).show()
                 }
                 if (busy) return@launch
+                if (removed) forgetServerPreviewData()
                 // Reconcile against persisted state, not list emissions: Room can conflate the mark
                 // and removal into one missing-project emission, so fast success never shows deleting=true.
                 val intact = !removed &&
@@ -750,6 +751,11 @@ class ChatViewModel internal constructor(
         viewModelScope.launch { graph.data.conversations.rename(id, title) }
     }
 
+    /** A deleted chat or project leaves no web data of a local server preview. Off the caller's path; its result is ignored. */
+    private fun forgetServerPreviewData() {
+        viewModelScope.launch { ServerPreviewData(getApplication()).afterDelete() }
+    }
+
     fun deleteConversation(id: String) {
         viewModelScope.launch {
             conversationLock.withLock {
@@ -762,8 +768,9 @@ class ChatViewModel internal constructor(
                             R.string.conversation_delete_busy
                         }
                         Toast.makeText(getApplication(), messageRes, Toast.LENGTH_SHORT).show()
-                    } else if (conversation.value.id == id) {
-                        selectChat(newDraft())
+                    } else {
+                        forgetServerPreviewData()
+                        if (conversation.value.id == id) selectChat(newDraft())
                     }
                 } catch (e: CancellationException) {
                     throw e

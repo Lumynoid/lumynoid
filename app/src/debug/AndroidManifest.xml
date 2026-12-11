@@ -6,6 +6,11 @@
             android:name=".CrashTestActivity"
             android:exported="true"
             android:label="@string/crash_test_label" />
+        <!-- Test host for ServerPreviewDataTest: a WebView in the :serverpreview process, so it takes that process's WebView data lock. -->
+        <activity
+            android:name=".ServerPreviewLockTestActivity"
+            android:exported="false"
+            android:process=":serverpreview" />
         <!-- Empty host for instrumentation to mount production Compose screens. -->
         <activity
             android:name="androidx.activity.ComponentActivity"

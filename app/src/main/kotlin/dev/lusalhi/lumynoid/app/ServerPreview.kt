@@ -160,7 +160,8 @@ class ServerPreviewActivity : ComponentActivity() {
             return
         }
         processId = id
-        clearWebDataIfOtherProcess(id)
+        // Not again when Android recreates the screen: the same intent comes back, and the page has written data since.
+        if (savedInstanceState == null && intent.getBooleanExtra(CLEAR_WEB_DATA, false)) clearWebData()
         // Registered before the first ask: a stop after the ask is a broadcast, a stop before it is a null answer.
         val ended = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -236,17 +237,15 @@ class ServerPreviewActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    // Every preview shares one WebView data folder and the origin http://localhost:<port> (Vite always picks 5173), so the
-    // storage of an earlier process's page must not reach a different process's page. Reopening the same process keeps its data.
-    private fun clearWebDataIfOtherProcess(id: String) {
-        val prefs = getSharedPreferences("server_preview", MODE_PRIVATE)
-        if (prefs.getString("last_process_id", null) == id) return
+    // Every preview shares one WebView data folder and the origin http://localhost:<port> (Vite always picks 5173). The main
+    // process decides when another server's data must go and removes the folders on disk before it opens this screen (see
+    // ServerPreviewData). Only when that failed does it ask for this clear, which does not reach a service worker.
+    private fun clearWebData() {
         WebStorage.getInstance().deleteAllData()
         CookieManager.getInstance().apply {
             removeAllCookies(null)
             flush()
         }
-        prefs.edit().putString("last_process_id", id).apply()
     }
 
     private fun reload() {
@@ -260,9 +259,13 @@ class ServerPreviewActivity : ComponentActivity() {
 
     companion object {
         private const val PROCESS_ID = "processId"
+        private const val CLEAR_WEB_DATA = "clearWebData"
 
-        internal fun intent(context: Context, processId: String) =
-            Intent(context, ServerPreviewActivity::class.java).putExtra(PROCESS_ID, processId)
+        /** The only way to open this screen; [clearWebData] asks it to clear the shared web data itself, the fallback of a failed wipe. */
+        internal fun intent(context: Context, processId: String, clearWebData: Boolean = false) =
+            Intent(context, ServerPreviewActivity::class.java)
+                .putExtra(PROCESS_ID, processId)
+                .putExtra(CLEAR_WEB_DATA, clearWebData)
     }
 }
 

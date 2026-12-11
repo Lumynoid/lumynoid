@@ -32,12 +32,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ChatViewModel by viewModels()
@@ -208,6 +210,7 @@ internal fun Screens(
     onThemeMode: (ThemeMode) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val processLog by viewModel.processLog.collectAsStateWithLifecycle()
     // Kept here, above the screen switch, so leaving the chat and coming back does not offer the same setup sheet again.
     var shownSetupSheets by rememberSaveable { mutableStateOf(ArrayList<String>()) }
@@ -275,7 +278,12 @@ internal fun Screens(
                                 processLog = processLog,
                                 onStopProcess = viewModel::stopProcess,
                                 onPreviewProcess = { id ->
-                                    if (viewModel.canPreviewProcess(id)) context.startActivity(ServerPreviewActivity.intent(context, id))
+                                    if (viewModel.canPreviewProcess(id)) {
+                                        scope.launch {
+                                            val clearInProcess = ServerPreviewData(context).prepareOpen(id)
+                                            context.startActivity(ServerPreviewActivity.intent(context, id, clearInProcess))
+                                        }
+                                    }
                                 },
                                 onRevokeShellGrant = viewModel::revokeShellGrant,
                                 onWatchProcessLog = viewModel::watchProcessLog,

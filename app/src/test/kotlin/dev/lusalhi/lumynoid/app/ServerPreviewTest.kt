@@ -100,3 +100,16 @@ class ServerPreviewTest {
         assertNull(webViewDataSuffixFor(null, "dev.x"))
     }
 }
+
+class ServerPreviewDataDecisionTest {
+    @Test
+    fun theSameServerKeepsItsData() {
+        assertFalse(previewNeedsWipe("process-a", "process-a"))
+    }
+
+    @Test
+    fun anotherServerOrNoneBeforeWipes() {
+        assertTrue(previewNeedsWipe("process-a", "process-b"))
+        assertTrue(previewNeedsWipe(null, "process-a"))
+    }
+}
