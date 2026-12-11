@@ -274,6 +274,9 @@ internal fun Screens(
                                 onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
                                 processLog = processLog,
                                 onStopProcess = viewModel::stopProcess,
+                                onPreviewProcess = { id ->
+                                    if (viewModel.canPreviewProcess(id)) context.startActivity(ServerPreviewActivity.intent(context, id))
+                                },
                                 onRevokeShellGrant = viewModel::revokeShellGrant,
                                 onWatchProcessLog = viewModel::watchProcessLog,
                             )

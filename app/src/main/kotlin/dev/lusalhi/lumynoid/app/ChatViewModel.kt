@@ -795,6 +795,13 @@ class ChatViewModel internal constructor(
         viewModelScope.launch { processPort.await()?.stop(processId, StopReason.USER) }
     }
 
+    /**
+     * Whether the list's Preview may open [processId] now: one of the open chat's processes, RUNNING, with a declared port
+     * (AD-29). The activity asks the main process again, so this only decides whether to launch it.
+     */
+    fun canPreviewProcess(processId: String): Boolean =
+        serverPreviewPort(state.value.processes, state.value.conversationId, processId) != null
+
     /** Names the row of the process list that is open, or null when none is; only then is its output read. */
     fun watchProcessLog(processId: String?) {
         watchedProcess.value = processId

@@ -210,8 +210,15 @@ class CrashReportTest {
     @Test fun mainManifestDeclaresOneSafeFileProvider() {
         val doc = parse("src/main/AndroidManifest.xml")
         val providers = doc.getElementsByTagName("provider")
-        assertEquals(1, providers.length)
-        val p = providers.item(0) as Element
+        val all = (0 until providers.length).map { providers.item(it) as Element }
+        // The only other provider is the nonexported answer of the local server preview (AD-29).
+        assertEquals(listOf(".LumynoidFileProvider", ".ServerPreviewProvider"), all.map { it.getAttribute("android:name") })
+        val preview = all[1]
+        assertEquals("\${applicationId}.serverpreview", preview.getAttribute("android:authorities"))
+        assertEquals("false", preview.getAttribute("android:exported"))
+        assertEquals("", preview.getAttribute("android:process"))
+        assertEquals("", preview.getAttribute("android:grantUriPermissions"))
+        val p = all[0]
         // Never the AndroidX base class: AndroidX says declaring it directly crashes on some devices.
         assertEquals(".LumynoidFileProvider", p.getAttribute("android:name"))
         assertEquals(androidx.core.content.FileProvider::class.java, LumynoidFileProvider::class.java.superclass)

@@ -58,4 +58,53 @@ class BackgroundProcessListTest {
         assertFalse(canStopProcess(process(ProcessStatus.Exited(0))))
         assertFalse(canStopProcess(process(ProcessStatus.Stopped(StopReason.AGENT))))
     }
+
+    private fun serverProcess(status: ProcessStatus, port: Int? = 5173, chat: String = "chat", id: String = "p") =
+        process(status, id).copy(conversationId = chat, port = port)
+
+    @Test
+    fun theOpenChatsRunningProcessWithAPortCanBePreviewed() {
+        val all = listOf(serverProcess(ProcessStatus.Running))
+        assertEquals(5173, serverPreviewPort(all, "chat", "p"))
+        assertEquals(5173, runningServerPort(all, "p"))
+    }
+
+    @Test
+    fun aProcessWithoutAPortHasNoPreview() {
+        val all = listOf(serverProcess(ProcessStatus.Running, port = null))
+        assertNull(serverPreviewPort(all, "chat", "p"))
+        assertNull(runningServerPort(all, "p"))
+    }
+
+    @Test
+    fun anEndedProcessHasNoPreview() {
+        val exited = listOf(serverProcess(ProcessStatus.Exited(0)))
+        val stopped = listOf(serverProcess(ProcessStatus.Stopped(StopReason.USER)))
+        assertNull(serverPreviewPort(exited, "chat", "p"))
+        assertNull(runningServerPort(exited, "p"))
+        assertNull(serverPreviewPort(stopped, "chat", "p"))
+        assertNull(runningServerPort(stopped, "p"))
+    }
+
+    @Test
+    fun anotherChatsProcessIsRefusedAndNoOpenChatMeansNoPreview() {
+        val all = listOf(serverProcess(ProcessStatus.Running, chat = "other"))
+        assertNull(serverPreviewPort(all, "chat", "p"))
+        assertNull(serverPreviewPort(all, null, "p"))
+        // The main process's own answer does not look at chats: the activity only ever gets an id the launch check passed.
+        assertEquals(5173, runningServerPort(all, "p"))
+    }
+
+    @Test
+    fun anUnknownProcessHasNoPreview() {
+        val all = listOf(serverProcess(ProcessStatus.Running))
+        assertNull(serverPreviewPort(all, "chat", "missing"))
+        assertNull(runningServerPort(all, "missing"))
+    }
+
+    @Test
+    fun anOutOfRangePortHasNoPreview() {
+        assertNull(runningServerPort(listOf(serverProcess(ProcessStatus.Running, port = 0)), "p"))
+        assertNull(runningServerPort(listOf(serverProcess(ProcessStatus.Running, port = 70000)), "p"))
+    }
 }

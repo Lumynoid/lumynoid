@@ -17,6 +17,7 @@
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.Lumynoid">
 
@@ -25,12 +26,19 @@
             <process android:process=":preview">
                 <deny-permission android:name="android.permission.INTERNET" />
             </process>
+            <!-- Keeps INTERNET: the local server preview loads real web pages (AD-29). Only :preview denies it (AD-18). -->
+            <process android:process=":serverpreview" />
         </processes>
 
         <activity
             android:name=".ArtifactHtmlActivity"
             android:exported="false"
             android:process=":preview" />
+
+        <activity
+            android:name=".ServerPreviewActivity"
+            android:exported="false"
+            android:process=":serverpreview" />
 
         <activity
             android:name=".MainActivity"
@@ -77,6 +85,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Answers only :serverpreview, from the main process, with the port of one RUNNING background process. -->
+        <provider
+            android:name=".ServerPreviewProvider"
+            android:authorities="${applicationId}.serverpreview"
+            android:exported="false" />
 
         <service
             android:name=".AgentService"

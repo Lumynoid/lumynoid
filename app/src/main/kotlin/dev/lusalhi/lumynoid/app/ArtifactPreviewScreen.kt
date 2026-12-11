@@ -176,7 +176,12 @@ internal fun PreviewContentCard(modifier: Modifier = Modifier, content: @Composa
 
 /** The file cannot be shown here: a file-x tile, a title, why ([message]) and a way back. */
 @Composable
-internal fun PreviewUnavailable(message: Int, onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun PreviewUnavailable(
+    message: Int,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    title: Int = R.string.preview_unavailable_title,
+) {
     val colors = LumynoidTheme.colors
     Column(
         modifier.fillMaxWidth().padding(horizontal = 32.dp),
@@ -190,7 +195,7 @@ internal fun PreviewUnavailable(message: Int, onBack: () -> Unit, modifier: Modi
             LucideIcon(R.drawable.ic_lucide_file_x, contentDescription = null, size = 24.dp, tint = colors.text)
         }
         Text(
-            stringResource(R.string.preview_unavailable_title),
+            stringResource(title),
             Modifier.padding(top = 20.dp),
             style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp),
             color = colors.text,

@@ -98,9 +98,14 @@ class AppGraph(private val application: Application) {
     }
 
     internal val themeMode = ThemeModeSetting(application)
-    val userland by lazy {
-        UserlandRuntime.create(application, httpClient, data.skillFolders)?.also { syncProcessStateSummary(it.backgroundProcesses) }
+    // Kept as a handle so the preview provider can read the registry only if the runtime already exists (it never builds it).
+    private val userlandHandle: Lazy<UserlandRuntime?> = lazy {
+        UserlandRuntime.create(application, httpClient, data.skillFolders)?.also {
+            syncProcessStateSummary(it.backgroundProcesses)
+            announceEndedProcesses(it.backgroundProcesses)
+        }
     }
+    val userland: UserlandRuntime? get() = userlandHandle.value
 
     /** What the UI and the foreground service see of background processes; empty without the Linux runtime (non-arm64). */
     val backgroundProcesses: BackgroundProcessPort get() = userland?.backgroundProcesses ?: EmptyBackgroundProcessPort
@@ -115,6 +120,30 @@ class AppGraph(private val application: Application) {
         agentScope.launch {
             port.processes.map { list -> list.count { it.status is ProcessStatus.Running } }.distinctUntilChanged().collect { count ->
                 runCatching { manager.setProcessStateSummary(processSummaryOf(count)) }
+            }
+        }
+    }
+
+    /**
+     * The declared port of a RUNNING background process, for the local server preview's provider (AD-29); null when it is not
+     * running, has no port, or the runtime was never started. Never builds the runtime.
+     */
+    internal fun runningServerPortOf(processId: String): Int? {
+        if (!userlandHandle.isInitialized()) return null
+        return runningServerPort(backgroundProcesses.processes.value, processId)
+    }
+
+    /**
+     * Tells open server previews to close when their process leaves RUNNING (stopped, exited or gone from the registry).
+     * Main process only.
+     */
+    private fun announceEndedProcesses(port: BackgroundProcessPort) {
+        if (Application.getProcessName() != application.packageName) return
+        agentScope.launch {
+            var running = emptySet<String>()
+            port.processes.collect { list ->
+                endedProcessIds(running, list).forEach { sendServerPreviewEnded(application, it) }
+                running = runningProcessIds(list)
             }
         }
     }
@@ -418,12 +447,18 @@ internal suspend fun runLegacyCleanups(
     }
 }
 
+/** The WebView data folder suffix of a process that hosts a WebView, or null for the others. */
+internal fun webViewDataSuffixFor(processName: String?, packageName: String): String? = when (processName) {
+    "$packageName:preview" -> "preview"
+    "$packageName:serverpreview" -> "serverpreview"
+    else -> null
+}
+
 class LumynoidApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        if (Build.VERSION.SDK_INT >= 30 && getProcessName() == "$packageName:preview") {
-            WebView.setDataDirectorySuffix("preview")
-        }
+        // Each WebView process needs its own data folder; two of them must never share one (API 28+).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) webViewDataSuffixFor(getProcessName(), packageName)?.let(WebView::setDataDirectorySuffix)
         // First, before the lazy graph: a crash while the graph builds must still be recorded (AD-25).
         CrashHandler.install(this)
         if (getProcessName() == packageName) syncApplicationNightMode(this)

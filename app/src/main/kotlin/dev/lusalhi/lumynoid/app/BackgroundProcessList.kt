@@ -80,6 +80,22 @@ internal fun processStatusLabel(status: ProcessStatus): ProcessStatusLabel = whe
 /** Only a running process can be stopped; an ended one has nothing left to stop. */
 internal fun canStopProcess(process: BackgroundProcess): Boolean = process.status is ProcessStatus.Running
 
+/**
+ * The port to preview for [processId], or null. The process must be one of the open chat [chatId], RUNNING, and have declared
+ * a port; another chat's process, an ended one and one without a port all give null (AD-29).
+ */
+internal fun serverPreviewPort(all: List<BackgroundProcess>, chatId: String?, processId: String): Int? {
+    if (chatId == null) return null
+    return all.firstOrNull { it.processId == processId && it.conversationId == chatId }?.let(::runningPort)
+}
+
+/** The declared port of [processId] if it is RUNNING, whatever chat it belongs to; for the main process's own answer. */
+internal fun runningServerPort(all: List<BackgroundProcess>, processId: String): Int? =
+    all.firstOrNull { it.processId == processId }?.let(::runningPort)
+
+private fun runningPort(process: BackgroundProcess): Int? =
+    process.port?.takeIf { process.status is ProcessStatus.Running && it in 1..65535 }
+
 /** The one-line strip: a dot, how many processes run (or ended) and a chevron. Tapping opens the list. */
 @Composable
 internal fun ProcessStripRow(strip: ProcessStrip, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -120,8 +136,10 @@ internal fun ProcessStripRow(strip: ProcessStrip, onClick: () -> Unit, modifier:
 @Composable
 internal fun BackgroundProcessSheet(
     processes: List<BackgroundProcess>,
+    chatId: String?,
     log: ProcessLogTail?,
     onStop: (String) -> Unit,
+    onPreview: (String) -> Unit,
     onWatchLog: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -144,6 +162,8 @@ internal fun BackgroundProcessSheet(
                     expanded = expandedId == process.processId,
                     log = log?.takeIf { it.processId == process.processId },
                     onToggle = { expandedId = if (expandedId == process.processId) null else process.processId },
+                    previewable = serverPreviewPort(processes, chatId, process.processId) != null,
+                    onPreview = { onPreview(process.processId) },
                     onStop = { onStop(process.processId) },
                 )
             }
@@ -156,7 +176,9 @@ private fun ProcessRow(
     process: BackgroundProcess,
     expanded: Boolean,
     log: ProcessLogTail?,
+    previewable: Boolean,
     onToggle: () -> Unit,
+    onPreview: () -> Unit,
     onStop: () -> Unit,
 ) {
     val colors = LumynoidTheme.colors
@@ -186,7 +208,10 @@ private fun ProcessRow(
                     color = if (process.status is ProcessStatus.Running) colors.signalText else colors.text2,
                 )
             }
-            if (canStopProcess(process)) SmallPill(stringResource(R.string.process_stop), onStop)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (previewable) SmallPill(stringResource(R.string.process_preview), onPreview)
+                if (canStopProcess(process)) SmallPill(stringResource(R.string.process_stop), onStop)
+            }
         }
         ExpandableSection(expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

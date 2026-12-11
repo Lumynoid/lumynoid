@@ -153,6 +153,7 @@ internal fun ChatScreen(
     /** The latest output of the open process row in the list; null while no row is open. */
     processLog: ProcessLogTail? = null,
     onStopProcess: (String) -> Unit = {},
+    onPreviewProcess: (String) -> Unit = {},
     onWatchProcessLog: (String?) -> Unit = {},
     onRevokeShellGrant: () -> Unit = {},
 ) {
@@ -200,8 +201,10 @@ internal fun ChatScreen(
     if (showProcesses && strip != null) {
         BackgroundProcessSheet(
             processes = state.processes,
+            chatId = state.conversationId,
             log = processLog,
             onStop = onStopProcess,
+            onPreview = onPreviewProcess,
             onWatchLog = onWatchProcessLog,
             onDismiss = { showProcesses = false },
         )

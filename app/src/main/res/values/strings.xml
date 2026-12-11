@@ -209,6 +209,7 @@
     <string name="process_status_stopped_system">Stopped by Android</string>
     <string name="process_port">Port %d</string>
     <string name="process_stop">Stop</string>
+    <string name="process_preview">Preview</string>
     <string name="process_log_empty">No output yet.</string>
     <string name="memory_kill_banner_title">Android closed Lumynoid to free memory.</string>
     <plurals name="memory_kill_banner_body">
@@ -563,6 +564,9 @@
     <string name="preview_sandbox_unavailable">Offline HTML preview is unavailable on this Android version.</string>
     <string name="preview_unavailable">This workspace file is no longer available or cannot be previewed.</string>
     <string name="preview_empty">This file is empty.</string>
+    <string name="server_preview_reload">Reload</string>
+    <string name="server_preview_unavailable_title">Can’t open this server</string>
+    <string name="server_preview_not_running">This server is not running.</string>
     <string name="action_output_size">%1$d characters stored</string>
     <string name="action_jump_end">Jump to end</string>
     <string name="action_jump_top">Back to top</string>
