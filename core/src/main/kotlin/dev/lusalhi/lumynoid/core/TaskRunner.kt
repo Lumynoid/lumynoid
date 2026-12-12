@@ -9,10 +9,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
@@ -43,6 +45,9 @@ data class PendingApproval(
     val elapsedDeadline: Long,
     val origin: Origin = Origin.User,
 )
+
+/** A rule the user chose on a card could not be stored (AD-32); [projectId] is null for a project scope without an ID. */
+data class RuleNotStored(val projectId: String?, val ruleKey: String, val effect: ProjectRuleEffect)
 
 /** Summary delivered to [TaskRunner]'s completion hook after terminal events are written, before `busy` clears. */
 data class CompletedTask(
@@ -83,6 +88,8 @@ class TaskRunner(
     private val skillPlans: SkillPlanPort? = null,
     /** The device's time zone ID, stored with each user message so its sent time reads the same in every later request. */
     private val zoneId: () -> String? = { null },
+    /** The projects' tool rules (AD-32). Without it no rule exists and a card offers no rule choice. */
+    private val projectRules: ProjectRulePort? = null,
 ) : ApprovalPort {
     /** A Skills-screen install of the plan its conversation staged. */
     private class SkillInstall(val planDigest: String)
@@ -123,8 +130,8 @@ class TaskRunner(
         val elapsedDeadline: Long,
         val resolutionId: String,
         val requestEventId: String,
-        /** The card offers "Allow all commands in this chat" (AD-29). */
-        val grantOffered: Boolean = false,
+        /** Every choice the card offers; the runner refuses any other (AD-7). */
+        val offered: List<ApprovalDecision> = listOf(ApprovalDecision.APPROVE, ApprovalDecision.DENY),
     ) {
         var expiryJob: Job? = null
         var resolution: TaskEvent.ApprovalResolved? = null
@@ -150,6 +157,9 @@ class TaskRunner(
 
     private val _pendingApprovals = MutableStateFlow<Map<String, PendingApproval>>(emptyMap())
 
+    // A channel, not a shared flow: an event waits for the next collector instead of being dropped.
+    private val _ruleNotStored = Channel<RuleNotStored>(Channel.UNLIMITED)
+
     // Conversations in which the user allowed all shell commands. In memory only: a new process starts without any (AD-7, AD-29).
     private val _conversationGrants = MutableStateFlow<Set<String>>(emptySet())
     /** Completed once crash recovery has closed the tasks of the previous run; submit waits for it. */
@@ -171,6 +181,12 @@ class TaskRunner(
 
     /** Conversations in which `shell_exec` and `shell_process_start` run without a card (AD-29). */
     val conversationGrants: StateFlow<Set<String>> = _conversationGrants.asStateFlow()
+
+    /**
+     * Emits, once and to the next collector, when a rule the user chose on a card could not be stored. The call was still decided;
+     * a rule stored earlier stays (AD-32).
+     */
+    val ruleNotStored: Flow<RuleNotStored> = _ruleNotStored.receiveAsFlow()
 
     init {
         scope.launch {
@@ -348,16 +364,23 @@ class TaskRunner(
 
     override suspend fun resolve(approvalId: String, decision: ApprovalDecision): Boolean = approvalLock.withLock {
         val waiting = approvals[approvalId] ?: return@withLock false
+        // A card cannot be answered with a choice it did not offer, and nothing is recorded.
+        if (decision !in waiting.offered) return@withLock false
         val grant = decision == ApprovalDecision.APPROVE_FOR_CONVERSATION
-        // A card that did not offer the grant cannot be answered with it, and nothing is recorded.
-        if (grant && !waiting.grantOffered) return@withLock false
+        val rule = when (decision) {
+            ApprovalDecision.APPROVE_FOR_PROJECT -> ProjectRuleEffect.ALLOW
+            ApprovalDecision.BLOCK_FOR_PROJECT -> ProjectRuleEffect.BLOCK
+            else -> null
+        }
         val requested = when (decision) {
-            ApprovalDecision.APPROVE, ApprovalDecision.APPROVE_FOR_CONVERSATION -> ApprovalResolution.APPROVED
-            ApprovalDecision.DENY -> ApprovalResolution.DENIED
+            ApprovalDecision.APPROVE, ApprovalDecision.APPROVE_FOR_CONVERSATION, ApprovalDecision.APPROVE_FOR_PROJECT ->
+                ApprovalResolution.APPROVED
+            ApprovalDecision.DENY, ApprovalDecision.BLOCK_FOR_PROJECT -> ApprovalResolution.DENIED
         }
         try {
-            // A stored resolution from a failed write is kept as it was; it only counts when it says the same about the grant.
-            resolveWaiting(waiting, requested, grant) == requested && waiting.resolution?.conversationGrant == grant
+            // A stored resolution from a failed write is kept as it was; it only counts when it says the same about both choices.
+            resolveWaiting(waiting, requested, grant, rule) == requested &&
+                waiting.resolution?.conversationGrant == grant && waiting.resolution?.projectRule == rule
         } catch (e: Exception) {
             waiting.expiryJob?.cancel()
             waiting.expiryJob = scope.launch {
@@ -461,12 +484,101 @@ class TaskRunner(
         _conversationGrants.update { it - conversationId }
     }
 
-    /** `shell_exec` and `shell_process_start` of a user task can carry the grant; scheduled tasks never see it (AD-7, AD-29). */
-    private fun offersConversationGrant(task: Task, toolName: String): Boolean =
-        toolName in GRANTABLE_TOOLS && task.request.origin !is Origin.Scheduled
+    /**
+     * What a card of [call] offers (AD-7): the one place that decides it, for the card and for the check that follows. Approve and
+     * Decline always. A plain chat's `shell_exec` and `shell_process_start` also the chat permission (AD-29); a chat of a project
+     * the project's rules (AD-32). Scheduled tasks never get the chat permission or Always allow, only Block. A Skills-screen
+     * install gets nothing more, and neither does a project scope without an ID.
+     */
+    private fun offeredDecisions(task: Task, call: ToolCall): List<ApprovalDecision> = buildList {
+        add(ApprovalDecision.APPROVE)
+        add(ApprovalDecision.DENY)
+        if (task.skill != null) return@buildList
+        val scheduled = task.request.origin is Origin.Scheduled
+        if (task.workspace is ConversationWorkspace.Plain) {
+            if (call.name in GRANTABLE_TOOLS && !scheduled) add(ApprovalDecision.APPROVE_FOR_CONVERSATION)
+        } else if (projectRules != null && task.context.projectId != null) {
+            if (!scheduled && !alwaysAsksCard(call)) add(ApprovalDecision.APPROVE_FOR_PROJECT)
+            add(ApprovalDecision.BLOCK_FOR_PROJECT)
+        }
+    }
 
-    private fun grantCovers(task: Task, toolName: String): Boolean =
-        offersConversationGrant(task, toolName) && task.request.conversationId in _conversationGrants.value
+    /**
+     * A call whose card must always show, whatever a rule says (AD-32): a schedule that may run shell commands, and a goal. The
+     * schedule tools refuse the `allow_shell` argument until story 13.4, and `goal_propose` does not exist yet, so this only holds
+     * the place.
+     */
+    private fun alwaysAsksCard(call: ToolCall): Boolean {
+        if (call.name == GOAL_PROPOSE) return true
+        if (call.name != SCHEDULE_CREATE && call.name != SCHEDULE_UPDATE) return false
+        val allowShell = parseToolArguments(call.argsJson)?.get("allow_shell") ?: return false
+        return !(allowShell is JsonPrimitive && allowShell.content == "false")
+    }
+
+    /** What the one check decided about a call (AD-7). */
+    private sealed interface Gate {
+        /** The call is not run; [text] is its error result. */
+        data class Refuse(val text: String) : Gate
+
+        /** The call runs; [source] says what let it skip a card, null when it has none to skip. */
+        data class Run(val source: PermissionSource? = null) : Gate
+
+        /** The call needs a card. */
+        data object Ask : Gate
+    }
+
+    /**
+     * The one check of every call, fresh or resumed (AD-7): `DENIED`, then the project's `BLOCK`, then this call's own card,
+     * then the project's `ALLOW` or the chat permission, then the risk class. The rule is read now, never remembered, and only
+     * for a call that would need a card, so `READ_ONLY` calls run under a block. A rule that cannot be read lets nothing run:
+     * a fresh call asks, a call with its own card gets an error result.
+     */
+    private suspend fun checkCall(task: Task, call: ToolCall, risk: RiskAssessment, resumed: WaitingApproval?, fresh: Boolean): Gate {
+        if (risk == RiskAssessment.DENIED) return Gate.Refuse(DENIED_TEXT)
+        // The card's own block counts even when its rule could not be stored, and whatever the call has become since.
+        if (resumed?.resolution?.isBlock == true) return Gate.Refuse(BLOCKED_TEXT)
+        when (risk) {
+            RiskAssessment.READ_ONLY, RiskAssessment.LOCAL_WRITE -> return Gate.Run()
+            RiskAssessment.DENIED, RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS,
+            RiskAssessment.PERSISTENT -> Unit
+        }
+        val projectId = task.context.projectId
+        var rule: ProjectRuleEffect? = null
+        if (projectId != null && projectRules != null) {
+            try {
+                rule = projectRules.rule(projectId, ruleKeyOf(call.name))?.effect
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return if (resumed != null) Gate.Refuse(RULE_UNREADABLE_TEXT) else Gate.Ask
+            }
+        }
+        if (rule == ProjectRuleEffect.BLOCK) return Gate.Refuse(BLOCKED_TEXT)
+        if (resumed != null) return Gate.Run()
+        // Fresh calls of a model round only: audit-only rounds keep their cards.
+        if (!fresh) return Gate.Ask
+        val offered = offeredDecisions(task, call)
+        if (rule == ProjectRuleEffect.ALLOW && ApprovalDecision.APPROVE_FOR_PROJECT in offered) {
+            return Gate.Run(PermissionSource.PROJECT_RULE)
+        }
+        if (task.request.conversationId in _conversationGrants.value && ApprovalDecision.APPROVE_FOR_CONVERSATION in offered) {
+            return Gate.Run(PermissionSource.CONVERSATION)
+        }
+        return Gate.Ask
+    }
+
+    /** Stores the rule the user chose on a card, after its event is stored. A failure never undoes the decision (AD-32). */
+    private suspend fun storeRule(task: Task, call: ToolCall, effect: ProjectRuleEffect) {
+        val projectId = task.context.projectId
+        val stored = try {
+            projectId != null && projectRules != null && projectRules.setRule(projectId, ruleKeyOf(call.name), effect)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        if (!stored) _ruleNotStored.trySend(RuleNotStored(projectId, ruleKeyOf(call.name), effect))
+    }
 
     private fun isCancelled(task: Task): Boolean = synchronized(stateLock) { task.cancelled }
 
@@ -480,11 +592,14 @@ class TaskRunner(
         withContext(NonCancellable) {
             val now = clock.nowMillis()
             val approval = ToolApproval(ids.next(), paused.call, paused.risk, now + APPROVAL_LIFETIME_MS)
-            val offered = offersConversationGrant(task, paused.call.call.name)
-            val event = TaskEvent.ApprovalRequested(ids.next(), task.taskId, now, approval, conversationGrantOffered = offered)
+            val offered = offeredDecisions(task, paused.call.call)
+            val event = TaskEvent.ApprovalRequested(
+                ids.next(), task.taskId, now, approval,
+                conversationGrantOffered = ApprovalDecision.APPROVE_FOR_CONVERSATION in offered, offeredDecisions = offered,
+            )
             val elapsedDeadline = elapsedMillis() + APPROVAL_LIFETIME_MS
             val waiting = WaitingApproval(
-                task, approval, paused.continuation, elapsedDeadline, ids.next(), event.id, grantOffered = offered,
+                task, approval, paused.continuation, elapsedDeadline, ids.next(), event.id, offered = offered,
             )
             appendOrConfirm(task, event)
             approvals[approval.id] = waiting
@@ -536,6 +651,7 @@ class TaskRunner(
         waiting: WaitingApproval,
         requested: ApprovalResolution? = null,
         grant: Boolean = false,
+        rule: ProjectRuleEffect? = null,
     ): ApprovalResolution? = withContext(NonCancellable) {
         val task = waiting.task
         val approval = waiting.approval
@@ -549,6 +665,7 @@ class TaskRunner(
             TaskEvent.ApprovalResolved(
                 waiting.resolutionId, task.taskId, now, approval.id, approval.call.call.id, decision,
                 conversationGrant = grant && decision == ApprovalResolution.APPROVED,
+                projectRule = rule.takeIf { requested != null && decision == requested },
             ).also {
                 // Keep the same decision and event ID if the database cannot confirm the write.
                 waiting.resolution = it
@@ -559,13 +676,17 @@ class TaskRunner(
         if (resolution.conversationGrant && resolution.decision == ApprovalResolution.APPROVED) {
             _conversationGrants.update { it + task.request.conversationId }
         }
+        resolution.projectRule?.let { storeRule(task, approval.call.call, it) }
         approvals.remove(approval.id)
         _pendingApprovals.value -= waiting.requestEventId
         waiting.expiryJob?.cancel()
         val decision = resolution.decision
         when (decision) {
             ApprovalResolution.APPROVED -> enqueueContinuation(waiting, approved)
-            ApprovalResolution.DENIED -> {
+            // A block refuses this call alone: the task goes on and the model hears about it (AD-32).
+            ApprovalResolution.DENIED -> if (resolution.isBlock) {
+                enqueueContinuation(waiting, approved)
+            } else {
                 task.approvalDeclined = true
                 // At the limit the decline still gets its reply (AD-26), so only a Skills-screen install has nothing to say.
                 if (task.skill == null) {
@@ -861,7 +982,8 @@ class TaskRunner(
         val waiting = work.resumed
         task.skill?.let { return runSkillInstall(task, it, waiting) }
         if (waiting != null) {
-            val declined = waiting.resolution?.decision == ApprovalResolution.DENIED
+            val resolution = waiting.resolution
+            val declined = resolution?.decision == ApprovalResolution.DENIED && !resolution.isBlock
             if (resolveWorkspace(task.request.conversationId) != task.workspace) {
                 return SliceResult.Failed(if (declined) FailureReason.APPROVAL_DENIED else FailureReason.TOOL_DENIED)
             }
@@ -962,38 +1084,45 @@ class TaskRunner(
             val call = round.fallback ?: original
             val tool = call.tool
             val approvalDeadline = resumedApproval?.elapsedDeadline
-            var viaGrant = false
+            var permission: PermissionSource? = null
             // A call that is wrong or not allowed gets this error as its result and never executes (AD-26).
             var refusal: String? = call.error
             if (tool != null) {
                 val risk = tool.assess(call.args)
-                if (resumedApproval != null) {
-                    val approval = resumedApproval.approval
-                    if (risk == RiskAssessment.DENIED) recordToolDenial(task, call.call.id)
-                    if (risk != approval.risk || call.describe() != approval.call) {
+                val resumedHere = resumedApproval
+                resumedApproval = null
+                val gate = if (resumedHere != null) {
+                    val approval = resumedHere.approval
+                    // A call the user blocked on its card is refused whatever it has become since.
+                    val blockedOnCard = resumedHere.resolution?.isBlock == true
+                    if (risk == RiskAssessment.DENIED && !blockedOnCard) {
+                        recordToolDenial(task, call.call.id)
                         return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
                     }
-                    if (elapsedMillis() >= resumedApproval.elapsedDeadline) {
-                        return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+                    // The rule is read first: a block set while the card waited refuses the call, changed or not, and the
+                    // approval must still be alive after that read.
+                    val checked = checkCall(task, call.call, risk, resumedHere, fresh = false)
+                    if (checked is Gate.Run) {
+                        if (risk != approval.risk || call.describe() != approval.call) {
+                            return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+                        }
+                        if (elapsedMillis() >= resumedHere.elapsedDeadline) {
+                            return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+                        }
                     }
-                    resumedApproval = null
+                    checked
                 } else {
-                    check(round.fallback == null) { "Backup execution must resume from its own approval" }
                     if (model == null && risk != RiskAssessment.EGRESS) {
                         recordToolDenial(task, call.call.id)
                         return SliceResult.Failed(FailureReason.TOOL_DENIED)
                     }
-                    when (risk) {
-                        RiskAssessment.READ_ONLY, RiskAssessment.LOCAL_WRITE -> Unit
-                        RiskAssessment.DENIED -> refusal = DENIED_TEXT
-                        RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS, RiskAssessment.PERSISTENT -> {
-                            // Fresh calls of a model round only: a resumed call has its own approval, and audit-only rounds keep theirs.
-                            if (model == null || !grantCovers(task, call.call.name)) {
-                                return SliceResult.Paused(call.describe(), risk, Continuation(model, round))
-                            }
-                            viaGrant = true
-                        }
-                    }
+                    // A backup search that no rule allows asks here, like the search before it; one a rule allows runs.
+                    checkCall(task, call.call, risk, null, fresh = model != null)
+                }
+                when (gate) {
+                    is Gate.Refuse -> refusal = gate.text
+                    is Gate.Run -> permission = gate.source
+                    Gate.Ask -> return SliceResult.Paused(call.describe(), risk, Continuation(model, round))
                 }
             }
             ensureRunnable(task)
@@ -1013,8 +1142,14 @@ class TaskRunner(
                 } catch (e: Exception) {
                     if (e is SearchApprovalExpiredException) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
                     if (e !is FallbackDestinationChangedException && e !is SkillPlanChangedException) throw e
-                    recordToolDenial(task, call.call.id)
-                    return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+                    // A call a card approved fails the task; one a rule or the chat permission allowed is only not run (AD-7).
+                    if (permission == null) {
+                        recordToolDenial(task, call.call.id)
+                        return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+                    }
+                    refusal = CHANGED_TEXT
+                    permission = null
+                    ToolOutcome(CHANGED_TEXT, succeeded = false)
                 }
             }
             // Only a search that really ran and failed moves on to its backups; a refused call is just an error result.
@@ -1023,7 +1158,8 @@ class TaskRunner(
             val result = TaskEvent.ToolResult(
                 ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
                 modelCallId = modelCallId,
-                viaConversationGrant = viaGrant,
+                viaConversationGrant = permission == PermissionSource.CONVERSATION,
+                permissionSource = permission,
                 reminder = if (modelCallId == null) null else repeatReminder(task, original.call),
             )
             val recorded = withContext(NonCancellable) {
@@ -1040,7 +1176,9 @@ class TaskRunner(
                 ensureRunnable(task)
                 val backup = round.nextBackup(failedSearch, original, ids)
                     ?: return SliceResult.Failed(FailureReason.WEB_SEARCH_EXHAUSTED)
-                return pauseForBackup(task, model, round, backup)
+                // Logged either way; the next turn of the loop checks it, so a rule that allows the search lets it run without a card.
+                startBackup(task, round, backup)
+                continue
             }
             model?.prompt?.append(result)
             round.completeCall()
@@ -1134,19 +1272,12 @@ class TaskRunner(
         return SliceResult.Recorded
     }
 
-    private suspend fun pauseForBackup(
-        task: Task,
-        model: ModelTurn?,
-        round: ToolRound,
-        call: PreparedCall,
-    ): SliceResult {
-        val described = call.describe()
+    private suspend fun startBackup(task: Task, round: ToolRound, call: PreparedCall) {
         append(task, TaskEvent.ToolCallRequested(
-            ids.next(), task.taskId, clock.nowMillis(), "", listOf(described),
+            ids.next(), task.taskId, clock.nowMillis(), "", listOf(call.describe()),
             auditOnly = true,
         ))
         round.fallback = call
-        return SliceResult.Paused(described, RiskAssessment.EGRESS, Continuation(model, round))
     }
 
     private suspend fun replyAfterDecline(task: Task, continuation: Continuation): SliceResult {
@@ -1266,7 +1397,9 @@ class TaskRunner(
         const val SKILL_INSTALL = SkillInstallTool.NAME
         const val SKILL_RUN = "skill_run"
         const val SKILL_INSTALL_PLAN = "skill_install_plan"
-        const val SHELL_PROCESS_START = "shell_process_start"
+        const val GOAL_PROPOSE = "goal_propose"
+        const val SCHEDULE_CREATE = "schedule_create"
+        const val SCHEDULE_UPDATE = "schedule_update"
         val GRANTABLE_TOOLS = setOf(SHELL_EXEC, SHELL_PROCESS_START)
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
@@ -1276,6 +1409,12 @@ class TaskRunner(
         const val LAST_REPLY_ATTEMPTS = 4
         const val DENIED_TEXT = "This call was not allowed here, or its arguments do not fit this tool, so it was not run. " +
             "Check the tool's arguments, or take another approach."
+        const val BLOCKED_TEXT = "The user blocked this tool in this project, so the call was not run. Do not try it again. " +
+            "Take another approach, or tell the user what you could not do."
+        const val RULE_UNREADABLE_TEXT = "The app could not read this project's tool permissions, so the call was not run. " +
+            "Take another approach, or tell the user what you could not do."
+        const val CHANGED_TEXT = "The action changed after it was allowed, so the call was not run. " +
+            "Look at the current state and, if it is still needed, make the call again."
         const val CUT_OFF_TEXT = "The reply was cut off by the output limit while this call was being written, so the call " +
             "was not run. Send smaller calls, for example write a large file in several steps."
 

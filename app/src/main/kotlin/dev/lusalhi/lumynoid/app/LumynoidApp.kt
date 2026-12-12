@@ -239,6 +239,7 @@ class AppGraph(private val application: Application) {
             maxLlmCalls = data.taskSettings::maxLlmCalls,
             resolveWorkspace = data.conversations::workspace,
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
+            projectRules = data.projects,
             onTaskCompleted = { completed ->
                 val origin = completed.origin
                 if (origin is Origin.Scheduled) {

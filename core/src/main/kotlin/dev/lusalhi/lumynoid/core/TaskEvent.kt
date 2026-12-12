@@ -45,6 +45,14 @@ enum class FailureReason {
     @SerialName("skill_catalog_unreadable") SKILL_CATALOG_UNREADABLE,
 }
 
+/** Why a call ran without a card of its own (AD-7). [SCHEDULE] is reserved for a schedule's shell permission (AD-34). */
+@Serializable
+enum class PermissionSource {
+    @SerialName("conversation") CONVERSATION,
+    @SerialName("project_rule") PROJECT_RULE,
+    @SerialName("schedule") SCHEDULE,
+}
+
 @Serializable
 data class ToolApproval(
     val id: String,
@@ -149,11 +157,17 @@ sealed class TaskEvent {
         val outcome: ToolOutcome,
         /** The original assistant call ID, or null for an audit-only outcome. */
         val modelCallId: String? = callId,
-        /** The call ran without a card because the user allowed all commands in this chat (AD-29). */
+        /** The call ran without a card because the user allowed all commands in this chat (AD-29). Old name of [source]. */
         val viaConversationGrant: Boolean = false,
         /** The app's note for the model, shown after the content: this exact call was made again and again (AD-26). */
         val reminder: String? = null,
-    ) : TaskEvent()
+        /** Why the call ran without a card; null when it ran under its own card or needed none (AD-7). */
+        val permissionSource: PermissionSource? = null,
+    ) : TaskEvent() {
+        /** [permissionSource], or for a result written before it existed, the chat permission. */
+        val source: PermissionSource?
+            get() = permissionSource ?: PermissionSource.CONVERSATION.takeIf { viaConversationGrant }
+    }
 
     /**
      * The task used all [limit] of its AI calls and is asking for one last answer without tools (AD-26). Written at most once
@@ -243,9 +257,19 @@ sealed class TaskEvent {
         override val taskId: String,
         override val at: Long,
         val approval: ToolApproval,
-        /** The card may offer "Allow all commands in this chat" (AD-29). */
+        /** The card may offer "Allow all commands in this chat" (AD-29). Old events only; see [offered]. */
         val conversationGrantOffered: Boolean = false,
-    ) : TaskEvent()
+        /** Every choice the card may show (AD-7). Null in events written before the field existed. */
+        val offeredDecisions: List<ApprovalDecision>? = null,
+    ) : TaskEvent() {
+        /** The choices the card may show: [offeredDecisions], or for an old event what its grant flag says. */
+        val offered: List<ApprovalDecision>
+            get() = offeredDecisions ?: buildList {
+                add(ApprovalDecision.APPROVE)
+                add(ApprovalDecision.DENY)
+                if (conversationGrantOffered) add(ApprovalDecision.APPROVE_FOR_CONVERSATION)
+            }
+    }
 
     @Serializable
     @SerialName("approval_resolved")
@@ -258,7 +282,15 @@ sealed class TaskEvent {
         val decision: ApprovalResolution,
         /** The user also allowed all later shell commands in this chat (AD-29). */
         val conversationGrant: Boolean = false,
-    ) : TaskEvent()
+        /**
+         * The rule the user chose on the card (AD-32): [ProjectRuleEffect.ALLOW] with an approval, [ProjectRuleEffect.BLOCK] with
+         * [ApprovalResolution.DENIED]. A block refuses this call and the task goes on; a plain decline ends it.
+         */
+        val projectRule: ProjectRuleEffect? = null,
+    ) : TaskEvent() {
+        /** The user blocked the tool in the project on this card (AD-32). */
+        val isBlock: Boolean get() = decision == ApprovalResolution.DENIED && projectRule == ProjectRuleEffect.BLOCK
+    }
 
     @Serializable
     @SerialName("task_finished")

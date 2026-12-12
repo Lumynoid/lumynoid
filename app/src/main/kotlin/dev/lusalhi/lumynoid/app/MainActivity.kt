@@ -212,6 +212,7 @@ internal fun Screens(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val processLog by viewModel.processLog.collectAsStateWithLifecycle()
+    val projectRules by viewModel.projectRules.collectAsStateWithLifecycle()
     // Kept here, above the screen switch, so leaving the chat and coming back does not offer the same setup sheet again.
     var shownSetupSheets by rememberSaveable { mutableStateOf(ArrayList<String>()) }
     // Keeps the unsent draft while the action log or Web Search settings is open. Above the animated switch so the
@@ -363,6 +364,9 @@ internal fun Screens(
                             onSaveInstructions = { instructions, onComplete ->
                                 viewModel.saveProjectInstructions(project.id, instructions, onComplete)
                             },
+                            // Until the new project's rules are read, the flow still holds the last page's.
+                            rules = projectRules?.takeIf { it.projectId == project.id }?.rules,
+                            onSetRule = { key, effect -> viewModel.setProjectRule(project.id, key, effect) },
                             onDeleteProject = { viewModel.deleteProject(project.id) },
                             onBack = viewModel::openConversations,
                         )

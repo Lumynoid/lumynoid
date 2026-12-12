@@ -15,6 +15,16 @@ internal data class ProjectEntity(
     @ColumnInfo(defaultValue = "0") val deleting: Boolean = false,
 )
 
+/** One rule of a project for a tool key (AD-32). Deleted with the project; never written for a project being deleted. */
+@Entity(tableName = "project_tool_rule", primaryKeys = ["project_id", "rule_key"])
+internal data class ProjectToolRuleEntity(
+    @ColumnInfo(name = "project_id") val projectId: String,
+    @ColumnInfo(name = "rule_key") val ruleKey: String,
+    /** `allow` or `block`, the names [dev.lusalhi.lumynoid.core.ProjectRuleEffect] has in the event log. */
+    val effect: String,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+)
+
 @Entity(
     tableName = "conversation",
     foreignKeys = [ForeignKey(entity = ProjectEntity::class, parentColumns = ["id"], childColumns = ["project_id"])],

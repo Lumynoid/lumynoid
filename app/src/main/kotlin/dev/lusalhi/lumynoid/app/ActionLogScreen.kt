@@ -166,10 +166,10 @@ private fun ActionEntry(row: ActionLogRow.Action, zone: ZoneId, onOpen: () -> Un
                         Text(stringResource(R.string.action_log_allowed), style = SmallStatus, color = colors.signalText)
                     }
                 }
-                if (row.viaConversationGrant) {
+                permissionNoteRes(row.source)?.let { note ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        LucideIcon(R.drawable.ic_lucide_terminal, contentDescription = null, size = 12.dp, tint = colors.text2)
-                        Text(stringResource(R.string.action_log_via_grant), style = SmallStatus, color = colors.text2)
+                        LucideIcon(R.drawable.ic_lucide_shield_check, contentDescription = null, size = 12.dp, tint = colors.text2)
+                        Text(stringResource(note), style = SmallStatus, color = colors.text2)
                     }
                 }
                 if (status != ActionStatus.SUCCEEDED) {
@@ -284,8 +284,8 @@ private fun ActionDetail(
                             style = MaterialTheme.typography.labelLarge,
                             color = if (status == ActionStatus.SUCCEEDED) colors.signalText else status.color(),
                         )
-                        if (row.viaConversationGrant) {
-                            Text(stringResource(R.string.action_log_via_grant), style = MaterialTheme.typography.bodySmall, color = colors.text2)
+                        permissionNoteRes(row.source)?.let { note ->
+                            Text(stringResource(note), style = MaterialTheme.typography.bodySmall, color = colors.text2)
                         }
                         if (scheduleSummary != null) {
                             ScheduleSummaryBlock(scheduleSummary, selectablePrompt = false)
@@ -294,7 +294,7 @@ private fun ActionDetail(
                             CallFields(row.call.description)
                         }
                         if (row.approvalId != null) {
-                            val label = row.approvalResolution?.approvalLabelRes()
+                            val label = row.approvalResolution?.approvalLabelRes(row.approvalProjectRule)
                                 ?: if (row.taskEnd != null) R.string.approval_inactive else R.string.approval_required
                             ToolField(R.string.action_field_approval, stringResource(label))
                         }

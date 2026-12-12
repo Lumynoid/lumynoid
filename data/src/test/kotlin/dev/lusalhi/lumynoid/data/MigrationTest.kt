@@ -405,6 +405,43 @@ class MigrationTest {
     }
 
     @Test
+    fun v11AddsAnEmptyRuleTableAndKeepsProjectsAndChats() = runTest {
+        helper.createDatabase(10).use { v10 ->
+            v10.execSQL("INSERT INTO project (id, name, workspace_id, instructions, deleting) VALUES ('p1', 'One', 'w1', 'rules', 0)")
+            v10.execSQL("INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) VALUES ('c1', 1, 'Chat', 'p1', 0)")
+        }
+
+        helper.runMigrationsAndValidate(11, listOf(MIGRATION_10_11)).use { v11 ->
+            assertEquals(listOf(listOf<String?>("p1", "One", "w1", "rules", "0")), v11.rows("SELECT id, name, workspace_id, instructions, deleting FROM project"))
+            assertEquals(listOf(listOf<String?>("c1", "p1")), v11.rows("SELECT id, project_id FROM conversation"))
+            assertEquals(emptyList(), v11.rows("SELECT * FROM project_tool_rule"))
+            // The key is project and rule key: a second row for one pair is refused.
+            v11.execSQL("INSERT INTO project_tool_rule (project_id, rule_key, effect, created_at) VALUES ('p1', 'shell', 'allow', 5)")
+            assertFailsWith<Exception> {
+                v11.execSQL("INSERT INTO project_tool_rule (project_id, rule_key, effect, created_at) VALUES ('p1', 'shell', 'block', 6)")
+            }
+        }
+    }
+
+    @Test
+    fun theChainFromV9ReachesV11WithItsDataIntact() = runTest {
+        helper.createDatabase(9).use { v9 ->
+            v9.execSQL(
+                "INSERT INTO provider_config (id, name, preset_id, base_url, secret_ref, kind) VALUES " +
+                    "('p', 'Provider', NULL, 'https://one.test/v1', 'k', 'openai_compatible')",
+            )
+            v9.execSQL("INSERT INTO model_profile (provider_id, model_id, supports_tools, context_limit) VALUES ('p', 'm', 1, 8192)")
+            v9.execSQL("INSERT INTO project (id, name, workspace_id, instructions, deleting) VALUES ('p1', 'One', 'w1', '', 0)")
+        }
+
+        helper.runMigrationsAndValidate(11, listOf(MIGRATION_9_10, MIGRATION_10_11)).use { v11 ->
+            assertEquals(listOf(listOf<String?>("m", "8192", null, null)), v11.rows("SELECT model_id, context_limit, learned_context_limit, manual_context_limit FROM model_profile"))
+            assertEquals(listOf(listOf<String?>("p1")), v11.rows("SELECT id FROM project"))
+            assertEquals(emptyList(), v11.rows("SELECT * FROM project_tool_rule"))
+        }
+    }
+
+    @Test
     fun contextLimitsFollowTheRulesOfAD30AndSurviveARestart() = runTest {
         fun open() = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
             .setDriver(BundledSQLiteDriver())

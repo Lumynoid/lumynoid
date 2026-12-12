@@ -69,7 +69,7 @@ class LumynoidData(
     )
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(
-        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes,
+        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes, clock,
     )
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())

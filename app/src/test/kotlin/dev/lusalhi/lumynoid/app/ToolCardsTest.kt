@@ -1,7 +1,9 @@
 package dev.lusalhi.lumynoid.app
 
+import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
@@ -155,6 +157,42 @@ class ToolCardsTest {
         assertEquals(R.string.approval_approved, ApprovalStatus.APPROVED.labelRes(plain.conversationGrant))
         // Only an approval can say it; the other outcomes keep their own labels.
         assertEquals(R.string.approval_denied, ApprovalStatus.DENIED.labelRes(true))
+    }
+
+    @Test
+    fun aCardOffersWhatItsRequestStoredAndAClosedCardSaysWhichRuleWasChosen() {
+        val shell = TaskEvent.RequestedToolCall(ToolCall("shell-call", "shell_exec", "{}"), UiText("shell_exec"))
+        val approval = ToolApproval("approval", shell, RiskAssessment.DESTRUCTIVE, 12_000L)
+        val offered = listOf(
+            ApprovalDecision.APPROVE, ApprovalDecision.DENY, ApprovalDecision.APPROVE_FOR_PROJECT, ApprovalDecision.BLOCK_FOR_PROJECT,
+        )
+        val request = TaskEvent.ApprovalRequested("request", "task", 1L, approval, offeredDecisions = offered)
+        fun closed(decision: ApprovalResolution, rule: ProjectRuleEffect?) = chatRows(
+            listOf(request, TaskEvent.ApprovalResolved("resolution", "task", 2L, approval.id, "shell-call", decision, projectRule = rule)),
+        ).filterIsInstance<ChatRow.Approval>().single()
+
+        val allowed = closed(ApprovalResolution.APPROVED, ProjectRuleEffect.ALLOW)
+        val blocked = closed(ApprovalResolution.DENIED, ProjectRuleEffect.BLOCK)
+        val declined = closed(ApprovalResolution.DENIED, null)
+        assertEquals(offered, allowed.event.offered)
+        assertEquals(ProjectRuleEffect.ALLOW, allowed.projectRule)
+        assertEquals(R.string.approval_approved_project, ApprovalStatus.APPROVED.labelRes(projectRule = allowed.projectRule))
+        assertEquals(R.string.approval_blocked_project, ApprovalStatus.DENIED.labelRes(projectRule = blocked.projectRule))
+        assertEquals(R.string.approval_denied, ApprovalStatus.DENIED.labelRes(projectRule = declined.projectRule))
+        assertEquals(R.string.approval_approved, ApprovalStatus.APPROVED.labelRes())
+        // Only the closed card of a block reads as blocked: an allow never changes a decline's label.
+        assertEquals(R.string.approval_denied, ApprovalStatus.DENIED.labelRes(projectRule = ProjectRuleEffect.ALLOW))
+    }
+
+    @Test
+    fun theExtraChoicesHaveTheirOwnTextsAndTheShellKeyTalksAboutAllCommands() {
+        assertNull(extraDecisionRes(ApprovalDecision.APPROVE, false))
+        assertNull(extraDecisionRes(ApprovalDecision.DENY, true))
+        assertEquals(R.string.approval_allow_all, extraDecisionRes(ApprovalDecision.APPROVE_FOR_CONVERSATION, true))
+        assertEquals(R.string.approval_allow_project, extraDecisionRes(ApprovalDecision.APPROVE_FOR_PROJECT, false))
+        assertEquals(R.string.approval_block_project, extraDecisionRes(ApprovalDecision.BLOCK_FOR_PROJECT, false))
+        assertEquals(R.string.approval_allow_project_shell, extraDecisionRes(ApprovalDecision.APPROVE_FOR_PROJECT, true))
+        assertEquals(R.string.approval_block_project_shell, extraDecisionRes(ApprovalDecision.BLOCK_FOR_PROJECT, true))
     }
 
     @Test

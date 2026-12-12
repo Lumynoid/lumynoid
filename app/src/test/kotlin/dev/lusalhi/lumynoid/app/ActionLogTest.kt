@@ -4,6 +4,8 @@ import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.PermissionSource
+import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -38,8 +40,10 @@ class ActionLogTest {
     private fun requested(id: String, taskId: String, vararg calls: TaskEvent.RequestedToolCall, denied: List<String> = emptyList()) =
         TaskEvent.ToolCallRequested(id, taskId, 1L, "", calls.toList(), denied)
 
-    private fun result(id: String, taskId: String, callId: String, outcome: ToolOutcome, viaConversationGrant: Boolean = false) =
-        TaskEvent.ToolResult(id, taskId, 2L, callId, outcome, viaConversationGrant = viaConversationGrant)
+    private fun result(
+        id: String, taskId: String, callId: String, outcome: ToolOutcome,
+        viaConversationGrant: Boolean = false, permissionSource: PermissionSource? = null,
+    ) = TaskEvent.ToolResult(id, taskId, 2L, callId, outcome, viaConversationGrant = viaConversationGrant, permissionSource = permissionSource)
 
     private fun actions(events: List<TaskEvent>) = actionLogRows(events).filterIsInstance<ActionLogRow.Action>()
 
@@ -207,13 +211,50 @@ class ActionLogTest {
         )
         val rows = actions(events)
 
-        assertEquals(listOf(true, false), rows.map { it.viaConversationGrant })
+        // The old flag reads as the chat permission.
+        assertEquals(listOf(PermissionSource.CONVERSATION, null), rows.map { it.source })
         // A stored result without its request keeps the marker too.
         val orphan = actions(listOf(result("x3", "t", "lost", ToolOutcome("three"), viaConversationGrant = true))).single()
-        assertTrue(orphan.viaConversationGrant)
+        assertEquals(PermissionSource.CONVERSATION, orphan.source)
         // An older stored result has no marker.
         val oldResult = TaskEventJson.decode(TaskEventJson.encode(result("x4", "t", "a", ToolOutcome("four"))))
         assertFalse((oldResult as TaskEvent.ToolResult).viaConversationGrant)
+        assertNull(oldResult.source)
+    }
+
+    @Test
+    fun theLogWordsAnApprovalAsTheClosedCardDoes() {
+        fun row(decision: ApprovalResolution, rule: ProjectRuleEffect?): ActionLogRow.Action {
+            val approval = ToolApproval("a", call("a"), RiskAssessment.DESTRUCTIVE, 9L)
+            return actions(
+                listOf(
+                    TaskEvent.ApprovalRequested("q", "t", 1L, approval),
+                    TaskEvent.ApprovalResolved("x", "t", 2L, "a", "a", decision, projectRule = rule),
+                ),
+            ).single()
+        }
+        val allowed = row(ApprovalResolution.APPROVED, ProjectRuleEffect.ALLOW)
+        val blocked = row(ApprovalResolution.DENIED, ProjectRuleEffect.BLOCK)
+        assertEquals(ProjectRuleEffect.ALLOW, allowed.approvalProjectRule)
+        assertEquals(R.string.approval_approved_project, allowed.approvalResolution!!.approvalLabelRes(allowed.approvalProjectRule))
+        assertEquals(R.string.approval_blocked_project, blocked.approvalResolution!!.approvalLabelRes(blocked.approvalProjectRule))
+        val plain = row(ApprovalResolution.DENIED, null)
+        assertEquals(R.string.approval_denied, plain.approvalResolution!!.approvalLabelRes(plain.approvalProjectRule))
+        assertEquals(R.string.approval_approved, ApprovalResolution.APPROVED.approvalLabelRes())
+    }
+
+    @Test
+    fun aCallThatRanUnderAProjectRuleSaysSoInTheLog() {
+        val events = listOf(
+            requested("r1", "t", call("a")),
+            result("x1", "t", "a", ToolOutcome("one", succeeded = true), permissionSource = PermissionSource.PROJECT_RULE),
+        )
+        val row = actions(events).single()
+        assertEquals(PermissionSource.PROJECT_RULE, row.source)
+        assertEquals(R.string.action_log_via_project_rule, permissionNoteRes(row.source))
+        assertEquals(R.string.action_log_via_grant, permissionNoteRes(PermissionSource.CONVERSATION))
+        assertNull(permissionNoteRes(null))
+        assertNull(permissionNoteRes(PermissionSource.SCHEDULE))
     }
 
     @Test

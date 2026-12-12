@@ -110,6 +110,21 @@
     <string name="project_create_failed">Could not create the project.</string>
     <string name="project_new_conversation">New Conversation</string>
     <string name="project_instructions_title">Project instructions</string>
+    <string name="project_rules_title">Tool permissions</string>
+    <string name="project_rules_detail">What asks first, what always runs, and what is blocked here</string>
+    <string name="project_rules_help">Ask shows a card each time. Always allow runs the tool in this project without a card, so a web page or file the AI reads could use it. Block refuses it. Actions that never ask, such as reading a web address you gave, still run. Scheduled tasks follow Block but not Always allow.</string>
+    <string name="project_rule_save_failed">Could not save the permission. The earlier choice stays.</string>
+    <string name="rule_ask">Ask</string>
+    <string name="rule_allow">Always allow</string>
+    <string name="rule_block">Block</string>
+    <string name="rule_tool_shell">Shell commands</string>
+    <string name="rule_tool_runtime_setup">Set up the Linux runtime</string>
+    <string name="rule_tool_package_plan">Plan packages</string>
+    <string name="rule_tool_package_install">Install packages</string>
+    <string name="rule_tool_package_remove">Remove packages</string>
+    <string name="rule_tool_web_read">Read other web addresses</string>
+    <string name="rule_tool_skill_marketplace">List a skill marketplace</string>
+    <string name="rule_tool_skill_install_plan">Download a skill to review</string>
     <string name="project_instructions_label">Instructions</string>
     <string name="project_instructions_help">Sent to the AI at the start of every task in this project.</string>
     <string name="project_instructions_count">%1$d / %2$d characters</string>
@@ -370,6 +385,13 @@
     <string name="approval_deny">Decline</string>
     <string name="approval_allow_all">Allow all commands in this chat</string>
     <string name="approval_approved_all">Approved · all commands in this chat</string>
+    <string name="approval_allow_project">Always allow in this project</string>
+    <string name="approval_block_project">Block in this project</string>
+    <string name="approval_allow_project_shell">Always allow all commands in this project</string>
+    <string name="approval_block_project_shell">Block all commands in this project</string>
+    <string name="approval_approved_project">Approved · always in this project</string>
+    <string name="approval_blocked_project">Blocked in this project</string>
+    <string name="approval_rule_not_stored">Could not save the choice for this project. It counts for this call only. Check Tool permissions on the project.</string>
     <string name="grant_strip_label">Commands run without asking in this chat</string>
     <string name="grant_strip_revoke">Revoke</string>
     <string name="approval_save_failed">Could not confirm the decision. Check the card and try again if it is still pending.</string>
@@ -547,6 +569,7 @@
     </plurals>
     <string name="action_log_allowed">You allowed it</string>
     <string name="action_log_via_grant">Ran without a card: commands are allowed in this chat</string>
+    <string name="action_log_via_project_rule">Ran without a card: always allowed in this project</string>
     <string name="action_log_empty">No actions recorded in this conversation yet.</string>
     <string name="action_notice_finished">Task finished.</string>
     <string name="action_notice_budget_reached">The task reached its limit of %1$d AI calls.</string>

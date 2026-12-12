@@ -62,7 +62,8 @@ saving to keep the existing key, or enter a new one to replace it.
 
 After the selected route, Lumynoid offers enabled backups in order: SearXNG, then Brave. Each
 attempt has its own approval card with the same query and its exact endpoint. The query goes
-nowhere else unless you approve that card. A valid empty search does not trigger a backup.
+nowhere else unless you approve that card. In a project that always allows web search, these
+attempts run without a card. A valid empty search does not trigger a backup.
 Denying or letting a card expire stops the route; so does changing its approved destination
 before it runs. **Log** shows each attempt and its outcome. If all available attempts fail,
 chat shows **Open Web Search settings** instead of a model-generated answer.
@@ -110,9 +111,11 @@ tool definitions or structured tool history. Chat shows a notice before that com
 including after reopening. Ordinary text requests are unaffected. The provider connection test only
 verifies text chat.
 
-The first Linux runtime download and each file replacement require approval in chat. If you enabled notifications, tapping the approval notification takes you to its card; it cannot approve or decline the action. Leaving chat without killing the process keeps the request available. After process death, unfinished work is marked interrupted and is not replayed.
+The first Linux runtime download and each file replacement require approval in chat, unless the project's Always allow rule for that tool skips the card. If you enabled notifications, tapping the approval notification takes you to its card; it cannot approve or decline the action. Leaving chat without killing the process keeps the request available. After process death, unfinished work is marked interrupted and is not replayed.
 
 **Decline** blocks the requested action and any remaining actions in the same batch. The agent can make one text-only reply to suggest an alternative; the decision stays visible in **Log** even if no reply is available. **Stop** cancels the task without asking for an alternative.
+
+In a project chat, a card also offers **Always allow in this project** and **Block in this project**. The choice is a rule of that project and tool: it survives a restart and ends with the project. Always allow runs the tool without a card, for shell this means every command, and **Log** marks those calls. Block refuses the call, tells the agent, and the task goes on. Open **Tool permissions** on the project to see or change every rule. Scheduled tasks follow Block but never Always allow. Chats outside projects have no rules; there a shell card offers **Allow all commands in this chat**, which ends when the app closes.
 
 Open **Log** in chat to see tool targets, approvals and the full stored output, including after relaunch. A tool's own capture limit still applies.
 

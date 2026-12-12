@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.sp
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectPort
+import dev.lusalhi.lumynoid.core.ProjectRuleEffect
+import dev.lusalhi.lumynoid.core.ProjectToolRule
 import java.text.NumberFormat
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -291,16 +293,23 @@ internal fun ProjectScreen(
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onSaveInstructions: (String, (Boolean) -> Unit) -> Unit,
+    /** The project's stored rules; null until they are read, and again while a read fails. */
+    rules: List<ProjectToolRule>?,
+    onSetRule: (String, ProjectRuleEffect?) -> Unit,
     onDeleteProject: () -> Unit,
     onBack: () -> Unit,
 ) {
     var editing by remember { mutableStateOf(false) }
+    var viewingRules by remember { mutableStateOf(false) }
     if (editing) {
         InstructionsEditor(project.instructions, onSaveInstructions, onClose = { editing = false })
+    } else if (viewingRules) {
+        ProjectRulesScreen(project.name, rules, onSetRule, onBack = { viewingRules = false })
     } else {
         ProjectPage(
             project, conversations, marks, deletingProjectIds, providerConfigured, onOpenProvider, onOpen, onNew,
-            onRename, onDelete, onEditInstructions = { editing = true }, onDeleteProject, onBack,
+            onRename, onDelete, onEditInstructions = { editing = true }, ruleCount = rules?.size,
+            onOpenRules = { viewingRules = true }, onDeleteProject, onBack,
         )
     }
 }
@@ -318,6 +327,8 @@ private fun ProjectPage(
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onEditInstructions: () -> Unit,
+    ruleCount: Int?,
+    onOpenRules: () -> Unit,
     onDeleteProject: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -382,6 +393,16 @@ private fun ProjectPage(
                 item(key = "instructions") {
                     AnimatedRow {
                         InstructionsCard(project.instructions, Modifier.padding(horizontal = 20.dp), onClick = onEditInstructions)
+                    }
+                }
+                item(key = "rules") {
+                    AnimatedRow {
+                        SettingsRow(
+                            R.drawable.ic_lucide_shield_check, stringResource(R.string.project_rules_title),
+                            stringResource(R.string.project_rules_detail),
+                            onClick = onOpenRules,
+                            value = ruleCount?.takeIf { it > 0 }?.toString(), valueMono = true,
+                        )
                     }
                 }
                 item(key = "label") {

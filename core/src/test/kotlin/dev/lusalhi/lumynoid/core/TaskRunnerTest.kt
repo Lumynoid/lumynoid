@@ -3056,7 +3056,8 @@ class TaskRunnerTest {
             }
         }
         val runner = TaskRunner(
-            llm, eventsPort, scope, Clock { 1L }, Counter(), registry, resolveWorkspace = fixtureWorkspace,
+            // The chat permission belongs to plain chats (AD-29, AD-32); a project's chats use its rules.
+            llm, eventsPort, scope, Clock { 1L }, Counter(), registry, resolveWorkspace = { ConversationWorkspace.Plain },
         )
         return ShellRig(events, runner, ran, requests)
     }

@@ -137,8 +137,16 @@ internal val MIGRATION_9_10 = Migration(9, 10) { connection ->
     connection.execSQL("ALTER TABLE `model_profile` ADD COLUMN `manual_context_limit` INTEGER")
 }
 
+/** v11 adds the tool rules of projects (AD-32). No project has a rule yet, so every key asks. */
+internal val MIGRATION_10_11 = Migration(10, 11) { connection ->
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `project_tool_rule` (`project_id` TEXT NOT NULL, `rule_key` TEXT NOT NULL, " +
+            "`effect` TEXT NOT NULL, `created_at` INTEGER NOT NULL, PRIMARY KEY(`project_id`, `rule_key`))",
+    )
+}
+
 internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): RoomDatabase.Builder<LumynoidDatabase> =
     addMigrations(
         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-        MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+        MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
     )

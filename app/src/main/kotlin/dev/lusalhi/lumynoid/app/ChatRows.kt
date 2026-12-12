@@ -2,6 +2,8 @@ package dev.lusalhi.lumynoid.app
 
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.PermissionSource
+import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
@@ -52,6 +54,8 @@ internal sealed interface ChatRow {
         val closed: Boolean = false,
         /** The user answered with "Allow all commands in this chat" (AD-29). */
         val conversationGrant: Boolean = false,
+        /** The user answered with "Always allow" or "Block" in this project (AD-32). */
+        val projectRule: ProjectRuleEffect? = null,
     ) : ChatRow {
         override val key get() = event.id
 
@@ -101,7 +105,10 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
                 val row = get(index) as ChatRow.Approval
                 if (row.event.approval.id != event.approvalId || row.event.approval.call.call.id != event.callId) continue
                 approvalRows.remove(event.taskId)
-                set(index, row.copy(resolution = event.decision, conversationGrant = event.conversationGrant))
+                set(
+                    index,
+                    row.copy(resolution = event.decision, conversationGrant = event.conversationGrant, projectRule = event.projectRule),
+                )
             }
             else -> Unit
         }
@@ -142,8 +149,10 @@ internal sealed interface ActionLogRow {
         val denial: CallDenial? = null,
         val approvalId: String? = null,
         val approvalResolution: ApprovalResolution? = null,
-        /** The call ran without a card because the user allowed all commands in its chat (AD-29). */
-        val viaConversationGrant: Boolean = false,
+        /** The rule the user chose on the card, so the log words the decision as the closed card does (AD-32). */
+        val approvalProjectRule: ProjectRuleEffect? = null,
+        /** Why the call ran without a card of its own: a chat permission (AD-29) or a project rule (AD-32); null for neither. */
+        val source: PermissionSource? = null,
         val taskEnd: TaskEvent? = null,
         /** When the call was recorded (epoch milliseconds): its request, else the first record that names it. */
         val at: Long = 0,
@@ -278,7 +287,7 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                     set(
                         index,
                         (get(index) as ActionLogRow.Action).copy(
-                            outcome = event.outcome, resultEventId = event.id, viaConversationGrant = event.viaConversationGrant,
+                            outcome = event.outcome, resultEventId = event.id, source = event.source,
                         ),
                     )
                 } else {
@@ -291,7 +300,7 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                             call = TaskEvent.RequestedToolCall(ToolCall(event.callId, "", "{}"), UiText("")),
                             outcome = event.outcome,
                             resultEventId = event.id,
-                            viaConversationGrant = event.viaConversationGrant,
+                            source = event.source,
                             at = event.at,
                         ),
                     )
@@ -325,7 +334,7 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                 val index = actionIndex(event.taskId, event.callId) ?: continue
                 val row = get(index) as ActionLogRow.Action
                 if (row.approvalId != event.approvalId) continue
-                set(index, row.copy(approvalResolution = event.decision))
+                set(index, row.copy(approvalResolution = event.decision, approvalProjectRule = event.projectRule))
             }
             is TaskEvent.LlmUsage -> usage.getOrPut(event.taskId, ::UsageTotals).add(event)
             is TaskEvent.TaskFinished, is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> {

@@ -1046,7 +1046,10 @@ internal fun NameSheet(
     }
 }
 
-/** A text-only action: Geist 15 sp medium in [color], 46 dp tall. [enabled] only gates the tap; pass the colour to show it. */
+/**
+ * A text-only action: Geist 15 sp medium in [color], 46 dp tall. [enabled] only gates the tap; pass the colour to show it. With
+ * [wrap] the label may use several centred lines and the action grows with them and with large text, so a long one keeps its end.
+ */
 @Composable
 internal fun TextAction(
     text: String,
@@ -1054,15 +1057,20 @@ internal fun TextAction(
     modifier: Modifier = Modifier,
     color: Color = LumynoidTheme.colors.text,
     enabled: Boolean = true,
+    wrap: Boolean = false,
 ) {
     Box(
         modifier
-            .height(46.dp)
+            .then(if (wrap) Modifier.heightIn(min = 46.dp) else Modifier.height(46.dp))
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = if (wrap) 8.dp else 0.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (wrap) {
+            Text(text, style = MaterialTheme.typography.labelLarge, color = color, textAlign = TextAlign.Center)
+        } else {
+            Text(text, style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }

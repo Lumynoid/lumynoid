@@ -47,10 +47,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.PermissionSource
+import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.SHELL_RULE_KEY
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.parseToolArguments
+import dev.lusalhi.lumynoid.core.ruleKeyOf
 import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
 import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_INSTALL_WORKSPACE
 import dev.lusalhi.lumynoid.userland.PACKAGE_CARD_PLAN_REGISTRY
@@ -344,13 +348,37 @@ internal fun approvalStatus(row: ChatRow.Approval, elapsedDeadline: Long?, now: 
 }
 
 @StringRes
-internal fun ApprovalStatus.labelRes(conversationGrant: Boolean = false): Int = when (this) {
+internal fun ApprovalStatus.labelRes(conversationGrant: Boolean = false, projectRule: ProjectRuleEffect? = null): Int = when (this) {
     ApprovalStatus.PENDING -> R.string.approval_required
-    ApprovalStatus.APPROVED -> if (conversationGrant) R.string.approval_approved_all else R.string.approval_approved
-    ApprovalStatus.DENIED -> R.string.approval_denied
+    ApprovalStatus.APPROVED -> when {
+        projectRule == ProjectRuleEffect.ALLOW -> R.string.approval_approved_project
+        conversationGrant -> R.string.approval_approved_all
+        else -> R.string.approval_approved
+    }
+    ApprovalStatus.DENIED -> if (projectRule == ProjectRuleEffect.BLOCK) R.string.approval_blocked_project else R.string.approval_denied
     ApprovalStatus.EXPIRED -> R.string.approval_expired
     ApprovalStatus.CANCELLED -> R.string.approval_cancelled
     ApprovalStatus.INACTIVE -> R.string.approval_inactive
+}
+
+/** The label of a choice beside Approve and Decline; null for those two. The shell key says "all commands" (AD-32). */
+@StringRes
+internal fun extraDecisionRes(decision: ApprovalDecision, shellKey: Boolean): Int? = when (decision) {
+    ApprovalDecision.APPROVE, ApprovalDecision.DENY -> null
+    ApprovalDecision.APPROVE_FOR_CONVERSATION -> R.string.approval_allow_all
+    ApprovalDecision.APPROVE_FOR_PROJECT ->
+        if (shellKey) R.string.approval_allow_project_shell else R.string.approval_allow_project
+    ApprovalDecision.BLOCK_FOR_PROJECT ->
+        if (shellKey) R.string.approval_block_project_shell else R.string.approval_block_project
+}
+
+/** The note a call carries when it ran without a card of its own, or null for none (AD-7). */
+@StringRes
+internal fun permissionNoteRes(source: PermissionSource?): Int? = when (source) {
+    PermissionSource.CONVERSATION -> R.string.action_log_via_grant
+    PermissionSource.PROJECT_RULE -> R.string.action_log_via_project_rule
+    // Reserved for a schedule's shell permission (AD-34); no producer exists yet.
+    PermissionSource.SCHEDULE, null -> null
 }
 
 /** The risk line under an approval's title; null for risks that have no plain-language phrase. */
@@ -563,13 +591,16 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                         modifier = Modifier.weight(1f).height(44.dp),
                     )
                 }
-                // Only a card of `shell_exec` or `shell_process_start` offers it (AD-29).
-                if (row.event.conversationGrantOffered) {
+                // What more a card offers is decided by the runner and recorded with the request (AD-7).
+                val shellKey = ruleKeyOf(approval.call.call.name) == SHELL_RULE_KEY
+                for (decision in row.event.offered) {
+                    val label = extraDecisionRes(decision, shellKey) ?: continue
                     TextAction(
-                        stringResource(R.string.approval_allow_all),
-                        onClick = { onDecision(ApprovalDecision.APPROVE_FOR_CONVERSATION) },
+                        stringResource(label),
+                        onClick = { onDecision(decision) },
                         modifier = Modifier.fillMaxWidth(),
-                        color = colors.text2,
+                        color = if (decision == ApprovalDecision.BLOCK_FOR_PROJECT) colors.error else colors.text2,
+                        wrap = true,
                     )
                 }
             }
@@ -597,7 +628,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                 }
                 LucideIcon(icon, null, size = 14.dp, tint = tint)
                 Text(
-                    stringResource(status.labelRes(row.conversationGrant)),
+                    stringResource(status.labelRes(row.conversationGrant, row.projectRule)),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.text,
                 )
@@ -660,9 +691,11 @@ private fun ToolText(@StringRes label: Int, value: String, maxHeight: Dp = 240.d
 }
 
 @StringRes
-internal fun ApprovalResolution.approvalLabelRes(): Int = when (this) {
-    ApprovalResolution.APPROVED -> R.string.approval_approved
-    ApprovalResolution.DENIED -> R.string.approval_denied
+internal fun ApprovalResolution.approvalLabelRes(projectRule: ProjectRuleEffect? = null): Int = when (this) {
+    ApprovalResolution.APPROVED ->
+        if (projectRule == ProjectRuleEffect.ALLOW) R.string.approval_approved_project else R.string.approval_approved
+    ApprovalResolution.DENIED ->
+        if (projectRule == ProjectRuleEffect.BLOCK) R.string.approval_blocked_project else R.string.approval_denied
     ApprovalResolution.EXPIRED -> R.string.approval_expired
     ApprovalResolution.CANCELLED -> R.string.approval_cancelled
 }

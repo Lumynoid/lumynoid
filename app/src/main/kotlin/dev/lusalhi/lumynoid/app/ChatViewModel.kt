@@ -18,6 +18,8 @@ import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
+import dev.lusalhi.lumynoid.core.ProjectRuleEffect
+import dev.lusalhi.lumynoid.core.ProjectToolRule
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
@@ -45,6 +47,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -153,6 +156,7 @@ class ChatViewModel internal constructor(
     private val approvals = agent.runner.flatMapLatest { it?.pendingApprovals ?: graph.runner.pendingApprovals }
     private val pending = agent.runner.flatMapLatest { it?.pendingConversations ?: flowOf(null) }
     private val grants = agent.runner.flatMapLatest { it?.conversationGrants ?: graph.runner.conversationGrants }
+    private val ruleNotStored = agent.runner.flatMapLatest { it?.ruleNotStored ?: graph.runner.ruleNotStored }
 
     private val conversations = graph.data.conversations.observeAll()
     private val projects = graph.data.projects.observeAll()
@@ -300,6 +304,12 @@ class ChatViewModel internal constructor(
     }
 
     init {
+        // A rule chosen on a card decides that card either way; the user hears when it was not kept (AD-32).
+        viewModelScope.launch {
+            ruleNotStored.collect {
+                Toast.makeText(getApplication(), R.string.approval_rule_not_stored, Toast.LENGTH_LONG).show()
+            }
+        }
         viewModelScope.launch {
             graph.pendingFirstScheduleOnboarding.collect { pending ->
                 if (pending && graph.consumeFirstScheduleOnboarding()) {
@@ -650,6 +660,45 @@ class ChatViewModel internal constructor(
         }
     }
 
+    /** The stored rules of one project. */
+    internal class ProjectRulesState(val projectId: String, val rules: List<ProjectToolRule>)
+
+    /**
+     * The tool rules of the project page that is open (AD-32). Null means not known: no page is open, the first read is not
+     * done, or a read failed and is being tried again, so the page must not show Ask for a tool that may be allowed.
+     */
+    internal val projectRules: StateFlow<ProjectRulesState?> = projectPageId.flatMapLatest { id ->
+        if (id == null) {
+            flowOf<ProjectRulesState?>(null)
+        } else {
+            flow<ProjectRulesState?> {
+                emit(null)
+                while (true) {
+                    try {
+                        graph.data.projects.observeRules(id).collect { emit(ProjectRulesState(id, it)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Fall through: not known until the next read works.
+                    }
+                    emit(null)
+                    delay(RULES_RETRY_MILLIS)
+                }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    // Taken in the order the choices were tapped, so the last tap is the one that stays stored.
+    private val ruleWrites = Mutex()
+
+    /** Stores the project's rule for [key], or with a null [effect] removes it so the tool asks again. The page shows what is stored. */
+    internal fun setProjectRule(projectId: String, key: String, effect: ProjectRuleEffect?) {
+        viewModelScope.launch {
+            val stored = ruleWrites.withLock { storeProjectRule(graph.data.projects, projectId, key, effect) }
+            if (!stored) Toast.makeText(getApplication(), R.string.project_rule_save_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /** The selection a deletion may stale, captured before the mark hides member rows. */
     private class DeletionCapture(val selection: ChatSelection, val projectId: String?)
 
@@ -939,5 +988,6 @@ class ChatViewModel internal constructor(
         const val PROMOTED_CHAT_ID = "chat_id"
         const val COMPOSER_KEY = "composer_key"
         const val LOG_REFRESH_MILLIS = 1_000L
+        const val RULES_RETRY_MILLIS = 2_000L
     }
 }

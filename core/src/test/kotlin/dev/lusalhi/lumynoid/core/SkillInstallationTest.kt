@@ -71,6 +71,23 @@ class SkillInstallationTest {
         assertEquals(listOf(LlmMessage(Role.SYSTEM, PROJECT_RULES), LlmMessage(Role.USER, chat.input)), fixture.requests.single().afterPrompt())
     }
 
+    @Test
+    fun aSkillsScreenInstallOffersNoRuleChoiceAndIgnoresARuleOfItsTool() = runTest {
+        val fixture = Fixture(this)
+        val rules = FakeRules().also { it.put("proj", "skill_install", ProjectRuleEffect.BLOCK) }
+        val runner = fixture.runner(workspace = ConversationWorkspace.Project("project", "proj"), projectRules = rules)
+        val task = fixture.install(runner, chat.conversationId, sample)
+        runCurrent()
+        val card = fixture.events.of(task).filterIsInstance<TaskEvent.ApprovalRequested>().single()
+        assertEquals(listOf(ApprovalDecision.APPROVE, ApprovalDecision.DENY), card.offered)
+        assertFalse(runner.resolve(card.approval.id, ApprovalDecision.BLOCK_FOR_PROJECT))
+        assertFalse(runner.resolve(card.approval.id, ApprovalDecision.APPROVE_FOR_PROJECT))
+        assertTrue(runner.resolve(card.approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+        assertEquals(0, rules.reads)
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
+    }
+
     // AD-21 supersedes 6.3: the pinned message is now the skill index, never the SKILL.md body.
     @Test
     fun approvedRevisionSurvivesReopenAsPinnedIndexButNotAsHistory() = runTest {
@@ -614,6 +631,30 @@ class SkillInstallationTest {
     }
 
     @Test
+    fun aPlanReplacedJustBeforeAnInstallAllowedByAProjectRuleIsAnErrorResultAndTheTaskGoesOn() = runTest {
+        val fixture = Fixture(this)
+        val plan = fixture.plans.stage(chat.conversationId, sample, GITHUB_SOURCE, COMMIT)
+        val rules = FakeRules().also { it.put("proj", "skill_install", ProjectRuleEffect.ALLOW) }
+        val runner = fixture.runner(
+            workspace = ConversationWorkspace.Project("project", "proj"), projectRules = rules, modelReply = installReply { plan.digest },
+        )
+        // The plan still holds the digest when the call is checked, but its files are gone when the install starts.
+        fixture.plans.filesChanged = true
+        val task = runner.submit(chat)
+        runCurrent()
+
+        val events = fixture.events.of(task)
+        assertTrue(events.none { it is TaskEvent.ApprovalRequested })
+        assertTrue(events.none { it is TaskEvent.ToolExecutionDenied })
+        val result = events.filterIsInstance<TaskEvent.ToolResult>().single()
+        assertEquals(false, result.outcome.succeeded)
+        assertNull(result.source)
+        assertIs<TaskEvent.TaskFinished>(events.last())
+        assertEquals(0, fixture.store.writes)
+        assertTrue(fixture.store.open().active().isEmpty())
+    }
+
+    @Test
     fun aScreenPlanReplacedBeforeApprovalFailsApprovalChangedAndInstallsNothing() = runTest {
         val fixture = Fixture(this)
         val runner = fixture.runner()
@@ -781,6 +822,7 @@ class SkillInstallationTest {
             extraTools: List<ToolProvider> = emptyList(),
             workspace: ConversationWorkspace = ConversationWorkspace.Project("project"),
             withPlans: Boolean = true,
+            projectRules: ProjectRulePort? = null,
             modelReply: (LlmRequest) -> Flow<LlmChunk> = { request ->
                 flowOf(LlmChunk.TextDelta(request.messages.last { it.role == Role.SYSTEM }.content), LlmChunk.Done())
             },
@@ -812,6 +854,7 @@ class SkillInstallationTest {
                 instructionsForWorkspace = { PROJECT_RULES },
                 skillCatalog = catalog,
                 skillPlans = if (withPlans) plans else null,
+                projectRules = projectRules,
             )
         }
 

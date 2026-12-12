@@ -230,7 +230,43 @@ data class Project(
     val deleting: Boolean = false,
 )
 
-interface ProjectPort {
+/** What a project's rule says about a tool's calls that would need a card (AD-32). No stored rule means Ask. */
+@Serializable
+enum class ProjectRuleEffect {
+    @SerialName("allow") ALLOW,
+    @SerialName("block") BLOCK,
+}
+
+/** The rule key of the two free shell tools; every other tool's key is its own name (AD-32). */
+const val SHELL_RULE_KEY = "shell"
+
+/** The key a project's rule for [toolName] is stored under: `shell_exec` and `shell_process_start` share [SHELL_RULE_KEY]. */
+fun ruleKeyOf(toolName: String): String = if (toolName == SHELL_EXEC || toolName == SHELL_PROCESS_START) SHELL_RULE_KEY else toolName
+
+/** One rule of a project (AD-32): a project and a key have at most one. */
+data class ProjectToolRule(
+    val projectId: String,
+    val ruleKey: String,
+    val effect: ProjectRuleEffect,
+    val createdAt: Long,
+)
+
+/** The rules of projects. Read at every check and never cached, so a change counts in the middle of a task (AD-32). */
+interface ProjectRulePort {
+    /** The rule of [projectId] for [ruleKey], or null for Ask. Throws when storage cannot be read: a failed read is not Ask. */
+    suspend fun rule(projectId: String, ruleKey: String): ProjectToolRule?
+
+    /** The rules of one project, in key order. */
+    fun observeRules(projectId: String): Flow<List<ProjectToolRule>>
+
+    /** Stores or changes the rule. Returns false, and stores nothing, when the project is missing or being deleted. */
+    suspend fun setRule(projectId: String, ruleKey: String, effect: ProjectRuleEffect): Boolean
+
+    /** Removes the rule, so the key asks again. A missing rule is fine. */
+    suspend fun removeRule(projectId: String, ruleKey: String)
+}
+
+interface ProjectPort : ProjectRulePort {
     /** Returns null for a blank name. */
     suspend fun create(name: String): Project?
     fun observeAll(): Flow<List<Project>>
@@ -481,12 +517,19 @@ interface TaskSettings {
     suspend fun saveMaxLlmCalls(limit: Int): Boolean
 }
 
+@Serializable
 enum class ApprovalDecision {
-    APPROVE,
-    DENY,
+    @SerialName("approve") APPROVE,
+    @SerialName("deny") DENY,
 
     /** Approves this call and every later `shell_exec` and `shell_process_start` of the same chat (AD-29). Only valid on a card that offers it. */
-    APPROVE_FOR_CONVERSATION,
+    @SerialName("approve_for_conversation") APPROVE_FOR_CONVERSATION,
+
+    /** Approves this call and stores the project's rule ALLOW for its tool (AD-32). Only valid on a card that offers it. */
+    @SerialName("approve_for_project") APPROVE_FOR_PROJECT,
+
+    /** Refuses this call, tells the model, lets the task go on, and stores the project's rule BLOCK for its tool (AD-32). Only valid on a card that offers it. */
+    @SerialName("block_for_project") BLOCK_FOR_PROJECT,
 }
 
 interface ApprovalPort {

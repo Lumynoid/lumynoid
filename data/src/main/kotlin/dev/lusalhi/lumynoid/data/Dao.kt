@@ -39,6 +39,36 @@ internal interface LumynoidDao {
     @Query("DELETE FROM project WHERE id = :id AND deleting = 1")
     suspend fun deleteProject(id: String)
 
+    @Query("SELECT * FROM project_tool_rule WHERE project_id = :projectId AND rule_key = :ruleKey")
+    suspend fun toolRule(projectId: String, ruleKey: String): ProjectToolRuleEntity?
+
+    @Query("SELECT * FROM project_tool_rule WHERE project_id = :projectId ORDER BY rule_key")
+    fun observeToolRules(projectId: String): Flow<List<ProjectToolRuleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putToolRule(rule: ProjectToolRuleEntity)
+
+    /** Stores the rule only while the project exists and is not being deleted, in one transaction with that check. */
+    @Transaction
+    suspend fun setToolRule(rule: ProjectToolRuleEntity): Boolean {
+        if (!isProjectActive(rule.projectId)) return false
+        putToolRule(rule)
+        return true
+    }
+
+    @Query("DELETE FROM project_tool_rule WHERE project_id = :projectId AND rule_key = :ruleKey")
+    suspend fun deleteToolRule(projectId: String, ruleKey: String)
+
+    @Query("DELETE FROM project_tool_rule WHERE project_id = :projectId")
+    suspend fun deleteToolRules(projectId: String)
+
+    /** The rules go with the project, or neither does; a resumed deletion runs this again. */
+    @Transaction
+    suspend fun deleteProjectAndRules(id: String) {
+        deleteToolRules(id)
+        deleteProject(id)
+    }
+
     @Query("UPDATE project SET instructions = :instructions WHERE id = :id AND deleting = 0")
     suspend fun setProjectInstructions(id: String, instructions: String): Int
 

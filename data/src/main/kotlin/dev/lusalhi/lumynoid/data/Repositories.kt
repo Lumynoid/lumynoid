@@ -16,6 +16,8 @@ import dev.lusalhi.lumynoid.core.ModelProfile
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectPort
+import dev.lusalhi.lumynoid.core.ProjectRuleEffect
+import dev.lusalhi.lumynoid.core.ProjectToolRule
 import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ProviderKind
@@ -23,6 +25,7 @@ import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.StopReason
+import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskRequest
@@ -177,6 +180,7 @@ internal class RoomProjectPort(
     private val deleteProjectSchedules: (suspend (String) -> Unit)? = null,
     /** See [processPort]. */
     private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
+    private val clock: Clock = SystemClock,
 ) : ProjectPort {
     private val cleaning = ConcurrentHashMap.newKeySet<String>()
 
@@ -197,6 +201,17 @@ internal class RoomProjectPort(
     }
 
     override suspend fun instructionsForWorkspace(workspaceId: String): String? = dao.projectInstructions(workspaceId)
+
+    override suspend fun rule(projectId: String, ruleKey: String): ProjectToolRule? =
+        dao.toolRule(projectId, ruleKey)?.toRule()
+
+    override fun observeRules(projectId: String): Flow<List<ProjectToolRule>> =
+        dao.observeToolRules(projectId).map { rows -> rows.mapNotNull { it.toRule() } }
+
+    override suspend fun setRule(projectId: String, ruleKey: String, effect: ProjectRuleEffect): Boolean =
+        dao.setToolRule(ProjectToolRuleEntity(projectId, ruleKey, effect.storedName(), clock.nowMillis()))
+
+    override suspend fun removeRule(projectId: String, ruleKey: String) = dao.deleteToolRule(projectId, ruleKey)
 
     override suspend fun delete(id: String): Boolean {
         if (!cleaning.add(id)) return false
@@ -231,7 +246,7 @@ internal class RoomProjectPort(
                 for (chatId in members) conversations.stopConversationWork(chatId, StopReason.PROJECT_DELETED)
                 for (chatId in dao.projectConversationIds(id)) conversations.deleteOwnedData(chatId)
                 deleteWorkspace(project.workspaceId)
-                dao.deleteProject(id)
+                dao.deleteProjectAndRules(id)
             } finally {
                 members.forEach { port.unblockStarts(it) }
             }
@@ -242,6 +257,17 @@ internal class RoomProjectPort(
     }
 
     private fun ProjectEntity.toProject() = Project(id, name, workspaceId, instructions, deleting)
+
+    /** A row with an effect this build does not know reads as no rule at all, which asks. */
+    private fun ProjectToolRuleEntity.toRule(): ProjectToolRule? {
+        val parsed = ProjectRuleEffect.entries.firstOrNull { it.storedName() == effect } ?: return null
+        return ProjectToolRule(projectId, ruleKey, parsed, createdAt)
+    }
+
+    private fun ProjectRuleEffect.storedName() = when (this) {
+        ProjectRuleEffect.ALLOW -> "allow"
+        ProjectRuleEffect.BLOCK -> "block"
+    }
 }
 
 internal class RoomConversationPort(

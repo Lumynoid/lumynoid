@@ -13,6 +13,9 @@ import java.util.regex.Pattern
 /** The `shell_exec` tool's name, shared by the tool registry (hidden from scheduled tasks) and the task runner (grants, skill index). */
 internal const val SHELL_EXEC = "shell_exec"
 
+/** The `shell_process_start` tool's name; it shares the shell rule key with [SHELL_EXEC] (AD-32). */
+internal const val SHELL_PROCESS_START = "shell_process_start"
+
 data class ToolDefinition(val name: String, val description: String, val inputSchema: JsonObject)
 
 @Serializable
