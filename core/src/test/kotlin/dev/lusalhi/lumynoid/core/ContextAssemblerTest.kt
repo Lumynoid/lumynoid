@@ -108,7 +108,7 @@ class ContextAssemblerTest {
             user("oversized", "two") + round("oversized", oversizedCall, "x".repeat(400)) +
             answer("oversized", "done") + user("recent", "three") + round("recent", recentCall, "found") +
             answer("recent", "here it is") + user("active", "four")
-        val fitted = assertNotNull(ContextAssembler.capture(events, "active", "rules").fit(contextLimit = 160))
+        val fitted = assertNotNull(ContextAssembler.capture(events, "active", "rules").fit(contextLimit = withPrompt(160)))
         assertEquals(
             listOf(
                 LlmMessage(Role.SYSTEM, "rules"), u("three"),
@@ -116,7 +116,7 @@ class ContextAssemblerTest {
                 LlmMessage(Role.TOOL, "found", toolCallId = recentCall.id),
                 a("here it is"), u("four"),
             ),
-            fitted.messages,
+            fitted.messages.afterBasePrompt(),
         )
     }
 
@@ -124,14 +124,14 @@ class ContextAssemblerTest {
     fun includesToolSchemasAndTheOutputReserveInTheBudget() {
         val schema = JsonObject(mapOf("description" to JsonPrimitive("x".repeat(160))))
         val request = ContextAssembler.capture(listOf(user("now", "x".repeat(180))), "now")
-        assertNotNull(request.fit(contextLimit = 100))
-        assertNull(request.copy(tools = listOf(ToolDefinition("lookup", "look up", schema))).fit(contextLimit = 100))
+        assertNotNull(request.fit(contextLimit = withPrompt(100)))
+        assertNull(request.copy(tools = listOf(ToolDefinition("lookup", "look up", schema))).fit(contextLimit = withPrompt(100)))
 
         // This input fits the full 100-token window, but not the 80-token prompt budget.
         val fitsWithReserve = ContextAssembler.capture(listOf(user("now", "x".repeat(270))), "now")
         val tooLong = ContextAssembler.capture(listOf(user("now", "x".repeat(340))), "now")
-        assertNotNull(fitsWithReserve.fit(contextLimit = 100))
-        assertNull(tooLong.fit(contextLimit = 100))
+        assertNotNull(fitsWithReserve.fit(contextLimit = withPrompt(100)))
+        assertNull(tooLong.fit(contextLimit = withPrompt(100)))
     }
 
     @Test
@@ -184,12 +184,84 @@ class ContextAssemblerTest {
         assertEquals(LlmMessage(Role.TOOL, output, toolCallId = call.id), messages(events, "now").last())
     }
 
+    /** A tool round of the current task whose reply carried [payload] characters of opaque reasoning. */
+    private fun roundWithReasoning(request: ContextRequest, id: String, payload: Int) {
+        val call = ToolCall(id, "web_fixture", "{}")
+        request.append(requested("now", call), Reasoning("r".repeat(payload)))
+        request.append(TaskEvent.ToolResult("result-$id", "now", 3L, id, ToolOutcome("ok")))
+    }
+
+    private val lookup = ToolDefinition("web_fixture", "look up", JsonObject(emptyMap()))
+
+    @Test
+    fun reasoningThatFitsTravelsWithItsToolCallAndNothingElseDoes() {
+        val request = ContextAssembler.capture(listOf(user("old", "before"), answer("old", "earlier"), user("now", "go")), "now")
+            .copy(tools = listOf(lookup))
+        roundWithReasoning(request, "a", 20_000)
+
+        val sent = assertNotNull(request.fit()).messages
+        assertEquals(listOf(20_000), sent.mapNotNull { it.reasoning?.payload?.length })
+        assertTrue(sent.single { it.reasoning != null }.toolCalls.isNotEmpty())
+    }
+
+    @Test
+    fun reasoningThatDoesNotFitIsLeftOutAndNeverCostsHistoryOrFailsTheRequest() {
+        val history = listOf(user("old", "before"), answer("old", "earlier"), user("now", "go"))
+        val withoutReasoning = ContextAssembler.capture(history, "now").copy(tools = listOf(lookup))
+        val baseline = assertNotNull(withoutReasoning.fit()).messages
+
+        val request = ContextAssembler.capture(history, "now").copy(tools = listOf(lookup))
+        roundWithReasoning(request, "a", 400_000)
+        val sent = assertNotNull(request.fit()).messages
+
+        assertTrue(sent.all { it.reasoning == null })
+        // The older turn is still there: the reasoning was sized after it, from what was left over.
+        assertTrue(sent.any { it.content == "earlier" })
+        assertEquals(baseline.size + 2, sent.size)
+    }
+
+    @Test
+    fun eachMessagesReasoningIsDecidedOnItsOwnSizeSoALaterSmallOneStaysAfterAnOversizedOne() {
+        val request = ContextAssembler.capture(listOf(user("now", "go")), "now").copy(tools = listOf(lookup))
+        roundWithReasoning(request, "a", 90_000)
+        roundWithReasoning(request, "b", 60_000)
+        roundWithReasoning(request, "c", 10)
+
+        val sent = assertNotNull(request.fit()).messages
+
+        // "b" does not fit in what "a" left, and "c" does: the provider side decides whether "c" still applies.
+        assertEquals(listOf(90_000, 10), sent.mapNotNull { it.reasoning?.payload?.length })
+        assertEquals(listOf("a", "c"), sent.filter { it.reasoning != null }.map { it.toolCalls.single().id })
+    }
+
+    @Test
+    fun aRequestWithoutToolsOrWithATranscriptConversionCarriesNoReasoning() {
+        val request = ContextAssembler.capture(listOf(user("now", "go")), "now").copy(tools = listOf(lookup))
+        roundWithReasoning(request, "a", 100)
+
+        assertTrue(assertNotNull(request.copy(tools = emptyList()).fit()).messages.all { it.reasoning == null })
+        assertTrue(assertNotNull(request.fit(transcript = { it })).messages.all { it.reasoning == null })
+    }
+
     private fun requested(task: String, call: ToolCall) = TaskEvent.ToolCallRequested(
         "request-$task", task, 1L, "", listOf(TaskEvent.RequestedToolCall(call, UiText(call.name))),
     )
 
     private fun messages(history: List<TaskEvent>, task: String, instructions: String? = null): List<LlmMessage> =
-        assertNotNull(ContextAssembler.capture(history, task, instructions).fit()).messages
+        assertNotNull(ContextAssembler.capture(history, task, instructions).fit()).messages.afterBasePrompt()
+
+    /** The prompt's own text is covered in BasePromptTest; here only that it comes first, as `system`. */
+    private fun List<LlmMessage>.afterBasePrompt(): List<LlmMessage> {
+        assertEquals(Role.SYSTEM, first().role)
+        assertTrue(first().content.startsWith("You are Lumy"))
+        return drop(1)
+    }
+
+    /** The context limit that leaves the room [limit] gave before the base prompt took its share. */
+    private fun withPrompt(limit: Int): Int {
+        val chars = 32 + BasePrompt.render(emptyList(), BasePrompt.Setting()).length
+        return limit + (chars * 5 + 15) / 16
+    }
 
     @Test
     fun titleIsTheFirstNonBlankLineCollapsedAndCut() {

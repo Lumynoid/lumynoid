@@ -111,6 +111,7 @@ internal fun ActionLogScreen(
                         when (row) {
                             is ActionLogRow.Action -> ActionEntry(row, zone) { selectedKey = row.key }
                             is ActionLogRow.Notice -> NoticeRow(row.event)
+                            is ActionLogRow.Usage -> UsageRow(row)
                         }
                     }
                 }
@@ -186,6 +187,30 @@ private fun ActionEntry(row: ActionLogRow.Action, zone: ZoneId, onOpen: () -> Un
 
 private val SmallStatus: TextStyle
     @Composable get() = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp)
+
+/** "3 AI calls · 41,200 tokens in (38,900 cached) · 1,150 out"; a part nobody reported is left out. */
+@Composable
+private fun UsageRow(row: ActionLogRow.Usage) {
+    val colors = LumynoidTheme.colors
+    val locale = Locale.getDefault()
+    val parts = buildList {
+        add(pluralStringResource(R.plurals.action_usage_calls, row.calls, Formatters.formatCount(row.calls.toLong(), locale)))
+        row.inputTokens?.let { input ->
+            val total = Formatters.formatCount(input, locale)
+            add(
+                row.cachedTokens?.let { stringResource(R.string.action_usage_in_cached, total, Formatters.formatCount(it, locale)) }
+                    ?: stringResource(R.string.action_usage_in, total),
+            )
+        }
+        row.outputTokens?.let { add(stringResource(R.string.action_usage_out, Formatters.formatCount(it, locale))) }
+    }
+    Text(
+        parts.joinToString(" · "),
+        Modifier.padding(top = 10.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.text3,
+    )
+}
 
 @Composable
 private fun NoticeRow(event: TaskEvent) {

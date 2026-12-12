@@ -150,6 +150,10 @@ internal fun toolCallWireId(prefix: String, localId: String): String {
  * error or any other exception (a decode error inside [readStream] included) becomes a typed
  * [LlmChunk.Failed]. Cancellation and an exception thrown by the downstream collector propagate unchanged.
  * Call it inside the adapter's `flow`.
+ *
+ * A 400, 404 or 422 body is read once and offered to [resend] first. When it returns true the request was rejected for a reason
+ * the caller can fix by sending a different body: nothing is emitted, and this returns true so the caller sends it again as
+ * the same attempt. Otherwise this returns false.
  */
 internal suspend fun FlowCollector<LlmChunk>.streamPost(
     client: HttpClient,
@@ -159,8 +163,9 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
     auth: HttpRequestBuilder.() -> Unit,
     kind: ProviderKind,
     onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
+    resend: ((status: Int, body: String) -> Boolean)? = null,
     readStream: suspend FlowCollector<LlmChunk>.(HttpResponse) -> Unit,
-) {
+): Boolean {
     // An exception thrown by the downstream collector must pass through untouched: emitting again after it would break
     // Flow's exception transparency and hide the real error.
     var downstream: Throwable? = null
@@ -172,6 +177,7 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
             throw t
         }
     }
+    var resendRequested = false
     try {
         client.preparePost(url) {
             auth()
@@ -186,8 +192,17 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         }.execute { response ->
             if (onRateLimits != null) response.headers.rateLimits(kind)?.let { onRateLimits(it) }
             if (!response.status.isSuccess()) {
-                val error = if (offersTools && response.isToolRejection()) LlmError.ToolsUnsupported else response.toLlmError()
-                guarded.emit(LlmChunk.Failed(error))
+                val rejection = if (offersTools || resend != null) response.readRejectionBody() else null
+                if (rejection != null && resend?.invoke(response.status.value, rejection) == true) {
+                    resendRequested = true
+                } else {
+                    val error = if (offersTools && rejection?.isToolRejectionBody() == true) {
+                        LlmError.ToolsUnsupported
+                    } else {
+                        response.toLlmError()
+                    }
+                    guarded.emit(LlmChunk.Failed(error))
+                }
             } else {
                 guarded.readStream(response)
             }
@@ -198,6 +213,7 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         if (e === downstream) throw e
         emit(LlmChunk.Failed(if (e is IOException) LlmError.Network else LlmError.Server))
     }
+    return resendRequested
 }
 
 private class RateLimitHeaders(val unit: RateLimitUnit, val remaining: String, val limit: String)

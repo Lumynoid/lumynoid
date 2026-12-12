@@ -89,13 +89,16 @@ class ActionLogTest {
         )
 
         val fitted = requireNotNull(ContextAssembler.capture(events, "current", instructions).fit(contextLimit = 2_000))
+        // The app's base prompt comes first, then the project's instructions.
+        assertTrue(fitted.messages.first().content.startsWith("You are Lumy"))
+        val messages = fitted.messages.drop(1)
         assertEquals(
             listOf(Role.SYSTEM, Role.USER, Role.ASSISTANT, Role.TOOL, Role.ASSISTANT, Role.USER),
-            fitted.messages.map { it.role },
+            messages.map { it.role },
         )
-        assertEquals(instructions, fitted.messages.first().content)
-        assertEquals(read.call, fitted.messages[2].toolCalls.single())
-        val reply = fitted.messages[3]
+        assertEquals(instructions, messages.first().content)
+        assertEquals(read.call, messages[2].toolCalls.single())
+        val reply = messages[3]
         assertEquals(read.call.id, reply.toolCallId)
         val modelResult = Json.parseToJsonElement(reply.content).jsonObject
         val excerpt = modelResult.getValue("content").jsonPrimitive.content
@@ -390,5 +393,69 @@ class ActionLogTest {
         val lastStart = chunks.dropLast(1).sumOf { it.length }
         assertEquals(output.substring(lastStart), chunks.last())
         assertEquals(output.length, chunks.sumOf { it.length })
+    }
+
+    private fun usage(id: String, call: Int, input: Int? = null, output: Int? = null, cached: Int? = null, task: String = "t") =
+        TaskEvent.LlmUsage(id, task, 2L, call, "p", "m", input, output, cached, null)
+
+    private fun usageRows(events: List<TaskEvent>) = actionLogRows(events).filterIsInstance<ActionLogRow.Usage>()
+
+    @Test
+    fun oneUsageRowPerTaskSitsRightBeforeItsEndNotice() {
+        val events = listOf(
+            TaskEvent.UserMessage("u", "t", 1L, Origin.User, "hi"),
+            usage("l1", 1, 20_000, 400, 19_000),
+            usage("l2", 2, 21_200, 750, 19_900),
+            TaskEvent.TaskFinished("end", "t", 5L),
+            TaskEvent.UserMessage("u2", "t2", 6L, Origin.User, "again"),
+            usage("l3", 1, 100, 10, task = "t2"),
+            TaskEvent.TaskFailed("end2", "t2", 7L, FailureReason.NETWORK),
+        )
+
+        val rows = actionLogRows(events)
+
+        assertEquals(listOf("usage-t", "end", "usage-t2", "end2"), rows.map { it.key })
+        assertEquals(
+            listOf(ActionLogRow.Usage("usage-t", 2, 41_200L, 38_900L, 1_150L), ActionLogRow.Usage("usage-t2", 1, 100L, null, 10L)),
+            rows.filterIsInstance<ActionLogRow.Usage>(),
+        )
+    }
+
+    @Test
+    fun aCancelledTaskGetsItsLineToo() {
+        val rows = actionLogRows(listOf(usage("l1", 1, 5, 1), TaskEvent.TaskCancelled("end", "t", 3L)))
+        assertEquals(listOf("usage-t", "end"), rows.map { it.key })
+    }
+
+    @Test
+    fun aTaskWithoutRecordsOrStillRunningHasNoLine() {
+        assertEquals(emptyList<ActionLogRow.Usage>(), usageRows(listOf(TaskEvent.UserMessage("u", "t", 1L, Origin.User, "hi"), TaskEvent.TaskFinished("end", "t", 2L))))
+        assertEquals(emptyList<ActionLogRow.Usage>(), usageRows(listOf(usage("l1", 1, 5, 1))))
+    }
+
+    @Test
+    fun partsNobodyReportedAreLeftOutAndPartialReportsAddUpOnlyWhatWasReported() {
+        // Rule: every record counts as a call; each part is the sum of the records that reported it, and a part no record
+        // reported is null (left out), never shown as zero.
+        val rows = usageRows(
+            listOf(
+                usage("l1", 1),
+                usage("l2", 2, input = 300, cached = 100),
+                usage("l3", 3, output = 20),
+                TaskEvent.TaskFinished("end", "t", 5L),
+            ),
+        )
+        assertEquals(ActionLogRow.Usage("usage-t", 3, 300L, 100L, 20L), rows.single())
+
+        val none = usageRows(listOf(usage("l1", 1), usage("l2", 2), TaskEvent.TaskFinished("end", "t", 5L))).single()
+        assertEquals(ActionLogRow.Usage("usage-t", 2, null, null, null), none)
+    }
+
+    @Test
+    fun tokenCountsUseTheGroupingOfTheLocale() {
+        assertEquals("41,200", Formatters.formatCount(41_200L, java.util.Locale.US))
+        assertEquals("41.200", Formatters.formatCount(41_200L, java.util.Locale.GERMANY))
+        assertEquals("1,150", Formatters.formatCount(1_150L, java.util.Locale.US))
+        assertEquals("0", Formatters.formatCount(0L, java.util.Locale.US))
     }
 }

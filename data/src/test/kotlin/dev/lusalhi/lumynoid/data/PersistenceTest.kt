@@ -651,6 +651,9 @@ class PersistenceTest {
         assertFailsWith<IllegalStateException> {
             events.append(c.id, TaskEvent.LlmRetry("e8", "t1", 5L, 2))
         }
+        assertFailsWith<IllegalStateException> {
+            events.append(c.id, TaskEvent.LlmUsage("e8u", "t1", 5L, 1, "p", "m", 10, 2))
+        }
         // Stale large payloads publish a blob before the insert fails; none may survive as an orphan.
         assertFailsWith<IllegalStateException> {
             events.append(c.id, TaskEvent.ToolResult("e9", "t1", 6L, call.call.id, ToolOutcome("界".repeat(90_000))))
@@ -660,6 +663,25 @@ class PersistenceTest {
         assertEquals(0, db.dao().taskCount())
         assertEquals(emptyList(), events.history(c.id))
         assertEquals(emptyList(), blobRoot.walkTopDown().filter { it.isFile }.toList())
+        db.close()
+    }
+
+    @Test
+    fun usageAndTheSentZoneSurviveTheStoreAndKeepTheirNullsAndOrder() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val port = conversationPort(db.dao())
+        val events = repository(db.dao())
+        val c = port.create("x")
+        events.createTask("t", TaskRequest(Origin.User, c.id, "x"), 1L, workspaceId = null)
+        val message = TaskEvent.UserMessage("m", "t", 1L, Origin.User, "hello", "Asia/Jakarta")
+        val first = TaskEvent.LlmUsage("u1", "t", 2L, 1, "p1", "model-a", 1200, 40, 900, null)
+        val second = TaskEvent.LlmUsage("u2", "t", 3L, 2, null, null)
+        val end = TaskEvent.TaskFinished("f", "t", 4L)
+        for (event in listOf(message, first, second, end)) events.append(c.id, event)
+
+        assertEquals(listOf(message, first, second, end), events.history(c.id))
+        assertEquals("Asia/Jakarta", (events.history(c.id).first() as TaskEvent.UserMessage).zoneId)
+        assertEquals(emptyList(), events.unfinishedTasks())
         db.close()
     }
 
@@ -688,6 +710,8 @@ class PersistenceTest {
         create("finished"); add(TaskEvent.UserMessage("u4", "finished", 1L, Origin.User, "x")); add(TaskEvent.TaskFinished("f4", "finished", 2L))
         create("failed"); add(TaskEvent.TaskFailed("f5", "failed", 2L, FailureReason.INTERRUPTED))
         create("cancelled"); add(TaskEvent.UserMessage("u6", "cancelled", 1L, Origin.User, "x")); add(TaskEvent.TaskCancelled("c6", "cancelled", 2L))
+        create("usage-open"); add(TaskEvent.UserMessage("u9", "usage-open", 1L, Origin.User, "x")); add(TaskEvent.LlmUsage("l9", "usage-open", 2L, 1, "p", "m", 4, 1))
+        create("usage-done"); add(TaskEvent.LlmUsage("l10", "usage-done", 2L, 1, null, null)); add(TaskEvent.TaskFinished("f10", "usage-done", 3L))
         create("unknown", other.id); add(TaskEvent.Unknown("k7", "unknown", 2L), other.id)
         create("unreadable", other.id)
         db.dao().insertEvent(TaskEventEntity(id = "bad", taskId = "unreadable", conversationId = other.id, at = 3L, payload = "{not json"))
@@ -698,7 +722,7 @@ class PersistenceTest {
         assertEquals(
             setOf(
                 "none" to c.id, "queued" to c.id, "user" to c.id, "answered" to c.id,
-                "requested" to c.id, "result" to c.id, "other-open" to other.id,
+                "requested" to c.id, "result" to c.id, "usage-open" to c.id, "other-open" to other.id,
             ),
             unfinished.map { it.taskId to it.conversationId }.toSet(),
         )
@@ -843,16 +867,17 @@ class PersistenceTest {
 
         assertEquals(
             listOf(LlmMessage(Role.SYSTEM, "Keep answers short.\nUse metric units."), LlmMessage(Role.USER, "hello")),
-            requests[0].messages,
+            requests[0].messages.drop(1),
         )
-        assertEquals(listOf(LlmMessage(Role.USER, "hi")), requests[1].messages)
+        assertTrue(requests.all { it.messages.first().content.startsWith("You are Lumy") })
+        assertEquals(listOf(LlmMessage(Role.USER, "hi")), requests[1].messages.drop(1))
         assertEquals(
             listOf(
                 LlmMessage(Role.SYSTEM, "Updated rules"),
                 LlmMessage(Role.USER, "hello"), LlmMessage(Role.ASSISTANT, "ok"),
                 LlmMessage(Role.USER, "again"),
             ),
-            requests[2].messages,
+            requests[2].messages.drop(1),
         )
         db.close()
     }
@@ -1141,8 +1166,9 @@ class PersistenceTest {
                 LlmMessage(Role.SYSTEM, "Check project notes first."),
                 LlmMessage(Role.USER, "Read notes"),
             ),
-            capturedRequests.single().messages,
+            capturedRequests.single().messages.drop(1),
         )
+        assertTrue(capturedRequests.single().messages.first().content.startsWith("You are Lumy"))
 
         // updateDetails updates prompt, schedule, enabled, and nextFireAtMillis without altering projectId/conversationId.
         val updatedSchedule = TaskSchedule.Daily(hour = 10, minute = 15, zoneId = "UTC")
@@ -1761,7 +1787,8 @@ class PersistenceTest {
                 ToolContext(scheduledTask, projectChat.id, WorkspaceScope.Project(projectA.workspaceId, projectA.id)),
                 capturedContexts[2],
             )
-            assertEquals("Use Project A conventions.", capturedRequests[4].messages.first().content)
+            // The app's base prompt comes first, then the project's instructions.
+            assertEquals("Use Project A conventions.", capturedRequests[4].messages[1].content)
         } finally {
             db.close()
         }

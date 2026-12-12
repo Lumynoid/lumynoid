@@ -100,7 +100,7 @@ internal class RoomEventRepository(
         if (event is TaskEvent.ToolCallRequested || event is TaskEvent.ToolResult ||
             event is TaskEvent.ApprovalRequested || event is TaskEvent.ApprovalResolved ||
             event is TaskEvent.ToolCallRejected || event is TaskEvent.ToolExecutionDenied ||
-            event is TaskEvent.LlmRetry
+            event is TaskEvent.LlmRetry || event is TaskEvent.LlmUsage
         ) {
             check(rowId != -1L) { "Cannot append required event to missing conversation: $conversationId" }
         }

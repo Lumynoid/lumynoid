@@ -75,7 +75,7 @@ class OpenAiCompatibleAdapterTest {
         )
         assertEquals("https://example.test/api/v1/chat/completions", engine.requestHistory.single().url.toString())
         assertEquals(
-            wireJson.parseToJsonElement("""{"model":"some/model","messages":[{"role":"user","content":"hi"}],"stream":true}"""),
+            wireJson.parseToJsonElement("""{"model":"some/model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"""),
             engine.requestJson(0),
         )
     }
@@ -120,10 +120,11 @@ class OpenAiCompatibleAdapterTest {
         }
 
         val turns = continuation.getValue("messages").jsonArray.map { it.jsonObject }
-        assertEquals(turns.take(1), initial.getValue("messages").jsonArray.map { it.jsonObject })
-        assertEquals(listOf("user", "assistant", "tool", "tool"), turns.map { it.getValue("role").jsonPrimitive.content })
-        assertEquals(JsonPrimitive("Checking"), turns[1]["content"])
-        val calls = turns[1].getValue("tool_calls").jsonArray.map { it.jsonObject }
+        // The base prompt leads, and the first request is exactly the start of the next one.
+        assertEquals(turns.take(2), initial.getValue("messages").jsonArray.map { it.jsonObject })
+        assertEquals(listOf("system", "user", "assistant", "tool", "tool"), turns.map { it.getValue("role").jsonPrimitive.content })
+        assertEquals(JsonPrimitive("Checking"), turns[2]["content"])
+        val calls = turns[2].getValue("tool_calls").jsonArray.map { it.jsonObject }
         val ids = calls.map { it.getValue("id").jsonPrimitive.content }
         assertEquals(2, ids.toSet().size)
         assertTrue(ids.all { it.matches(Regex("call_[A-Za-z0-9_-]+")) })
@@ -132,11 +133,11 @@ class OpenAiCompatibleAdapterTest {
         val functions = calls.map { it.getValue("function").jsonObject }
         assertEquals(listOf(JsonPrimitive("web_lookup"), JsonPrimitive("web_read")), functions.map { it["name"] })
         assertEquals(listOf(JsonPrimitive("""{"key":"one"}"""), JsonPrimitive("""{"limit":2}""")), functions.map { it["arguments"] })
-        assertEquals(ids.map(::JsonPrimitive), turns.drop(2).map { it["tool_call_id"] })
-        assertEquals(listOf(JsonPrimitive("fixture:one"), JsonPrimitive("")), turns.drop(2).map { it["content"] })
+        assertEquals(ids.map(::JsonPrimitive), turns.drop(3).map { it["tool_call_id"] })
+        assertEquals(listOf(JsonPrimitive("fixture:one"), JsonPrimitive("")), turns.drop(3).map { it["content"] })
         assertEquals(turns, history.take(turns.size))
-        assertEquals(JsonPrimitive("ok"), history[4].jsonObject["content"])
-        assertEquals(JsonPrimitive("Ask again"), history[5].jsonObject["content"])
+        assertEquals(JsonPrimitive("ok"), history[5].jsonObject["content"])
+        assertEquals(JsonPrimitive("Ask again"), history[6].jsonObject["content"])
     }
 
     @Test
@@ -162,9 +163,14 @@ class OpenAiCompatibleAdapterTest {
             val followUp = engine.requestJson(1)
             assertFalse("tools" in followUp)
             val turns = followUp.getValue("messages").jsonArray.map { it.jsonObject }
-            assertEquals(listOf("system", "user", "assistant", "tool", "tool"), turns.map { it.getValue("role").jsonPrimitive.content })
+            // The base prompt leads; the app's decline notice is the last message and a user message.
+            assertEquals(
+                listOf("system", "user", "assistant", "tool", "tool", "user"),
+                turns.map { it.getValue("role").jsonPrimitive.content },
+            )
+            assertTrue(turns.last().getValue("content").jsonPrimitive.content.startsWith("[Message from the app, not from the user] "))
             val ids = turns[2].getValue("tool_calls").jsonArray.map { it.jsonObject.getValue("id") }
-            assertEquals(ids, turns.takeLast(2).map { it["tool_call_id"] })
+            assertEquals(ids, turns.subList(3, 5).map { it["tool_call_id"] })
             assertEquals(JsonPrimitive("fixture:one"), turns[3]["content"])
             val denied = turns[4].getValue("content").jsonPrimitive.content
             assertTrue(denied.contains("declined") && denied.contains("not executed"))
@@ -264,8 +270,10 @@ class OpenAiCompatibleAdapterTest {
         assertEquals(2, engine.requestHistory.size)
         val original = engine.requestJson(0).getValue("messages").jsonArray
         val retry = engine.requestJson(1).getValue("messages").jsonArray
-        assertEquals("system", retry.first().jsonObject.getValue("role").jsonPrimitive.content)
-        assertEquals(original.toList(), retry.drop(1))
+        // The repair notice is last, a user message from the app; everything before it is what the first request sent.
+        assertEquals("user", retry.last().jsonObject.getValue("role").jsonPrimitive.content)
+        assertTrue(retry.last().jsonObject.getValue("content").jsonPrimitive.content.startsWith("[Message from the app"))
+        assertEquals(original.toList(), retry.dropLast(1))
     }
 
     @Test

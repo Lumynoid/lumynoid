@@ -76,6 +76,10 @@ Each Skills row has a **⋮ → Remove** menu with a confirmation. Remove delete
 
 ### What the model sees
 
+Every request has this order: the tool definitions, then three SYSTEM messages, then the history, then the current task. The first SYSTEM message is the app's base prompt (`BasePrompt`): short, English, with no per-request values, listing exactly the tools sent with the request in name order and naming a capability only when its tool is in that list. The project instructions and the skill index follow it. A repair or decline instruction is the last message, as a USER message labelled as coming from the app; a repair instruction stays in place for the rest of the task, so each request begins with the whole of the one before it. A user message carries a `[Sent Sat 2026-12-12 14:05, Asia/Jakarta]` line after its text when it was stored with a time zone.
+
+Each provider attempt writes one `LlmUsage` event with the counts the provider reported (any may be absent). **Log** shows one token line per task before its end notice.
+
 At the start of each chat task, `ContextAssembler.capture` pins the project instruction, then one SYSTEM message: the skill index. The index lists each installed skill as `- <id> (/skills/<id>): <description>`, and never holds a `SKILL.md` body. It tells the model to read a skill with `skill_read` before using it. It mentions scripts and `shell_exec` only when the task has that tool. The runner reloads the catalog for a new task, but the same `ContextRequest` keeps its snapshot across tool rounds, repair, provider failover and approval resume. The pinned index counts toward the context limit and is never shortened. If the catalog cannot be read, the task stops with a local error before any provider request.
 
 `skill_read` is READ_ONLY and needs no workspace:

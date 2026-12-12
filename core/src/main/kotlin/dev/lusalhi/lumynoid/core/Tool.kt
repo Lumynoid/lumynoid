@@ -160,9 +160,10 @@ fun interface ToolProvider {
 class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
     internal data class Entry(val definition: ToolDefinition, val tool: Tool)
 
+    /** The tools of one task, sorted by name so the request's tool list and the prompt's list are one list (AD-6). */
     internal fun snapshot(context: ToolContext, request: TaskRequest): Map<String, Entry> {
         if (providers.isEmpty()) return emptyMap()
-        return buildMap {
+        return buildMap<String, Entry> {
             val task = ToolTask(context, request)
             val interactive = request.origin !is Origin.Scheduled
             var hiddenNames: MutableSet<String>? = null
@@ -187,7 +188,7 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
                     put(name, Entry(ToolDefinition(name, tool.description, schema), tool))
                 }
             }
-        }
+        }.sortedByName()
     }
 
     private companion object {
@@ -197,6 +198,9 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
         const val SHELL_PROCESS_PREFIX = "shell_process_"
     }
 }
+
+internal fun <V> Map<String, V>.sortedByName(): Map<String, V> =
+    entries.sortedBy { it.key }.associateTo(LinkedHashMap(size)) { it.key to it.value }
 
 private fun JsonElement.detached(): JsonElement = when (this) {
     is JsonObject -> JsonObject(mapValues { it.value.detached() })

@@ -70,7 +70,7 @@ sealed class TaskEvent {
         get() = when (this) {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
             is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
-            is ProviderSwitched -> true
+            is ProviderSwitched, is LlmUsage -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -90,6 +90,8 @@ sealed class TaskEvent {
         override val at: Long,
         val origin: Origin,
         val text: String,
+        /** The device's time zone when the message was sent; null on older messages. */
+        val zoneId: String? = null,
     ) : TaskEvent()
 
     @Serializable
@@ -174,6 +176,26 @@ sealed class TaskEvent {
         override val taskId: String,
         override val at: Long,
         val callNumber: Int,
+    ) : TaskEvent()
+
+    /**
+     * One provider request of the task, written whether it succeeded or not and before the task's terminal event. Counts the
+     * provider did not report are null; [inputTokens] is the total and includes the cached tokens.
+     */
+    @Serializable
+    @SerialName("llm_usage")
+    data class LlmUsage(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        /** The one-based LLM invocation number of the task. */
+        val callNumber: Int,
+        val providerId: String? = null,
+        val modelId: String? = null,
+        val inputTokens: Int? = null,
+        val outputTokens: Int? = null,
+        val cacheReadTokens: Int? = null,
+        val cacheWriteTokens: Int? = null,
     ) : TaskEvent()
 
     @Serializable

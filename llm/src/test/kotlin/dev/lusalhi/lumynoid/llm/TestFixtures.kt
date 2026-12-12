@@ -186,3 +186,30 @@ internal val anthropicStream = "event: message_start\n" +
     "event: content_block_delta\n" +
     """data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hey"}}""" + "\n\n" +
     "event: message_stop\n" + """data: {"type":"message_stop"}""" + "\n\n"
+
+/**
+ * Serves [body] as an event stream that is cut off: the connection closes before the declared length is sent, so the client's
+ * read fails with an IOException. Runs [block] with the base URL of that server.
+ */
+internal suspend fun <T> withDroppedConnection(body: String, block: suspend (baseUrl: String) -> T): T {
+    val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/") { exchange ->
+        try {
+            exchange.requestBody.readBytes()
+            exchange.responseHeaders.set("Content-Type", "text/event-stream")
+            exchange.sendResponseHeaders(200, 1_000_000)
+            exchange.responseBody.write(body.encodeToByteArray())
+            exchange.responseBody.flush()
+            // Closing at once can reset the connection before the client has read what was sent.
+            Thread.sleep(300)
+        } finally {
+            runCatching { exchange.close() }
+        }
+    }
+    server.start()
+    try {
+        return block("http://127.0.0.1:${server.address.port}/v1")
+    } finally {
+        server.stop(0)
+    }
+}

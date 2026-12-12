@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.ZoneId
 
 /** Composition root (AD-1): the only place adapters are assembled, by hand and without a DI framework. */
 class AppGraph(private val application: Application) {
@@ -256,6 +257,7 @@ class AppGraph(private val application: Application) {
             skillCatalog = data.skills,
             skillPlans = data.skillPlans,
             beforeAdmission = ::sweepChatWorkspaces,
+            zoneId = { ZoneId.systemDefault().id },
         ).also { approvalNotifications.observe(it, agentScope) }
     }
     val runner: TaskRunner get() = runnerHandle.value

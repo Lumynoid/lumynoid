@@ -125,6 +125,22 @@ class TaskRunnerTest {
     private val request = TaskRequest(Origin.User, "conv-1", "hello")
     private val fixtureWorkspace: suspend (String) -> ConversationWorkspace = { ConversationWorkspace.Project("ws-1") }
 
+    /** The messages after the base prompt, which comes first as `system`; its own text is covered in BasePromptTest. */
+    private fun LlmRequest.afterPrompt(): List<LlmMessage> {
+        assertEquals(Role.SYSTEM, messages.first().role)
+        assertTrue(messages.first().content.startsWith("You are Lumy"))
+        return messages.drop(1)
+    }
+
+    /** The last message that is not one of the app's own notices, i.e. the text the task was submitted with. */
+    private fun LlmRequest.input(): String = messages.last { !it.content.startsWith("[Message from the app") }.content
+
+    private fun LlmRequest.isRepairOrDeclineNotice(): Boolean = messages.last().content.startsWith("[Message from the app")
+
+    /** The last user message that is not one of the app's own notices. */
+    private fun LlmRequest.userInput(): String =
+        messages.last { it.role == Role.USER && !it.content.startsWith("[Message from the app") }.content
+
     private fun runnerFor(
         llm: LlmPort,
         events: InMemoryEvents,
@@ -286,7 +302,7 @@ class TaskRunnerTest {
         }
         assertIs<TaskEvent.TaskFinished>(turn("a1", "private first prompt"))
         assertIs<TaskEvent.TaskFinished>(turn("a2", "read A"))
-        assertEquals(listOf("read A"), requests.first { it.messages.last().content == "read A" }.messages.map { it.content })
+        assertEquals(listOf("read A"), requests.first { it.input() == "read A" }.afterPrompt().map { it.content })
         assertEquals("saw shared file", events.history("a2").filterIsInstance<TaskEvent.AssistantMessage>().single().text)
 
         assertIs<TaskEvent.TaskFinished>(turn("b", "read B"))
@@ -294,7 +310,7 @@ class TaskRunnerTest {
         assertEquals(FailureReason.MALFORMED_TOOL_CALL, assertIs<TaskEvent.TaskFailed>(turn("plain", "try workspace")).reason)
         assertIs<TaskEvent.TaskFinished>(turn("plain", "plain greeting"))
         assertEquals("plain reply", events.history("plain").filterIsInstance<TaskEvent.AssistantMessage>().single().text)
-        assertTrue(requests.filter { it.messages.last().content in setOf("try workspace", "plain greeting") }.all { it.tools.isEmpty() })
+        assertTrue(requests.filter { it.input() in setOf("try workspace", "plain greeting") }.all { it.tools.isEmpty() })
         assertEquals(listOf("project-a", "project-a", "project-b"), workspaceCalls)
 
         val callsBefore = requests.size
@@ -334,7 +350,7 @@ class TaskRunnerTest {
         var stored = "Original rules"
         val llm = LlmPort { sent ->
             requests += sent
-            flowOf(LlmChunk.TextDelta("reply to ${sent.messages.last().content}"), LlmChunk.Done)
+            flowOf(LlmChunk.TextDelta("reply to ${sent.input()}"), LlmChunk.Done)
         }
         val runner = TaskRunner(
             llm, events, scope,
@@ -355,20 +371,20 @@ class TaskRunnerTest {
         assertEquals(listOf("ws-1", "ws-1", "ws-1"), lookups)
         assertEquals(
             listOf(LlmMessage(Role.SYSTEM, "Original rules"), LlmMessage(Role.USER, "first")),
-            requests[0].messages,
+            requests[0].afterPrompt(),
         )
         assertEquals(
             listOf(LlmMessage(Role.SYSTEM, "Original rules"), LlmMessage(Role.USER, "sibling")),
-            requests[1].messages,
+            requests[1].afterPrompt(),
         )
-        assertEquals(listOf(LlmMessage(Role.USER, "ordinary")), requests[2].messages)
+        assertEquals(listOf(LlmMessage(Role.USER, "ordinary")), requests[2].afterPrompt())
         assertEquals(
             listOf(
                 LlmMessage(Role.SYSTEM, "Updated rules"),
                 LlmMessage(Role.USER, "first"), LlmMessage(Role.ASSISTANT, "reply to first"),
                 LlmMessage(Role.USER, "next"),
             ),
-            requests[3].messages,
+            requests[3].afterPrompt(),
         )
     }
 
@@ -394,14 +410,16 @@ class TaskRunnerTest {
         assertEquals(listOf("ws-1"), lookups)
         assertEquals(
             listOf(LlmMessage(Role.SYSTEM, "Original rules"), LlmMessage(Role.USER, "hello")),
-            requests[0].messages,
+            requests[0].afterPrompt(),
         )
-        // The temporary repair notice leads; the captured instructions and history follow unchanged.
-        assertEquals(Role.SYSTEM, requests[1].messages[0].role)
+        // The repair notice is the last message, from the app and not `system`; everything before it is unchanged.
+        val notice = requests[1].messages.last()
+        assertEquals(Role.USER, notice.role)
+        assertTrue(notice.content.startsWith("[Message from the app, not from the user] "))
         assertEquals(LlmMessage(Role.SYSTEM, "Original rules"), requests[1].messages[1])
         assertEquals(
             requests[0].copy(maxAttempts = requests[0].maxAttempts - 1),
-            requests[1].copy(messages = requests[1].messages.drop(1)),
+            requests[1].copy(messages = requests[1].messages.dropLast(1)),
         )
         assertIs<TaskEvent.TaskFinished>(events.state.value.last())
     }
@@ -417,7 +435,7 @@ class TaskRunnerTest {
             requests += sent
             when {
                 sent.messages.last().role == Role.TOOL -> flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done)
-                sent.messages.last().content == "next task" -> flowOf(LlmChunk.TextDelta("plain next"), LlmChunk.Done)
+                sent.input() == "next task" -> flowOf(LlmChunk.TextDelta("plain next"), LlmChunk.Done)
                 else -> flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done)
             }
         }
@@ -432,8 +450,8 @@ class TaskRunnerTest {
 
         // The resume reuses the captured request: no second read, original instructions intact.
         assertEquals(listOf("ws-1"), lookups)
-        assertEquals(LlmMessage(Role.SYSTEM, "Original rules"), requests[0].messages.first())
-        assertEquals(LlmMessage(Role.SYSTEM, "Original rules"), requests[1].messages.first())
+        assertEquals(LlmMessage(Role.SYSTEM, "Original rules"), requests[0].afterPrompt().first())
+        assertEquals(LlmMessage(Role.SYSTEM, "Original rules"), requests[1].afterPrompt().first())
         assertEquals("approved result", events.state.value.filterIsInstance<TaskEvent.ToolResult>().single { it.taskId == first }.outcome.output)
         assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == first })
 
@@ -449,7 +467,7 @@ class TaskRunnerTest {
                 LlmMessage(Role.ASSISTANT, "done"),
                 LlmMessage(Role.USER, "next task"),
             ),
-            requests[2].messages,
+            requests[2].afterPrompt(),
         )
         assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == second })
     }
@@ -499,7 +517,7 @@ class TaskRunnerTest {
             requests.map { sent -> sent.messages.filter { it.role == Role.USER }.map { it.content } },
         )
         for (sent in requests) {
-            assertEquals(LlmMessage(Role.SYSTEM, "original rules"), sent.messages.first())
+            assertEquals(LlmMessage(Role.SYSTEM, "original rules"), sent.afterPrompt().first())
             assertEquals(sent.messages.flatMap { it.toolCalls }.map { it.id }, sent.messages.mapNotNull { it.toolCallId })
             assertTrue(sent.messages.sumOf { it.content.length } <= 102_400)
         }
@@ -517,7 +535,9 @@ class TaskRunnerTest {
             requests += it
             flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
         }, events, scope)
-        runner.submit(request.copy(input = "x".repeat(102_300)))
+        // The input and the base prompt fit together, with less room left than the repair notice needs.
+        val promptChars = 32 + BasePrompt.render(emptyList(), BasePrompt.Setting()).length
+        runner.submit(request.copy(input = "x".repeat(102_400 - promptChars - 32 - 100)))
         advanceUntilIdle()
 
         assertEquals(1, requests.size)
@@ -586,7 +606,7 @@ class TaskRunnerTest {
         assertEquals(calls.map { it.id }, results.map { it.callId })
         assertEquals(calls.map { it.id }, requests[2].messages.filter { it.role == Role.TOOL }.map { it.toolCallId })
         assertEquals(calls, requests[2].messages.flatMap { it.toolCalls })
-        assertEquals("looking", requests[1].messages[1].content)
+        assertEquals("looking", requests[1].afterPrompt()[1].content)
         assertEquals(listOf("hello"), requests[2].messages.filter { it.role == Role.USER }.map { it.content })
         assertEquals(List(3) { listOf(tool.name) } + listOf(emptyList<String>()), requests.map { it.tools.map { spec -> spec.name } })
         assertEquals(requests[0].tools, requests[1].tools)
@@ -616,7 +636,7 @@ class TaskRunnerTest {
         val llm = LlmPort { request ->
             flow {
                 emit(LlmChunk.ToolCallDelta(0, safe.name, "{}"))
-                when (request.messages.last().content) {
+                when (request.input()) {
                     "malformed" -> emit(LlmChunk.ToolCallDelta(1, safe.name, "{"))
                     "bare" -> emit(LlmChunk.ToolCallDelta(1, safe.name, """{"key":bogus,"key":"valid"}"""))
                     "schema" -> emit(LlmChunk.ToolCallDelta(1, safe.name, """{"x":"unexpected"}"""))
@@ -656,8 +676,9 @@ class TaskRunnerTest {
             if (requests.size == 1) {
                 flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
             } else {
-                assertIs<TaskEvent.ToolCallRejected>(events.state.value[2])
-                assertIs<TaskEvent.LlmRetry>(events.state.value[3])
+                assertIs<TaskEvent.LlmUsage>(events.state.value[2])
+                assertIs<TaskEvent.ToolCallRejected>(events.state.value[3])
+                assertIs<TaskEvent.LlmRetry>(events.state.value[4])
                 val switch = ProviderSwitch("Primary", "Backup", ProviderSwitchReason.AUTH_FAILED)
                 flowOf(
                     LlmChunk.Routed("backup", "model", switch),
@@ -671,18 +692,22 @@ class TaskRunnerTest {
         runner.submit(request)
         advanceUntilIdle()
 
+        // Each request's usage is written as soon as its reply ended, so before the audit of what the reply did.
         val audit = events.state.value.drop(2)
-        assertEquals(4, audit.size)
-        assertEquals(1, assertIs<TaskEvent.ToolCallRejected>(audit[0]).callNumber)
-        assertEquals(2, assertIs<TaskEvent.LlmRetry>(audit[1]).callNumber)
-        assertEquals(2, assertIs<TaskEvent.ToolCallRejected>(audit[2]).callNumber)
-        assertEquals(FailureReason.MALFORMED_TOOL_CALL, assertIs<TaskEvent.TaskFailed>(audit[3]).reason)
+        assertEquals(6, audit.size)
+        assertEquals(1, assertIs<TaskEvent.LlmUsage>(audit[0]).callNumber)
+        assertEquals(1, assertIs<TaskEvent.ToolCallRejected>(audit[1]).callNumber)
+        assertEquals(2, assertIs<TaskEvent.LlmRetry>(audit[2]).callNumber)
+        val secondUsage = assertIs<TaskEvent.LlmUsage>(audit[3])
+        assertEquals(listOf(2, "backup", "model"), listOf(secondUsage.callNumber, secondUsage.providerId, secondUsage.modelId))
+        assertEquals(2, assertIs<TaskEvent.ToolCallRejected>(audit[4]).callNumber)
+        assertEquals(FailureReason.MALFORMED_TOOL_CALL, assertIs<TaskEvent.TaskFailed>(audit[5]).reason)
         assertEquals(0, executed)
         assertEquals(2, requests.size)
-        assertEquals(Role.SYSTEM, requests[1].messages.first().role)
+        assertTrue(requests[1].isRepairOrDeclineNotice())
         assertEquals(
             requests[0].copy(maxAttempts = requests[0].maxAttempts - 1),
-            requests[1].copy(messages = requests[1].messages.drop(1)),
+            requests[1].copy(messages = requests[1].messages.dropLast(1)),
         )
     }
 
@@ -720,11 +745,13 @@ class TaskRunnerTest {
 
         assertEquals(listOf("safe"), executed)
         assertEquals(3, requests.size)
-        assertEquals(listOf(Role.USER, Role.ASSISTANT, Role.TOOL), requests[1].messages.map { it.role })
-        assertEquals(Role.SYSTEM, requests[2].messages.first().role)
+        assertEquals(listOf(Role.SYSTEM, Role.USER, Role.ASSISTANT, Role.TOOL), requests[1].messages.map { it.role })
+        // The repair notice is last and from the app; everything before it is exactly what the first request carried.
+        assertEquals(Role.USER, requests[2].messages.last().role)
+        assertTrue(requests[2].isRepairOrDeclineNotice())
         assertEquals(
             requests[1].copy(maxAttempts = requests[1].maxAttempts - 1),
-            requests[2].copy(messages = requests[2].messages.drop(1)),
+            requests[2].copy(messages = requests[2].messages.dropLast(1)),
         )
         val approval = events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval
         assertEquals(risky.name, approval.call.call.name)
@@ -733,11 +760,13 @@ class TaskRunnerTest {
 
         assertEquals(listOf("safe", "risky"), executed)
         val transcript = requests[3].messages
-        assertEquals(requests[1].messages, transcript.dropLast(2))
-        assertEquals(approval.call.call, transcript[3].toolCalls.single())
-        assertEquals(approval.call.call.id, transcript[4].toolCallId)
-        assertEquals("approved result", transcript[4].content)
-        assertEquals(transcript, ContextAssembler.capture(events.state.value, id).fit()?.messages)
+        // The repair notice stays where it was first sent: the prefix of every later request only grows.
+        assertEquals(requests[2].messages, transcript.dropLast(2))
+        assertEquals(approval.call.call, transcript[5].toolCalls.single())
+        assertEquals(approval.call.call.id, transcript[6].toolCallId)
+        assertEquals("approved result", transcript[6].content)
+        // The notice is not an event, so rebuilding from the log leaves it out; the prompt differs only in its tool list.
+        assertEquals(transcript.drop(1).filterIndexed { index, _ -> index != 3 }, ContextAssembler.capture(events.state.value, id).fit()?.messages?.drop(1))
         assertIs<TaskEvent.TaskFinished>(events.state.value.last())
     }
 
@@ -766,7 +795,7 @@ class TaskRunnerTest {
         val requests = mutableListOf<LlmRequest>()
         val llm = LlmPort { sent ->
             requests += sent
-            if (sent.messages.first().role == Role.SYSTEM) {
+            if (sent.isRepairOrDeclineNotice()) {
                 flowOf(LlmChunk.TextDelta("repaired answer"), LlmChunk.Done)
             } else {
                 flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
@@ -778,7 +807,7 @@ class TaskRunnerTest {
         val second = runner.submit(request.copy(input = "second"))
         advanceUntilIdle()
 
-        assertEquals(listOf("hello", "second", "second"), requests.map { it.messages.last().content })
+        assertEquals(listOf("hello", "second", "second"), requests.map { it.input() })
         assertEquals(listOf(1, 2, 1), requests.map { it.maxAttempts })
         val firstLog = events.state.value.filter { it.taskId == first }
         assertEquals(1, firstLog.filterIsInstance<TaskEvent.ToolCallRejected>().single().callNumber)
@@ -797,7 +826,7 @@ class TaskRunnerTest {
         val invocations = mutableMapOf<String, Int>()
         val tool = FixtureTool(risk = RiskAssessment.EGRESS) { _, _ -> ToolOutcome("approved") }
         val llm = LlmPort { sent ->
-            val input = sent.messages.last { it.role == Role.USER }.content
+            val input = sent.userInput()
             val callNumber = invocations.getOrDefault(input, 0) + 1
             invocations[input] = callNumber
             if (callNumber == 2) {
@@ -933,7 +962,7 @@ class TaskRunnerTest {
         val llm = LlmPort { request ->
             flow {
                 requests += request
-                when (request.messages.last().content) {
+                when (request.input()) {
                     "A" -> {
                         emit(LlmChunk.ToolCallDelta(0, safe.name, "{}"))
                         emit(LlmChunk.ToolCallDelta(1, risky.name, "{}"))
@@ -970,7 +999,7 @@ class TaskRunnerTest {
         runCurrent()
         assertEquals(listOf("released A", "model B"), timeline)
         assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == b })
-        assertEquals(listOf("B"), requests[1].messages.map { it.content })
+        assertEquals(listOf("B"), requests[1].afterPrompt().map { it.content })
         assertFalse(runner.busy.value)
         assertEquals(null, runner.active.value)
         assertEquals(setOf(request.conversationId), runner.pendingConversations.value)
@@ -980,7 +1009,7 @@ class TaskRunnerTest {
         assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
         runCurrent()
         assertEquals(List(2) { ToolContext(a, request.conversationId, WorkspaceScope.Project("ws-1")) }, invocations)
-        assertEquals(listOf("A", "", "first result", "approved result"), requests.last().messages.map { it.content })
+        assertEquals(listOf("A", "", "first result", "approved result"), requests.last().afterPrompt().map { it.content })
         assertEquals(requests.first().tools, requests.last().tools)
         assertTrue(requests[1].tools.isEmpty())
         assertEquals(3, requests.size)
@@ -1078,7 +1107,7 @@ class TaskRunnerTest {
         }
         val llm = LlmPort { request ->
             flow {
-                when (request.messages.last().content) {
+                when (request.input()) {
                     "hello" -> emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
                     "running" -> {
                         order += "started running"
@@ -1115,7 +1144,8 @@ class TaskRunnerTest {
     @Test
     fun declineKeepsCompletedResultsAndRequestsOnlyOneTextAlternative() = runnerTest { scope ->
         val log = InMemoryEvents()
-        val priorInput = "x".repeat(101_500)
+        // Fits the first request next to the base prompt, but not the follow-up that adds the round's results.
+        val priorInput = "x".repeat(100_200)
         log.seed(
             "earlier", TaskEvent.UserMessage("earlier-u", "earlier", 0L, Origin.User, priorInput),
             TaskEvent.AssistantMessage("earlier-a", "earlier", 0L, "previous answer"),
@@ -1155,7 +1185,10 @@ class TaskRunnerTest {
         assertEquals(listOf(priorInput, "hello"), requests.first().messages.filter { it.role == Role.USER }.map { it.content })
         val followUp = requests.last()
         assertTrue(followUp.tools.isEmpty())
-        assertEquals(listOf("hello"), followUp.messages.filter { it.role == Role.USER }.map { it.content })
+        // The decline notice is the one app message, last and from the app; the user's own text is only "hello".
+        assertTrue(followUp.isRepairOrDeclineNotice())
+        assertEquals(Role.USER, followUp.messages.last().role)
+        assertEquals(listOf("hello"), followUp.messages.dropLast(1).filter { it.role == Role.USER }.map { it.content })
         val callIds = followUp.messages.single { it.toolCalls.isNotEmpty() }.toolCalls.map { it.id }
         val outcomes = followUp.messages.filter { it.role == Role.TOOL }
         assertEquals(callIds, outcomes.map { it.toolCallId })
@@ -1234,8 +1267,9 @@ class TaskRunnerTest {
         runCurrent()
 
         val saved = log.history(request.conversationId).drop(2)
-        assertEquals(2, saved.size)
-        val answer = assertIs<TaskEvent.AssistantMessage>(saved.first())
+        assertEquals(3, saved.size)
+        assertIs<TaskEvent.LlmUsage>(saved.first())
+        val answer = assertIs<TaskEvent.AssistantMessage>(saved[1])
         assertEquals("Use a separate editor.", answer.text)
         assertTrue(answer.textOnlyFallback)
         val payload = TaskEventJson.encode(answer)
@@ -1275,7 +1309,11 @@ class TaskRunnerTest {
 
             assertEquals(1, calls)
             assertEquals(0, executions)
-            val terminal = log.history(request.conversationId).drop(2).single()
+            // The request that was sent is recorded before the task ends.
+            val after = log.history(request.conversationId).drop(2)
+            assertEquals(2, after.size, "nothing follows the failure: $after")
+            val (usage, terminal) = after
+            assertEquals(1, assertIs<TaskEvent.LlmUsage>(usage).callNumber)
             assertEquals(reason, assertIs<TaskEvent.TaskFailed>(terminal).reason)
         }
     }
@@ -1424,7 +1462,7 @@ class TaskRunnerTest {
         val tool = FixtureTool(risk = RiskAssessment.EGRESS) { _, _ -> error("Unexpected dispatch") }
         val llm = LlmPort { request ->
             flow {
-                if (request.messages.last().content == "blocker") {
+                if (request.input() == "blocker") {
                     running.await()
                     emit(LlmChunk.TextDelta("done"))
                 } else {
@@ -1795,7 +1833,7 @@ class TaskRunnerTest {
 
     private fun toolReply(tool: Tool) = LlmPort { request ->
         flow {
-            if (request.messages.last().role == Role.TOOL) {
+            if (request.messages.last { !it.content.startsWith("[Message from the app") }.role == Role.TOOL) {
                 emit(LlmChunk.TextDelta("answer"))
             } else {
                 emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
@@ -1833,7 +1871,7 @@ class TaskRunnerTest {
         val events = InMemoryEvents()
         val seen = mutableListOf<String>()
         val llm = LlmPort { req ->
-            seen += req.messages.map { it.content }
+            seen += req.afterPrompt().map { it.content }
             flow {
                 emit(LlmChunk.Routed("p", "m"))
                 emit(LlmChunk.TextDelta("Hel"))
@@ -1847,8 +1885,12 @@ class TaskRunnerTest {
         advanceUntilIdle()
 
         val types = events.state.value.map { it::class.simpleName }
-        assertEquals(listOf("TaskQueued", "UserMessage", "AssistantMessage", "TaskFinished"), types)
-        assertEquals("Hello!", (events.state.value[2] as TaskEvent.AssistantMessage).text)
+        // The usage of the one request is recorded before the answer and the terminal event, without numbers when none came.
+        assertEquals(listOf("TaskQueued", "UserMessage", "LlmUsage", "AssistantMessage", "TaskFinished"), types)
+        val usage = events.state.value[2] as TaskEvent.LlmUsage
+        assertEquals(listOf(1, "p", "m"), listOf(usage.callNumber, usage.providerId, usage.modelId))
+        assertEquals(listOf(null, null, null, null), listOf(usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens))
+        assertEquals("Hello!", (events.state.value[3] as TaskEvent.AssistantMessage).text)
         assertEquals(listOf("hello"), seen)
         assertEquals(null, runner.live.value)
     }
@@ -1886,9 +1928,9 @@ class TaskRunnerTest {
         val order = mutableListOf<String>()
         val llm = LlmPort { req ->
             flow {
-                order += "start:${req.messages.last().content}"
+                order += "start:${req.input()}"
                 emit(LlmChunk.TextDelta("x"))
-                order += "end:${req.messages.last().content}"
+                order += "end:${req.input()}"
                 emit(LlmChunk.Done)
             }
         }
@@ -1908,7 +1950,7 @@ class TaskRunnerTest {
         val llm = LlmPort { req ->
             flow {
                 if (calls++ == 0) throw IllegalStateException("adapter blew up")
-                emit(LlmChunk.TextDelta("fine:" + req.messages.last().content))
+                emit(LlmChunk.TextDelta("fine:" + req.input()))
                 emit(LlmChunk.Done)
             }
         }
@@ -1973,7 +2015,7 @@ class TaskRunnerTest {
         val called = mutableListOf<String>()
         val llm = LlmPort { req ->
             flow {
-                val input = req.messages.last().content
+                val input = req.input()
                 called += input
                 if (input == "first") gate.await()
                 emit(LlmChunk.TextDelta("done"))
@@ -2001,7 +2043,7 @@ class TaskRunnerTest {
         val last = CompletableDeferred<Unit>()
         val llm = LlmPort { request ->
             flow {
-                when (request.messages.last().content) {
+                when (request.input()) {
                     "first" -> first.await()
                     "last" -> last.await()
                 }
@@ -2115,7 +2157,7 @@ class TaskRunnerTest {
         val requests = mutableListOf<List<LlmMessage>>()
         val llm = LlmPort { req ->
             requests += req.messages
-            flow { emit(LlmChunk.TextDelta("re:" + req.messages.last().content)); emit(LlmChunk.Done) }
+            flow { emit(LlmChunk.TextDelta("re:" + req.input())); emit(LlmChunk.Done) }
         }
         val runner = runnerFor(llm, events, scope)
 
@@ -2125,8 +2167,10 @@ class TaskRunnerTest {
 
         assertEquals(
             listOf(LlmMessage(Role.USER, "a"), LlmMessage(Role.ASSISTANT, "re:a"), LlmMessage(Role.USER, "b")),
-            requests[1],
+            requests[1].drop(1),
         )
+        // The second request starts with every message of the first: the prefix is byte-stable between turns.
+        assertEquals(requests[0], requests[1].take(requests[0].size))
     }
 
     private fun queued(t: String) = TaskEvent.TaskQueued("q-$t", t, 0L)
@@ -2219,7 +2263,7 @@ class TaskRunnerTest {
         val gate = CompletableDeferred<Unit>()
         val llm = LlmPort { req ->
             flow {
-                if (req.messages.last().content == "a") gate.await()
+                if (req.input() == "a") gate.await()
                 emit(LlmChunk.TextDelta("x"))
                 emit(LlmChunk.Done)
             }
@@ -2282,7 +2326,7 @@ class TaskRunnerTest {
         val events = InMemoryEvents()
         val llm = LlmPort { req ->
             flow {
-                if (req.messages.last().content == "a") awaitCancellation()
+                if (req.input() == "a") awaitCancellation()
                 emit(LlmChunk.TextDelta("b-answer"))
                 emit(LlmChunk.Done)
             }

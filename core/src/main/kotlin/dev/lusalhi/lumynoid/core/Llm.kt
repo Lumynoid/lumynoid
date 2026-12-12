@@ -7,11 +7,23 @@ import kotlinx.serialization.Serializable
 
 enum class Role { SYSTEM, USER, ASSISTANT, TOOL }
 
+/**
+ * A provider's own record of a reply's reasoning, handed back to the same provider unchanged within one task. [:core] never reads,
+ * shows, stores or logs it; it lives in memory with the task's running context only (AD-11).
+ */
+class Reasoning(val payload: String) {
+    override fun equals(other: Any?) = other is Reasoning && other.payload == payload
+    override fun hashCode() = payload.hashCode()
+    override fun toString() = "Reasoning(opaque)"
+}
+
 data class LlmMessage(
     val role: Role,
     val content: String,
     val toolCalls: List<ToolCall> = emptyList(),
     val toolCallId: String? = null,
+    /** Only an assistant message that requested tools in the running task carries it; null everywhere else. */
+    val reasoning: Reasoning? = null,
 )
 
 data class LlmRequest(
@@ -36,7 +48,10 @@ data class ContextRequest(
     val requireCompleteText: Boolean = false,
     val maxAttempts: Int = Int.MAX_VALUE,
 ) {
-    internal fun append(event: TaskEvent.ToolCallRequested) = assembler.appendToCurrent(event.toLlmMessage())
+    internal fun append(event: TaskEvent.ToolCallRequested, reasoning: Reasoning? = null) =
+        assembler.appendToCurrent(event.toLlmMessage().copy(reasoning = reasoning))
+    /** Keeps an app instruction in place for the rest of the task, so the prefix of later requests only grows. */
+    internal fun appendInstruction(message: LlmMessage) = assembler.appendToCurrent(message)
     internal fun append(event: TaskEvent.ToolResult) = assembler.appendToCurrent(event.toLlmMessage())
 
     /** Null when even the mandatory context does not fit. Convert to transcript before sizing if needed. */
@@ -85,7 +100,19 @@ sealed interface LlmChunk {
         val nameFragment: String? = null,
         val argumentsFragment: String? = null,
     ) : LlmChunk
-    data class Usage(val promptTokens: Int, val completionTokens: Int) : LlmChunk
+    /**
+     * Token counts of one provider request; each is null when the provider did not report it. [promptTokens] is the total input
+     * and includes [cacheReadTokens] and [cacheWriteTokens]. A later chunk of the same request replaces an earlier one.
+     */
+    data class Usage(
+        val promptTokens: Int? = null,
+        val completionTokens: Int? = null,
+        val cacheReadTokens: Int? = null,
+        val cacheWriteTokens: Int? = null,
+    ) : LlmChunk
+
+    /** The reasoning of the reply being streamed, sent before [Done]; the runner only passes it on with the tool calls. */
+    data class ReasoningRecord(val reasoning: Reasoning) : LlmChunk
     data object Done : LlmChunk
 
     /** Terminal: the stream failed. Collectors stop after this chunk. */

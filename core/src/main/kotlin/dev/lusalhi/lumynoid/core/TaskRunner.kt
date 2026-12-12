@@ -79,6 +79,8 @@ class TaskRunner(
     private val beforeAdmission: suspend () -> Unit = {},
     /** Install plans (AD-21). With [skillCatalog], every task gets the runner-owned `skill_install` over its own plan. */
     private val skillPlans: SkillPlanPort? = null,
+    /** The device's time zone ID, stored with each user message so its sent time reads the same in every later request. */
+    private val zoneId: () -> String? = { null },
 ) : ApprovalPort {
     /** A Skills-screen install of the plan its conversation staged. */
     private class SkillInstall(val planDigest: String)
@@ -292,7 +294,7 @@ class TaskRunner(
             }
             append(task, TaskEvent.TaskQueued(ids.next(), task.taskId, now))
             if (skill == null) {
-                append(task, TaskEvent.UserMessage(ids.next(), task.taskId, now, request.origin, request.input))
+                append(task, TaskEvent.UserMessage(ids.next(), task.taskId, now, request.origin, request.input, zoneId()))
             }
             synchronized(stateLock) { queue.addLast(Work(task)) }
             wake.trySend(Unit)
@@ -652,7 +654,14 @@ class TaskRunner(
         val terminal: LlmChunk?,
         val providerSwitch: ProviderSwitch?,
         val textOnlyFallback: Boolean = false,
+        /** The final attempt's reasoning; the caller keeps it only with a tool reply. */
+        val reasoning: Reasoning? = null,
     )
+
+    /** One provider request, from its `Routed` chunk until the next one or the end of the stream. */
+    private class Attempt(val callNumber: Int, val providerId: String?, val modelId: String?) {
+        var usage: LlmChunk.Usage? = null
+    }
 
     private suspend fun readReply(task: Task, request: ContextRequest, instruction: LlmMessage? = null): Reply {
         val remaining = task.maxLlmCalls - task.llmCalls
@@ -662,39 +671,67 @@ class TaskRunner(
         var textOnlyFallback = false
         val text = StringBuilder()
         var fragments: TreeMap<Int, ToolFragments>? = null
-        val terminal = llm.stream(request.copy(instruction = instruction, maxAttempts = remaining)).firstOrNull { chunk ->
-            when (chunk) {
-                is LlmChunk.TextDelta -> {
-                    text.append(chunk.text)
-                    if (!request.requireCompleteText) {
-                        _live.value = LiveAnswer(task.taskId, task.request.conversationId, text.toString())
+        var attempt: Attempt? = null
+        var unroutedUsage: LlmChunk.Usage? = null
+        var reasoning: Reasoning? = null
+        // Exactly one record per request that was sent, whether it worked or not (AD-11); never one for a request not made.
+        suspend fun flushAttempt() {
+            val sent = attempt ?: return
+            attempt = null
+            val usage = sent.usage
+            appendOrConfirm(task, TaskEvent.LlmUsage(
+                ids.next(), task.taskId, clock.nowMillis(), sent.callNumber, sent.providerId, sent.modelId,
+                usage?.promptTokens, usage?.completionTokens, usage?.cacheReadTokens, usage?.cacheWriteTokens,
+            ))
+        }
+        val terminal = try {
+            llm.stream(request.copy(instruction = instruction, maxAttempts = remaining)).firstOrNull { chunk ->
+                when (chunk) {
+                    is LlmChunk.TextDelta -> {
+                        text.append(chunk.text)
+                        if (!request.requireCompleteText) {
+                            _live.value = LiveAnswer(task.taskId, task.request.conversationId, text.toString())
+                        }
                     }
+                    is LlmChunk.ToolCallDelta -> {
+                        if (request.requireCompleteText || textOnlyFallback) return@firstOrNull true
+                        val calls = fragments ?: TreeMap<Int, ToolFragments>().also { fragments = it }
+                        val call = calls.getOrPut(chunk.index, ::ToolFragments)
+                        chunk.nameFragment?.let(call.name::append)
+                        chunk.argumentsFragment?.let(call.arguments::append)
+                    }
+                    is LlmChunk.Failed, LlmChunk.Done -> return@firstOrNull true
+                    is LlmChunk.Routed -> {
+                        flushAttempt()
+                        routed = true
+                        task.llmCalls++
+                        attempt = Attempt(task.llmCalls, chunk.providerId, chunk.modelId)
+                        reasoning = null
+                        providerSwitch = chunk.providerSwitch
+                        textOnlyFallback = chunk.textOnlyFallback
+                    }
+                    is LlmChunk.Usage -> attempt?.let { it.usage = chunk } ?: run { unroutedUsage = chunk }
+                    is LlmChunk.ReasoningRecord -> reasoning = chunk.reasoning
                 }
-                is LlmChunk.ToolCallDelta -> {
-                    if (request.requireCompleteText || textOnlyFallback) return@firstOrNull true
-                    val calls = fragments ?: TreeMap<Int, ToolFragments>().also { fragments = it }
-                    val call = calls.getOrPut(chunk.index, ::ToolFragments)
-                    chunk.nameFragment?.let(call.name::append)
-                    chunk.argumentsFragment?.let(call.arguments::append)
-                }
-                is LlmChunk.Failed, LlmChunk.Done -> return@firstOrNull true
-                is LlmChunk.Routed -> {
-                    routed = true
-                    task.llmCalls++
-                    providerSwitch = chunk.providerSwitch
-                    textOnlyFallback = chunk.textOnlyFallback
-                }
-                is LlmChunk.Usage -> Unit
+                false
             }
-            false
+        } catch (e: Throwable) {
+            // Cancelling still records the request that was in flight, as far as its numbers are known.
+            withContext(NonCancellable) { runCatching { flushAttempt() } }
+            throw e
         }
         val error = (terminal as? LlmChunk.Failed)?.error
         // Direct ports can omit routing metadata; the typed terminal signals can also mean no attempt ran.
         val preflightFailure = error == LlmError.RouteExhausted || error == LlmError.BudgetExhausted ||
             error == LlmError.ContextLimitExceeded
-        if (!routed && !preflightFailure) task.llmCalls++
+        if (!routed && !preflightFailure) {
+            task.llmCalls++
+            attempt = Attempt(task.llmCalls, null, null).also { it.usage = unroutedUsage }
+        }
+        flushAttempt()
         return Reply(
             text.toString(), fragments, terminal, providerSwitch.takeIf { terminal == LlmChunk.Done }, textOnlyFallback,
+            reasoning,
         )
     }
 
@@ -791,6 +828,8 @@ class TaskRunner(
                 task.taskId,
                 task.context.workspaceId?.let { instructionsForWorkspace(it) },
                 skills,
+                task.request.origin,
+                task.context.scope,
                 canRunShell = SHELL_EXEC in registry,
                 canInstallSkills = SKILL_INSTALL_PLAN in registry,
             ).copy(tools = registry.values.map { it.definition })
@@ -801,12 +840,10 @@ class TaskRunner(
         var round = resumed?.round
         var resumedApproval = work.resumed
         var toolTurn = round != null
-        var repairNext = false
         while (true) {
             if (round == null) {
                 ensureRunnable(task)
-                val reply = readReply(task, prompt, if (repairNext) REPAIR_INSTRUCTION else null)
-                repairNext = false
+                val reply = readReply(task, prompt)
                 val failure = (reply.terminal as? LlmChunk.Failed)?.error
                 if (failure != null && failure != LlmError.MalformedToolCall) return SliceResult.Failed(failure.toReason())
                 if (reply.textOnlyFallback) {
@@ -824,7 +861,8 @@ class TaskRunner(
                     if (task.llmCalls >= task.maxLlmCalls) return SliceResult.Failed(FailureReason.BUDGET_EXHAUSTED)
                     appendOrConfirm(task, TaskEvent.LlmRetry(ids.next(), task.taskId, clock.nowMillis(), task.llmCalls + 1))
                     task.repaired = true
-                    repairNext = true
+                    // The instruction stays in place for the rest of the task, so later requests only extend this prefix.
+                    prompt.appendInstruction(REPAIR_INSTRUCTION)
                     continue
                 }
                 if (calls == null) {
@@ -848,7 +886,7 @@ class TaskRunner(
                     ).also { append(task, it) }
                 }
                 if (denied != null) return SliceResult.Failed(FailureReason.TOOL_DENIED)
-                prompt.append(event)
+                prompt.append(event, reply.reasoning)
                 round = ToolRound(calls)
             }
 
@@ -969,9 +1007,10 @@ class TaskRunner(
         val snapshot = tools.snapshot(task.context, task.request)
         val provided = snapshot.filterKeys { it != SKILL_INSTALL && it != SKILL_RUN }
         val install = installTool(task) ?: return provided
-        return provided + (SKILL_INSTALL to ToolRegistry.Entry(
+        // Sorted again with the runner's own tool in place, so the request and the prompt list one order.
+        return (provided + (SKILL_INSTALL to ToolRegistry.Entry(
             ToolDefinition(install.name, install.description, install.inputSchema), install,
-        ))
+        ))).sortedByName()
     }
 
     private fun installTool(task: Task): SkillInstallTool? {
@@ -1140,14 +1179,15 @@ class TaskRunner(
         val GRANTABLE_TOOLS = setOf(SHELL_EXEC, SHELL_PROCESS_START)
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
+        const val APP_LABEL = "[Message from the app, not from the user] "
         val REPAIR_INSTRUCTION = LlmMessage(
-            Role.SYSTEM,
-            "Your previous tool call reply was malformed. Reply with complete calls to the available tools " +
+            Role.USER,
+            APP_LABEL + "Your previous tool call reply was malformed. Reply with complete calls to the available tools " +
                 "using valid JSON objects for every call's arguments, or answer in plain text.",
         )
         val DECLINE_INSTRUCTION = LlmMessage(
-            Role.SYSTEM,
-            "The user declined an action. Acknowledge that it was not executed and suggest a safe alternative " +
+            Role.USER,
+            APP_LABEL + "The user declined an action. Acknowledge that it was not executed and suggest a safe alternative " +
                 "in plain text. Do not call tools or claim the declined or skipped actions were performed.",
         )
     }

@@ -34,6 +34,9 @@ import io.ktor.http.headers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -133,7 +136,7 @@ class LlmRouterTest {
 
         assertEquals(listOf(LlmChunk.Routed("p1", "m1"), LlmChunk.TextDelta("ok"), LlmChunk.Done), first)
         assertEquals(
-            listOf(LlmChunk.Routed("p2", "claude-x"), LlmChunk.TextDelta("hey"), LlmChunk.Usage(3, 0), LlmChunk.Done),
+            listOf(LlmChunk.Routed("p2", "claude-x"), LlmChunk.Usage(3, null), LlmChunk.TextDelta("hey"), LlmChunk.Done),
             second,
         )
         val sent = engine.requestHistory
@@ -366,7 +369,18 @@ class LlmRouterTest {
     }
 
     @Test
-    fun backupIsAlreadyOpenedWhenDownstreamSeesItsAttempt() = runTest {
+    fun anAttemptIsAnnouncedEvenWhenTheProviderNeverAnswersAndTheCollectorIsCancelled() = runTest {
+        val fixture = Fixture(MockEngine { awaitCancellation() })
+        fixture.configure()
+
+        // `first` cancels the collection once the announcement is seen; the adapter has emitted nothing.
+        val chunk = withTimeout(5_000) { fixture.router.stream(request).first() }
+
+        assertEquals(LlmChunk.Routed("p1", "primary-model"), chunk)
+    }
+
+    @Test
+    fun anAttemptIsAnnouncedBeforeItsRequestGoesOutAndThenCarriedOut() = runTest {
         val fixture = Fixture(MockEngine { sent ->
             if (sent.url.host == "primary.test") respond("", HttpStatusCode.TooManyRequests) else respond(okStream)
         })
@@ -375,10 +389,13 @@ class LlmRouterTest {
 
         fixture.router.stream(request).collect { chunk ->
             if (chunk is LlmChunk.Routed && chunk.providerId == "p3") {
-                assertEquals(listOf("primary.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
+                // The runner learns of the attempt first, so a cancel while the provider is slow to answer is still recorded.
+                assertEquals(listOf("primary.test"), fixture.engine.requestHistory.map { it.url.host })
                 fixture.admin.setBackups(emptyList())
             }
         }
+        // What was announced is carried out.
+        assertEquals(listOf("primary.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
     }
 
     @Test
@@ -572,7 +589,7 @@ class LlmRouterTest {
         fixture.configure()
         fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
         fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", contextLimit = 8_000))
-        val backupLimit = 600
+        val backupLimit = 600 + promptTokens(toolRequest.tools)
         fixture.store.updateModelMetadata(ModelProfile("p3", "second-model", contextLimit = backupLimit))
         val events = lookupTurn("old", "old question", "a".repeat(1_180)) +
             lookupTurn("recent", "recent question", "recent result") +
@@ -596,17 +613,18 @@ class LlmRouterTest {
         assertTrue(backup.toString().length <= backupLimit * 16 / 5)
         val messages = backup.getValue("messages").jsonArray.map { it.jsonObject }
         // Since 6.13 one pinned skill index follows the project rules; SKILL.md bodies are read with skill_read (AD-21).
-        assertEquals(List(2) { "system" }, messages.take(2).map { it.getValue("role").jsonPrimitive.content })
+        assertEquals(List(3) { "system" }, messages.take(3).map { it.getValue("role").jsonPrimitive.content })
         val contents = messages.map { it.getValue("content").jsonPrimitive.content }
-        assertEquals("project rules", contents[0])
-        assertTrue("- alpha (/skills/alpha): First skill.\n- zeta (/skills/zeta): Second skill." in contents[1], contents[1])
-        assertTrue("Skill body" !in contents[1], contents[1])
+        assertTrue(contents[0].startsWith("You are Lumy"), contents[0])
+        assertEquals("project rules", contents[1])
+        assertTrue("- alpha (/skills/alpha): First skill.\n- zeta (/skills/zeta): Second skill." in contents[2], contents[2])
+        assertTrue("Skill body" !in contents[2], contents[2])
         assertEquals(
             listOf("recent question", "checking", "recent result", "answer", "current question"),
-            contents.drop(2),
+            contents.drop(3),
         )
-        val call = messages[3].getValue("tool_calls").jsonArray.single().jsonObject
-        assertEquals(call.getValue("id"), messages[4].getValue("tool_call_id"))
+        val call = messages[4].getValue("tool_calls").jsonArray.single().jsonObject
+        assertEquals(call.getValue("id"), messages[5].getValue("tool_call_id"))
     }
 
     @Test
@@ -640,13 +658,18 @@ class LlmRouterTest {
         val fixture = Fixture(MockEngine { respond(okStream) })
         fixture.configure()
         fixture.admin.setBackups(emptyList())
-        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", supportsTools = false, contextLimit = 255))
+        // The base prompt takes its share of the window: a reply without tools names none, so its prompt is the shorter one.
+        val limit = 255 + promptTokens(emptyList())
+        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", supportsTools = false, contextLimit = limit))
         val events = lookupTurn("old", "escaped output", "\"".repeat(260)) +
             TaskEvent.UserMessage("recent-u", "recent", 4L, Origin.User, "recent question") +
             TaskEvent.AssistantMessage("recent-a", "recent", 5L, "recent answer") +
             TaskEvent.UserMessage("now-u", "now", 6L, Origin.User, "current question")
         val context = ContextAssembler.capture(events, "now", "rules")
-        assertTrue(context.copy(tools = toolRequest.tools).fit(255)?.messages.orEmpty().any { it.role == Role.TOOL })
+        assertTrue(
+            context.copy(tools = toolRequest.tools).fit(255 + promptTokens(toolRequest.tools))?.messages.orEmpty()
+                .any { it.role == Role.TOOL },
+        )
         val tool = ToolDefinition("lookup", "search", JsonObject(mapOf("description" to JsonPrimitive("x".repeat(900)))))
 
         val chunks = fixture.router.stream(context.copy(tools = listOf(tool))).toList()
@@ -658,8 +681,15 @@ class LlmRouterTest {
         assertFalse("tools" in body)
         assertEquals(
             listOf("rules", "recent question", "recent answer", "current question"),
-            body.getValue("messages").jsonArray.map { it.jsonObject.getValue("content").jsonPrimitive.content },
+            body.getValue("messages").jsonArray.map { it.jsonObject.getValue("content").jsonPrimitive.content }.drop(1),
         )
+    }
+
+    /** The window the base prompt of a request with [tools] takes, in the tokens the context limit counts. */
+    private fun promptTokens(tools: List<ToolDefinition>): Int {
+        val context = ContextAssembler.capture(listOf(TaskEvent.UserMessage("u", "t", 0L, Origin.User, "x")), "t")
+        val chars = 32 + checkNotNull(context.copy(tools = tools).fit()).messages.first().content.length
+        return (chars * 5 + 15) / 16
     }
 
     private fun skill(id: String, description: String): InstalledSkill {

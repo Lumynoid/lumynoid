@@ -19,12 +19,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Streams chat completions from any OpenAI Chat Completions-compatible endpoint (AD-11), written
  * directly on Ktor with no vendor SDK. The API key travels only in the `Authorization` header.
  */
 class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
+    /** Base URLs that refused `stream_options` once; they are not asked again until the app restarts. */
+    private val withoutUsageOption: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     override fun stream(
         baseUrl: String,
@@ -33,7 +36,29 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
         request: LlmRequest,
         onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
     ): Flow<LlmChunk> = flow {
-        val body = ChatRequest(
+        val endpoint = baseUrl.trimEnd('/')
+        var sendUsageOption = endpoint !in withoutUsageOption
+        while (true) {
+            val resent = streamPost(
+                client,
+                joinUrl(baseUrl, "/chat/completions"),
+                wireJson.encodeToString(ChatRequest.serializer(), chatRequest(baseUrl, model, request, sendUsageOption)),
+                offersTools = request.tools.isNotEmpty(),
+                auth = { header(HttpHeaders.Authorization, "Bearer $apiKey") },
+                kind = ProviderKind.OPENAI_COMPATIBLE,
+                onRateLimits = onRateLimits,
+                // An endpoint that names the option in its refusal is asked again without it, as the same attempt.
+                resend = if (sendUsageOption) { status, body ->
+                    ((status == 400 || status == 422) && body.rejectsUsageOption()).also { if (it) withoutUsageOption += endpoint }
+                } else null,
+            ) { readStream(it, request) }
+            if (!resent) return@flow
+            sendUsageOption = false
+        }
+    }
+
+    private fun chatRequest(baseUrl: String, model: String, request: LlmRequest, includeUsage: Boolean): ChatRequest =
+        ChatRequest(
             model = model,
             messages = request.messages.map { message ->
                 ChatMessage(
@@ -46,20 +71,16 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 )
             },
             stream = true,
+            streamOptions = if (includeUsage) StreamOptions(includeUsage = true) else null,
             tools = request.tools.map { tool ->
                 FunctionTool("function", FunctionDefinition(tool.name, tool.description, tool.inputSchema))
             },
+            // OpenRouter caches an Anthropic model only on request (AD-11); every other endpoint caches by prefix alone.
+            cacheControl = if (isOpenRouterEndpoint(baseUrl) && model.startsWith("anthropic/")) CacheControl("ephemeral") else null,
         )
-        streamPost(
-            client,
-            joinUrl(baseUrl, "/chat/completions"),
-            wireJson.encodeToString(ChatRequest.serializer(), body),
-            offersTools = request.tools.isNotEmpty(),
-            auth = { header(HttpHeaders.Authorization, "Bearer $apiKey") },
-            kind = ProviderKind.OPENAI_COMPATIBLE,
-            onRateLimits = onRateLimits,
-        ) { readStream(it, request) }
-    }
+
+    private fun String.rejectsUsageOption(): Boolean =
+        contains("stream_options", ignoreCase = true) || contains("include_usage", ignoreCase = true)
 
     override suspend fun models(baseUrl: String, apiKey: String): ModelListResult =
         client.listModelCatalog(joinUrl(baseUrl, "/models"), readOpenRouterMetadata = isOpenRouterEndpoint(baseUrl)) {
@@ -70,6 +91,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
         var doneMarker = false
         var finishReason: String? = null
         var malformed = false
+        var usage: LlmChunk.Usage? = null
         val calls = mutableMapOf<Int, CallProgress>()
         response.readDataLines { payload ->
             if (payload == "[DONE]") {
@@ -79,6 +101,12 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             val chunk = wireJson.decodeFromString(StreamChunk.serializer(), payload)
             val choice = chunk.choices.firstOrNull()
             val rejectsTools = chunk.error != null && request.tools.isNotEmpty() && chunk.error.hasToolRejectionMessage()
+            // A frame that reports usage is passed on at once, so a stream that breaks later has still told what it used; the
+            // last one wins.
+            chunk.usage?.toChunk()?.takeIf { it != usage }?.let {
+                usage = it
+                emit(it)
+            }
             if (!rejectsTools && (chunk.error != null || choice?.finishReason == "error")) {
                 emit(LlmChunk.Failed(LlmError.Server))
                 return
@@ -111,7 +139,6 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 return
             }
             if (finishReason == null) finishReason = choice?.finishReason
-            chunk.usage?.let { emit(LlmChunk.Usage(it.promptTokens, it.completionTokens)) }
             true
         }
         val error = when {
@@ -143,8 +170,17 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
         val model: String,
         val messages: List<ChatMessage>,
         val stream: Boolean,
+        @SerialName("stream_options") val streamOptions: StreamOptions? = null,
         val tools: List<FunctionTool> = emptyList(),
+        @SerialName("cache_control") val cacheControl: CacheControl? = null,
     )
+
+    @Serializable
+    private class StreamOptions(@SerialName("include_usage") val includeUsage: Boolean)
+
+    // The type has no default, so it is always written: the wire format omits properties that equal their default.
+    @Serializable
+    private class CacheControl(val type: String)
 
     @Serializable
     private class ChatMessage(
@@ -202,7 +238,24 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
 
     @Serializable
     private class UsageDto(
-        @SerialName("prompt_tokens") val promptTokens: Int = 0,
-        @SerialName("completion_tokens") val completionTokens: Int = 0,
+        @SerialName("prompt_tokens") val promptTokens: Int? = null,
+        @SerialName("completion_tokens") val completionTokens: Int? = null,
+        @SerialName("prompt_tokens_details") val promptTokensDetails: PromptDetails? = null,
+        /** DeepSeek's own name for the cached part of the prompt. */
+        @SerialName("prompt_cache_hit_tokens") val promptCacheHitTokens: Int? = null,
+    ) {
+        /** Null when the frame reports no count at all. The prompt total already includes the cached tokens. */
+        fun toChunk(): LlmChunk.Usage? {
+            val cached = promptTokensDetails?.cachedTokens ?: promptCacheHitTokens
+            val written = promptTokensDetails?.cacheWriteTokens
+            if (promptTokens == null && completionTokens == null && cached == null && written == null) return null
+            return LlmChunk.Usage(promptTokens, completionTokens, cached, written)
+        }
+    }
+
+    @Serializable
+    private class PromptDetails(
+        @SerialName("cached_tokens") val cachedTokens: Int? = null,
+        @SerialName("cache_write_tokens") val cacheWriteTokens: Int? = null,
     )
 }

@@ -6,7 +6,9 @@ import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
 import dev.lusalhi.lumynoid.core.ProviderKind
+import dev.lusalhi.lumynoid.core.Reasoning
 import dev.lusalhi.lumynoid.core.Role
+import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestBuilder
@@ -16,19 +18,28 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.security.MessageDigest
+import java.util.TreeMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Streams answers from the Anthropic Messages API (AD-11), written directly on Ktor with no vendor SDK.
  * Only an API key is used (C10); it travels only in the `x-api-key` header.
  */
 class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
+
+    /** Endpoint and model pairs that refused replayed thinking once; they get none until the app restarts. */
+    private val thinkingRefused: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     override fun stream(
         baseUrl: String,
@@ -37,38 +48,124 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         request: LlmRequest,
         onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
     ): Flow<LlmChunk> = flow {
-        val turns = try {
-            request.messages.toTurns(textOnly = request.tools.isEmpty())
-        } catch (_: IllegalArgumentException) {
-            emit(LlmChunk.Failed(LlmError.MalformedToolCall))
-            return@flow
+        val route = Route(baseUrl.trimEnd('/'), model)
+        var replay = request.tools.isNotEmpty() && route.key !in thinkingRefused
+        while (true) {
+            val prepared = try {
+                prepare(route, request, replay)
+            } catch (_: IllegalArgumentException) {
+                emit(LlmChunk.Failed(LlmError.MalformedToolCall))
+                return@flow
+            }
+            val resent = streamPost(
+                client,
+                joinUrl(baseUrl, "/messages"),
+                prepared.body,
+                offersTools = request.tools.isNotEmpty(),
+                auth = { authenticate(apiKey) },
+                kind = ProviderKind.ANTHROPIC,
+                onRateLimits = onRateLimits,
+                // A refusal that names thinking or its signature is asked again without the replayed blocks, as the same attempt.
+                resend = if (prepared.replayedThinking) { status, body ->
+                    (status == 400 && body.rejectsThinking()).also { if (it) thinkingRefused += route.key }
+                } else null,
+            ) { readStream(it, request, prepared, captureThinking = route.key !in thinkingRefused) }
+            if (!resent) return@flow
+            replay = false
+        }
+    }
+
+    private class Route(val endpoint: String, val model: String) {
+        val key = "$endpoint $model"
+    }
+
+    /** [prefixHash] covers everything this request carries, so a reply's thinking can be tied to it for the next one. */
+    private class Prepared(val body: String, val prefixHash: String, val replayedThinking: Boolean)
+
+    private fun prepare(route: Route, request: LlmRequest, replay: Boolean): Prepared {
+        val system = request.messages.filter { it.role == Role.SYSTEM && it.content.isNotBlank() }.map { it.content }
+        val tools = request.tools.map { tool -> ToolDefinition(tool.name, tool.description, tool.inputSchema) }
+        val textOnly = request.tools.isEmpty()
+        var replayed = false
+        val turns = request.messages.toTurns(textOnly, replay && !textOnly) { message, before ->
+            replayBlocks(message) { prefixHash(route, system, tools, before) }?.also { replayed = true }
         }
         val body = MessagesRequest(
-            model = model,
+            model = route.model,
             maxTokens = MAX_TOKENS,
             stream = true,
-            // Anthropic takes system text beside the turns.
-            system = request.messages.filter { it.role == Role.SYSTEM }.joinToString("\n\n") { it.content }.ifBlank { null },
-            messages = turns,
-            tools = request.tools.map { tool ->
-                ToolDefinition(tool.name, tool.description, tool.inputSchema)
-            },
+            // Anthropic takes system text beside the turns, one block per app message; the last one carries the cache marker.
+            system = system.mapIndexed { index, text ->
+                SystemBlock("text", text, if (index == system.lastIndex) CacheMarker.ephemeral else null)
+            }.ifEmpty { null },
+            messages = turns.withCacheMarker(),
+            tools = tools.mapIndexed { index, tool -> if (index == tools.lastIndex) tool.marked() else tool },
         )
-        streamPost(
-            client,
-            joinUrl(baseUrl, "/messages"),
+        return Prepared(
             wireJson.encodeToString(MessagesRequest.serializer(), body),
-            offersTools = request.tools.isNotEmpty(),
-            auth = { authenticate(apiKey) },
-            kind = ProviderKind.ANTHROPIC,
-            onRateLimits = onRateLimits,
-        ) { readStream(it, request) }
+            prefixHash(route, system, tools, turns),
+            replayed,
+        )
     }
+
+    /** What the model saw before a reply: endpoint, model, system, tools and every turn, without cache markers. */
+    private fun prefixHash(route: Route, system: List<String>, tools: List<ToolDefinition>, turns: List<Turn>): String {
+        val canonical = buildJsonObject {
+            put("endpoint", route.endpoint)
+            put("model", route.model)
+            put("system", JsonArray(system.map(::JsonPrimitive)))
+            put("tools", wireJson.encodeToJsonElement(ListSerializer(ToolDefinition.serializer()), tools))
+            put("messages", wireJson.encodeToJsonElement(ListSerializer(Turn.serializer()), turns))
+        }
+        return MessageDigest.getInstance("SHA-256").digest(canonical.toString().encodeToByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    /** The last block of the last turn caches everything before it; blank text and thinking blocks cannot carry the marker. */
+    private fun List<Turn>.withCacheMarker(): List<Turn> {
+        val last = lastOrNull() ?: return this
+        val content = when (val content = last.content) {
+            is JsonPrimitive -> if (content.isString && content.content.isNotBlank()) {
+                JsonArray(listOf(textBlock(content.content, marked = true)))
+            } else {
+                content
+            }
+            is JsonArray -> {
+                val tail = content.lastOrNull() as? JsonObject
+                val type = tail?.type
+                val blankText = type == "text" && (tail["text"] as? JsonPrimitive)?.content.isNullOrBlank()
+                if (tail == null || blankText || type == "thinking" || type == "redacted_thinking") {
+                    content
+                } else {
+                    JsonArray(content.dropLast(1) + JsonObject(tail + ("cache_control" to CacheMarker.json)))
+                }
+            }
+            else -> content
+        }
+        return dropLast(1) + Turn(last.role, content)
+    }
+
+    private fun textBlock(text: String, marked: Boolean = false) = buildJsonObject {
+        put("type", "text")
+        put("text", text)
+        if (marked) put("cache_control", CacheMarker.json)
+    }
+
+    private fun String.rejectsThinking(): Boolean =
+        contains("thinking", ignoreCase = true) || contains("signature", ignoreCase = true)
 
     override suspend fun models(baseUrl: String, apiKey: String): ModelListResult =
         client.listModelCatalog(joinUrl(baseUrl, "/models?limit=$MODEL_LIST_LIMIT")) { authenticate(apiKey) }
 
-    private fun List<LlmMessage>.toTurns(textOnly: Boolean): List<Turn> = buildList {
+    /**
+     * [replay] is asked for the stored thinking of each assistant message that requested tools; it gets that message and the turns
+     * before it, and returns the blocks to send in its place when they are still valid.
+     */
+    private fun List<LlmMessage>.toTurns(
+        textOnly: Boolean,
+        mayReplay: Boolean,
+        replay: (LlmMessage, List<Turn>) -> JsonArray?,
+    ): List<Turn> = buildList {
         val results = mutableListOf<JsonObject>()
         for (message in this@toTurns) {
             if (message.role == Role.SYSTEM) continue
@@ -87,7 +184,8 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
             }
             add(
                 if (message.role == Role.ASSISTANT) {
-                    Turn("assistant", message.assistantContent(textOnly))
+                    val replayed = if (mayReplay && message.reasoning != null) replay(message, this) else null
+                    Turn("assistant", replayed ?: message.assistantContent(textOnly))
                 } else {
                     Turn("user", JsonPrimitive(message.content))
                 },
@@ -103,23 +201,20 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
     private fun LlmMessage.assistantContent(textOnly: Boolean): JsonElement {
         if (toolCalls.isEmpty()) return JsonPrimitive(content)
         val blocks = JsonArray(buildList {
-            if (content.isNotEmpty()) {
-                add(buildJsonObject {
-                    put("type", "text")
-                    put("text", content)
-                })
-            }
-            for (call in toolCalls) {
-                val input = requireNotNull(parseToolArguments(call.argsJson))
-                add(buildJsonObject {
-                    put("type", "tool_use")
-                    put("id", callId(call.id))
-                    put("name", call.name)
-                    put("input", input)
-                })
-            }
+            if (content.isNotEmpty()) add(textBlock(content))
+            for (call in toolCalls) add(toolUseBlock(call))
         })
         return if (textOnly) JsonPrimitive("Earlier assistant tool requests (transcript data only): $blocks") else blocks
+    }
+
+    private fun toolUseBlock(call: ToolCall): JsonObject {
+        val input = requireNotNull(parseToolArguments(call.argsJson))
+        return buildJsonObject {
+            put("type", "tool_use")
+            put("id", callId(call.id))
+            put("name", call.name)
+            put("input", input)
+        }
     }
 
     private fun callId(localId: String) = toolCallWireId("toolu_", localId)
@@ -129,29 +224,76 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         header("anthropic-version", API_VERSION)
     }
 
-    private suspend fun FlowCollector<LlmChunk>.readStream(response: HttpResponse, request: LlmRequest) {
-        var inputTokens = 0
-        var outputTokens = 0
+    private suspend fun FlowCollector<LlmChunk>.readStream(
+        response: HttpResponse,
+        request: LlmRequest,
+        prepared: Prepared,
+        captureThinking: Boolean,
+    ) {
+        var inputTokens: Int? = null
+        var outputTokens: Int? = null
+        var cacheReadTokens: Int? = null
+        var cacheWriteTokens: Int? = null
+        // A frame that changes the counts is reported at once, so a stream that breaks later has still told what it used.
+        // The total input counts the cached parts, which Anthropic reports apart from `input_tokens`; it is unknown
+        // while `input_tokens` is.
+        var reported: LlmChunk.Usage? = null
+        suspend fun noteUsage(usage: UsageDto?) {
+            if (usage == null) return
+            usage.inputTokens?.let { inputTokens = it }
+            usage.outputTokens?.let { outputTokens = it }
+            usage.cacheReadInputTokens?.let { cacheReadTokens = it }
+            usage.cacheCreationInputTokens?.let { cacheWriteTokens = it }
+            val total = inputTokens?.let { it + (cacheReadTokens ?: 0) + (cacheWriteTokens ?: 0) }
+            if (total == null && outputTokens == null && cacheReadTokens == null && cacheWriteTokens == null) return
+            val now = LlmChunk.Usage(total, outputTokens, cacheReadTokens, cacheWriteTokens)
+            if (now != reported) {
+                reported = now
+                emit(now)
+            }
+        }
         var finished = false
         var stopReason: String? = null
         var malformed = false
         val toolBlocks = mutableMapOf<Int, ToolBlockProgress>()
+        val recorded = TreeMap<Int, RecordedBlock>()
+        var unrecordable = false
         response.readDataLines { payload ->
             val event = wireJson.decodeFromString(StreamEvent.serializer(), payload)
             val index = event.index
             when (event.type) {
-                "message_start" -> inputTokens = event.message?.usage?.inputTokens ?: inputTokens
+                "message_start" -> noteUsage(event.message?.usage)
                 "content_block_start" -> {
                     val block = event.contentBlock
-                    if (block?.type == "tool_use") {
-                        val input = block.input as? JsonObject
-                        if (index == null || index < 0 || index in toolBlocks || block.name.isNullOrBlank() ||
-                            (block.input != null && input == null)
-                        ) {
-                            malformed = true
+                    when (block?.type) {
+                        "tool_use" -> {
+                            val input = block.input as? JsonObject
+                            if (index == null || index < 0 || index in toolBlocks || block.name.isNullOrBlank() ||
+                                (block.input != null && input == null)
+                            ) {
+                                malformed = true
+                            } else {
+                                toolBlocks[index] = ToolBlockProgress(input)
+                                recorded[index] = RecordedBlock.Tool
+                                emit(LlmChunk.ToolCallDelta(index, nameFragment = block.name))
+                            }
+                        }
+                        "thinking" -> if (index != null) {
+                            recorded[index] = RecordedBlock.Thinking(
+                                StringBuilder(block.thinking.orEmpty()), StringBuilder(block.signature.orEmpty()),
+                            )
                         } else {
-                            toolBlocks[index] = ToolBlockProgress(input)
-                            emit(LlmChunk.ToolCallDelta(index, nameFragment = block.name))
+                            unrecordable = true
+                        }
+                        "redacted_thinking" -> if (index != null && block.data != null) {
+                            recorded[index] = RecordedBlock.Redacted(block.data)
+                        } else {
+                            unrecordable = true
+                        }
+                        "text" -> if (index != null) {
+                            recorded[index] = RecordedBlock.Text(StringBuilder(block.text.orEmpty()))
+                            // Text that arrives in the start block is part of the answer like any delta.
+                            block.text?.takeIf { it.isNotEmpty() }?.let { emit(LlmChunk.TextDelta(it)) }
                         }
                     }
                 }
@@ -171,7 +313,18 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                     } else if (block != null) {
                         malformed = true
                     } else {
-                        delta?.text?.takeIf { it.isNotEmpty() }?.let { emit(LlmChunk.TextDelta(it)) }
+                        val progress = index?.let(recorded::get)
+                        delta?.thinking?.let { (progress as? RecordedBlock.Thinking)?.thinking?.append(it) }
+                        delta?.signature?.let { (progress as? RecordedBlock.Thinking)?.signature?.append(it) }
+                        delta?.text?.takeIf { it.isNotEmpty() }?.let { text ->
+                            emit(LlmChunk.TextDelta(text))
+                            when {
+                                progress is RecordedBlock.Text -> progress.text.append(text)
+                                index != null && progress == null ->
+                                    recorded[index] = RecordedBlock.Text(StringBuilder(text))
+                                else -> unrecordable = true
+                            }
+                        }
                     }
                 }
                 "content_block_stop" -> {
@@ -186,7 +339,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                     }
                 }
                 "message_delta" -> {
-                    outputTokens = event.usage?.outputTokens ?: outputTokens
+                    noteUsage(event.usage)
                     stopReason = event.delta?.stopReason ?: stopReason
                 }
                 "message_stop" -> {
@@ -223,8 +376,74 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
             emit(LlmChunk.Failed(LlmError.Server))
             return
         }
-        if (inputTokens > 0 || outputTokens > 0) emit(LlmChunk.Usage(inputTokens, outputTokens))
+        // Only a reply that asks for tools continues the loop, and only that reply's thinking has to come back with it.
+        if (captureThinking && !unrecordable && toolBlocks.isNotEmpty()) {
+            thinkingRecord(prepared.prefixHash, recorded.values)?.let {
+                emit(LlmChunk.ReasoningRecord(Reasoning(it.encode())))
+            }
+        }
         emit(LlmChunk.Done)
+    }
+
+    /** Builds the blocks of an assistant reply from its stored thinking, or null when it no longer applies. */
+    private fun replayBlocks(message: LlmMessage, prefixHash: () -> String): JsonArray? {
+        val record = message.reasoning?.let { ThinkingRecord.decode(it.payload) } ?: return null
+        val tools = record.blocks.count { it.type == "tool_use" }
+        val text = record.blocks.filter { it.type == "text" }.joinToString("") { it.getValue("text").jsonPrimitive.content }
+        // The reply must still be the one that was recorded, and must follow exactly what the model saw before it.
+        if (tools != message.toolCalls.size || text != message.content || record.prefixHash != prefixHash()) return null
+        val calls = message.toolCalls.iterator()
+        return JsonArray(record.blocks.map { if (it.type == "tool_use") toolUseBlock(calls.next()) else it })
+    }
+
+    private val JsonObject.type: String? get() = (this["type"] as? JsonPrimitive)?.content
+
+    /** One content block of a reply, in the order it streamed. */
+    private sealed interface RecordedBlock {
+        class Thinking(val thinking: StringBuilder, val signature: StringBuilder) : RecordedBlock
+        class Redacted(val data: String) : RecordedBlock
+        class Text(val text: StringBuilder) : RecordedBlock
+        data object Tool : RecordedBlock
+    }
+
+    private fun RecordedBlock.toJson(): JsonObject = when (this) {
+        is RecordedBlock.Thinking -> buildJsonObject {
+            put("type", "thinking")
+            put("thinking", thinking.toString())
+            put("signature", signature.toString())
+        }
+        is RecordedBlock.Redacted -> buildJsonObject {
+            put("type", "redacted_thinking")
+            put("data", data)
+        }
+        is RecordedBlock.Text -> textBlock(text.toString())
+        // Only the place of a call is kept; the message itself holds the call.
+        RecordedBlock.Tool -> buildJsonObject { put("type", "tool_use") }
+    }
+
+    /** Null when the reply has no thinking, or a block of it could not be sent back (no signature). */
+    private fun thinkingRecord(prefixHash: String, blocks: Collection<RecordedBlock>): ThinkingRecord? {
+        if (blocks.none { it is RecordedBlock.Thinking || it is RecordedBlock.Redacted }) return null
+        if (blocks.any { it is RecordedBlock.Thinking && it.signature.isEmpty() }) return null
+        val kept = blocks.filter { it !is RecordedBlock.Text || it.text.isNotEmpty() }
+        return ThinkingRecord(prefixHash, kept.map { it.toJson() })
+    }
+
+    /**
+     * The content blocks of one tool reply in wire form, with the hash of what its request carried. It travels through `:core`
+     * as opaque text and is never stored, shown or logged.
+     */
+    @Serializable
+    private class ThinkingRecord(val prefixHash: String, val blocks: List<JsonObject>) {
+        fun encode(): String = wireJson.encodeToString(serializer(), this)
+
+        companion object {
+            fun decode(payload: String): ThinkingRecord? = try {
+                wireJson.decodeFromString(serializer(), payload)
+            } catch (_: SerializationException) {
+                null
+            }
+        }
     }
 
     private fun anthropicError(type: String?): LlmError = when (type) {
@@ -239,10 +458,26 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         val model: String,
         @SerialName("max_tokens") val maxTokens: Int,
         val stream: Boolean,
-        val system: String? = null,
+        val system: List<SystemBlock>? = null,
         val messages: List<Turn>,
         val tools: List<ToolDefinition> = emptyList(),
     )
+
+    @Serializable
+    private class SystemBlock(
+        val type: String,
+        val text: String,
+        @SerialName("cache_control") val cacheControl: CacheMarker? = null,
+    )
+
+    // The type has no default, so it is always written: the wire format omits properties that equal their default.
+    @Serializable
+    private class CacheMarker(val type: String) {
+        companion object {
+            val ephemeral = CacheMarker("ephemeral")
+            val json = buildJsonObject { put("type", "ephemeral") }
+        }
+    }
 
     @Serializable
     private class Turn(val role: String, val content: JsonElement)
@@ -252,7 +487,10 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         val name: String,
         val description: String,
         @SerialName("input_schema") val inputSchema: JsonObject,
-    )
+        @SerialName("cache_control") val cacheControl: CacheMarker? = null,
+    ) {
+        fun marked() = ToolDefinition(name, description, inputSchema, CacheMarker.ephemeral)
+    }
 
     @Serializable
     private class StreamEvent(
@@ -273,12 +511,18 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         val type: String? = null,
         val name: String? = null,
         val input: JsonElement? = null,
+        val text: String? = null,
+        val thinking: String? = null,
+        val signature: String? = null,
+        val data: String? = null,
     )
 
     @Serializable
     private class Delta(
         val type: String? = null,
         val text: String? = null,
+        val thinking: String? = null,
+        val signature: String? = null,
         @SerialName("partial_json") val partialJson: JsonElement? = null,
         @SerialName("stop_reason") val stopReason: String? = null,
     )
@@ -303,6 +547,8 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
     private class UsageDto(
         @SerialName("input_tokens") val inputTokens: Int? = null,
         @SerialName("output_tokens") val outputTokens: Int? = null,
+        @SerialName("cache_read_input_tokens") val cacheReadInputTokens: Int? = null,
+        @SerialName("cache_creation_input_tokens") val cacheCreationInputTokens: Int? = null,
     )
 
     @Serializable

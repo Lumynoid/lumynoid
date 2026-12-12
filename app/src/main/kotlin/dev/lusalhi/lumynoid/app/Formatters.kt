@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app
 
 import android.content.Context
 import android.text.format.DateFormat
+import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -10,7 +11,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
-/** Single place for formatting timestamps in `:app`, respecting the system 24-hour clock setting. */
+/** Single place for formatting numbers and timestamps in `:app`; times respect the system 24-hour clock setting. */
 internal object Formatters {
     fun formatDateTime(context: Context, epochMillis: Long, zoneId: String?): String =
         formatDateTime(epochMillis, zoneId, DateFormat.is24HourFormat(context), Locale.getDefault())
@@ -41,4 +42,7 @@ internal object Formatters {
         val timePattern = if (is24Hour) "HH:mm" else "h:mm a"
         return LocalTime.of(hour, minute).format(DateTimeFormatter.ofPattern(timePattern, locale))
     }
+
+    /** A whole number with the digit grouping of the reader's locale. */
+    internal fun formatCount(count: Long, locale: Locale): String = NumberFormat.getIntegerInstance(locale).format(count)
 }

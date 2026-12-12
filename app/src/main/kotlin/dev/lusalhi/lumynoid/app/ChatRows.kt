@@ -148,6 +148,34 @@ internal sealed interface ActionLogRow {
     }
 
     data class Notice(val event: TaskEvent, override val key: String) : ActionLogRow
+
+    /** What one task's provider requests used, counted from its stored [TaskEvent.LlmUsage] records; shown before its end notice. */
+    data class Usage(
+        override val key: String,
+        val calls: Int,
+        /** Total input, cached tokens included; null when no request of the task reported it. */
+        val inputTokens: Long? = null,
+        val cachedTokens: Long? = null,
+        val outputTokens: Long? = null,
+    ) : ActionLogRow
+}
+
+/**
+ * The token totals of one task. Every request counts as a call; each part is the sum of the requests that reported it, and a part
+ * no request reported stays null, so it is left out instead of shown as zero.
+ */
+private class UsageTotals {
+    var calls = 0
+    var input: Long? = null
+    var cached: Long? = null
+    var output: Long? = null
+
+    fun add(event: TaskEvent.LlmUsage) {
+        calls++
+        event.inputTokens?.let { input = (input ?: 0L) + it }
+        event.cacheReadTokens?.let { cached = (cached ?: 0L) + it }
+        event.outputTokens?.let { output = (output ?: 0L) + it }
+    }
 }
 
 /** A published file in its originating workspace, identified by the persisted result that named it. */
@@ -191,6 +219,7 @@ internal fun actionTarget(call: TaskEvent.RequestedToolCall, outcome: ToolOutcom
 internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildList {
     val actions = mutableMapOf<Pair<String, String>, Int>()
     val taskActions = mutableMapOf<String, MutableList<Int>>()
+    val usage = mutableMapOf<String, UsageTotals>()
     fun actionIndex(taskId: String, callId: String) = actions[taskId to callId]
     for (event in events) {
         when (event) {
@@ -269,9 +298,14 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                 if (row.approvalId != event.approvalId) continue
                 set(index, row.copy(approvalResolution = event.decision))
             }
+            is TaskEvent.LlmUsage -> usage.getOrPut(event.taskId, ::UsageTotals).add(event)
             is TaskEvent.TaskFinished, is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> {
                 for (index in taskActions[event.taskId].orEmpty()) {
                     set(index, (get(index) as ActionLogRow.Action).copy(taskEnd = event))
+                }
+                // One line per task, just before its end notice.
+                usage.remove(event.taskId)?.let { totals ->
+                    add(ActionLogRow.Usage("usage-${event.taskId}", totals.calls, totals.input, totals.cached, totals.output))
                 }
                 add(ActionLogRow.Notice(event, event.id))
             }

@@ -275,8 +275,9 @@ internal suspend fun checkProjectInstructions(context: Context) {
         fixture.expectFinished(sibling.id, siblingTask, "sibling task while approval pending")
         val siblingRequests = fixture.llm.requests(inputSibling)
         expectEquals(1, siblingRequests.size, "sibling LLM invocations")
-        expectEquals(Role.SYSTEM, siblingRequests[0].messages.first().role, "sibling request leads with instructions")
-        expectEquals(new, siblingRequests[0].messages.first().content, "sibling reads new instructions")
+        // The app's base prompt leads; the project's instructions are the next system message.
+        expectEquals(Role.SYSTEM, siblingRequests[0].messages[1].role, "sibling request carries instructions after the base prompt")
+        expectEquals(new, siblingRequests[0].messages[1].content, "sibling reads new instructions")
         expect(
             siblingRequests[0].messages.none { inputOverwrite in it.content || before in it.content || after in it.content },
             "sibling request carries no owner context",
@@ -289,8 +290,8 @@ internal suspend fun checkProjectInstructions(context: Context) {
         expectEquals(after, File(fixture.workspaceDir(project.workspaceId), "notes.txt").readText(), "approved overwrite applied")
         val requests = fixture.llm.requests(inputOverwrite)
         expectEquals(3, requests.size, "overwrite LLM invocations")
-        expectEquals(old, requests[1].messages.first().content, "captured request uses old instructions")
-        expectEquals(old, requests[2].messages.first().content, "resume continues under old instructions")
+        expectEquals(old, requests[1].messages[1].content, "captured request uses old instructions")
+        expectEquals(old, requests[2].messages[1].content, "resume continues under old instructions")
         expect(requests[2].messages.none { new in it.content }, "resume never picks up new instructions")
         expect(requests[2].messages.none { inputSibling in it.content }, "resume carries no sibling history")
 
@@ -299,7 +300,7 @@ internal suspend fun checkProjectInstructions(context: Context) {
         fixture.expectFinished(chat.id, nextTask, "next task")
         val nextRequests = fixture.llm.requests(inputNext)
         expectEquals(1, nextRequests.size, "next task LLM invocations")
-        expectEquals(new, nextRequests[0].messages.first().content, "next task reads new instructions")
+        expectEquals(new, nextRequests[0].messages[1].content, "next task reads new instructions")
         expect(nextRequests[0].messages.none { inputSibling in it.content }, "next task has no sibling history")
 
         // The shared limit counts Unicode code points, and rejection keeps the saved value.

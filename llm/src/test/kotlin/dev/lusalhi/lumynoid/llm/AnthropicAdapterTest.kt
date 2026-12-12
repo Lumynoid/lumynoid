@@ -23,7 +23,11 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -39,6 +43,25 @@ import kotlin.test.assertTrue
 private const val KEY = "sk-ant-SECRET-123"
 private const val BASE = "https://api.anthropic.com/v1/"
 private const val MODEL = "claude-test"
+private val EPHEMERAL = buildJsonObject { put("type", "ephemeral") }
+
+/** The same JSON as sent with every cache marker removed, and a lone text block of the last message turned back to a string. */
+private fun JsonObject.withoutCacheMarkers(): JsonObject = JsonObject(
+    filterKeys { it != "cache_control" }.mapValues { (key, value) -> value.withoutCacheMarkers(key) },
+)
+
+private fun JsonElement.withoutCacheMarkers(key: String? = null): JsonElement = when (this) {
+    is JsonObject -> withoutCacheMarkers()
+    is JsonArray -> {
+        val blocks = map { it.withoutCacheMarkers() }
+        val onlyText = blocks.singleOrNull() as? JsonObject
+        // A message that is one plain text block was a string before it became the marked last message.
+        if (key == "content" && onlyText != null && onlyText.keys == setOf("type", "text") &&
+            (onlyText["type"] as? JsonPrimitive)?.content == "text" && this.single().jsonObject.containsKey("cache_control")
+        ) onlyText["text"]!! else JsonArray(blocks)
+    }
+    else -> this
+}
 
 private fun events(vararg datas: String) = datas.joinToString("\n\n", postfix = "\n\n") { data ->
     val type = Regex("\"type\":\"([a-z_]+)\"").find(data)!!.groupValues[1]
@@ -83,7 +106,7 @@ class AnthropicAdapterTest {
         val chunks = run(engine)
 
         assertEquals(
-            listOf(LlmChunk.TextDelta("Hel"), LlmChunk.TextDelta("lo"), LlmChunk.Usage(12, 5), LlmChunk.Done),
+            listOf(LlmChunk.Usage(12, 1), LlmChunk.TextDelta("Hel"), LlmChunk.TextDelta("lo"), LlmChunk.Usage(12, 5), LlmChunk.Done),
             chunks,
         )
     }
@@ -119,10 +142,20 @@ class AnthropicAdapterTest {
         assertEquals(MODEL, body.getValue("model").jsonPrimitive.content)
         assertEquals("8192", body.getValue("max_tokens").jsonPrimitive.content)
         assertEquals("true", body.getValue("stream").jsonPrimitive.content)
-        assertEquals("Be brief.\n\n$firstSkill\n\n$secondSkill", body.getValue("system").jsonPrimitive.content)
+        // One block per app message, text kept exactly; only the last block of system carries the cache marker.
+        val system = body.getValue("system").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("Be brief.", firstSkill, secondSkill), system.map { it.getValue("text").jsonPrimitive.content })
+        assertEquals(listOf("text", "text", "text"), system.map { it.getValue("type").jsonPrimitive.content })
+        assertEquals(listOf(false, false, true), system.map { "cache_control" in it })
+        assertEquals(EPHEMERAL, system.last()["cache_control"])
         val turns = body.getValue("messages").jsonArray.map { it.jsonObject }
         assertEquals(listOf("user", "assistant", "user"), turns.map { it.getValue("role").jsonPrimitive.content })
-        assertEquals(listOf(JsonPrimitive("hi"), JsonPrimitive("hello"), JsonPrimitive("again")), turns.map { it["content"] })
+        assertEquals(listOf(JsonPrimitive("hi"), JsonPrimitive("hello")), turns.take(2).map { it["content"] })
+        // The last message is the third cache breakpoint, so its text is a block.
+        assertEquals(
+            listOf(buildJsonObject { put("type", "text"); put("text", "again"); put("cache_control", EPHEMERAL) }),
+            turns[2].getValue("content").jsonArray.toList(),
+        )
         assertFalse("tools" in body)
     }
 
@@ -173,7 +206,8 @@ class AnthropicAdapterTest {
         }
 
         val turns = continuation.getValue("messages").jsonArray.map { it.jsonObject }
-        assertEquals(turns.take(1), initial.getValue("messages").jsonArray.map { it.jsonObject })
+        // The first request's last message carried the cache marker; the same message later is the plain start of the next prefix.
+        assertEquals(turns.take(1), initial.getValue("messages").jsonArray.map { it.jsonObject.withoutCacheMarkers() })
         assertEquals(listOf("user", "assistant", "user"), turns.map { it.getValue("role").jsonPrimitive.content })
         val assistantBlocks = turns[1].getValue("content").jsonArray.map { it.jsonObject }
         assertEquals(listOf("text", "tool_use", "tool_use"), assistantBlocks.map { it.getValue("type").jsonPrimitive.content })
@@ -193,9 +227,10 @@ class AnthropicAdapterTest {
         assertEquals(ids.map(::JsonPrimitive), results.map { it["tool_use_id"] })
         assertEquals(JsonPrimitive("fixture:one"), results[0]["content"])
         assertFalse("content" in results[1])
-        assertEquals(turns, history.take(turns.size))
+        assertEquals(turns.dropLast(1), history.take(turns.size - 1))
+        assertEquals(turns.last().withoutCacheMarkers(), history[turns.size - 1].jsonObject.withoutCacheMarkers())
         assertEquals(JsonPrimitive("ok"), history[3].jsonObject["content"])
-        assertEquals(JsonPrimitive("Ask again"), history[4].jsonObject["content"])
+        assertEquals(JsonPrimitive("Ask again"), history[4].jsonObject["content"].let { (it as JsonArray).single().jsonObject["text"] })
     }
 
     @Test
@@ -218,7 +253,10 @@ class AnthropicAdapterTest {
             val followUp = engine.requestJson(1)
             assertFalse("tools" in followUp)
             val turns = followUp.getValue("messages").jsonArray.map { it.jsonObject }
-            assertEquals(listOf("user", "assistant", "user"), turns.map { it.getValue("role").jsonPrimitive.content })
+            // The decline notice is its own last user message, from the app.
+            assertEquals(listOf("user", "assistant", "user", "user"), turns.map { it.getValue("role").jsonPrimitive.content })
+            val notice = turns[3].getValue("content").jsonArray.single().jsonObject
+            assertTrue(notice.getValue("text").jsonPrimitive.content.startsWith("[Message from the app, not from the user] "))
             val calls = turns[1].transcriptBlocks()
             val results = turns[2].transcriptBlocks()
             assertEquals(calls.map { it["id"] }, results.map { it["tool_use_id"] })
@@ -256,7 +294,7 @@ class AnthropicAdapterTest {
         assertFalse("tools" in body)
         val turns = body.getValue("messages").jsonArray.map { it.jsonObject }
         assertEquals(listOf("user", "assistant", "user", "user"), turns.map { it.getValue("role").jsonPrimitive.content })
-        assertTrue(turns.all { it.getValue("content") is JsonPrimitive })
+        assertTrue(turns.dropLast(1).all { it.getValue("content") is JsonPrimitive })
         assertEquals(turns[1].transcriptBlocks().map { it["id"] }, turns[2].transcriptBlocks().map { it["tool_use_id"] })
     }
 
@@ -277,7 +315,7 @@ class AnthropicAdapterTest {
             listOf(
                 LlmChunk.ToolCallDelta(0, nameFragment = "web_lookup"),
                 LlmChunk.ToolCallDelta(0, argumentsFragment = "{}"),
-                LlmChunk.Usage(0, 5),
+                LlmChunk.Usage(null, 5),
                 LlmChunk.Done,
             ),
             chunks,
@@ -340,8 +378,12 @@ class AnthropicAdapterTest {
         assertEquals(2, engine.requestHistory.size)
         val original = engine.requestJson(0)
         val retry = engine.requestJson(1)
-        assertTrue(retry.getValue("system").jsonPrimitive.content.isNotBlank())
-        assertEquals(original.getValue("messages"), retry.getValue("messages"))
+        assertEquals(original.getValue("system"), retry.getValue("system"))
+        assertEquals(original.getValue("tools"), retry.getValue("tools"))
+        // The repair notice is a last user message; before it the retry is the first request, whose marker has moved on.
+        val retryTurns = retry.getValue("messages").jsonArray
+        assertEquals(original.getValue("messages").withoutCacheMarkers(), JsonArray(retryTurns.dropLast(1)).withoutCacheMarkers())
+        assertEquals("user", retryTurns.last().jsonObject.getValue("role").jsonPrimitive.content)
     }
 
     @Test
@@ -355,20 +397,21 @@ class AnthropicAdapterTest {
     @Test
     fun anEmptyReplyStillEndsInDoneAndTheRunnerDecidesWhatThatMeans() = runTest {
         val chunks = run(MockEngine { respond(events(start, stop)) })
-        assertEquals(listOf(LlmChunk.Usage(12, 0), LlmChunk.Done), chunks)
+        assertEquals(listOf(LlmChunk.Usage(12, 1), LlmChunk.Done), chunks)
     }
 
     @Test
     fun aStreamCutOffBeforeMessageStopIsAFailureNotAnAnswer() = runTest {
         val chunks = run(MockEngine { respond(events(start, delta("par"))) })
-        assertEquals(listOf(LlmChunk.TextDelta("par"), LlmChunk.Failed(LlmError.Network)), chunks)
+                // A request that was billed is still reported when the stream breaks off.
+        assertEquals(listOf(LlmChunk.Usage(12, 1), LlmChunk.TextDelta("par"), LlmChunk.Failed(LlmError.Network)), chunks)
     }
 
     @Test
     fun aMalformedStreamPayloadFailsWithServerAfterTheTextSoFar() = runTest {
         val body = events(start, delta("par")) + "event: content_block_delta\ndata: <html>not json</html>\n\n"
         val chunks = run(MockEngine { respond(body) })
-        assertEquals(listOf(LlmChunk.TextDelta("par"), LlmChunk.Failed(LlmError.Server)), chunks)
+        assertEquals(listOf(LlmChunk.Usage(12, 1), LlmChunk.TextDelta("par"), LlmChunk.Failed(LlmError.Server)), chunks)
     }
 
     @Test

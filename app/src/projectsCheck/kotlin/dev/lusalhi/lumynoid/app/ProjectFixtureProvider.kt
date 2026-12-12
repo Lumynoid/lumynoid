@@ -119,7 +119,8 @@ internal class ScriptedLlm(private val script: Map<String, List<FixtureStep>>) :
         private set
 
     override fun stream(request: LlmRequest): Flow<LlmChunk> {
-        val user = request.messages.indexOfLast { it.role == Role.USER }
+        // The app's own notices (repair, decline) are user messages too, but the script is selected by what the user typed.
+        val user = request.messages.indexOfLast { it.role == Role.USER && !it.content.startsWith("[Message from the app") }
         val input = request.messages.getOrNull(user)?.content
         val steps = input?.let { script[it] }
         var round = 0

@@ -24,14 +24,21 @@ internal fun String?.isToolRejection(): Boolean = this != null && toolRejection.
 internal fun JsonElement?.hasToolRejectionMessage(): Boolean =
     (this as? JsonObject)?.get("message").wireStringOrNull().isToolRejection()
 
-internal suspend fun HttpResponse.isToolRejection(): Boolean {
-    if (status.value != 400 && status.value != 404 && status.value != 422) return false
+/**
+ * The body of a 400, 404 or 422 answer, read once and bounded; null for any other status or for a body that is too large.
+ * One reader feeds every classifier of a rejected request, because a response body can be read only once.
+ */
+internal suspend fun HttpResponse.readRejectionBody(): String? {
+    if (status.value != 400 && status.value != 404 && status.value != 422) return null
     val source = bodyAsChannel().readRemaining(MAX_ERROR_BYTES + 1)
-    if (source.request(MAX_ERROR_BYTES + 1)) return false
-    val body = source.readString().trim()
-    if (!body.startsWith('{')) return body.isToolRejection()
+    if (source.request(MAX_ERROR_BYTES + 1)) return null
+    return source.readString().trim()
+}
+
+internal fun String.isToolRejectionBody(): Boolean {
+    if (!startsWith('{')) return isToolRejection()
     val error = try {
-        (wireJson.parseToJsonElement(body) as? JsonObject)?.get("error")
+        (wireJson.parseToJsonElement(this) as? JsonObject)?.get("error")
     } catch (_: SerializationException) {
         return false
     }

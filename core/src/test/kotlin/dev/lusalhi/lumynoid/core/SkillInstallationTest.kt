@@ -37,6 +37,13 @@ class SkillInstallationTest {
     private val sample = artifact()
     private val chat = TaskRequest(Origin.User, "chat", "hello")
 
+    /** The messages after the base prompt, which comes first as `system`; its own text is covered in BasePromptTest. */
+    private fun LlmRequest.afterPrompt(): List<LlmMessage> {
+        assertEquals(Role.SYSTEM, messages.first().role)
+        assertTrue(messages.first().content.startsWith("You are Lumy"))
+        return messages.drop(1)
+    }
+
     @Test
     fun declineAndExpiryDoNotInstallOrCallAnyAdapter() = runTest {
         val fixture = Fixture(this)
@@ -61,7 +68,7 @@ class SkillInstallationTest {
 
         runner.submit(chat)
         runCurrent()
-        assertEquals(listOf(LlmMessage(Role.SYSTEM, PROJECT_RULES), LlmMessage(Role.USER, chat.input)), fixture.requests.single().messages)
+        assertEquals(listOf(LlmMessage(Role.SYSTEM, PROJECT_RULES), LlmMessage(Role.USER, chat.input)), fixture.requests.single().afterPrompt())
     }
 
     // AD-21 supersedes 6.3: the pinned message is now the skill index, never the SKILL.md body.
@@ -112,7 +119,7 @@ class SkillInstallationTest {
             LlmMessage(Role.SYSTEM, index),
             LlmMessage(Role.USER, chat.input),
         )
-        assertEquals(listOf(expected, expected), reopened.requests.map { it.messages })
+        assertEquals(listOf(expected, expected), reopened.requests.map { it.afterPrompt() })
         assertTrue("- sample (/skills/sample): Sample skill." in index)
         assertTrue(reopened.requests.flatMap { it.messages }.none { "sample marker" in it.content })
         assertEquals(index, reopened.events.of(task).filterIsInstance<TaskEvent.AssistantMessage>().single().text)
@@ -360,7 +367,7 @@ class SkillInstallationTest {
         val task = fixture.runner().submit(chat)
         runCurrent()
         assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
-        val system = fixture.requests.single().messages.filter { it.role == Role.SYSTEM }.map { it.content }
+        val system = fixture.requests.single().afterPrompt().filter { it.role == Role.SYSTEM }.map { it.content }
         assertEquals(listOf(PROJECT_RULES, SkillIndex.message(listOf(installed(large)), false)), system)
         assertTrue(system.none { "😀" in it })
     }
@@ -375,7 +382,9 @@ class SkillInstallationTest {
         val oneIndex = SkillIndex.message(listOf(installed(first)), false)!!
         // Fill the budget exactly: 32,000 tokens * 4/5 * 4 chars, less the pinned project rules, index and fixture tool.
         val budget = (ContextAssembler.DEFAULT_CONTEXT_LIMIT * 4L / 5) * 4
-        val fixed = (32 + PROJECT_RULES.length) + (32 + oneIndex.length) + (64 + "shell_fixture".length + "Fixture tool".length + 2) + 32
+        val basePrompt = BasePrompt.render(listOf("shell_fixture"), BasePrompt.Setting(Origin.User, WorkspaceScope.Project("project")))
+        val fixed = (32 + basePrompt.length) + (32 + PROJECT_RULES.length) + (32 + oneIndex.length) +
+            (64 + "shell_fixture".length + "Fixture tool".length + 2) + 32
         val request = chat.copy(input = "x".repeat((budget - fixed).toInt()))
         val runner = fixture.runner(withPlans = false)
         val fitting = runner.submit(request)
@@ -421,10 +430,10 @@ class SkillInstallationTest {
         assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
         assertEquals(1, fixture.toolCalls)
         val original = listOf(PROJECT_RULES, SkillIndex.message(listOf(installed(previous), installed(other)), false))
-        val pinned = fixture.requests.map { request -> request.messages.filter { it.role == Role.SYSTEM }.map { it.content } }
+        val pinned = fixture.requests.map { request -> request.afterPrompt().filter { it.role == Role.SYSTEM }.map { it.content } }
         assertEquals(4, pinned.size)
         assertEquals(original, pinned[0])
-        assertEquals(original, pinned[1].drop(1)) // The repair instruction precedes the pins.
+        assertEquals(original, pinned[1]) // The repair instruction is a user message at the end, not a pin.
         assertEquals(original, pinned[2])
         assertEquals(listOf(PROJECT_RULES, SkillIndex.message(listOf(installed(sample), installed(other)), false)), pinned[3])
     }

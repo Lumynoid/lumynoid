@@ -180,20 +180,21 @@ class LlmRouter(
                 }
                 sentRequest = fitted
                 attempts++
-                var announceAttempt = true
+                // The attempt is announced before its request goes out, so a cancel while waiting for the first byte still
+                // leaves the runner knowing a request was made.
+                emit(
+                    LlmChunk.Routed(
+                        provider.id, candidate.modelId,
+                        primaryReason?.let { ProviderSwitch(primary.provider.activityName(), provider.activityName(), it) },
+                        textOnlyFallback,
+                    ),
+                )
                 var sawDelta = false
                 var retryReason: ProviderSwitchReason? = null
                 adapters.forKind(provider.kind)
                     .stream(provider.baseUrl, candidate.modelId, ready.key, fitted) { limits ->
                         recordRateLimits(candidate, limits)
                     }.collect { chunk ->
-                        if (announceAttempt) {
-                            announceAttempt = false
-                            val switch = primaryReason?.let {
-                                ProviderSwitch(primary.provider.activityName(), provider.activityName(), it)
-                            }
-                            emit(LlmChunk.Routed(provider.id, candidate.modelId, switch, textOnlyFallback))
-                        }
                         when (chunk) {
                             is LlmChunk.TextDelta, is LlmChunk.ToolCallDelta -> {
                                 sawDelta = true
@@ -331,6 +332,8 @@ private fun LlmMessage.asToolTranscript(): LlmMessage = when {
         },
         toolCalls = emptyList(),
         toolCallId = null,
+        // Reasoning only goes back with the tool calls it came with, which this message no longer carries.
+        reasoning = null,
     )
     toolCallId != null -> copy(toolCallId = null)
     else -> this

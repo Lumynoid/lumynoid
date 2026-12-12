@@ -4,9 +4,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal sealed interface ContextContributor {
-    class Pinned(val instructions: List<LlmMessage>) : ContextContributor
+    class Pinned(val instructions: List<LlmMessage>, val prompt: BasePrompt.Setting = BasePrompt.Setting()) : ContextContributor
     class Trimmable(val turns: List<ContextTurn>, val currentMessages: MutableList<LlmMessage>) : ContextContributor
 }
 
@@ -34,22 +39,26 @@ class ContextAssembler private constructor(
         remaining -= request.tools.sumOf(ToolDefinition::estimatedChars)
         remaining -= pinned.instructions.sumOf { it.estimatedChars() }
         remaining -= request.instruction?.estimatedChars() ?: 0
+        val basePrompt = LlmMessage(Role.SYSTEM, BasePrompt.render(request.tools.map { it.name }, pinned.prompt))
+        remaining -= basePrompt.estimatedChars()
         if (remaining < 0) return null
 
         var retained: ArrayDeque<List<LlmMessage>>? = null
         for (index in history.turns.indices.reversed()) {
             val messages = history.turns[index].messages.forRequest(transcript)
-            remaining -= messages.sumOf { it.estimatedChars(measureToolHistoryAsText) }
-            if (remaining < 0) break
+            val cost = messages.sumOf { it.estimatedChars(measureToolHistoryAsText) }
+            if (cost > remaining) break
+            remaining -= cost
             val kept = retained ?: ArrayDeque<List<LlmMessage>>().also { retained = it }
             kept.addFirst(messages)
         }
         val messages = buildList {
-            request.instruction?.let { add(it) }
+            add(basePrompt)
             addAll(pinned.instructions)
             retained?.forEach { addAll(it) }
-            addAll(current)
+            addAll(current.withReasoningThatFits(remaining, request.tools.isNotEmpty() && transcript == null))
             addAll(additionalResults)
+            request.instruction?.let { add(it) }
         }
         return LlmRequest(messages, request.tools, request.requireCompleteText, request.maxAttempts)
     }
@@ -63,6 +72,8 @@ class ContextAssembler private constructor(
             taskId: String,
             instructions: String? = null,
             skills: List<InstalledSkill> = emptyList(),
+            origin: Origin = Origin.User,
+            scope: WorkspaceScope? = null,
             /** True only when the task's own tool snapshot holds `shell_exec`, so the index never promises it. */
             canRunShell: Boolean = false,
             /** True only when the task's snapshot holds `skill_install_plan`, so the index names the install path it has. */
@@ -84,7 +95,7 @@ class ContextAssembler private constructor(
                 ContextContributor.Pinned(buildList {
                     instructions?.takeIf { it.isNotBlank() }?.let { add(LlmMessage(Role.SYSTEM, it)) }
                     SkillIndex.message(skills, canRunShell, canInstallSkills)?.let { add(LlmMessage(Role.SYSTEM, it)) }
-                }),
+                }, BasePrompt.Setting(origin, scope)),
                 ContextContributor.Trimmable(turns.values.filter { it.completed }, current.project(includeAnswer = false)),
             )
             return ContextRequest(snapshot)
@@ -103,7 +114,7 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
 
     fun project(includeAnswer: Boolean): MutableList<LlmMessage> =
         ArrayList<LlmMessage>().apply {
-            add(LlmMessage(Role.USER, user.text))
+            add(LlmMessage(Role.USER, user.text + SentLine.of(user)))
             tools?.let { rounds ->
                 for (request in rounds.requests) {
                     if (request.calls.isEmpty() || request.calls.any { it.call.id !in rounds.results }) continue
@@ -131,6 +142,41 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
     private class ToolRounds {
         val requests = mutableListOf<TaskEvent.ToolCallRequested>()
         val results = mutableMapOf<String, TaskEvent.ToolResult>()
+    }
+}
+
+/**
+ * Reasoning is the last thing to fit: it is sized after everything else, so it never makes a request fail and never pushes out
+ * history. Each message's reasoning is decided on its own size against what is left; one that is left out does not affect the
+ * next. A provider-side check (the adapter's prefix hash) leaves out any block that no longer applies to what precedes it.
+ */
+private fun List<LlmMessage>.withReasoningThatFits(spare: Long, allowed: Boolean): List<LlmMessage> {
+    if (none { it.reasoning != null }) return this
+    var left = if (allowed) spare else -1L
+    return map { message ->
+        val reasoning = message.reasoning ?: return@map message
+        if (reasoning.payload.length <= left) {
+            left -= reasoning.payload.length
+            message
+        } else {
+            message.copy(reasoning = null)
+        }
+    }
+}
+
+/** The sent-time line shown after a user message; it comes from the stored message, so history never changes. */
+internal object SentLine {
+    private val format = DateTimeFormatter.ofPattern("EEE yyyy-MM-dd HH:mm", Locale.ENGLISH)
+
+    /** Empty for a message without a zone, or with one this device cannot read. */
+    fun of(message: TaskEvent.UserMessage): String {
+        val id = message.zoneId ?: return ""
+        val zone = try {
+            ZoneId.of(id)
+        } catch (_: DateTimeException) {
+            return ""
+        }
+        return "\n[Sent ${format.format(Instant.ofEpochMilli(message.at).atZone(zone))}, $id]"
     }
 }
 

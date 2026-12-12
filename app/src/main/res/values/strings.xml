@@ -534,6 +534,13 @@
     <string name="action_notice_rejected">The provider returned an invalid tool call; it was discarded. (AI call %1$d)</string>
     <string name="action_notice_retry">A corrected request was prepared for AI call %1$d.</string>
     <string name="action_notice_unknown">An event could not be read.</string>
+    <plurals name="action_usage_calls">
+        <item quantity="one">%1$s AI call</item>
+        <item quantity="other">%1$s AI calls</item>
+    </plurals>
+    <string name="action_usage_in">%1$s tokens in</string>
+    <string name="action_usage_in_cached">%1$s tokens in (%2$s cached)</string>
+    <string name="action_usage_out">%1$s out</string>
     <string name="action_status_succeeded">Succeeded</string>
     <string name="action_status_failed">Failed</string>
     <string name="action_status_unconfirmed">Result recorded; success not confirmed</string>

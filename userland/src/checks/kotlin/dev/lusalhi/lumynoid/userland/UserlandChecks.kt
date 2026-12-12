@@ -1454,7 +1454,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
                 flow {
                     val message = request.messages.last()
                     if (message.role == Role.TOOL) {
-                        val followUp = afterTool[request.messages.first().content]
+                        val followUp = afterTool[request.messages.first { it.role == Role.USER }.content]
                         if (followUp != null && request.messages.count { it.role == Role.TOOL } == 1) {
                             followUp.forEachIndexed { index, call -> emit(LlmChunk.ToolCallDelta(index, call.name, call.args)) }
                         } else {
