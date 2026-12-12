@@ -10,6 +10,7 @@
   const clock = document.getElementById('clock');
   const date = document.getElementById('night-date');
   const visibleStars = document.getElementById('visible-stars');
+  const statusTime = document.querySelector('.status span');
 
   const DEG = Math.PI / 180;
   const TAU = 2 * Math.PI;
@@ -385,6 +386,7 @@
     const localTime = clockFormat.format(localMs);
     const localDate = dateFormat.format(localMs);
     clock.value = localTime;
+    statusTime.textContent = localTime;
     date.textContent = localDate;
     hour.setAttribute('aria-valuetext', `${localTime}, ${localDate}`);
 

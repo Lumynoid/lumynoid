@@ -6,7 +6,32 @@
   <meta name="theme-color" content="#07070a">
   <title>Lumynoid · Open-source AI agent for Android</title>
   <meta name="description" content="Build apps, search the web, and run Linux tools on Android. Bring your own API key. No Lumynoid account or relay server.">
+  <link rel="canonical" href="./">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Lumynoid">
+  <meta property="og:title" content="Lumynoid · Open-source AI agent for Android">
+  <meta property="og:description" content="Build apps, search the web, and run Linux tools from one chat. Try a working star map before you install.">
+  <meta property="og:image" content="https://raw.githubusercontent.com/lusalhi/lumynoid/v0.6.0/design/logo/api-bot/icon-dark-512.png">
+  <meta property="og:image:alt" content="Lumynoid’s pink flame on a black app icon">
+  <meta property="og:image:width" content="512">
+  <meta property="og:image:height" content="512">
+  <meta name="twitter:card" content="summary">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "MobileApplication",
+      "name": "Lumynoid",
+      "applicationCategory": "ProductivityApplication",
+      "operatingSystem": "Android 10 or newer (arm64-v8a)",
+      "softwareVersion": "v0.6.0",
+      "downloadUrl": "https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/lumynoid-v0.6.0.apk",
+      "license": "https://www.apache.org/licenses/LICENSE-2.0",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+    }
+  </script>
   <link rel="icon" href="art/mark.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="art/touch-icon.png">
+  <link rel="preload" as="image" href="art/nebula.webp">
   <link rel="stylesheet" href="site.css">
   <script defer src="flame-shader.js"></script>
   <script defer src="flame.js"></script>
@@ -58,14 +83,14 @@
               Open source <span>/</span> Android
             </p>
             <h1>Your AI agent.<br><em>In your pocket.</em></h1>
-            <p class="lede">Build apps, search the web, and run Linux tools on your phone. Connect directly to your AI provider with your own key.</p>
+            <p class="lede">Build apps, search the web, and run Linux tools from one chat. Bring your own API key. No Lumynoid account required.</p>
             <div class="cta">
               <a class="primary" href="https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/lumynoid-v0.6.0.apk">
                 <svg aria-hidden="true"><use href="#download"/></svg>Download APK
               </a>
               <a href="#demo">Try the demo <svg aria-hidden="true"><use href="#down"/></svg></a>
             </div>
-            <p class="release">v0.6.0 pre-release · Android 10+ · arm64</p>
+            <p class="release">v0.6.0 pre-release · Android 10+ · arm64 <a href="#install">Install guide</a></p>
           </div>
           <div class="origin">
           <svg class="handset" aria-hidden="true" viewBox="0 0 420 108" fill="none">
@@ -116,13 +141,13 @@
           </div>
         </section>
 
-        <div id="demo" class="cue"></div>
+        <div id="demo" class="cue" tabindex="-1"></div>
         <section class="build">
           <div class="pitch">
             <p class="chapter"><svg aria-hidden="true"><use href="#orbit"/></svg>01 / Example run</p>
             <h2>From a prompt<br>to a <em>planetarium.</em></h2>
             <p class="lede">Ask Lumy to turn a star catalog into a working app. It can write the code, check the math in Linux, and open the result on Android.</p>
-            <p class="tip" hidden></p>
+            <p class="tip" hidden><span></span> <a href="#edit"><span>Add a city</span><svg aria-hidden="true"><use href="#down"/></svg></a></p>
           </div>
           <div class="phone">
             <div class="glass">
@@ -144,7 +169,8 @@
                 <h3><svg aria-hidden="true"><use href="#orbit"/></svg>Night Atlas</h3>
                 <div class="location">
                   <svg aria-hidden="true"><use href="#location"/></svg>
-                  <select id="city" aria-label="City">
+                  <label class="visually-hidden" for="city">City</label>
+                  <select id="city">
                     <option value="jakarta">Jakarta</option>
                     <option value="tokyo">Tokyo</option>
                     <option value="london">London</option>
@@ -171,10 +197,10 @@
             <h2>Inside Lumynoid.</h2>
           </div>
           <div class="assembly" aria-hidden="true">
-            <img src="art/workspace.svg" class="workspace" alt="" width="300" height="580">
-            <img src="art/linux.svg" class="linux" alt="" width="300" height="580">
-            <img src="art/tools.svg" class="tools" alt="" width="300" height="580">
-            <img src="art/model.svg" class="model" alt="" width="300" height="580">
+            <img loading="lazy" src="art/workspace.svg" class="workspace" alt="" width="300" height="580">
+            <img loading="lazy" src="art/linux.svg" class="linux" alt="" width="300" height="580">
+            <img loading="lazy" src="art/tools.svg" class="tools" alt="" width="300" height="580">
+            <img loading="lazy" src="art/model.svg" class="model" alt="" width="300" height="580">
           </div>
           <dl class="layers">
             <div class="model"><dt>Model</dt><dd>Your AI provider plans the next step.</dd></div>
@@ -190,19 +216,19 @@
         <div>
           <p class="chapter"><svg aria-hidden="true"><use href="#shield"/></svg>03 / Permissions</p>
           <h2>Your key.<br><em>Your call.</em></h2>
-          <p class="lede">Connect directly to Anthropic or an OpenAI-compatible provider. No Lumynoid account or relay server.</p>
+          <p class="lede">Your phone sends requests directly to Anthropic or an OpenAI-compatible provider. No Lumynoid server sits in between.</p>
           <div class="route" aria-hidden="true">
-            <img src="art/mark.svg" alt="" width="23" height="31">
+            <img loading="lazy" src="art/mark.svg" alt="" width="23" height="31">
             <svg viewBox="0 0 154 72" preserveAspectRatio="none" aria-hidden="true">
               <path d="M0 36h39C81 36 69 12 114 12h40M39 36C81 36 69 60 114 60h40"/>
               <circle cx="4" cy="36" r="3"/><circle cx="150" cy="12" r="3"/><circle cx="150" cy="60" r="3"/>
             </svg>
             <div><span>Anthropic</span><span>OpenAI-compatible</span></div>
           </div>
-          <p class="lede">Lumy asks before replacing a file. Try adding a fifth city to Night Atlas and see what your decision changes.</p>
+          <p class="lede">Lumy asks before replacing a file and records your decision in the chat’s log. Try it here: add Reykjavík to the map or keep the original.</p>
         </div>
-        <figure class="approval">
-          <figcaption><img src="art/mark.svg" width="20" height="27" alt="">Night Atlas<span>Example edit</span></figcaption>
+        <figure class="approval" id="edit">
+          <figcaption><img loading="lazy" src="art/mark.svg" width="20" height="27" alt="">Night Atlas<span>Example edit</span></figcaption>
           <p class="request">Add Reykjavík to my star map.</p>
           <div class="patch">
             <p><svg aria-hidden="true"><use href="#file"/></svg>night-atlas.html</p>
@@ -221,13 +247,41 @@
       </div>
     </section>
 
-    <section id="faq" aria-labelledby="faq-title">
+    <section id="install">
       <div class="wrap split">
-        <h2 id="faq-title">Common questions</h2>
         <div>
+          <p class="chapter"><svg aria-hidden="true"><use href="#download"/></svg>04 / Install guide</p>
+          <h2>Your first <em>chat.</em></h2>
+          <ol class="steps" role="list">
+            <li>
+              <h3>Install the signed APK</h3>
+              <p><a href="https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/lumynoid-v0.6.0.apk">Download APK</a> from GitHub, <a href="#verify">verify the file</a>, then open it in Downloads. If Android asks, allow installs from this source and tap <strong>Install</strong>.</p>
+            </li>
+            <li>
+              <h3>Connect your AI provider</h3>
+              <p>Create an API key with <a href="https://platform.openai.com/api-keys">OpenAI</a>, <a href="https://platform.claude.com/keys/api-keys">Anthropic</a>, or <a href="https://openrouter.ai/settings/keys">OpenRouter</a>. Pick that provider in Lumynoid, paste your key, and select a model that supports tools.</p>
+            </li>
+            <li>
+              <h3>Try a web search</h3>
+              <p>“When is the next lunar eclipse visible from Jakarta? Show me your sources.”</p>
+            </li>
+          </ol>
+        </div>
+        <section id="faq" aria-labelledby="faq-title">
+          <h2 id="faq-title">Common questions</h2>
           <details>
             <summary>Is Lumynoid free?</summary>
-            <p>The app is free and open source under Apache 2.0. Your AI provider may charge for requests made with your key.</p>
+            <p>Yes. Lumynoid is free and open source under Apache 2.0. You don’t need a Lumynoid subscription. Your AI provider may charge for API requests.</p>
+          </details>
+          <details>
+            <summary>How can I verify the APK?</summary>
+            <p id="verify">Compare the SHA-256 of <code>lumynoid-v0.6.0.apk</code> with the entry in <a href="https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/SHA256SUMS">GitHub’s SHA256SUMS</a>. Don’t install a file that doesn’t match.</p>
+            <code id="digest" data-bytes="33377717" data-version="v0.6.0">fb97c7c24888da51e4d860544c63998292dadbb31b534a82860b9fcda547dd9b</code>
+            <div class="checker" hidden>
+              <label for="apk">Check your download locally. The file stays on this device.</label>
+              <input type="file" id="apk" accept=".apk,application/vnd.android.package-archive" aria-describedby="verification-result">
+              <output id="verification-result" for="apk"></output>
+            </div>
           </details>
           <details>
             <summary>Will it run on my phone?</summary>
@@ -244,13 +298,14 @@
           </details>
           <details>
             <summary>Where does my data go?</summary>
-            <p>Chat history and activity logs are stored on your phone. Your selected AI provider receives the context needed for a reply. Web searches send the approved query to the search service.</p>
+            <p>Lumynoid stores chat history and logs on your phone. Your AI provider receives the conversation context, including relevant tool results. If you enable backup providers, they may receive it too. Web searches send the approved query to the search service.</p>
+            <p>Chats in a project share files and instructions, not history. A workspace isn’t a security sandbox: only approve commands you trust.</p>
           </details>
           <details>
             <summary>How do I install updates?</summary>
             <p>Download the newer signed APK from <a href="https://github.com/lusalhi/lumynoid/releases">GitHub Releases</a> and install it over your current version. Lumynoid doesn’t auto-update.</p>
           </details>
-        </div>
+        </section>
       </div>
     </section>
 
@@ -265,17 +320,18 @@
           </a>
           <a href="https://github.com/lusalhi/lumynoid/releases/tag/v0.6.0">Release notes<svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
         </div>
-        <p class="release">v0.6.0 pre-release · 31.8 MB · arm64</p>
+        <p class="release">v0.6.0 pre-release · 31.8 MiB · arm64 <a href="#verify">Verify APK</a></p>
       </div>
     </section>
   </main>
 
   <footer>
     <div class="wrap">
-      <a class="brand" href="#top"><img src="art/mark.svg" alt="" width="22" height="29">Lumynoid</a>
+      <a class="brand" href="#top"><img loading="lazy" src="art/mark.svg" alt="" width="22" height="29">Lumynoid</a>
       <nav aria-label="Footer">
         <a href="https://github.com/lusalhi/lumynoid">GitHub</a>
         <a href="https://github.com/lusalhi/lumynoid/releases">Releases</a>
+        <a href="https://github.com/lusalhi/lumynoid/issues">Report an issue</a>
         <a href="https://github.com/lusalhi/lumynoid/blob/main/LICENSE">Apache 2.0</a>
       </nav>
     </div>
