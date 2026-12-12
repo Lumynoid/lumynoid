@@ -31,6 +31,16 @@ internal sealed interface ChatRow {
             publishedArtifacts(conversationId, resultEventId, outcome)
     }
 
+    /** The task stopped at its call limit (AD-26); the chat says so where it happened. */
+    data class LimitNotice(val event: TaskEvent.BudgetReached) : ChatRow {
+        override val key get() = event.id
+    }
+
+    /** The one Continue offer of the chat: after the last answer or failure of a task that stopped at its limit. */
+    data class Continue(val taskId: String) : ChatRow {
+        override val key get() = "continue:$taskId"
+    }
+
     data class Approval(
         val event: TaskEvent.ApprovalRequested,
         val resolution: ApprovalResolution? = null,
@@ -75,6 +85,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
                 val index = callRows.remove(event.taskId to event.callId) ?: continue
                 set(index, (get(index) as ChatRow.Activity).copy(outcome = event.outcome, resultEventId = event.id))
             }
+            is TaskEvent.BudgetReached -> add(ChatRow.LimitNotice(event))
             is TaskEvent.ApprovalRequested -> {
                 approvalRows[event.taskId] = size
                 add(ChatRow.Approval(event))
@@ -89,6 +100,18 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
             else -> Unit
         }
     }
+    continueOffer(events)?.let { add(ChatRow.Continue(it)) }
+}
+
+/**
+ * The task the chat may continue, or null. Only the last task of the chat qualifies: it stopped at its call limit and has
+ * ended, and nothing came after it, so a task that is still running or a message sent since never gets an offer (AD-26).
+ */
+internal fun continueOffer(events: List<TaskEvent>): String? {
+    val last = events.lastOrNull { it is TaskEvent.UserMessage }?.taskId ?: return null
+    val ofTask = events.filter { it.taskId == last }
+    val ended = ofTask.any { it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed || it is TaskEvent.TaskCancelled }
+    return last.takeIf { ended && ofTask.any { it is TaskEvent.BudgetReached } }
 }
 
 /** Why a requested call never produced a result of its own. */
@@ -309,7 +332,8 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                 }
                 add(ActionLogRow.Notice(event, event.id))
             }
-            is TaskEvent.ToolCallRejected, is TaskEvent.LlmRetry -> add(ActionLogRow.Notice(event, event.id))
+            is TaskEvent.ToolCallRejected, is TaskEvent.LlmRetry, is TaskEvent.BudgetReached ->
+                add(ActionLogRow.Notice(event, event.id))
             is TaskEvent.Unknown -> add(ActionLogRow.Notice(event, "unknown-$size"))
             else -> Unit
         }

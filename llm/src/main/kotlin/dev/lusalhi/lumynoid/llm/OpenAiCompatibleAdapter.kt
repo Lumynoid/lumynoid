@@ -6,7 +6,6 @@ import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.Role
-import dev.lusalhi.lumynoid.core.parseToolArguments
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.statement.HttpResponse
@@ -44,6 +43,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 joinUrl(baseUrl, "/chat/completions"),
                 wireJson.encodeToString(ChatRequest.serializer(), chatRequest(baseUrl, model, request, sendUsageOption)),
                 offersTools = request.tools.isNotEmpty(),
+                toolChoiceSent = request.forbidsCalls,
                 auth = { header(HttpHeaders.Authorization, "Bearer $apiKey") },
                 kind = ProviderKind.OPENAI_COMPATIBLE,
                 onRateLimits = onRateLimits,
@@ -75,6 +75,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             tools = request.tools.map { tool ->
                 FunctionTool("function", FunctionDefinition(tool.name, tool.description, tool.inputSchema))
             },
+            toolChoice = if (request.forbidsCalls) "none" else null,
             // OpenRouter caches an Anthropic model only on request (AD-11); every other endpoint caches by prefix alone.
             cacheControl = if (isOpenRouterEndpoint(baseUrl) && model.startsWith("anthropic/")) CacheControl("ephemeral") else null,
         )
@@ -100,6 +101,10 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             }
             val chunk = wireJson.decodeFromString(StreamChunk.serializer(), payload)
             val choice = chunk.choices.firstOrNull()
+            if (chunk.error != null && request.forbidsCalls && chunk.error.toString().mentionsToolChoice()) {
+                emit(LlmChunk.Failed(LlmError.ToolChoiceUnsupported))
+                return
+            }
             val rejectsTools = chunk.error != null && request.tools.isNotEmpty() && chunk.error.hasToolRejectionMessage()
             // A frame that reports usage is passed on at once, so a stream that breaks later has still told what it used; the
             // last one wins.
@@ -143,17 +148,19 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
         }
         val error = when {
             !doneMarker && finishReason == null -> LlmError.Network
+            // The last reply may not call tools (AD-26): whatever calls it carries are not checked, because they are dropped. Only
+            // a filtered reply is a failure.
+            request.forbidsCalls -> if (finishReason == "content_filter") LlmError.Server else null
             malformed || calls.keys.any { it !in 0 until calls.size } -> LlmError.MalformedToolCall
             calls.isEmpty() && (finishReason == "tool_calls" || finishReason == "function_call") ->
                 LlmError.MalformedToolCall
-            calls.isNotEmpty() && (finishReason == "length" || finishReason == "content_filter") ->
-                LlmError.MalformedToolCall
-            calls.values.any { !it.hasName || parseToolArguments(it.arguments.toString()) == null } ->
-                LlmError.MalformedToolCall
+            calls.isNotEmpty() && finishReason == "content_filter" -> LlmError.MalformedToolCall
+            // A call without a name maps to no call at all. Arguments that do not parse are the runner's to answer (AD-26).
+            calls.values.any { !it.hasName } -> LlmError.MalformedToolCall
             request.requireCompleteText && (finishReason == "length" || finishReason == "content_filter") -> LlmError.Server
             else -> null
         }
-        emit(if (error == null) LlmChunk.Done else LlmChunk.Failed(error))
+        emit(if (error == null) LlmChunk.Done(truncated = finishReason == "length") else LlmChunk.Failed(error))
     }
 
     private fun callId(localId: String) = toolCallWireId("call_", localId)
@@ -173,6 +180,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
         @SerialName("stream_options") val streamOptions: StreamOptions? = null,
         val tools: List<FunctionTool> = emptyList(),
         @SerialName("cache_control") val cacheControl: CacheControl? = null,
+        @SerialName("tool_choice") val toolChoice: String? = null,
     )
 
     @Serializable

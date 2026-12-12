@@ -410,7 +410,15 @@ interface SchedulerPort {
     ): RearmResult
 }
 
-const val DEFAULT_MAX_LLM_CALLS = 20
+/** The AI calls one task may make before it gives its best answer (AD-26); a limit the user saved is never changed. */
+const val DEFAULT_MAX_LLM_CALLS = 256
+
+/** The task a chat offers once a task reached its limit (AD-26): fixed app text, one task per ended task. */
+object ContinueTask {
+    const val TEXT = "Continue the task from where it stopped. Do not repeat work that is already done."
+
+    fun runKey(taskId: String) = "continue:$taskId"
+}
 
 /** App-wide limits applied when a task is submitted. */
 interface TaskSettings {

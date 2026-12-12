@@ -18,6 +18,7 @@ import dev.lusalhi.lumynoid.core.SkillFile
 import dev.lusalhi.lumynoid.core.SkillFolder
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
+import dev.lusalhi.lumynoid.core.ToolChoice
 import dev.lusalhi.lumynoid.core.ToolDefinition
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
@@ -65,7 +66,7 @@ class LlmRouterTest {
         val chunks = router.stream(request).toList()
 
         assertEquals(
-            listOf(LlmChunk.Routed("p1", "chosen/model"), LlmChunk.TextDelta("ok"), LlmChunk.Done),
+            listOf(LlmChunk.Routed("p1", "chosen/model"), LlmChunk.TextDelta("ok"), LlmChunk.Done()),
             chunks,
         )
         assertTrue(engine.requestHistory.single().body.toByteArray().decodeToString().contains("\"model\":\"chosen/model\""))
@@ -114,7 +115,7 @@ class LlmRouterTest {
             if (it is LlmChunk.Routed) admin.select("p2", "m2") // the user switches while this answer streams
         }
 
-        assertEquals(listOf(LlmChunk.Routed("p1", "m1"), LlmChunk.TextDelta("ok"), LlmChunk.Done), seen)
+        assertEquals(listOf(LlmChunk.Routed("p1", "m1"), LlmChunk.TextDelta("ok"), LlmChunk.Done()), seen)
         assertEquals(listOf("https://one.test/v1/chat/completions"), engine.requestHistory.map { it.url.toString() })
         assertEquals(ActiveModel("p2", "m2"), store.active())
     }
@@ -134,9 +135,9 @@ class LlmRouterTest {
         admin.select("p2", "claude-x")
         val second = router.stream(request).toList()
 
-        assertEquals(listOf(LlmChunk.Routed("p1", "m1"), LlmChunk.TextDelta("ok"), LlmChunk.Done), first)
+        assertEquals(listOf(LlmChunk.Routed("p1", "m1"), LlmChunk.TextDelta("ok"), LlmChunk.Done()), first)
         assertEquals(
-            listOf(LlmChunk.Routed("p2", "claude-x"), LlmChunk.Usage(3, null), LlmChunk.TextDelta("hey"), LlmChunk.Done),
+            listOf(LlmChunk.Routed("p2", "claude-x"), LlmChunk.Usage(3, null), LlmChunk.TextDelta("hey"), LlmChunk.Done()),
             second,
         )
         val sent = engine.requestHistory
@@ -169,7 +170,7 @@ class LlmRouterTest {
         assertFalse(taskLog.toString().contains(SECRET))
         assertFalse(taskLog.toString().contains("rateLimit", ignoreCase = true))
         fixture.admin.select("p2", "backup-selected")
-        assertEquals(LlmChunk.Done, fixture.router.stream(request).toList().last())
+        assertEquals(LlmChunk.Done(), fixture.router.stream(request).toList().last())
 
         val quota = fixture.router.state.value.quota
         assertEquals(listOf(RateLimitQuota(RateLimitUnit.REQUESTS, 7, 40)), quota["p1"]?.rateLimits)
@@ -206,7 +207,7 @@ class LlmRouterTest {
         assertEquals(null, fixture.router.state.value.quota["p1"])
         fixture.router.stream(request).toList()
         release.complete(Unit)
-        assertEquals(LlmChunk.Done, older.await().last())
+        assertEquals(LlmChunk.Done(), older.await().last())
         assertEquals(4L, fixture.router.state.value.quota["p1"]?.rateLimits?.single()?.remaining)
     }
 
@@ -233,7 +234,7 @@ class LlmRouterTest {
             ),
             first.filterIsInstance<LlmChunk.Routed>(),
         )
-        assertEquals(LlmChunk.Done, first.last())
+        assertEquals(LlmChunk.Done(), first.last())
         assertEquals(ProviderBlock(ProviderSwitchReason.RATE_LIMITED, 7_000), fixture.router.state.value.blocks["p1"])
         assertEquals(ProviderBlock(ProviderSwitchReason.QUOTA_EXHAUSTED), fixture.router.state.value.blocks["p3"])
         assertEquals(LlmChunk.Routed("p2", "backup-selected", switch(ProviderSwitchReason.RATE_LIMITED)),
@@ -361,7 +362,7 @@ class LlmRouterTest {
             listOf(
                 LlmChunk.Routed("p1", "primary-model"),
                 LlmChunk.Routed("p3", "second-model", switch(ProviderSwitchReason.RATE_LIMITED, "Second")),
-                LlmChunk.TextDelta("ok"), LlmChunk.Done,
+                LlmChunk.TextDelta("ok"), LlmChunk.Done(),
             ),
             chunks,
         )
@@ -522,8 +523,8 @@ class LlmRouterTest {
             LlmChunk.Routed("p2", "unknown", ProviderSwitch("OpenRouter", "Backup", ProviderSwitchReason.TOOLS_UNSUPPORTED)),
             chunks.first(),
         )
-        assertEquals(LlmChunk.Done, chunks.last())
-        assertEquals(LlmChunk.Done, router.stream(request).toList().last())
+        assertEquals(LlmChunk.Done(), chunks.last())
+        assertEquals(LlmChunk.Done(), router.stream(request).toList().last())
         assertEquals(listOf("openrouter.ai", "backup.test", "openrouter.ai"), engine.requestHistory.map { it.url.host })
         assertTrue("tools" in engine.requestJson(1))
         assertFalse("tools" in engine.requestJson(2))
@@ -542,7 +543,7 @@ class LlmRouterTest {
         val second = reloaded.stream(toolRequest).toList()
         val routed = LlmChunk.Routed("p3", "second-model", switch(ProviderSwitchReason.TOOLS_UNSUPPORTED, "Second"))
         assertEquals(listOf(LlmChunk.Routed("p1", "primary-model"), routed), first.filterIsInstance<LlmChunk.Routed>())
-        assertEquals(listOf(routed, LlmChunk.TextDelta("ok"), LlmChunk.Done), second)
+        assertEquals(listOf(routed, LlmChunk.TextDelta("ok"), LlmChunk.Done()), second)
         assertEquals(listOf("primary.test", "second.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
         assertEquals(false, fixture.store.model("p1", "primary-model")?.supportsTools)
         assertTrue(reloaded.state.value.blocks.isEmpty())
@@ -570,7 +571,7 @@ class LlmRouterTest {
         )
         val chunks = fixture.router.stream(toolRequest.copy(messages = history, maxAttempts = 1)).toList()
         assertEquals(LlmChunk.Routed("p1", "primary-model", textOnlyFallback = true), chunks.first())
-        assertEquals(LlmChunk.Done, chunks.last())
+        assertEquals(LlmChunk.Done(), chunks.last())
         val body = fixture.engine.requestJson(1)
         val messages = body.getValue("messages").jsonArray.map { it.jsonObject }
         assertFalse("tools" in body)
@@ -604,7 +605,7 @@ class LlmRouterTest {
 
         val chunks = fixture.router.stream(context).toList()
 
-        assertEquals(LlmChunk.Done, chunks.last())
+        assertEquals(LlmChunk.Done(), chunks.last())
         assertEquals(listOf("primary.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
         val primary = fixture.engine.requestJson(0)
         val backup = fixture.engine.requestJson(1)
@@ -675,7 +676,7 @@ class LlmRouterTest {
         val chunks = fixture.router.stream(context.copy(tools = listOf(tool))).toList()
 
         assertEquals(LlmChunk.Routed("p1", "primary-model", textOnlyFallback = true), chunks.first())
-        assertEquals(LlmChunk.Done, chunks.last())
+        assertEquals(LlmChunk.Done(), chunks.last())
         assertEquals(1, fixture.engine.requestHistory.size)
         val body = fixture.engine.requestJson(0)
         assertFalse("tools" in body)
@@ -724,7 +725,7 @@ class LlmRouterTest {
 
         val fallback = fixture.router.stream(toolRequest.copy(maxAttempts = 1)).toList()
         assertEquals(listOf(LlmChunk.Routed("p1", "primary-model", textOnlyFallback = true),
-            LlmChunk.TextDelta("ok"), LlmChunk.Done), fallback)
+            LlmChunk.TextDelta("ok"), LlmChunk.Done()), fallback)
         assertFalse("tools" in fixture.engine.requestJson(1))
     }
 
@@ -773,7 +774,7 @@ class LlmRouterTest {
 
         val next = fixture.router.stream(toolRequest).toList()
         assertEquals(LlmChunk.Routed("p1", "primary-model"), next.first())
-        assertEquals(LlmChunk.Done, next.last())
+        assertEquals(LlmChunk.Done(), next.last())
         assertTrue("tools" in fixture.engine.requestJson(2))
         assertEquals(null, fixture.store.model("p1", "primary-model")?.supportsTools)
     }
@@ -797,7 +798,7 @@ class LlmRouterTest {
         assertEquals(LlmChunk.Routed(
             "p3", "second-model", ProviderSwitch("Renamed", "Second", ProviderSwitchReason.TOOLS_UNSUPPORTED),
         ), next.first())
-        assertEquals(LlmChunk.Done, next.last())
+        assertEquals(LlmChunk.Done(), next.last())
         assertEquals(listOf("primary.test", "second.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
     }
 
@@ -829,6 +830,105 @@ class LlmRouterTest {
         assertEquals(LlmChunk.Failed(LlmError.RouteExhausted), fixture.router.stream(toolRequest).toList().last())
         assertEquals(listOf("second.test"), fixture.engine.requestHistory.map { it.url.host })
         assertEquals(null, fixture.store.model("p3", "second-model")?.supportsTools)
+    }
+
+    private val refusedChoiceBody = """{"error":{"message":"Unknown parameter: tool_choice"}}"""
+
+    private val toolHistory = listOf(
+        LlmMessage(Role.USER, "hi"),
+        LlmMessage(Role.ASSISTANT, "checking", toolCalls = listOf(ToolCall("c1", "lookup", "{}"))),
+        LlmMessage(Role.TOOL, "found", toolCallId = "c1"),
+    )
+
+    @Test
+    fun aRefusedToolChoiceSendsTheSameModelTheTranscriptFormAsOneMoreAttemptAndNeverBlocksTools() = runTest {
+        val fixture = Fixture(MockEngine { sent ->
+            if ("tool_choice" in sent.body.toByteArray().decodeToString()) respond(refusedChoiceBody, HttpStatusCode.BadRequest)
+            else respond(okStream)
+        })
+        fixture.configure()
+        fixture.admin.setBackups(emptyList())
+        val asked = toolRequest.copy(messages = toolHistory, toolChoice = ToolChoice.NONE, maxAttempts = 4)
+
+        val chunks = fixture.router.stream(asked).toList()
+
+        assertEquals(
+            listOf(
+                LlmChunk.Routed("p1", "primary-model"),
+                LlmChunk.Routed("p1", "primary-model"),
+                LlmChunk.TextDelta("ok"),
+                LlmChunk.Done(),
+            ),
+            chunks,
+        )
+        assertEquals(2, fixture.engine.requestHistory.size)
+        val first = fixture.engine.requestJson(0)
+        assertEquals(JsonPrimitive("none"), first["tool_choice"])
+        assertTrue("tools" in first)
+        val second = fixture.engine.requestJson(1)
+        assertFalse("tool_choice" in second)
+        assertFalse("tools" in second)
+        // The tool history is plain text now, so no message of the second request carries a call.
+        assertTrue(second.getValue("messages").jsonArray.none { it.jsonObject.containsKey("tool_calls") || it.jsonObject["role"]?.jsonPrimitive?.content == "tool" })
+        // Nothing was learned against the model.
+        assertEquals(null, fixture.store.model("p1", "primary-model")?.supportsTools)
+    }
+
+    @Test
+    fun aRefusedToolChoiceFitsTheTranscriptFormToTheWindowAgain() = runTest {
+        val fixture = Fixture(MockEngine { sent ->
+            if ("tool_choice" in sent.body.toByteArray().decodeToString()) respond(refusedChoiceBody, HttpStatusCode.BadRequest)
+            else respond(okStream)
+        })
+        fixture.configure()
+        fixture.admin.setBackups(emptyList())
+        // Quotes double in size once the result is quoted inside the transcript, so the old turn fits only the first form.
+        val output = "\"".repeat(1_000)
+        val events = lookupTurn("old", "old question", output) +
+            TaskEvent.UserMessage("now-u", "now", 4L, Origin.User, "current question")
+        val context = ContextAssembler.capture(events, "now", "rules").copy(tools = toolRequest.tools, toolChoice = ToolChoice.NONE)
+        val limit = (200..20_000).first { size ->
+            context.fit(size)?.messages.orEmpty().any { it.role == Role.TOOL }
+        }
+        fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", contextLimit = limit))
+
+        val chunks = fixture.router.stream(context.copy(maxAttempts = 4)).toList()
+
+        assertEquals(LlmChunk.Done(), chunks.last())
+        assertEquals(2, fixture.engine.requestHistory.size)
+        suspend fun contents(index: Int) = fixture.engine.requestJson(index).getValue("messages").jsonArray
+            .map { it.jsonObject.getValue("content").jsonPrimitive.content }
+        assertTrue(output in contents(0))
+        assertEquals(listOf("rules", "current question"), contents(1).drop(1))
+        assertTrue(fixture.engine.requestJson(1).toString().length <= limit * 16 / 5)
+    }
+
+    @Test
+    fun theTranscriptFormAfterARefusedToolChoiceCountsAsAnAttempt() = runTest {
+        val fixture = Fixture(MockEngine { respond(refusedChoiceBody, HttpStatusCode.BadRequest) })
+        fixture.configure()
+        fixture.admin.setBackups(emptyList())
+        val asked = toolRequest.copy(messages = toolHistory, toolChoice = ToolChoice.NONE, maxAttempts = 1)
+
+        val chunks = fixture.router.stream(asked).toList()
+
+        assertEquals(LlmChunk.Failed(LlmError.BudgetExhausted), chunks.last())
+        assertEquals(1, fixture.engine.requestHistory.size)
+        assertEquals(null, fixture.store.model("p1", "primary-model")?.supportsTools)
+    }
+
+    @Test
+    fun aCandidateThatRefusesToolChoiceInTheTranscriptFormTooFailsLikeAnyOtherError() = runTest {
+        val fixture = Fixture(MockEngine { respond(refusedChoiceBody, HttpStatusCode.BadRequest) })
+        fixture.configure()
+        fixture.admin.setBackups(emptyList())
+        val asked = toolRequest.copy(messages = toolHistory, toolChoice = ToolChoice.NONE, maxAttempts = 4)
+
+        val chunks = fixture.router.stream(asked).toList()
+
+        assertIs<LlmChunk.Failed>(chunks.last())
+        assertEquals(2, fixture.engine.requestHistory.size)
+        assertEquals(null, fixture.store.model("p1", "primary-model")?.supportsTools)
     }
 
     private val toolRequest = request.copy(tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap()))))

@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.TaskEvent
 import kotlinx.coroutines.delay
@@ -156,6 +157,8 @@ internal fun ChatScreen(
     onPreviewProcess: (String) -> Unit = {},
     onWatchProcessLog: (String?) -> Unit = {},
     onRevokeShellGrant: () -> Unit = {},
+    /** Starts a new task that carries on from the one that stopped at its call limit (AD-26). */
+    onContinue: (String) -> Unit = {},
 ) {
     val colors = LumynoidTheme.colors
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
@@ -280,6 +283,12 @@ internal fun ChatScreen(
                                 is ChatRow.Event -> EventRow(row.event, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog)
                                 is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
                                 is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact)
+                                is ChatRow.LimitNotice -> CenteredNote(
+                                    R.drawable.ic_lucide_gauge, stringResource(R.string.chat_limit_notice, row.event.limit),
+                                )
+                                is ChatRow.Continue -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    SmallPill(stringResource(R.string.chat_continue), onClick = { onContinue(row.taskId) })
+                                }
                                 is ChatRow.Approval -> ApprovalCard(row, state.approvalDeadlines[row.event.id]) {
                                     onApprovalDecision(row.event.id, it)
                                 }
@@ -610,7 +619,10 @@ private fun EventRow(
     onOpenActionLog: () -> Unit,
 ) {
     when (event) {
-        is TaskEvent.UserMessage -> UserBubble(event.text)
+        // The Continue text is the app's own, so it is a small note and never a bubble the user seems to have written.
+        is TaskEvent.UserMessage ->
+            if (event.origin is Origin.Continue) CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_continued_note))
+            else UserBubble(event.text)
         is TaskEvent.AssistantMessage -> AssistantText(event.text)
         is TaskEvent.ToolCallRequested -> AssistantText(event.assistantText)
         is TaskEvent.ProviderSwitched -> CenteredNote(

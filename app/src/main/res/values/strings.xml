@@ -62,7 +62,7 @@
     <string name="settings_providers_detail">Keys, models and quota</string>
     <string name="settings_skills_installed">%d installed</string>
     <string name="settings_task_limit">Task limit</string>
-    <string name="settings_task_limit_detail">AI calls per task before it stops</string>
+    <string name="settings_task_limit_detail">AI calls per task before it gives its best answer</string>
     <string name="settings_notifications">Notifications</string>
     <string name="settings_notifications_detail">Results and requests for your OK</string>
     <string name="settings_on">On</string>
@@ -151,6 +151,9 @@
     <string name="error_approval_expired">Approval for the tool action expired.</string>
     <string name="error_approval_changed">The tool action changed after approval and was blocked.</string>
     <string name="error_malformed_tool_call">The AI provider returned an invalid tool call after a retry.</string>
+    <string name="chat_limit_notice">This task reached its limit of %1$d AI calls.</string>
+    <string name="chat_continue">Continue</string>
+    <string name="chat_continued_note">Continued the task from where it stopped.</string>
     <string name="error_budget_exhausted">This task reached its limit for AI calls. You can change the limit in AI provider settings.</string>
     <string name="error_context_limit_exceeded">This task is too large for the context limit of a configured AI model. Try a smaller task or choose models with larger context limits.</string>
     <string name="task_cancelled">Stopped.</string>
@@ -531,6 +534,7 @@
     <string name="action_log_via_grant">Ran without a card: commands are allowed in this chat</string>
     <string name="action_log_empty">No actions recorded in this conversation yet.</string>
     <string name="action_notice_finished">Task finished.</string>
+    <string name="action_notice_budget_reached">The task reached its limit of %1$d AI calls.</string>
     <string name="action_notice_rejected">The provider returned an invalid tool call; it was discarded. (AI call %1$d)</string>
     <string name="action_notice_retry">A corrected request was prepared for AI call %1$d.</string>
     <string name="action_notice_unknown">An event could not be read.</string>

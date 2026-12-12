@@ -236,10 +236,12 @@ class SkillInstallationTest {
         val runner = fixture.runner(toolName = "skill_install", modelReply = { request ->
             // The provider's own skill_install is replaced by the runner's definition.
             assertEquals(SkillInstallTool(fixture.plans, "any").description, request.tools.single { it.name == "skill_install" }.description)
-            when (request.messages.last().content) {
-                "text" -> flowOf(LlmChunk.TextDelta("skill_install({\"skill\":\"sample\"})"), LlmChunk.Done)
-                "unplanned" -> flowOf(LlmChunk.ToolCallDelta(0, "skill_install", """{"plan":"$unplanned"}"""), LlmChunk.Done)
-                else -> flowOf(LlmChunk.ToolCallDelta(0, "skill_install", "{}"), LlmChunk.Done)
+            if (request.messages.last().role == Role.TOOL) {
+                flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+            } else when (request.messages.last().content) {
+                "text" -> flowOf(LlmChunk.TextDelta("skill_install({\"skill\":\"sample\"})"), LlmChunk.Done())
+                "unplanned" -> flowOf(LlmChunk.ToolCallDelta(0, "skill_install", """{"plan":"$unplanned"}"""), LlmChunk.Done())
+                else -> flowOf(LlmChunk.ToolCallDelta(0, "skill_install", "{}"), LlmChunk.Done())
             }
         })
         val call = runner.submit(chat)
@@ -247,15 +249,18 @@ class SkillInstallationTest {
         val noPlan = runner.submit(chat.copy(input = "unplanned"))
         runCurrent()
 
-        assertEquals(FailureReason.TOOL_DENIED, fixture.events.failure(call))
-        assertEquals(FailureReason.TOOL_DENIED, fixture.events.failure(noPlan))
-        assertIs<TaskEvent.TaskFinished>(fixture.events.of(text).last())
+        // A call the runner refuses comes back to the model as an error result, never as an approval card (AD-26).
+        for (task in listOf(call, text, noPlan)) assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
         assertTrue(runner.pendingApprovals.value.isEmpty())
         for (task in listOf(call, text, noPlan)) assertTrue(fixture.events.of(task).none { it is TaskEvent.ApprovalRequested })
         assertTrue(fixture.events.of(text).none { it is TaskEvent.ToolCallRequested })
         for (task in listOf(call, noPlan)) {
             val requested = fixture.events.of(task).filterIsInstance<TaskEvent.ToolCallRequested>().single()
-            assertEquals(requested.calls.map { it.call.id }, requested.deniedCallIds)
+            assertTrue(requested.deniedCallIds.isEmpty())
+            val result = fixture.events.of(task).filterIsInstance<TaskEvent.ToolResult>().single()
+            assertEquals(requested.calls.single().call.id, result.modelCallId)
+            assertEquals(false, result.outcome.succeeded)
+            assertTrue(result.outcome.output.startsWith("This call was not allowed here"))
         }
         assertEquals(0, fixture.toolCalls)
         assertEquals(0, fixture.store.writes)
@@ -344,7 +349,7 @@ class SkillInstallationTest {
         val tools = mutableListOf<List<String>>()
         val runner = fixture.runner(toolName = "skill_run", modelReply = { request ->
             tools += request.tools.map { it.name }
-            flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done)
+            flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done())
         })
         val task = runner.submit(chat)
         runCurrent()
@@ -411,8 +416,8 @@ class SkillInstallationTest {
             val latest = request.messages.last()
             when {
                 fixture.requests.size == 1 -> flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
-                latest.role == Role.TOOL || latest.content == "later" -> flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done)
-                else -> flowOf(LlmChunk.ToolCallDelta(0, "shell_fixture", "{}"), LlmChunk.Done)
+                latest.role == Role.TOOL || latest.content == "later" -> flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done())
+                else -> flowOf(LlmChunk.ToolCallDelta(0, "shell_fixture", "{}"), LlmChunk.Done())
             }
         })
         val task = runner.submit(chat)
@@ -487,8 +492,8 @@ class SkillInstallationTest {
     // --- 6.14: the model's skill_install over a stored plan
 
     private fun installReply(digest: () -> String): (LlmRequest) -> Flow<LlmChunk> = { request ->
-        if (request.messages.last().role == Role.TOOL) flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done)
-        else flowOf(LlmChunk.ToolCallDelta(0, "skill_install", """{"plan":"${digest()}"}"""), LlmChunk.Done)
+        if (request.messages.last().role == Role.TOOL) flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+        else flowOf(LlmChunk.ToolCallDelta(0, "skill_install", """{"plan":"${digest()}"}"""), LlmChunk.Done())
     }
 
     @Test
@@ -565,7 +570,9 @@ class SkillInstallationTest {
         val task = runner.submit(chat.copy(conversationId = "conversation-b"))
         runCurrent()
 
-        assertEquals(FailureReason.TOOL_DENIED, fixture.events.failure(task))
+        // The plan of another conversation is refused as an error result, and the task goes on.
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
+        assertEquals(false, fixture.events.of(task).filterIsInstance<TaskEvent.ToolResult>().single().outcome.succeeded)
         assertTrue(fixture.events.of(task).none { it is TaskEvent.ApprovalRequested })
         assertTrue(runner.pendingApprovals.value.isEmpty())
         assertEquals(0, fixture.store.writes)
@@ -698,9 +705,9 @@ class SkillInstallationTest {
         catalog.install(large)
         val runner = fixture.runner(catalog = catalog, extraTools = listOf(SkillTools(catalog)), modelReply = { request ->
             if (request.messages.last().role == Role.TOOL) {
-                flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done)
+                flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
             } else {
-                flowOf(LlmChunk.ToolCallDelta(0, "skill_read", """{"skill":"long-guide","path":"SKILL.md"}"""), LlmChunk.Done)
+                flowOf(LlmChunk.ToolCallDelta(0, "skill_read", """{"skill":"long-guide","path":"SKILL.md"}"""), LlmChunk.Done())
             }
         })
         val task = runner.submit(chat)
@@ -775,7 +782,7 @@ class SkillInstallationTest {
             workspace: ConversationWorkspace = ConversationWorkspace.Project("project"),
             withPlans: Boolean = true,
             modelReply: (LlmRequest) -> Flow<LlmChunk> = { request ->
-                flowOf(LlmChunk.TextDelta(request.messages.last { it.role == Role.SYSTEM }.content), LlmChunk.Done)
+                flowOf(LlmChunk.TextDelta(request.messages.last { it.role == Role.SYSTEM }.content), LlmChunk.Done())
             },
         ): TaskRunner {
             val tool = object : Tool {

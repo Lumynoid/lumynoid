@@ -76,7 +76,7 @@ internal class WebFixture(private val longPage: Boolean = false, private val tit
                 emit(LlmChunk.TextDelta("$fact\n\n[Atlas source]($SOURCE)"))
             }
         }
-        emit(LlmChunk.Done)
+        emit(LlmChunk.Done())
     } }
 
     private fun html(document: String) = WebResponse(200, contentType = "text/html; charset=UTF-8", body = document.toByteArray())

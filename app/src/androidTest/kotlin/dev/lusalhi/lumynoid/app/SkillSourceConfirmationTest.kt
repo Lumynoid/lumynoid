@@ -290,9 +290,9 @@ class SkillSourceConfirmationTest {
     }
 
     private fun call(name: String, json: String): (LlmRequest) -> List<LlmChunk> =
-        { listOf(LlmChunk.ToolCallDelta(0, name, json), LlmChunk.Done) }
+        { listOf(LlmChunk.ToolCallDelta(0, name, json), LlmChunk.Done()) }
 
-    private fun text(text: String): (LlmRequest) -> List<LlmChunk> = { listOf(LlmChunk.TextDelta(text), LlmChunk.Done) }
+    private fun text(text: String): (LlmRequest) -> List<LlmChunk> = { listOf(LlmChunk.TextDelta(text), LlmChunk.Done()) }
 
     private fun planDigest(request: LlmRequest): String {
         val output = request.messages.last { it.role == Role.TOOL }.content

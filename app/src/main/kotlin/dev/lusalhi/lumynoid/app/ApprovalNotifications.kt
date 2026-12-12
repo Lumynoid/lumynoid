@@ -66,7 +66,7 @@ internal fun approvalNotificationContent(
 ): ApprovalNotificationContent {
     val cleanScheduleTitle = scheduleTitle?.trim()?.takeIf { it.isNotEmpty() }
     val title = when (origin) {
-        Origin.User -> userTitle
+        Origin.User, is Origin.Continue -> userTitle
         is Origin.Scheduled -> if (cleanScheduleTitle != null) {
             scheduledNamedTitle(cleanScheduleTitle)
         } else {
@@ -162,7 +162,7 @@ internal class ApprovalNotifications(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val resolvedScheduleTitle = when (val origin = approval.origin) {
-            Origin.User -> null
+            Origin.User, is Origin.Continue -> null
             is Origin.Scheduled -> try {
                 scheduleTitle(origin.scheduleId)
             } catch (e: CancellationException) {

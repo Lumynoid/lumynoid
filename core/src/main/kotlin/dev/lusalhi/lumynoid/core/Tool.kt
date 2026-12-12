@@ -18,6 +18,11 @@ data class ToolDefinition(val name: String, val description: String, val inputSc
 @Serializable
 data class ToolCall(val id: String, val name: String, val argsJson: String)
 
+/** The tool-name rule of AD-6. A name outside it is never sent back to a provider (AD-11). */
+internal val TOOL_NAME_PATTERN = Regex("[a-z][a-z0-9_]{0,63}")
+
+internal const val UNKNOWN_TOOL_NAME = "unknown_tool"
+
 // The tree reader accepts arbitrary bare literals. Check lexical tokens before it checks structure.
 private val jsonToken = Pattern.compile(
     """[ \t\r\n]++|[{}\[\],:]|"(?:[^"\\\x00-\x1f]++|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+"|""" +
@@ -170,7 +175,7 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
             for (provider in providers) {
                 for (tool in provider.tools(task)) {
                     val name = tool.name
-                    require(namePattern.matches(name)) { "Invalid tool name: $name" }
+                    require(TOOL_NAME_PATTERN.matches(name)) { "Invalid tool name: $name" }
                     require(ownerPrefixes.any { name.startsWith(it) }) { "Missing tool owner prefix: $name" }
                     check(name !in this && hiddenNames?.contains(name) != true) { "Duplicate tool name: $name" }
                     val scopeMissing = when (tool.workspaceNeed) {
@@ -192,7 +197,6 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
     }
 
     private companion object {
-        val namePattern = Regex("[a-z][a-z0-9_]{0,63}")
         val ownerPrefixes = listOf("shell_", "web_", "skill_", SCHEDULE_PREFIX)
         const val SCHEDULE_PREFIX = "schedule_"
         const val SHELL_PROCESS_PREFIX = "shell_process_"

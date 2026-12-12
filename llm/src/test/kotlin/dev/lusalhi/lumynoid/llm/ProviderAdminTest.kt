@@ -101,7 +101,7 @@ class ProviderAdminTest {
         assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, snapshot.activeBlock("p2", now)?.reason)
         assertEquals(ProviderSwitchReason.AUTH_FAILED, snapshot.activeBlock("p3", now)?.reason)
         assertFalse(snapshot.toString().contains(SECRET))
-        assertEquals(LlmChunk.Done, router.stream(request).toList().last())
+        assertEquals(LlmChunk.Done(), router.stream(request).toList().last())
         now = 9_000L
         assertNull(router.state.value.activeBlock("p1", now))
         assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, router.state.value.activeBlock("p2", now)?.reason)

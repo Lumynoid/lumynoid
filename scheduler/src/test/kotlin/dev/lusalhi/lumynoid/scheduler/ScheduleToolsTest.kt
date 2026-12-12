@@ -222,12 +222,12 @@ class ScheduleToolsTest {
 
     private fun toolCallTurn(name: String, args: JsonObject, index: Int = 0): List<LlmChunk> = listOf(
         LlmChunk.ToolCallDelta(index, nameFragment = name, argumentsFragment = args.toString()),
-        LlmChunk.Done,
+        LlmChunk.Done(),
     )
 
     private fun textTurn(text: String): List<LlmChunk> = listOf(
         LlmChunk.TextDelta(text),
-        LlmChunk.Done,
+        LlmChunk.Done(),
     )
 
     private fun millis(year: Int, month: Int, day: Int, hour: Int, minute: Int, zone: String = "UTC"): Long =
@@ -698,7 +698,7 @@ class ScheduleToolsTest {
         assertEquals(false, pastOutcome.succeeded)
         assertTrue(store.rows.value.isEmpty())
 
-        // Preflight-denied batch blocks the whole batch in TaskRunner without running earlier valid calls.
+        // A bad call comes back to the model as an error result; the valid call of the same reply still runs (AD-26).
         val llm = ScriptedLlm(
             ArrayDeque(
                 listOf(
@@ -715,8 +715,9 @@ class ScheduleToolsTest {
                                 put("project_id", "proj-b")
                             }.toString(),
                         ),
-                        LlmChunk.Done,
+                        LlmChunk.Done(),
                     ),
+                    textTurn("done"),
                 ),
             ),
         )
@@ -733,9 +734,10 @@ class ScheduleToolsTest {
         runner.pendingConversations.first { it != null && it.isEmpty() }
 
         val history = events.history(chat.id).filter { it.taskId == taskId }
-        assertTrue(history.none { it is TaskEvent.ToolResult })
-        val failed = history.filterIsInstance<TaskEvent.TaskFailed>().single()
-        assertEquals(FailureReason.TOOL_DENIED, failed.reason)
+        val results = history.filterIsInstance<TaskEvent.ToolResult>()
+        assertEquals(listOf(true, false), results.map { it.outcome.succeeded })
+        assertTrue(store.rows.value.isEmpty())
+        assertIs<TaskEvent.TaskFinished>(history.last())
     }
 
     @Test

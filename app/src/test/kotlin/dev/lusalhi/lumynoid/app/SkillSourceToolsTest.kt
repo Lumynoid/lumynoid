@@ -815,9 +815,9 @@ class SkillSourceToolsTest {
     private fun request(input: String) = TaskRequest(Origin.User, "chat", input)
 
     private fun call(name: String, json: String): (LlmRequest) -> List<LlmChunk> =
-        { listOf(LlmChunk.ToolCallDelta(0, name, json), LlmChunk.Done) }
+        { listOf(LlmChunk.ToolCallDelta(0, name, json), LlmChunk.Done()) }
 
-    private fun text(text: String): (LlmRequest) -> List<LlmChunk> = { listOf(LlmChunk.TextDelta(text), LlmChunk.Done) }
+    private fun text(text: String): (LlmRequest) -> List<LlmChunk> = { listOf(LlmChunk.TextDelta(text), LlmChunk.Done()) }
 
     /** The digest the last skill_install_plan result named, as the model would read it. */
     private fun planDigest(request: LlmRequest): String {

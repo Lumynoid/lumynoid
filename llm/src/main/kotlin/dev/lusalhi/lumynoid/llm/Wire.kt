@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
 import dev.lusalhi.lumynoid.core.ProviderKind
+import dev.lusalhi.lumynoid.core.ToolChoice
 import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.accept
@@ -81,6 +82,12 @@ internal val wireJson = Json {
 /** A JSON string literal; numbers, booleans, null, arrays and objects are not coerced. */
 internal fun JsonElement?.wireStringOrNull(): String? =
     (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/**
+ * The reply may not call a tool (AD-26): the tool list stays in the request and only `tool_choice` says none. `tool_choice` is
+ * sent only when the request lists tools, so it is never sent alone.
+ */
+internal val LlmRequest.forbidsCalls: Boolean get() = tools.isNotEmpty() && toolChoice == ToolChoice.NONE
 
 /** HTTP statuses both wire formats report the same way. */
 internal fun HttpResponse.toLlmError(): LlmError = when (status) {
@@ -164,6 +171,8 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
     kind: ProviderKind,
     onRateLimits: (suspend (List<RateLimitQuota>) -> Unit)?,
     resend: ((status: Int, body: String) -> Boolean)? = null,
+    /** The request carries `tool_choice`; a 400 or 422 that names it is [LlmError.ToolChoiceUnsupported], not a verdict on the tools. */
+    toolChoiceSent: Boolean = false,
     readStream: suspend FlowCollector<LlmChunk>.(HttpResponse) -> Unit,
 ): Boolean {
     // An exception thrown by the downstream collector must pass through untouched: emitting again after it would break
@@ -192,14 +201,16 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         }.execute { response ->
             if (onRateLimits != null) response.headers.rateLimits(kind)?.let { onRateLimits(it) }
             if (!response.status.isSuccess()) {
-                val rejection = if (offersTools || resend != null) response.readRejectionBody() else null
+                val rejection = if (offersTools || toolChoiceSent || resend != null) response.readRejectionBody() else null
                 if (rejection != null && resend?.invoke(response.status.value, rejection) == true) {
                     resendRequested = true
                 } else {
-                    val error = if (offersTools && rejection?.isToolRejectionBody() == true) {
-                        LlmError.ToolsUnsupported
-                    } else {
-                        response.toLlmError()
+                    val refusedChoice = toolChoiceSent && rejection?.mentionsToolChoice() == true &&
+                        (response.status.value == 400 || response.status.value == 422)
+                    val error = when {
+                        refusedChoice -> LlmError.ToolChoiceUnsupported
+                        offersTools && rejection?.isToolRejectionBody() == true -> LlmError.ToolsUnsupported
+                        else -> response.toLlmError()
                     }
                     guarded.emit(LlmChunk.Failed(error))
                 }

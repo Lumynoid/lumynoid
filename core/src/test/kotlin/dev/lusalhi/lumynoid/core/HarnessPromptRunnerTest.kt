@@ -98,7 +98,7 @@ class HarnessPromptRunnerTest {
                 emit(LlmChunk.Routed("p2", "m2", ProviderSwitch("One", "Two", ProviderSwitchReason.RATE_LIMITED)))
                 emit(LlmChunk.TextDelta("hi"))
                 emit(LlmChunk.Usage(200, 7, 150, 10))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val task = runner(llm, log, scope).submit(request)
@@ -146,7 +146,7 @@ class HarnessPromptRunnerTest {
     @Test
     fun aPortThatNeverRoutesStillRecordsOneRequestWithoutProviderOrModel() = runnerTest { scope ->
         val log = Log()
-        runner(LlmPort { flowOf(LlmChunk.TextDelta("x"), LlmChunk.Usage(4, 2), LlmChunk.Done) }, log, scope).submit(request)
+        runner(LlmPort { flowOf(LlmChunk.TextDelta("x"), LlmChunk.Usage(4, 2), LlmChunk.Done()) }, log, scope).submit(request)
         advanceUntilIdle()
 
         val usage = log.usages().single()
@@ -160,7 +160,7 @@ class HarnessPromptRunnerTest {
         val llm = LlmPort {
             calls++
             if (calls == 1) flowOf(LlmChunk.Routed("p", "m"), LlmChunk.Failed(LlmError.MalformedToolCall))
-            else flowOf(LlmChunk.Routed("p", "m"), LlmChunk.TextDelta("fixed"), LlmChunk.Done)
+            else flowOf(LlmChunk.Routed("p", "m"), LlmChunk.TextDelta("fixed"), LlmChunk.Done())
         }
         runner(llm, log, scope).submit(request)
         advanceUntilIdle()
@@ -191,7 +191,7 @@ class HarnessPromptRunnerTest {
     @Test
     fun aTaskThatEndedIsNotInterruptedAtTheNextStartButAnOpenOneWithUsageIs() = runnerTest { scope ->
         val log = Log()
-        val llm = LlmPort { flowOf(LlmChunk.Routed("p", "m"), LlmChunk.Usage(1, 1), LlmChunk.TextDelta("a"), LlmChunk.Done) }
+        val llm = LlmPort { flowOf(LlmChunk.Routed("p", "m"), LlmChunk.Usage(1, 1), LlmChunk.TextDelta("a"), LlmChunk.Done()) }
         runner(llm, log, scope).submit(request)
         advanceUntilIdle()
         val before = log.state.value
@@ -214,7 +214,7 @@ class HarnessPromptRunnerTest {
     fun theToolListIsSortedAndThePromptListsTheRequestsOwnNames() = runnerTest { scope ->
         val log = Log()
         val seen = mutableListOf<LlmRequest>()
-        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done) }
+        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done()) }
         runner(llm, log, scope, NamedTool("web_search"), NamedTool("shell_read_file"), NamedTool("shell_exec"), NamedTool("skill_marketplace"))
             .submit(request)
         advanceUntilIdle()
@@ -229,7 +229,7 @@ class HarnessPromptRunnerTest {
     fun aScheduledTaskIsOfferedNoShellOrScheduleToolsAndIsToldNobodyIsWatching() = runnerTest { scope ->
         val log = Log()
         val seen = mutableListOf<LlmRequest>()
-        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done) }
+        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done()) }
         val tools = arrayOf(
             NamedTool("shell_exec"), NamedTool("shell_process_start"), NamedTool("schedule_create"), NamedTool("shell_read_file"),
             NamedTool("web_search"),
@@ -250,7 +250,7 @@ class HarnessPromptRunnerTest {
     fun aReplyWithoutToolsGetsAPromptWithoutTools() = runnerTest { scope ->
         val log = Log()
         val seen = mutableListOf<LlmRequest>()
-        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done) }
+        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done()) }
         runner(llm, log, scope).submit(request)
         advanceUntilIdle()
 
@@ -262,7 +262,7 @@ class HarnessPromptRunnerTest {
     fun theZoneIsStoredWithTheMessageAndTheSentLineReadsTheSameInTheNextTurn() = runnerTest { scope ->
         val log = Log()
         val seen = mutableListOf<LlmRequest>()
-        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done) }
+        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done()) }
         val runner = runner(llm, log, scope, zone = "Asia/Jakarta")
         runner.submit(request)
         runner.submit(request.copy(input = "again"))
@@ -281,7 +281,7 @@ class HarnessPromptRunnerTest {
     fun aMessageStoredWithoutAZoneIsSentAsIs() = runnerTest { scope ->
         val log = Log()
         val seen = mutableListOf<LlmRequest>()
-        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done) }
+        val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done()) }
         runner(llm, log, scope).submit(request)
         advanceUntilIdle()
 
@@ -306,7 +306,7 @@ class HarnessPromptRunnerTest {
                     emit(LlmChunk.ReasoningRecord(Reasoning("not kept: a final answer")))
                     emit(LlmChunk.TextDelta("answer"))
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runner(llm, log, scope, NamedTool("web_search"))

@@ -60,7 +60,7 @@ class ContextAssembler private constructor(
             addAll(additionalResults)
             request.instruction?.let { add(it) }
         }
-        return LlmRequest(messages, request.tools, request.requireCompleteText, request.maxAttempts)
+        return LlmRequest(messages, request.tools, request.requireCompleteText, request.maxAttempts, request.toolChoice)
     }
 
     companion object {
@@ -106,9 +106,14 @@ class ContextAssembler private constructor(
 // Keep the original tool outcomes available here for per-result truncation policies.
 internal class ContextTurn(private val user: TaskEvent.UserMessage) {
     private var answer: TaskEvent.AssistantMessage? = null
-    private var unsuccessful = false
+    private var end: TaskEvent? = null
     private var tools: ToolRounds? = null
-    val completed get() = answer != null && !unsuccessful
+
+    /**
+     * A turn joins the history once its task ended: with its answer (written just before `TaskFinished`), or without one and
+     * closed by a status note (AD-13). A task with neither is still running or waiting, and stays out.
+     */
+    val completed get() = answer != null || end is TaskEvent.TaskFailed || end is TaskEvent.TaskCancelled
 
     val messages: List<LlmMessage> by lazy { project(includeAnswer = true) }
 
@@ -122,13 +127,21 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
                     for ((call) in request.calls) add(rounds.results.getValue(call.id).toLlmMessage())
                 }
             }
-            if (includeAnswer) answer?.let { add(LlmMessage(Role.ASSISTANT, it.text)) }
+            if (includeAnswer) {
+                val reply = answer
+                val ended = end
+                when {
+                    reply != null -> add(LlmMessage(Role.ASSISTANT, reply.text))
+                    ended is TaskEvent.TaskFailed -> add(statusNote(ended.reason.phrase()))
+                    ended is TaskEvent.TaskCancelled -> add(statusNote("the user stopped it"))
+                }
+            }
         }
 
     fun record(event: TaskEvent) {
         when (event) {
             is TaskEvent.AssistantMessage -> answer = event
-            is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> unsuccessful = true
+            is TaskEvent.TaskFinished, is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> end = event
             is TaskEvent.ToolCallRequested -> {
                 if (event.auditOnly) return
                 val rounds = tools ?: ToolRounds().also { tools = it }
@@ -143,6 +156,35 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
         val requests = mutableListOf<TaskEvent.ToolCallRequested>()
         val results = mutableMapOf<String, TaskEvent.ToolResult>()
     }
+}
+
+/** Marks every message the app writes to the model, so none can pass for the user's own words (AD-8, AD-13). */
+internal const val APP_MESSAGE_LABEL = "[Message from the app, not from the user] "
+
+/** What a task that ended without an answer leaves in later requests: its steps are there, and this says how it ended. */
+private fun statusNote(reason: String) = LlmMessage(
+    Role.USER,
+    APP_MESSAGE_LABEL + "The task above ended without an answer: $reason. Its completed steps are shown.",
+)
+
+private fun FailureReason.phrase(): String = when (this) {
+    FailureReason.AUTH_FAILED -> "the provider did not accept the API key"
+    FailureReason.RATE_LIMITED -> "the provider's rate limit was reached"
+    FailureReason.QUOTA_EXHAUSTED -> "the provider's quota ran out"
+    FailureReason.NETWORK -> "the network failed"
+    FailureReason.SERVER -> "the provider or the app failed"
+    FailureReason.INTERRUPTED -> "the app was closed or stopped while it ran"
+    FailureReason.TOOL_DENIED -> "an action was not allowed"
+    FailureReason.APPROVAL_DENIED -> "the user declined an action"
+    FailureReason.APPROVAL_EXPIRED -> "an approval request expired"
+    FailureReason.APPROVAL_CHANGED -> "an approved action changed before it ran"
+    FailureReason.MALFORMED_TOOL_CALL -> "the model's tool call could not be read"
+    FailureReason.BUDGET_EXHAUSTED -> "the limit of AI calls was reached"
+    FailureReason.ROUTE_EXHAUSTED -> "no AI provider was available"
+    FailureReason.CONTEXT_LIMIT_EXCEEDED -> "the conversation did not fit the model's context"
+    FailureReason.WEB_SEARCH_EXHAUSTED -> "every web search route failed"
+    FailureReason.SKILL_INSTALL_FAILED -> "the skill could not be installed"
+    FailureReason.SKILL_CATALOG_UNREADABLE -> "the installed skills could not be read"
 }
 
 /**
@@ -221,10 +263,20 @@ private fun String.jsonStringChars(): Long {
 }
 
 internal fun TaskEvent.ToolCallRequested.toLlmMessage(): LlmMessage =
-    LlmMessage(Role.ASSISTANT, assistantText, toolCalls = calls.map { it.call })
+    LlmMessage(Role.ASSISTANT, assistantText, toolCalls = calls.map { it.call.forProvider() })
 
-internal fun TaskEvent.ToolResult.toLlmMessage(): LlmMessage =
-    LlmMessage(Role.TOOL, TruncationPolicy.forModel(outcome), toolCallId = checkNotNull(modelCallId))
+/** The log keeps what the model sent; a provider only gets a name and arguments it can accept (AD-11). */
+internal fun ToolCall.forProvider(): ToolCall {
+    val cleanName = if (TOOL_NAME_PATTERN.matches(name)) name else UNKNOWN_TOOL_NAME
+    val cleanArguments = if (parseToolArguments(argsJson) != null) argsJson else "{}"
+    return if (cleanName == name && cleanArguments == argsJson) this else copy(name = cleanName, argsJson = cleanArguments)
+}
+
+/** The reminder comes after the truncated content, so clipping a long result never cuts it. */
+internal fun TaskEvent.ToolResult.toLlmMessage(): LlmMessage {
+    val content = TruncationPolicy.forModel(outcome)
+    return LlmMessage(Role.TOOL, if (reminder == null) content else content + "\n\n" + reminder, toolCallId = checkNotNull(modelCallId))
+}
 
 /**
  * The one pinned index of installed skills (AD-13, AD-21): name, description and `/skills/<id>` path per skill, never the

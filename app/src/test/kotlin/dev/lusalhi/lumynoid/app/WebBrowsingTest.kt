@@ -111,7 +111,7 @@ class WebBrowsingTest {
                 }
                 else -> error("Unexpected extra reply")
             }
-            emit(LlmChunk.Done)
+            emit(LlmChunk.Done())
         } }
         val runner = runner(scope, fixture, events, llm)
         val id = runner.submit(request())
@@ -141,7 +141,7 @@ class WebBrowsingTest {
             } else {
                 emit(LlmChunk.TextDelta("Done."))
             }
-            emit(LlmChunk.Done)
+            emit(LlmChunk.Done())
         } }
         val runner = runner(scope, fixture, events, llm)
         val first = runner.submit(request())
@@ -184,7 +184,7 @@ class WebBrowsingTest {
                         3 -> emit(LlmChunk.TextDelta("Done."))
                         else -> error("Unexpected extra reply")
                     }
-                    emit(LlmChunk.Done)
+                    emit(LlmChunk.Done())
                 } }
                 val runner = runner(scope, fixture, events, llm)
                 val id = runner.submit(request("Read [Atlas]($SOURCE)"))
@@ -228,7 +228,7 @@ class WebBrowsingTest {
                         4 -> emit(LlmChunk.TextDelta("Done."))
                         else -> error("Unexpected extra reply")
                     }
-                    emit(LlmChunk.Done)
+                    emit(LlmChunk.Done())
                 } }
                 val runner = runner(scope, fixture, events, llm)
                 val id = runner.submit(request())
@@ -276,7 +276,7 @@ class WebBrowsingTest {
                 }
                 else -> emit(LlmChunk.TextDelta("Done."))
             }
-            emit(LlmChunk.Done)
+            emit(LlmChunk.Done())
         } }
         val runner = runner(scope, fixture, events, llm)
         val id = runner.submit(request("Read [$REDIRECT]($REDIRECT)"))
@@ -300,7 +300,7 @@ class WebBrowsingTest {
                 emit(webCall("web_read", "url", ATLAS_BOOK))
                 emit(webCall("web_read", "url", truncated, 1))
             }
-            emit(LlmChunk.Done)
+            emit(LlmChunk.Done())
         } }
         val runner = runner(scope, fixture, events, llm)
         val id = runner.submit(request("Read [article]($ATLAS_BOOK)"))

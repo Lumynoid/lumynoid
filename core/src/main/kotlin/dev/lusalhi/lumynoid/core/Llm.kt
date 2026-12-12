@@ -26,6 +26,14 @@ data class LlmMessage(
     val reasoning: Reasoning? = null,
 )
 
+/** Whether the model may call the listed tools. Adapters send it only when the request lists tools (AD-11, AD-26). */
+enum class ToolChoice {
+    AUTO,
+
+    /** The last reply of a task at its call limit: the tool list stays, so the cached prefix does, but no call may be made. */
+    NONE,
+}
+
 data class LlmRequest(
     val messages: List<LlmMessage>,
     val tools: List<ToolDefinition> = emptyList(),
@@ -37,6 +45,7 @@ data class LlmRequest(
     val requireCompleteText: Boolean = false,
     /** Remaining provider requests for this reply, including the first attempt. */
     val maxAttempts: Int = Int.MAX_VALUE,
+    val toolChoice: ToolChoice = ToolChoice.AUTO,
 )
 
 /** A conversation snapshot plus the current reply's input, not yet fitted to a provider. */
@@ -47,6 +56,7 @@ data class ContextRequest(
     val instruction: LlmMessage? = null,
     val requireCompleteText: Boolean = false,
     val maxAttempts: Int = Int.MAX_VALUE,
+    val toolChoice: ToolChoice = ToolChoice.AUTO,
 ) {
     internal fun append(event: TaskEvent.ToolCallRequested, reasoning: Reasoning? = null) =
         assembler.appendToCurrent(event.toLlmMessage().copy(reasoning = reasoning))
@@ -73,6 +83,9 @@ sealed interface LlmError {
     data object RouteExhausted : LlmError
     data object BudgetExhausted : LlmError
     data object ContextLimitExceeded : LlmError
+
+    /** The provider refused `tool_choice` before any output. The router answers it by sending the transcript form (AD-26). */
+    data object ToolChoiceUnsupported : LlmError
 }
 
 @Serializable
@@ -113,7 +126,9 @@ sealed interface LlmChunk {
 
     /** The reasoning of the reply being streamed, sent before [Done]; the runner only passes it on with the tool calls. */
     data class ReasoningRecord(val reasoning: Reasoning) : LlmChunk
-    data object Done : LlmChunk
+
+    /** The reply ended. [truncated] means the output limit cut it off, which the runner tells the model (AD-11). */
+    data class Done(val truncated: Boolean = false) : LlmChunk
 
     /** Terminal: the stream failed. Collectors stop after this chunk. */
     data class Failed(val error: LlmError) : LlmChunk

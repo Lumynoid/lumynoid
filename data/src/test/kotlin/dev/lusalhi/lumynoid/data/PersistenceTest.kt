@@ -654,6 +654,9 @@ class PersistenceTest {
         assertFailsWith<IllegalStateException> {
             events.append(c.id, TaskEvent.LlmUsage("e8u", "t1", 5L, 1, "p", "m", 10, 2))
         }
+        assertFailsWith<IllegalStateException> {
+            events.append(c.id, TaskEvent.BudgetReached("e8b", "t1", 5L, 256))
+        }
         // Stale large payloads publish a blob before the insert fails; none may survive as an orphan.
         assertFailsWith<IllegalStateException> {
             events.append(c.id, TaskEvent.ToolResult("e9", "t1", 6L, call.call.id, ToolOutcome("界".repeat(90_000))))
@@ -682,6 +685,24 @@ class PersistenceTest {
         assertEquals(listOf(message, first, second, end), events.history(c.id))
         assertEquals("Asia/Jakarta", (events.history(c.id).first() as TaskEvent.UserMessage).zoneId)
         assertEquals(emptyList(), events.unfinishedTasks())
+        db.close()
+    }
+
+    @Test
+    fun theLimitNoticeTheContinueOriginAndAReminderSurviveTheStore() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val port = conversationPort(db.dao())
+        val events = repository(db.dao())
+        val c = port.create("x")
+        events.createTask("t", TaskRequest(Origin.Continue("earlier"), c.id, "go"), 1L, workspaceId = null)
+        val message = TaskEvent.UserMessage("m", "t", 1L, Origin.Continue("earlier"), "go")
+        val result = TaskEvent.ToolResult("r", "t", 2L, "call", ToolOutcome("ok"), reminder = "again")
+        val reached = TaskEvent.BudgetReached("b", "t", 3L, 256)
+        for (event in listOf(message, result, reached)) events.append(c.id, event)
+
+        assertEquals(listOf(message, result, reached), events.history(c.id))
+        // The notice is not terminal: a task that stops after it is still unfinished for recovery.
+        assertEquals(listOf("t"), events.unfinishedTasks().map { it.taskId })
         db.close()
     }
 
@@ -735,7 +756,7 @@ class PersistenceTest {
         val events = repository(db.dao())
         val release = CompletableDeferred<Unit>()
         val runner = TaskRunner(
-            LlmPort { flow { emit(LlmChunk.TextDelta("working")); release.await(); emit(LlmChunk.Done) } },
+            LlmPort { flow { emit(LlmChunk.TextDelta("working")); release.await(); emit(LlmChunk.Done()) } },
             events, backgroundScope,
             resolveWorkspace = conversationPort(db.dao())::workspace,
         )
@@ -846,7 +867,7 @@ class PersistenceTest {
         val runner = TaskRunner(
             LlmPort { sent ->
                 requests += sent
-                flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done) }
+                flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done()) }
             },
             events, backgroundScope,
             resolveWorkspace = conversations::workspace,
@@ -902,7 +923,7 @@ class PersistenceTest {
         val runner1 = TaskRunner(
             LlmPort {
                 firstProcessCalls++
-                flow { emit(LlmChunk.TextDelta("first answer")); emit(LlmChunk.Done) }
+                flow { emit(LlmChunk.TextDelta("first answer")); emit(LlmChunk.Done()) }
             },
             events, backgroundScope,
             resolveWorkspace = conversations::workspace,
@@ -932,7 +953,7 @@ class PersistenceTest {
             val runner2 = TaskRunner(
                 LlmPort {
                     secondProcessCalls++
-                    flow { emit(LlmChunk.TextDelta("duplicate")); emit(LlmChunk.Done) }
+                    flow { emit(LlmChunk.TextDelta("duplicate")); emit(LlmChunk.Done()) }
                 },
                 reopenedEvents, backgroundScope,
                 resolveWorkspace = reopenedConversations::workspace,
@@ -1147,7 +1168,7 @@ class PersistenceTest {
         val runner = TaskRunner(
             LlmPort { req ->
                 capturedRequests += req
-                flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done) }
+                flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done()) }
             },
             events,
             backgroundScope,
@@ -1354,12 +1375,12 @@ class PersistenceTest {
                 LlmPort { sent ->
                     requestCount++
                     if (sent.messages.last().role == Role.TOOL) {
-                        flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done) }
+                        flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done()) }
                     } else {
                         flow {
                             gate.await()
                             emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
-                            emit(LlmChunk.Done)
+                            emit(LlmChunk.Done())
                         }
                     }
                 },
@@ -1520,7 +1541,7 @@ class PersistenceTest {
             val runner2 = TaskRunner(
                 LlmPort {
                     llmCalls++
-                    flow { emit(LlmChunk.TextDelta("should not run")); emit(LlmChunk.Done) }
+                    flow { emit(LlmChunk.TextDelta("should not run")); emit(LlmChunk.Done()) }
                 },
                 events2,
                 backgroundScope,
@@ -1734,15 +1755,15 @@ class PersistenceTest {
                         when (current) {
                             0, 2 -> {
                                 emit(LlmChunk.ToolCallDelta(0, nameFragment = "schedule_list", argumentsFragment = "{}"))
-                                emit(LlmChunk.Done)
+                                emit(LlmChunk.Done())
                             }
                             4 -> {
                                 emit(LlmChunk.ToolCallDelta(0, nameFragment = "shell_read_file", argumentsFragment = "{}"))
-                                emit(LlmChunk.Done)
+                                emit(LlmChunk.Done())
                             }
                             else -> {
                                 emit(LlmChunk.TextDelta("done"))
-                                emit(LlmChunk.Done)
+                                emit(LlmChunk.Done())
                             }
                         }
                     }

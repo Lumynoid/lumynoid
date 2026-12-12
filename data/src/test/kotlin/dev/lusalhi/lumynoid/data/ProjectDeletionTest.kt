@@ -190,7 +190,7 @@ class ProjectDeletionTest {
         val scopePort = conversationPort(db.dao())
         var gate: CompletableDeferred<Unit>? = CompletableDeferred()
         val runner = TaskRunner(
-            LlmPort { flow { emit(LlmChunk.TextDelta("working")); gate?.await(); emit(LlmChunk.Done) } },
+            LlmPort { flow { emit(LlmChunk.TextDelta("working")); gate?.await(); emit(LlmChunk.Done()) } },
             events, backgroundScope,
             resolveWorkspace = scopePort::workspace,
         )
@@ -246,8 +246,8 @@ class ProjectDeletionTest {
         val scopePort = conversationPort(db.dao())
         val runner = TaskRunner(
             LlmPort { sent ->
-                if (sent.messages.last().role == Role.TOOL) flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done) }
-                else flow { emit(LlmChunk.ToolCallDelta(0, tool.name, "{}")); emit(LlmChunk.Done) }
+                if (sent.messages.last().role == Role.TOOL) flow { emit(LlmChunk.TextDelta("done")); emit(LlmChunk.Done()) }
+                else flow { emit(LlmChunk.ToolCallDelta(0, tool.name, "{}")); emit(LlmChunk.Done()) }
             },
             events, backgroundScope,
             tools = ToolRegistry(listOf(ToolProvider { listOf(tool) })),
@@ -312,7 +312,7 @@ class ProjectDeletionTest {
             val deleted = mutableListOf<String>()
             val reopenedProjects = projectPort(second.dao(), reopenedChats, deleteWorkspace = { id -> deleted += id; removeWorkspace(id) })
             val runner = TaskRunner(
-                LlmPort { flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done) } },
+                LlmPort { flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done()) } },
                 reopenedEvents, backgroundScope,
                 resolveWorkspace = reopenedChats::workspace,
             )
@@ -365,7 +365,7 @@ class ProjectDeletionTest {
         val events = repository(db.dao())
         val scopePort = conversationPort(db.dao())
         val runner = TaskRunner(
-            LlmPort { flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done) } },
+            LlmPort { flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done()) } },
             events, backgroundScope,
             resolveWorkspace = scopePort::workspace,
         )

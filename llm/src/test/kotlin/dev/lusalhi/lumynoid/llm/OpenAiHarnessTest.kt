@@ -55,7 +55,7 @@ class OpenAiHarnessTest {
         val chunks = adapter(engine).call()
 
         assertEquals(
-            listOf(LlmChunk.TextDelta("hi"), LlmChunk.Usage(5, 1), LlmChunk.Usage(50, 9), LlmChunk.Done),
+            listOf(LlmChunk.TextDelta("hi"), LlmChunk.Usage(5, 1), LlmChunk.Usage(50, 9), LlmChunk.Done()),
             chunks,
         )
         assertEquals(LlmChunk.Usage(50, 9), chunks.filterIsInstance<LlmChunk.Usage>().last())
@@ -95,7 +95,7 @@ class OpenAiHarnessTest {
     @Test
     fun aStreamWithoutUsageReportsNoneAndAFailureStillReportsWhatCame() = runTest {
         val silent = loop(ok to sse(content("a"), "data: [DONE]"))
-        assertEquals(listOf(LlmChunk.TextDelta("a"), LlmChunk.Done), adapter(silent).call())
+        assertEquals(listOf(LlmChunk.TextDelta("a"), LlmChunk.Done()), adapter(silent).call())
 
         val failed = loop(
             ok to sse(
@@ -115,7 +115,7 @@ class OpenAiHarnessTest {
 
             val first = adapter.call()
 
-            assertEquals(listOf(LlmChunk.TextDelta("hi"), LlmChunk.Done), first, status.toString())
+            assertEquals(listOf(LlmChunk.TextDelta("hi"), LlmChunk.Done()), first, status.toString())
             assertEquals(2, engine.requestHistory.size)
             assertTrue("stream_options" in engine.requestJson(0))
             assertFalse("stream_options" in engine.requestJson(1))

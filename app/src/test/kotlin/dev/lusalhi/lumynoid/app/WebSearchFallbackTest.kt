@@ -209,7 +209,7 @@ class WebSearchFallbackTest {
                     }
                     else -> error("Unexpected model reply after decline")
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             } }
         }) {
             val id = submit()
@@ -642,7 +642,7 @@ class WebSearchFallbackTest {
                 assertEquals(search.id, result.toolCallId)
                 emit(LlmChunk.TextDelta("No results."))
             }
-            emit(LlmChunk.Done)
+            emit(LlmChunk.Done())
         } }
     }
 }

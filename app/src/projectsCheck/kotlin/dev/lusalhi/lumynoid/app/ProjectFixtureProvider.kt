@@ -146,7 +146,7 @@ internal class ScriptedLlm(private val script: Map<String, List<FixtureStep>>) :
                     step.gate.await()
                 }
             }
-            emit(LlmChunk.Done)
+            emit(LlmChunk.Done())
         }
     }
 

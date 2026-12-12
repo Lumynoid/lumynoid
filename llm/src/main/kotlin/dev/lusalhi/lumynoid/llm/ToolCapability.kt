@@ -19,6 +19,9 @@ private val toolRejection = Regex(
     RegexOption.IGNORE_CASE,
 )
 
+/** A provider that does not know `tool_choice` names it in its refusal (AD-26). */
+internal fun String.mentionsToolChoice(): Boolean = contains("tool_choice", ignoreCase = true)
+
 internal fun String?.isToolRejection(): Boolean = this != null && toolRejection.matches(trim())
 
 internal fun JsonElement?.hasToolRejectionMessage(): Boolean =

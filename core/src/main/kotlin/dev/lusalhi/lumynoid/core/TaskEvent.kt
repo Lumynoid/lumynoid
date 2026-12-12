@@ -16,6 +16,11 @@ sealed interface Origin {
     @Serializable
     @SerialName("scheduled")
     data class Scheduled(val scheduleId: String) : Origin
+
+    /** The user tapped Continue on the ended task [taskId], which had reached its call limit (AD-26). */
+    @Serializable
+    @SerialName("continue")
+    data class Continue(val taskId: String) : Origin
 }
 
 /** Why a task ended in failure. Stored by name; the UI maps each to a plain-language string. */
@@ -70,7 +75,7 @@ sealed class TaskEvent {
         get() = when (this) {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
             is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
-            is ProviderSwitched, is LlmUsage -> true
+            is ProviderSwitched, is LlmUsage, is BudgetReached -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -128,7 +133,7 @@ sealed class TaskEvent {
         override val at: Long,
         val assistantText: String,
         val calls: List<RequestedToolCall>,
-        /** The first denied assessment stopped this whole batch before any tool ran. */
+        /** Older logs only: the first denied assessment stopped the whole batch. New denials are error results (AD-26). */
         val deniedCallIds: List<String> = emptyList(),
         /** An app-selected action, not an assistant tool-call message. */
         val auditOnly: Boolean = false,
@@ -146,9 +151,24 @@ sealed class TaskEvent {
         val modelCallId: String? = callId,
         /** The call ran without a card because the user allowed all commands in this chat (AD-29). */
         val viaConversationGrant: Boolean = false,
+        /** The app's note for the model, shown after the content: this exact call was made again and again (AD-26). */
+        val reminder: String? = null,
     ) : TaskEvent()
 
-    /** A previously requested call was denied when its risk was checked again. */
+    /**
+     * The task used all [limit] of its AI calls and is asking for one last answer without tools (AD-26). Written at most once
+     * per task, before that last request.
+     */
+    @Serializable
+    @SerialName("budget_reached")
+    data class BudgetReached(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        val limit: Int,
+    ) : TaskEvent()
+
+    /** A previously requested call was denied when its risk was checked again. Older logs only; new denials are results. */
     @Serializable
     @SerialName("tool_execution_denied")
     data class ToolExecutionDenied(

@@ -164,7 +164,7 @@ class AnthropicHarnessTest {
         )
         val chunks = adapter(engine).call(toolRequest())
         assertEquals(
-            listOf(LlmChunk.Usage(115, 1, 100, 5), LlmChunk.TextDelta("x"), LlmChunk.Usage(115, 7, 100, 5), LlmChunk.Done),
+            listOf(LlmChunk.Usage(115, 1, 100, 5), LlmChunk.TextDelta("x"), LlmChunk.Usage(115, 7, 100, 5), LlmChunk.Done()),
             chunks,
         )
     }
@@ -382,7 +382,7 @@ class AnthropicHarnessTest {
 
         assertEquals(
             listOf(
-                LlmChunk.Usage(null, 1, 100, 7), LlmChunk.TextDelta("x"), LlmChunk.Usage(null, 3, 100, 7), LlmChunk.Done,
+                LlmChunk.Usage(null, 1, 100, 7), LlmChunk.TextDelta("x"), LlmChunk.Usage(null, 3, 100, 7), LlmChunk.Done(),
             ),
             chunks,
         )

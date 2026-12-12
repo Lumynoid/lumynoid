@@ -15,6 +15,10 @@ class ContextAssemblerTest {
     private fun failed(task: String) = TaskEvent.TaskFailed("e${n++}", task, n.toLong(), FailureReason.NETWORK)
     private fun cancelled(task: String) = TaskEvent.TaskCancelled("e${n++}", task, n.toLong())
 
+    private fun note(reason: String) = LlmMessage(
+        Role.USER, "[Message from the app, not from the user] The task above ended without an answer: $reason. Its completed steps are shown.",
+    )
+
     private fun u(t: String) = LlmMessage(Role.USER, t)
     private fun a(t: String) = LlmMessage(Role.ASSISTANT, t)
 
@@ -25,14 +29,92 @@ class ContextAssemblerTest {
     }
 
     @Test
-    fun failedAndCancelledTurnsAreLeftOut() {
+    fun failedAndCancelledTurnsStayWithAStatusNoteAndATaskStillRunningStaysOut() {
         val history = listOf(
             user("t1", "one"), failed("t1"),
             user("t2", "two"), cancelled("t2"),
             user("t3", "three"), answer("t3", "A3"),
+            user("running", "no terminal event yet"),
             user("t4", "four"),
         )
-        assertEquals(listOf(u("three"), a("A3"), u("four")), messages(history, "t4"))
+        assertEquals(
+            listOf(
+                u("one"), note("the network failed"),
+                u("two"), note("the user stopped it"),
+                u("three"), a("A3"),
+                u("four"),
+            ),
+            messages(history, "t4"),
+        )
+    }
+
+    @Test
+    fun anEndedTaskKeepsItsCompleteRoundsBeforeItsNoteAndLeavesAnUnfinishedOneOut() {
+        val done = ToolCall("done", "web_fixture_lookup", "{}")
+        val cut = ToolCall("cut", "web_fixture_lookup", "{}")
+        fun request(call: ToolCall) = TaskEvent.ToolCallRequested(
+            "request-${call.id}", "t1", 0L, "", listOf(TaskEvent.RequestedToolCall(call, UiText("card.fixture.lookup"))),
+        )
+        val history = listOf(
+            user("t1", "one"),
+            request(done), TaskEvent.ToolResult("result-done", "t1", 0L, done.id, ToolOutcome("found")),
+            request(cut),
+            TaskEvent.TaskFailed("e${n++}", "t1", 0L, FailureReason.INTERRUPTED),
+            user("t2", "two"),
+        )
+        assertEquals(
+            listOf(
+                u("one"),
+                LlmMessage(Role.ASSISTANT, "", toolCalls = listOf(done)),
+                LlmMessage(Role.TOOL, "found", toolCallId = done.id),
+                note("the app was closed or stopped while it ran"),
+                u("two"),
+            ),
+            messages(history, "t2"),
+        )
+    }
+
+    @Test
+    fun aResentCallKeepsOnlyANameAndArgumentsAProviderCanReadAndTheLogKeepsTheOriginals() {
+        val odd = ToolCall("odd", "Not A Tool!", """{"a":""")
+        val fine = ToolCall("fine", "web_missing", """{"a":1}""")
+        val history = listOf(
+            user("t1", "one"),
+            TaskEvent.ToolCallRequested(
+                "req", "t1", 0L, "", listOf(odd, fine).map { TaskEvent.RequestedToolCall(it, UiText("card.tool.unknown")) },
+            ),
+            TaskEvent.ToolResult("r1", "t1", 0L, odd.id, ToolOutcome("bad name", succeeded = false)),
+            TaskEvent.ToolResult("r2", "t1", 0L, fine.id, ToolOutcome("no such tool", succeeded = false)),
+            answer("t1", "A1"),
+            user("t2", "two"),
+        )
+        val sent = messages(history, "t2").single { it.toolCalls.isNotEmpty() }.toolCalls
+        assertEquals(listOf(ToolCall("odd", "unknown_tool", "{}"), fine), sent)
+        assertEquals("Not A Tool!", (history[1] as TaskEvent.ToolCallRequested).calls[0].call.name)
+    }
+
+    @Test
+    fun aReminderComesAfterTheResultAndAfterAnyTruncation() {
+        val call = ToolCall("c", "web_fixture_lookup", "{}")
+        val long = "x".repeat(60_000)
+        val history = listOf(
+            user("t1", "one"),
+            TaskEvent.ToolCallRequested("req", "t1", 0L, "", listOf(TaskEvent.RequestedToolCall(call, UiText("card.fixture.lookup")))),
+            TaskEvent.ToolResult(
+                "r", "t1", 0L, call.id, ToolOutcome(long, truncationHint = TruncationHint.TEXT), reminder = "REMINDER",
+            ),
+            answer("t1", "A1"),
+            user("t1b", "next"),
+        )
+        val result = messages(history, "t1b").first { it.role == Role.TOOL }.content
+        assertTrue(result.endsWith("\n\nREMINDER"))
+    }
+
+    @Test
+    fun theFittedRequestCarriesTheToolChoice() {
+        val request = ContextAssembler.capture(listOf(user("t1", "one")), "t1").copy(toolChoice = ToolChoice.NONE)
+        assertEquals(ToolChoice.NONE, assertNotNull(request.fit()).toolChoice)
+        assertEquals(ToolChoice.AUTO, assertNotNull(ContextAssembler.capture(listOf(user("t1", "one")), "t1").fit()).toolChoice)
     }
 
     @Test
@@ -86,7 +168,11 @@ class ContextAssemblerTest {
 
         assertEquals(
             listOf(
-                u("previous"), a("previous answer"), u("now"),
+                u("previous"), a("previous answer"),
+                // An answered task that failed afterwards keeps its complete round and its answer.
+                u("failed"), LlmMessage(Role.ASSISTANT, "", toolCalls = listOf(failedCall)),
+                LlmMessage(Role.TOOL, "failed output", toolCallId = failedCall.id), a("interrupted answer"),
+                u("now"),
                 LlmMessage(Role.ASSISTANT, "", toolCalls = listOf(current)),
                 LlmMessage(Role.TOOL, "right task", toolCallId = current.id),
             ),

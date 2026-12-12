@@ -13,6 +13,7 @@ import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
 import dev.lusalhi.lumynoid.core.BackgroundProcess
 import dev.lusalhi.lumynoid.core.BackgroundProcessPort
+import dev.lusalhi.lumynoid.core.ContinueTask
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
 import dev.lusalhi.lumynoid.core.Origin
@@ -870,6 +871,14 @@ class ChatViewModel internal constructor(
         }
         submitConversationAction(input, R.string.chat_send_failed, onComplete = onComplete) { runner, id ->
             runner.submit(TaskRequest(Origin.User, id, input))
+        }
+    }
+
+    /** The Continue button: a new task that starts from the one that stopped at its limit. A double tap finds the run key taken. */
+    fun continueTask(taskId: String) {
+        if (!providerConfigured.value) return
+        submitConversationAction(ContinueTask.TEXT, R.string.chat_send_failed) { runner, id ->
+            runner.submit(TaskRequest(Origin.Continue(taskId), id, ContinueTask.TEXT), ContinueTask.runKey(taskId))
         }
     }
 

@@ -117,6 +117,9 @@ private class SearchRoute(primary: SearchAttemptTool, private vararg val backups
     override fun fallbackAttempt(slot: Int): SearchAttemptTool? = backups.getOrNull(slot)
 }
 
+private const val DENIED_RESULT = "This call was not allowed here, or its arguments do not fit this tool, so it was not run. " +
+    "Check the tool's arguments, or take another approach."
+
 private val SEARCH_QUERY = "the original  query?"
 private val SEARCH_ARGUMENTS = """{"query":"$SEARCH_QUERY"}"""
 
@@ -221,7 +224,7 @@ class TaskRunnerTest {
             flow {
                 if (request.messages.last().role == Role.TOOL) emit(LlmChunk.TextDelta("done"))
                 else emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = TaskRunner(
@@ -247,7 +250,7 @@ class TaskRunnerTest {
     fun beforeAdmissionRunsBeforeAnyTaskIsAdmittedAndItsFailureIsIgnored() = runnerTest { scope ->
         val events = InMemoryEvents()
         val tasksSeenBySweep = mutableListOf<Int>()
-        val llm = LlmPort { flowOf(LlmChunk.TextDelta("hi"), LlmChunk.Done) }
+        val llm = LlmPort { flowOf(LlmChunk.TextDelta("hi"), LlmChunk.Done()) }
         val runner = TaskRunner(
             llm, events, scope, resolveWorkspace = { ConversationWorkspace.Plain },
             beforeAdmission = {
@@ -284,7 +287,7 @@ class TaskRunnerTest {
                         """{"write":"shared file"}"""
                     } else "{}"))
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = TaskRunner(llm, events, scope, tools = registryFor(tool), resolveWorkspace = {
@@ -307,9 +310,16 @@ class TaskRunnerTest {
 
         assertIs<TaskEvent.TaskFinished>(turn("b", "read B"))
         assertEquals("saw missing", events.history("b").filterIsInstance<TaskEvent.AssistantMessage>().single().text)
-        assertEquals(FailureReason.MALFORMED_TOOL_CALL, assertIs<TaskEvent.TaskFailed>(turn("plain", "try workspace")).reason)
+        // A plain chat has no such tool: the call comes back as an error and never runs (AD-26).
+        assertIs<TaskEvent.TaskFinished>(turn("plain", "try workspace"))
+        val unknown = events.history("plain").filterIsInstance<TaskEvent.ToolResult>().single()
+        assertEquals(false, unknown.outcome.succeeded)
+        assertTrue(unknown.outcome.output.startsWith("There is no tool named \"shell_fixture\""))
         assertIs<TaskEvent.TaskFinished>(turn("plain", "plain greeting"))
-        assertEquals("plain reply", events.history("plain").filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        assertEquals(
+            "plain reply",
+            events.history("plain").filterIsInstance<TaskEvent.AssistantMessage>().last().text,
+        )
         assertTrue(requests.filter { it.input() in setOf("try workspace", "plain greeting") }.all { it.tools.isEmpty() })
         assertEquals(listOf("project-a", "project-a", "project-b"), workspaceCalls)
 
@@ -350,7 +360,7 @@ class TaskRunnerTest {
         var stored = "Original rules"
         val llm = LlmPort { sent ->
             requests += sent
-            flowOf(LlmChunk.TextDelta("reply to ${sent.input()}"), LlmChunk.Done)
+            flowOf(LlmChunk.TextDelta("reply to ${sent.input()}"), LlmChunk.Done())
         }
         val runner = TaskRunner(
             llm, events, scope,
@@ -400,7 +410,7 @@ class TaskRunnerTest {
                 stored = "Changed during repair"
                 flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
             } else {
-                flowOf(LlmChunk.TextDelta("repaired"), LlmChunk.Done)
+                flowOf(LlmChunk.TextDelta("repaired"), LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope, instructions = { lookups += it; stored })
@@ -434,9 +444,9 @@ class TaskRunnerTest {
         val llm = LlmPort { sent ->
             requests += sent
             when {
-                sent.messages.last().role == Role.TOOL -> flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done)
-                sent.input() == "next task" -> flowOf(LlmChunk.TextDelta("plain next"), LlmChunk.Done)
-                else -> flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done)
+                sent.messages.last().role == Role.TOOL -> flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+                sent.input() == "next task" -> flowOf(LlmChunk.TextDelta("plain next"), LlmChunk.Done())
+                else -> flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope, registryFor(tool), instructions = { lookups += it; stored })
@@ -496,9 +506,9 @@ class TaskRunnerTest {
         val llm = LlmPort { sent ->
             requests += sent
             when (requests.size) {
-                1 -> flowOf(LlmChunk.ToolCallDelta(0, safe.name, "{}"), LlmChunk.Done)
-                2 -> flowOf(LlmChunk.ToolCallDelta(0, approved.name, "{}"), LlmChunk.Done)
-                else -> flowOf(LlmChunk.TextDelta("finished"), LlmChunk.Done)
+                1 -> flowOf(LlmChunk.ToolCallDelta(0, safe.name, "{}"), LlmChunk.Done())
+                2 -> flowOf(LlmChunk.ToolCallDelta(0, approved.name, "{}"), LlmChunk.Done())
+                else -> flowOf(LlmChunk.TextDelta("finished"), LlmChunk.Done())
             }
         }
         val registry = ToolRegistry(listOf(ToolProvider { listOf(safe, approved) }))
@@ -586,7 +596,7 @@ class TaskRunnerTest {
                     }
                     else -> emit(LlmChunk.TextDelta("plain reply"))
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope, registry)
@@ -621,45 +631,109 @@ class TaskRunnerTest {
     }
 
     @Test
-    fun malformedIncompleteUnregisteredOrDeniedBatchesNeverExecuteTheValidPrefix() = runnerTest { scope ->
+    fun aBadCallGetsAnErrorResultNeverRunsAndDoesNotStopTheValidCallsOfItsReply() = runnerTest { scope ->
         val events = InMemoryEvents()
-        var executed = 0
+        val executed = mutableListOf<String>()
         val safe = FixtureTool(properties = mapOf("key" to JsonObject(emptyMap()))) { _, _ ->
-            executed++
-            ToolOutcome("unexpected")
+            executed += "safe"
+            ToolOutcome("safe ran")
         }
         val denied = FixtureTool("web_fixture_denied", RiskAssessment.DENIED) { _, _ ->
-            executed++
+            executed += "denied"
             ToolOutcome("unexpected")
         }
         val registry = ToolRegistry(listOf(ToolProvider { listOf(safe, denied) }))
+        val requests = mutableListOf<LlmRequest>()
         val llm = LlmPort { request ->
+            requests += request
             flow {
-                emit(LlmChunk.ToolCallDelta(0, safe.name, "{}"))
-                when (request.input()) {
-                    "malformed" -> emit(LlmChunk.ToolCallDelta(1, safe.name, "{"))
-                    "bare" -> emit(LlmChunk.ToolCallDelta(1, safe.name, """{"key":bogus,"key":"valid"}"""))
-                    "schema" -> emit(LlmChunk.ToolCallDelta(1, safe.name, """{"x":"unexpected"}"""))
-                    "unregistered" -> emit(LlmChunk.ToolCallDelta(1, "web_fixture_missing", "{}"))
-                    "denied" -> emit(LlmChunk.ToolCallDelta(1, denied.name, "{}"))
-                    "truncated" -> return@flow
+                val input = request.userInput()
+                if (request.messages.last().role == Role.TOOL) {
+                    emit(LlmChunk.TextDelta("done after $input"))
+                    emit(LlmChunk.Done())
+                } else {
+                    emit(LlmChunk.ToolCallDelta(0, safe.name, "{}"))
+                    when (input) {
+                        "malformed" -> emit(LlmChunk.ToolCallDelta(1, safe.name, "{"))
+                        "bare" -> emit(LlmChunk.ToolCallDelta(1, safe.name, """{"key":bogus,"key":"valid"}"""))
+                        "schema" -> emit(LlmChunk.ToolCallDelta(1, safe.name, """{"x":"unexpected"}"""))
+                        "unregistered" -> emit(LlmChunk.ToolCallDelta(1, "web_fixture_missing", "{}"))
+                        "denied" -> emit(LlmChunk.ToolCallDelta(1, denied.name, "{}"))
+                        "cut" -> emit(LlmChunk.ToolCallDelta(1, safe.name, """{"key":"va"""))
+                    }
+                    emit(LlmChunk.Done(truncated = input == "cut"))
                 }
-                emit(LlmChunk.Done)
             }
         }
         val runner = runnerFor(llm, events, scope, registry)
-        val taskIds = listOf("malformed", "bare", "schema", "unregistered", "denied", "truncated")
-            .map { runner.submit(request.copy(input = it)) }
+        val inputs = listOf("malformed", "bare", "schema", "unregistered", "denied", "cut")
+        val taskIds = inputs.map { runner.submit(request.copy(input = it)) }
+        advanceUntilIdle()
+
+        // The valid first call of every reply ran, and no bad call did.
+        assertEquals(List(inputs.size) { "safe" }, executed)
+        val badArguments = "The arguments of this call to ${safe.name} are not a valid JSON object"
+        val expected = listOf(
+            badArguments,
+            badArguments,
+            DENIED_RESULT,
+            "There is no tool named \"web_fixture_missing\", so the call was not run. The available tools are: " +
+                "web_fixture_denied, web_fixture_lookup.",
+            DENIED_RESULT,
+            "The reply was cut off by the output limit",
+        )
+        for ((index, taskId) in taskIds.withIndex()) {
+            val log = events.state.value.filter { it.taskId == taskId }
+            val batch = log.filterIsInstance<TaskEvent.ToolCallRequested>().single()
+            assertEquals(2, batch.calls.size)
+            assertTrue(batch.deniedCallIds.isEmpty())
+            val results = log.filterIsInstance<TaskEvent.ToolResult>()
+            // Every call has its result, in the order the model sent them, under the id of its own call.
+            assertEquals(batch.calls.map { it.call.id }, results.map { it.modelCallId })
+            assertEquals("safe ran", results[0].outcome.output)
+            assertEquals(false, results[1].outcome.succeeded)
+            assertTrue(results[1].outcome.output.startsWith(expected[index]), results[1].outcome.output)
+            assertEquals("done after ${inputs[index]}", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+            assertIs<TaskEvent.TaskFinished>(log.last())
+        }
+        // The log keeps what the model sent; the next request holds a call a provider can read (AD-11).
+        val unparsed = events.state.value.filterIsInstance<TaskEvent.ToolCallRequested>().first().calls[1].call
+        assertEquals("{", unparsed.argsJson)
+        val resent = requests.first { it.messages.last().role == Role.TOOL }.messages.single { it.toolCalls.isNotEmpty() }
+        assertEquals(listOf("{}", "{}"), resent.toolCalls.map { it.argsJson })
+    }
+
+    @Test
+    fun aReplyThatMapsToNoCallIsRepairedOnceThenFails() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        var executed = 0
+        val tool = FixtureTool { _, _ ->
+            executed++
+            ToolOutcome("unexpected")
+        }
+        val llm = LlmPort { request ->
+            flow {
+                emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
+                when (request.userInput()) {
+                    "no name" -> emit(LlmChunk.ToolCallDelta(1, "", "{}"))
+                    "bad index" -> emit(LlmChunk.ToolCallDelta(-1, tool.name, "{}"))
+                    "never finished" -> return@flow
+                }
+                emit(LlmChunk.Done())
+            }
+        }
+        val runner = runnerFor(llm, events, scope, registryFor(tool))
+        val taskIds = listOf("no name", "bad index", "never finished").map { runner.submit(request.copy(input = it)) }
         advanceUntilIdle()
 
         assertEquals(0, executed)
         assertTrue(events.state.value.none { it is TaskEvent.ToolResult })
-        val rejected = events.state.value.filterIsInstance<TaskEvent.ToolCallRequested>()
-        assertEquals(listOf(taskIds[2], taskIds[4]), rejected.map { it.taskId })
-        assertEquals(listOf(safe.name, safe.name), rejected[0].calls.map { it.call.name })
-        assertEquals(listOf(safe.name, denied.name), rejected[1].calls.map { it.call.name })
-        for (batch in rejected) assertEquals(listOf(batch.calls.last().call.id), batch.deniedCallIds)
         assertEquals(taskIds, events.state.value.filterIsInstance<TaskEvent.TaskFailed>().map { it.taskId })
+        assertEquals(
+            List(3) { FailureReason.MALFORMED_TOOL_CALL },
+            events.state.value.filterIsInstance<TaskEvent.TaskFailed>().map { it.reason },
+        )
+        assertEquals(3, events.state.value.filterIsInstance<TaskEvent.LlmRetry>().size)
     }
 
     @Test
@@ -683,8 +757,9 @@ class TaskRunnerTest {
                 flowOf(
                     LlmChunk.Routed("backup", "model", switch),
                     LlmChunk.ToolCallDelta(0, tool.name, "{}"),
-                    LlmChunk.ToolCallDelta(1, tool.name, "{"),
-                    LlmChunk.Done,
+                    // A call without a name maps to no call at all, so nothing of the reply runs.
+                    LlmChunk.ToolCallDelta(1, "", "{}"),
+                    LlmChunk.Done(),
                 )
             }
         }
@@ -728,15 +803,15 @@ class TaskRunnerTest {
         val llm = LlmPort { sent ->
             requests += sent
             when (requests.size) {
-                1 -> flowOf(LlmChunk.ToolCallDelta(0, safe.name, "{}"), LlmChunk.Done)
+                1 -> flowOf(LlmChunk.ToolCallDelta(0, safe.name, "{}"), LlmChunk.Done())
                 2 -> flowOf(
                     LlmChunk.TextDelta("discard this"),
                     LlmChunk.ToolCallDelta(0, safe.name, "{}"),
-                    LlmChunk.ToolCallDelta(1, risky.name, "{"),
-                    LlmChunk.Done,
+                    LlmChunk.ToolCallDelta(1, "", "{}"),
+                    LlmChunk.Done(),
                 )
-                3 -> flowOf(LlmChunk.ToolCallDelta(0, risky.name, "{}"), LlmChunk.Done)
-                else -> flowOf(LlmChunk.TextDelta("finished"), LlmChunk.Done)
+                3 -> flowOf(LlmChunk.ToolCallDelta(0, risky.name, "{}"), LlmChunk.Done())
+                else -> flowOf(LlmChunk.TextDelta("finished"), LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope, registry)
@@ -771,21 +846,47 @@ class TaskRunnerTest {
     }
 
     @Test
-    fun repeatedToolsStopAtTheDefaultLimit() = runnerTest { scope ->
+    fun repeatedToolsEndInTheBestAnswerAtTheDefaultLimit() = runnerTest { scope ->
         val events = InMemoryEvents()
-        var invocations = 0
+        val requests = mutableListOf<LlmRequest>()
         val tool = FixtureTool { _, _ -> ToolOutcome("result") }
-        val llm = LlmPort {
-            invocations++
-            flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done)
+        val llm = LlmPort { request ->
+            requests += request
+            if (request.toolChoice == ToolChoice.NONE) {
+                flowOf(LlmChunk.TextDelta("best answer"), LlmChunk.Done())
+            } else {
+                flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+            }
         }
         val runner = runnerFor(llm, events, scope, registryFor(tool))
-        runner.submit(request)
+        val taskId = runner.submit(request)
         advanceUntilIdle()
 
-        assertEquals(20, invocations)
-        assertEquals(20, events.state.value.filterIsInstance<TaskEvent.ToolResult>().size)
-        assertEquals(FailureReason.BUDGET_EXHAUSTED, assertIs<TaskEvent.TaskFailed>(events.state.value.last()).reason)
+        assertEquals(256, DEFAULT_MAX_LLM_CALLS)
+        assertEquals(257, requests.size)
+        val log = events.state.value.filter { it.taskId == taskId }
+        val results = log.filterIsInstance<TaskEvent.ToolResult>()
+        assertEquals(256, results.size)
+        // The same call over and over is never blocked; the 3rd, 5th and 8th result carry the reminder.
+        assertEquals(listOf(3, 5, 8), results.mapIndexedNotNull { index, result -> (index + 1).takeIf { result.reminder != null } })
+        assertTrue(results[2].reminder!!.startsWith("[Message from the app, not from the user] You have now made this exact call 3 times"))
+        // Written once, before the last request, which still lists the tools and asks for no call.
+        val reached = log.filterIsInstance<TaskEvent.BudgetReached>().single()
+        assertEquals(256, reached.limit)
+        val last = requests.last()
+        assertEquals(ToolChoice.NONE, last.toolChoice)
+        assertEquals(requests.first().tools, last.tools)
+        assertEquals(1, requests.count { it.toolChoice == ToolChoice.NONE })
+        assertEquals(4, last.maxAttempts)
+        assertTrue(last.messages.last().content.startsWith("[Message from the app, not from the user] This task reached its limit of 256 AI calls"))
+        // The reminder is rendered after the result's content, in the request of the next call.
+        assertEquals("result\n\n" + results[2].reminder, requests[3].messages.last { it.role == Role.TOOL }.content)
+        val usage = log.filterIsInstance<TaskEvent.LlmUsage>()
+        assertEquals((1..257).toList(), usage.map { it.callNumber })
+        assertTrue(log.indexOf(reached) < log.indexOf(usage.last()))
+        assertTrue(log.indexOf(results.last()) < log.indexOf(reached))
+        assertEquals("best answer", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        assertIs<TaskEvent.TaskFinished>(log.last())
     }
 
     @Test
@@ -796,7 +897,7 @@ class TaskRunnerTest {
         val llm = LlmPort { sent ->
             requests += sent
             if (sent.isRepairOrDeclineNotice()) {
-                flowOf(LlmChunk.TextDelta("repaired answer"), LlmChunk.Done)
+                flowOf(LlmChunk.TextDelta("repaired answer"), LlmChunk.Done())
             } else {
                 flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
             }
@@ -807,12 +908,15 @@ class TaskRunnerTest {
         val second = runner.submit(request.copy(input = "second"))
         advanceUntilIdle()
 
-        assertEquals(listOf("hello", "second", "second"), requests.map { it.input() })
-        assertEquals(listOf(1, 2, 1), requests.map { it.maxAttempts })
+        // At the limit a repair is not made: the task asks for its last answer instead, with the allowance of 4 (AD-26).
+        assertEquals(listOf("hello", "hello", "second", "second"), requests.map { it.input() })
+        assertEquals(listOf(1, 4, 2, 1), requests.map { it.maxAttempts })
         val firstLog = events.state.value.filter { it.taskId == first }
         assertEquals(1, firstLog.filterIsInstance<TaskEvent.ToolCallRejected>().single().callNumber)
         assertTrue(firstLog.none { it is TaskEvent.LlmRetry })
-        assertEquals(FailureReason.BUDGET_EXHAUSTED, assertIs<TaskEvent.TaskFailed>(firstLog.last()).reason)
+        assertEquals(1, firstLog.filterIsInstance<TaskEvent.BudgetReached>().single().limit)
+        assertEquals("repaired answer", firstLog.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        assertIs<TaskEvent.TaskFinished>(firstLog.last())
         val secondLog = events.state.value.filter { it.taskId == second }
         assertEquals(2, secondLog.filterIsInstance<TaskEvent.LlmRetry>().single().callNumber)
         assertEquals("repaired answer", secondLog.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
@@ -830,7 +934,7 @@ class TaskRunnerTest {
             val callNumber = invocations.getOrDefault(input, 0) + 1
             invocations[input] = callNumber
             if (callNumber == 2) {
-                flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done)
+                flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
             } else {
                 flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
             }
@@ -848,7 +952,9 @@ class TaskRunnerTest {
         for (approval in approvals) assertTrue(runner.resolve(approval.approval.id, ApprovalDecision.APPROVE))
         advanceUntilIdle()
 
-        assertEquals(mapOf("capped" to 2, "repeated" to 3), invocations)
+        // The capped task spent its last call on the approved round, so it asks for its best answer (which fails here too).
+        assertEquals(mapOf("capped" to 3, "repeated" to 3), invocations)
+        assertEquals(listOf(capped), events.state.value.filterIsInstance<TaskEvent.BudgetReached>().map { it.taskId })
         assertEquals(listOf(capped, repeated), events.state.value.filterIsInstance<TaskEvent.ToolResult>().map { it.taskId })
         val failures = events.state.value.filterIsInstance<TaskEvent.TaskFailed>().associate { it.taskId to it.reason }
         assertEquals(mapOf(capped to FailureReason.BUDGET_EXHAUSTED, repeated to FailureReason.MALFORMED_TOOL_CALL), failures)
@@ -908,7 +1014,7 @@ class TaskRunnerTest {
                     }
                     else -> emit(LlmChunk.TextDelta("finished"))
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope, ToolRegistry(listOf(ToolProvider { tools })))
@@ -974,7 +1080,7 @@ class TaskRunnerTest {
                     "approved result" -> emit(LlmChunk.TextDelta("A answer"))
                     else -> error("Unexpected request $request")
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         var firstTaskId: String? = null
@@ -1121,7 +1227,7 @@ class TaskRunnerTest {
                     }
                     else -> emit(LlmChunk.TextDelta("done"))
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope, registryFor(tool))
@@ -1165,12 +1271,12 @@ class TaskRunnerTest {
                     LlmChunk.ToolCallDelta(0, read.name, "{}"),
                     LlmChunk.ToolCallDelta(1, replace.name, "{}"),
                     LlmChunk.ToolCallDelta(2, skipped.name, "{}"),
-                    LlmChunk.Done,
+                    LlmChunk.Done(),
                 )
             } else {
                 assertEquals(ApprovalResolution.DENIED, log.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().decision)
                 val switched = ProviderSwitch("Primary", "Backup", ProviderSwitchReason.RATE_LIMITED)
-                flowOf(LlmChunk.Routed("backup", "model", switched), LlmChunk.TextDelta("I can write a separate draft."), LlmChunk.Done)
+                flowOf(LlmChunk.Routed("backup", "model", switched), LlmChunk.TextDelta("I can write a separate draft."), LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, log, scope, ToolRegistry(listOf(ToolProvider { listOf(read, replace, skipped) })))
@@ -1211,10 +1317,10 @@ class TaskRunnerTest {
         val partial = LlmChunk.TextDelta("Unconfirmed text")
         val switched = LlmChunk.Routed("b", "m", ProviderSwitch("Primary", "Backup", ProviderSwitchReason.QUOTA_EXHAUSTED))
         val unusableReplies = listOf(
-            listOf(LlmChunk.TextDelta(" "), LlmChunk.Done),
+            listOf(LlmChunk.TextDelta(" "), LlmChunk.Done()),
             listOf(partial),
             listOf(partial, LlmChunk.Failed(LlmError.Network)),
-            listOf(partial, LlmChunk.ToolCallDelta(0, "web_fixture_lookup", "{}"), LlmChunk.Done),
+            listOf(partial, LlmChunk.ToolCallDelta(0, "web_fixture_lookup", "{}"), LlmChunk.Done()),
         )
         for (reply in unusableReplies) {
             val log = InMemoryEvents()
@@ -1254,7 +1360,7 @@ class TaskRunnerTest {
                 emit(LlmChunk.TextDelta("Use "))
                 emit(LlmChunk.TextDelta("a separate editor."))
                 done.await()
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, log, scope, registryFor(tool))
@@ -1287,11 +1393,11 @@ class TaskRunnerTest {
             ToolOutcome("Must not run")
         }
         val unusableReplies = listOf(
-            listOf(partial, LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done) to FailureReason.SERVER,
+            listOf(partial, LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done()) to FailureReason.SERVER,
             listOf(partial, LlmChunk.Failed(LlmError.MalformedToolCall)) to FailureReason.SERVER,
             listOf(partial, LlmChunk.Failed(LlmError.Network)) to FailureReason.NETWORK,
             listOf(partial) to FailureReason.SERVER,
-            listOf(LlmChunk.TextDelta(" "), LlmChunk.Done) to FailureReason.SERVER,
+            listOf(LlmChunk.TextDelta(" "), LlmChunk.Done()) to FailureReason.SERVER,
         )
         for ((reply, reason) in unusableReplies) {
             val log = InMemoryEvents()
@@ -1323,7 +1429,7 @@ class TaskRunnerTest {
         val log = InMemoryEvents()
         val llm = LlmPort { req ->
             assertTrue(req.tools.isEmpty())
-            flowOf(LlmChunk.Routed("primary", "model"), LlmChunk.TextDelta("Hello."), LlmChunk.Done)
+            flowOf(LlmChunk.Routed("primary", "model"), LlmChunk.TextDelta("Hello."), LlmChunk.Done())
         }
         val runner = runnerFor(llm, log, scope)
         runner.submit(request)
@@ -1337,10 +1443,12 @@ class TaskRunnerTest {
 
     @Test
     fun declinePassesRemainingProviderAttemptsAndSurfacesTypedRoutingFailures() = runnerTest { scope ->
-        for ((error, reason) in listOf(
-            LlmError.BudgetExhausted to FailureReason.BUDGET_EXHAUSTED,
-            LlmError.RouteExhausted to FailureReason.ROUTE_EXHAUSTED,
+        // A router that runs out of calls during the decline reply moves it to the last-reply allowance of 4 (AD-26).
+        for ((error, outcome) in listOf(
+            LlmError.BudgetExhausted to Triple(listOf(3, 1, 4), true, FailureReason.APPROVAL_DENIED),
+            LlmError.RouteExhausted to Triple(listOf(3, 1), false, FailureReason.ROUTE_EXHAUSTED),
         )) {
+            val (expectedLimits, budgetReached, reason) = outcome
             val log = InMemoryEvents()
             val tool = FixtureTool(risk = RiskAssessment.DESTRUCTIVE) { _, _ -> error("Unexpected dispatch") }
             val limits = mutableListOf<Int>()
@@ -1354,7 +1462,7 @@ class TaskRunnerTest {
                     LlmChunk.Routed("primary", "model"),
                     LlmChunk.Routed("backup", "model", switch),
                     LlmChunk.ToolCallDelta(0, tool.name, "{}"),
-                    LlmChunk.Done,
+                    LlmChunk.Done(),
                 )
             }
             val runner = TaskRunner(
@@ -1366,7 +1474,8 @@ class TaskRunnerTest {
             assertTrue(runner.resolve(approval.approval.id, ApprovalDecision.DENY))
             runCurrent()
 
-            assertEquals(listOf(3, 1), limits)
+            assertEquals(expectedLimits, limits)
+            assertEquals(budgetReached, log.state.value.any { it is TaskEvent.BudgetReached })
             val toolReply = log.state.value.indexOfFirst { it is TaskEvent.ToolCallRequested }
             assertEquals(listOf(log.state.value[toolReply - 1]), log.state.value.filterIsInstance<TaskEvent.ProviderSwitched>())
             assertTrue(log.state.value.none { it is TaskEvent.AssistantMessage || it is TaskEvent.ToolResult })
@@ -1468,7 +1577,7 @@ class TaskRunnerTest {
                 } else {
                     emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         var wallTime = 2_000L
@@ -1496,12 +1605,12 @@ class TaskRunnerTest {
     }
 
     @Test
-    fun aCommittedDenialRemainsFinalWhenTheResolutionReportsAnErrorAndTheTerminalWriteRetries() = runnerTest { scope ->
+    fun aCommittedResolutionRemainsFinalWhenItReportsAnErrorAndTheTerminalWriteRetries() = runnerTest { scope ->
         val log = InMemoryEvents()
         var terminalAttempts = 0
         val events = object : EventRepository by log {
             override suspend fun append(conversationId: String, event: TaskEvent) {
-                if (event is TaskEvent.TaskFailed && terminalAttempts++ == 0) error("Before terminal commit")
+                if (event is TaskEvent.TaskCancelled && terminalAttempts++ == 0) error("Before terminal commit")
                 log.append(conversationId, event)
                 if (event is TaskEvent.ApprovalResolved) error("After resolution commit")
             }
@@ -1513,11 +1622,13 @@ class TaskRunnerTest {
             llm, events, scope, Clock { 1L }, Counter(), registryFor(tool),
             maxLlmCalls = { 1 }, resolveWorkspace = fixtureWorkspace,
         )
-        runner.submit(request)
+        val taskId = runner.submit(request)
         runCurrent()
         val approvalId = log.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval.id
 
-        assertTrue(runner.resolve(approvalId, ApprovalDecision.DENY))
+        // Stopping a waiting task closes it without a model call; a decline now always gets its reply (AD-26).
+        runner.cancel(taskId)
+        runCurrent()
         assertFalse(runner.resolve(approvalId, ApprovalDecision.APPROVE))
         assertEquals(setOf(request.conversationId), runner.pendingConversations.value)
         assertFalse(runner.busy.value)
@@ -1527,8 +1638,8 @@ class TaskRunnerTest {
         assertEquals(1, modelCalls)
         assertEquals(2, terminalAttempts)
         assertEquals(emptySet(), runner.pendingConversations.value)
-        assertEquals(ApprovalResolution.DENIED, log.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().decision)
-        assertEquals(FailureReason.APPROVAL_DENIED, assertIs<TaskEvent.TaskFailed>(log.state.value.last()).reason)
+        assertEquals(ApprovalResolution.CANCELLED, log.state.value.filterIsInstance<TaskEvent.ApprovalResolved>().single().decision)
+        assertIs<TaskEvent.TaskCancelled>(log.state.value.last())
     }
 
     @Test
@@ -1609,26 +1720,30 @@ class TaskRunnerTest {
     }
 
     @Test
-    fun resumingRevalidatesLaterCallsBeforeDispatchingTheApprovedCall() = runnerTest { scope ->
+    fun aLaterCallDeniedAfterApprovalGetsAnErrorResultWhileTheApprovedCallRuns() = runnerTest { scope ->
         val events = InMemoryEvents()
         var laterRisk = RiskAssessment.READ_ONLY
-        var executed = 0
+        val executed = mutableListOf<String>()
         val risky = FixtureTool(risk = RiskAssessment.EGRESS) { _, _ ->
-            executed++
-            ToolOutcome("unexpected")
+            executed += "risky"
+            ToolOutcome("approved ran")
         }
         val fixture = FixtureTool("web_fixture_later") { _, _ ->
-            executed++
+            executed += "later"
             ToolOutcome("unexpected")
         }
         val later = object : Tool by fixture {
             override fun assess(args: JsonObject) = laterRisk
         }
-        val llm = LlmPort {
+        val llm = LlmPort { sent ->
             flow {
-                emit(LlmChunk.ToolCallDelta(0, risky.name, "{}"))
-                emit(LlmChunk.ToolCallDelta(1, later.name, "{}"))
-                emit(LlmChunk.Done)
+                if (sent.messages.last().role == Role.TOOL) {
+                    emit(LlmChunk.TextDelta("done"))
+                } else {
+                    emit(LlmChunk.ToolCallDelta(0, risky.name, "{}"))
+                    emit(LlmChunk.ToolCallDelta(1, later.name, "{}"))
+                }
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope, ToolRegistry(listOf(ToolProvider { listOf(risky, later) })))
@@ -1640,11 +1755,16 @@ class TaskRunnerTest {
         assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
         runCurrent()
 
-        assertEquals(0, executed)
-        val requests = events.state.value.filterIsInstance<TaskEvent.ToolCallRequested>().single()
-        assertEquals(requests.calls.last().call.id, events.state.value.filterIsInstance<TaskEvent.ToolExecutionDenied>().single().callId)
-        val failure = assertIs<TaskEvent.TaskFailed>(events.state.value.last { it.taskId == taskId })
-        assertEquals(FailureReason.TOOL_DENIED, failure.reason)
+        // The approved call ran; the later one, denied meanwhile, never did and tells the model why (AD-26).
+        assertEquals(listOf("risky"), executed)
+        val batch = events.state.value.filterIsInstance<TaskEvent.ToolCallRequested>().single()
+        val results = events.state.value.filterIsInstance<TaskEvent.ToolResult>()
+        assertEquals(batch.calls.map { it.call.id }, results.map { it.callId })
+        assertEquals("approved ran", results[0].outcome.output)
+        assertEquals(false, results[1].outcome.succeeded)
+        assertEquals(DENIED_RESULT, results[1].outcome.output)
+        assertTrue(events.state.value.none { it is TaskEvent.ToolExecutionDenied })
+        assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == taskId })
     }
 
     @Test
@@ -1666,10 +1786,10 @@ class TaskRunnerTest {
                 flowOf(
                     LlmChunk.ToolCallDelta(0, search.name, SEARCH_ARGUMENTS),
                     LlmChunk.ToolCallDelta(1, later.name, "{}"),
-                    LlmChunk.Done,
+                    LlmChunk.Done(),
                 )
             } else {
-                flowOf(LlmChunk.TextDelta("answer"), LlmChunk.Done)
+                flowOf(LlmChunk.TextDelta("answer"), LlmChunk.Done())
             }
         }
         val registry = ToolRegistry(listOf(ToolProvider { listOf(search, later) }))
@@ -1724,7 +1844,6 @@ class TaskRunnerTest {
             "expired" to FailureReason.APPROVAL_EXPIRED,
             "reconfigured" to FailureReason.APPROVAL_CHANGED,
             "changed before dispatch" to FailureReason.APPROVAL_CHANGED,
-            "later call denied" to FailureReason.TOOL_DENIED,
         )
         for ((scenario, reason) in scenarios) {
             val events = InMemoryEvents()
@@ -1733,10 +1852,7 @@ class TaskRunnerTest {
             val first = SearchAttempt("https://first.example/search", false, invocations)
             val second = SearchAttempt("https://second.example/search", true, invocations)
             val search = SearchRoute(primary, first, second)
-            var allowLater = true
-            val later = object : Tool by FixtureTool("web_later", run = { _, _ -> error("Later call must not run") }) {
-                override fun assess(args: JsonObject) = if (allowLater) RiskAssessment.READ_ONLY else RiskAssessment.DENIED
-            }
+            val later = FixtureTool("web_later", run = { _, _ -> error("Later call must not run") })
             val requests = mutableListOf<LlmRequest>()
             val llm = LlmPort { sent ->
                 requests += sent
@@ -1744,10 +1860,10 @@ class TaskRunnerTest {
                     flowOf(
                         LlmChunk.ToolCallDelta(0, search.name, SEARCH_ARGUMENTS),
                         LlmChunk.ToolCallDelta(1, later.name, "{}"),
-                        LlmChunk.Done,
+                        LlmChunk.Done(),
                     )
                 } else {
-                    flowOf(LlmChunk.TextDelta("Nothing else was sent."), LlmChunk.Done)
+                    flowOf(LlmChunk.TextDelta("Nothing else was sent."), LlmChunk.Done())
                 }
             }
             val runner = TaskRunner(
@@ -1766,7 +1882,6 @@ class TaskRunnerTest {
                     when (scenario) {
                         "reconfigured" -> first.configured = false
                         "changed before dispatch" -> first.changedAtExecution = true
-                        "later call denied" -> allowLater = false
                     }
                     assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
                 }
@@ -1804,7 +1919,7 @@ class TaskRunnerTest {
             var modelRequests = 0
             val llm = LlmPort {
                 modelRequests++
-                flowOf(LlmChunk.ToolCallDelta(0, search.name, SEARCH_ARGUMENTS), LlmChunk.Done)
+                flowOf(LlmChunk.ToolCallDelta(0, search.name, SEARCH_ARGUMENTS), LlmChunk.Done())
             }
             val runner = runnerFor(llm, events, scope, registryFor(search))
             runner.submit(request)
@@ -1838,7 +1953,7 @@ class TaskRunnerTest {
             } else {
                 emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
             }
-            emit(LlmChunk.Done)
+            emit(LlmChunk.Done())
         }
     }
 
@@ -1852,7 +1967,7 @@ class TaskRunnerTest {
                     emit(LlmChunk.TextDelta("partial"))
                 } else {
                     emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
-                    emit(LlmChunk.Done)
+                    emit(LlmChunk.Done())
                 }
             }
         }
@@ -1876,7 +1991,7 @@ class TaskRunnerTest {
                 emit(LlmChunk.Routed("p", "m"))
                 emit(LlmChunk.TextDelta("Hel"))
                 emit(LlmChunk.TextDelta("lo!"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope)
@@ -1931,7 +2046,7 @@ class TaskRunnerTest {
                 order += "start:${req.input()}"
                 emit(LlmChunk.TextDelta("x"))
                 order += "end:${req.input()}"
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope)
@@ -1951,7 +2066,7 @@ class TaskRunnerTest {
             flow {
                 if (calls++ == 0) throw IllegalStateException("adapter blew up")
                 emit(LlmChunk.TextDelta("fine:" + req.input()))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope)
@@ -1976,7 +2091,7 @@ class TaskRunnerTest {
                 first.await()
                 emit(LlmChunk.TextDelta("b"))
                 second.await()
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope)
@@ -1999,7 +2114,7 @@ class TaskRunnerTest {
     @Test
     fun anAnswerWithNoTextFailsInsteadOfSucceeding() = runnerTest { scope ->
         val events = InMemoryEvents()
-        val runner = runnerFor(LlmPort { flow { emit(LlmChunk.Done) } }, events, scope)
+        val runner = runnerFor(LlmPort { flow { emit(LlmChunk.Done()) } }, events, scope)
 
         runner.submit(request)
         advanceUntilIdle()
@@ -2019,7 +2134,7 @@ class TaskRunnerTest {
                 called += input
                 if (input == "first") gate.await()
                 emit(LlmChunk.TextDelta("done"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope)
@@ -2157,7 +2272,7 @@ class TaskRunnerTest {
         val requests = mutableListOf<List<LlmMessage>>()
         val llm = LlmPort { req ->
             requests += req.messages
-            flow { emit(LlmChunk.TextDelta("re:" + req.input())); emit(LlmChunk.Done) }
+            flow { emit(LlmChunk.TextDelta("re:" + req.input())); emit(LlmChunk.Done()) }
         }
         val runner = runnerFor(llm, events, scope)
 
@@ -2210,7 +2325,7 @@ class TaskRunnerTest {
         var toolCalls = 0
         val tool = FixtureTool { _, _ -> toolCalls++; ToolOutcome("unexpected") }
         runnerFor(
-            LlmPort { modelCalls++; flow { emit(LlmChunk.Done) } }, events, scope,
+            LlmPort { modelCalls++; flow { emit(LlmChunk.Done()) } }, events, scope,
             ToolRegistry(listOf(ToolProvider { listOf(tool) })),
         )
 
@@ -2231,7 +2346,7 @@ class TaskRunnerTest {
     fun aSubmitDuringRecoveryIsNeverMarkedInterrupted() = runnerTest { scope ->
         val events = InMemoryEvents()
         events.seed("old", queued("old"), user("old"))
-        val llm = LlmPort { flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done) } }
+        val llm = LlmPort { flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done()) } }
         val runner = runnerFor(llm, events, scope)
 
         val id = runner.submit(request)
@@ -2248,7 +2363,7 @@ class TaskRunnerTest {
         val events = object : EventRepository by log {
             override suspend fun unfinishedTasks(): List<UnfinishedTask> = error("disk gone")
         }
-        val llm = LlmPort { flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done) } }
+        val llm = LlmPort { flow { emit(LlmChunk.TextDelta("ok")); emit(LlmChunk.Done()) } }
         val runner = TaskRunner(llm, events, scope, Clock { 1L }, Counter(), resolveWorkspace = fixtureWorkspace)
 
         runner.submit(request)
@@ -2265,7 +2380,7 @@ class TaskRunnerTest {
             flow {
                 if (req.input() == "a") gate.await()
                 emit(LlmChunk.TextDelta("x"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope)
@@ -2290,7 +2405,7 @@ class TaskRunnerTest {
     fun activeIsSetBeforeTheFirstTokenAndClearedAfterwards() = runnerTest { scope ->
         val events = InMemoryEvents()
         val gate = CompletableDeferred<Unit>()
-        val llm = LlmPort { flow { gate.await(); emit(LlmChunk.TextDelta("x")); emit(LlmChunk.Done) } }
+        val llm = LlmPort { flow { gate.await(); emit(LlmChunk.TextDelta("x")); emit(LlmChunk.Done()) } }
         val runner = runnerFor(llm, events, scope)
 
         val id = runner.submit(request)
@@ -2306,7 +2421,7 @@ class TaskRunnerTest {
     @Test
     fun cancellingATaskThatAlreadyFinishedChangesNothing() = runnerTest { scope ->
         val events = InMemoryEvents()
-        val llm = LlmPort { flow { emit(LlmChunk.TextDelta("x")); emit(LlmChunk.Done) } }
+        val llm = LlmPort { flow { emit(LlmChunk.TextDelta("x")); emit(LlmChunk.Done()) } }
         val runner = runnerFor(llm, events, scope)
 
         val done = runner.submit(request)
@@ -2328,7 +2443,7 @@ class TaskRunnerTest {
             flow {
                 if (req.input() == "a") awaitCancellation()
                 emit(LlmChunk.TextDelta("b-answer"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope)
@@ -2390,7 +2505,7 @@ class TaskRunnerTest {
             llmCalls++
             flow {
                 emit(LlmChunk.TextDelta("scheduled answer"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = runnerFor(llm, events, scope)
@@ -2418,7 +2533,7 @@ class TaskRunnerTest {
         val llm = LlmPort {
             flow {
                 emit(LlmChunk.TextDelta("done!"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         lateinit var runner: TaskRunner
@@ -2458,7 +2573,7 @@ class TaskRunnerTest {
             seenToolNames += req.tools.map { it.name }
             flow {
                 emit(LlmChunk.TextDelta("ok"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val scheduleTool = FixtureTool("schedule_create") { _, _ -> ToolOutcome("ok") }
@@ -2480,7 +2595,7 @@ class TaskRunnerTest {
             llmCalls++
             flow {
                 emit(LlmChunk.TextDelta("should not run"))
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         var scheduleActive = false
@@ -2625,7 +2740,7 @@ class TaskRunnerTest {
         val llm = LlmPort { req ->
             seenToolLists += req.tools.map { it.name }
             if (req.messages.any { it.role == Role.TOOL }) {
-                flow { emit(LlmChunk.TextDelta("Skipped replacing the file. Here is a safe alternative.")); emit(LlmChunk.Done) }
+                flow { emit(LlmChunk.TextDelta("Skipped replacing the file. Here is a safe alternative.")); emit(LlmChunk.Done()) }
             } else {
                 toolReply(tool).stream(req)
             }
@@ -2661,11 +2776,19 @@ class TaskRunnerTest {
             completed,
         )
 
-        // When call budget is already spent (maxLlmCalls = 1), Decline fails with APPROVAL_DENIED and still notifies.
+        // When the call budget is already spent (maxLlmCalls = 1) the decline still gets its reply, now from the last-reply
+        // allowance; a reply that comes back blank fails with APPROVAL_DENIED and still notifies.
         val budgetEvents = InMemoryEvents()
         val budgetCompleted = mutableListOf<CompletedTask>()
+        val blankDecline = LlmPort { req ->
+            if (req.requireCompleteText) {
+                flow { emit(LlmChunk.ToolCallDelta(0, tool.name, "{}")); emit(LlmChunk.Done()) }
+            } else {
+                toolReply(tool).stream(req)
+            }
+        }
         val budgetRunner = TaskRunner(
-            toolReply(tool), budgetEvents, scope, Clock { 1L }, Counter(), registryFor(tool),
+            blankDecline, budgetEvents, scope, Clock { 1L }, Counter(), registryFor(tool),
             elapsedMillis = { testScheduler.currentTime },
             maxLlmCalls = { 1 },
             resolveWorkspace = fixtureWorkspace,
@@ -2678,6 +2801,7 @@ class TaskRunnerTest {
         advanceUntilIdle()
 
         assertEquals(0, toolExecuted)
+        assertEquals(1, budgetEvents.state.value.filterIsInstance<TaskEvent.BudgetReached>().size)
         assertEquals(
             listOf(
                 CompletedTask(
@@ -2761,7 +2885,7 @@ class TaskRunnerTest {
                     "hang" -> awaitCancellation()
                     else -> {
                         gate.await()
-                        emit(LlmChunk.Done)
+                        emit(LlmChunk.Done())
                     }
                 }
             }
@@ -2825,7 +2949,7 @@ class TaskRunnerTest {
         )
         val completed = mutableListOf<CompletedTask>()
         val runner = TaskRunner(
-            LlmPort { flowOf(LlmChunk.Done) },
+            LlmPort { flowOf(LlmChunk.Done()) },
             events,
             scope,
             Clock { 10L },
@@ -2891,7 +3015,7 @@ class TaskRunnerTest {
             } else {
                 round.forEachIndexed { index, (name, args) -> emit(LlmChunk.ToolCallDelta(index, name, args)) }
             }
-            emit(LlmChunk.Done)
+            emit(LlmChunk.Done())
         }
     }
 
@@ -2918,7 +3042,7 @@ class TaskRunnerTest {
                 } else {
                     emit(LlmChunk.ToolCallDelta(0, oneShot.first, oneShot.second))
                 }
-                emit(LlmChunk.Done)
+                emit(LlmChunk.Done())
             }
         }
         val runner = TaskRunner(
@@ -3037,8 +3161,12 @@ class TaskRunnerTest {
         runCurrent()
         allowAll(rig)
         assertEquals(1, rig.approvalRequests().size)
+        // The grant never reaches a denied call: it runs nothing and comes back as an error the model can read (AD-26).
         assertEquals(listOf("shell_exec@conv-1"), rig.ran)
-        assertEquals(FailureReason.TOOL_DENIED, assertIs<TaskEvent.TaskFailed>(rig.events.state.value.last { it.taskId == task }).reason)
+        val denied = rig.results().last { it.taskId == task }
+        assertEquals(false, denied.outcome.succeeded)
+        assertEquals(DENIED_RESULT, denied.outcome.output)
+        assertIs<TaskEvent.TaskFinished>(rig.events.state.value.last { it.taskId == task })
     }
 
     @Test
@@ -3218,8 +3346,8 @@ class TaskRunnerTest {
         var executions = 0
         val tool = FixtureTool("web_fixture_egress", RiskAssessment.EGRESS) { _, _ -> executions++; ToolOutcome("approved result") }
         val llm = LlmPort { sent ->
-            if (sent.messages.last().role == Role.TOOL) flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done)
-            else flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done)
+            if (sent.messages.last().role == Role.TOOL) flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+            else flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
         }
         val runner = TaskRunner(llm, events, scope, tools = registryFor(tool), resolveWorkspace = fixtureWorkspace)
         val task = runner.submit(request)
@@ -3251,5 +3379,270 @@ class TaskRunnerTest {
             TaskEvent.ToolResult("y", "t", 1L, "c", ToolOutcome("ok"), viaConversationGrant = true),
         )
         for (event in granted) assertEquals(event, TaskEventJson.decode(TaskEventJson.encode(event)))
+    }
+
+    @Test
+    fun theNewEventsAndTheContinueOriginRoundTripAndOldEventsStillDecode() {
+        val reached = TaskEvent.BudgetReached("b", "t", 1L, 256)
+        assertEquals(reached, TaskEventJson.decode(TaskEventJson.encode(reached)))
+        assertTrue(TaskEventJson.encode(reached).contains("\"budget_reached\""))
+        assertTrue(reached.needsRecovery)
+        val message = TaskEvent.UserMessage("u", "t", 1L, Origin.Continue("earlier"), ContinueTask.TEXT)
+        assertEquals(message, TaskEventJson.decode(TaskEventJson.encode(message)))
+        assertTrue(TaskEventJson.encode(message).contains("\"continue\""))
+        assertEquals(Origin.Continue("earlier"), TaskEventJson.json.decodeFromString(Origin.serializer(), TaskEventJson.json.encodeToString(Origin.serializer(), Origin.Continue("earlier"))))
+        val reminded = TaskEvent.ToolResult("r", "t", 1L, "c", ToolOutcome("ok"), reminder = "again")
+        assertEquals(reminded, TaskEventJson.decode(TaskEventJson.encode(reminded)))
+        // A result and a batch written before this change carry no reminder and keep their denied-call list.
+        val old = TaskEventJson.decode("""{"type":"tool_result","id":"r","taskId":"t","at":1,"callId":"c","outcome":{"output":"ok"}}""")
+        assertNull(assertIs<TaskEvent.ToolResult>(old).reminder)
+        val batch = TaskEvent.ToolCallRequested(
+            "q", "t", 1L, "", listOf(TaskEvent.RequestedToolCall(ToolCall("c", "x", "{}"), UiText("k"))), deniedCallIds = listOf("c"),
+        )
+        assertEquals(batch, TaskEventJson.decode(TaskEventJson.encode(batch)))
+    }
+
+    private fun lastReplyRig(
+        scope: CoroutineScope,
+        limit: Int,
+        tool: FixtureTool,
+        events: InMemoryEvents = InMemoryEvents(),
+        lastReply: (LlmRequest) -> Flow<LlmChunk>,
+    ): Triple<TaskRunner, MutableList<LlmRequest>, InMemoryEvents> {
+        val requests = mutableListOf<LlmRequest>()
+        val llm = LlmPort { request ->
+            requests += request
+            if (request.toolChoice == ToolChoice.NONE) lastReply(request) else flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+        }
+        val runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(), registryFor(tool), maxLlmCalls = { limit }, resolveWorkspace = fixtureWorkspace,
+        )
+        return Triple(runner, requests, events)
+    }
+
+    @Test
+    fun aTextAnswerOnTheLastAllowedCallFinishesWithoutALimitNotice() = runnerTest { scope ->
+        val tool = FixtureTool { _, _ -> ToolOutcome("result") }
+        val events = InMemoryEvents()
+        val requests = mutableListOf<LlmRequest>()
+        val llm = LlmPort { request ->
+            requests += request
+            if (requests.size == 1) flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+            else flowOf(LlmChunk.TextDelta("answer on call 2"), LlmChunk.Done())
+        }
+        val runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(), registryFor(tool), maxLlmCalls = { 2 }, resolveWorkspace = fixtureWorkspace,
+        )
+        runner.submit(request)
+        advanceUntilIdle()
+
+        assertTrue(events.state.value.none { it is TaskEvent.BudgetReached })
+        assertEquals(listOf(ToolChoice.AUTO, ToolChoice.AUTO), requests.map { it.toolChoice })
+        assertEquals("answer on call 2", events.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+    }
+
+    @Test
+    fun theLastReplyStreamsLiveDropsAToolCallAndKeepsItsText() = runnerTest { scope ->
+        val tool = FixtureTool { _, _ -> ToolOutcome("result") }
+        var live: TaskRunner? = null
+        val (runner, requests, events) = lastReplyRig(scope, limit = 1, tool = tool) {
+            flow {
+                emit(LlmChunk.TextDelta("Done: a. "))
+                emit(LlmChunk.ToolCallDelta(0, tool.name, "{}"))
+                emit(LlmChunk.TextDelta("Left: b."))
+                // Live text shows while the reply streams, like any other reply.
+                assertEquals("Done: a. Left: b.", live?.live?.value?.text)
+                emit(LlmChunk.Done())
+            }
+        }
+        live = runner
+        runner.submit(request)
+        advanceUntilIdle()
+
+        assertEquals(2, requests.size)
+        assertEquals(1, events.state.value.filterIsInstance<TaskEvent.ToolCallRequested>().size)
+        assertEquals(1, events.state.value.filterIsInstance<TaskEvent.ToolResult>().size)
+        assertEquals("Done: a. Left: b.", events.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        assertEquals(1, events.state.value.filterIsInstance<TaskEvent.BudgetReached>().size)
+        assertIs<TaskEvent.TaskFinished>(events.state.value.last())
+    }
+
+    @Test
+    fun theLastReplyOfAModelWithoutToolsAlsoDropsACallAndKeepsItsText() = runnerTest { scope ->
+        val tool = FixtureTool { _, _ -> ToolOutcome("result") }
+        val (runner, _, events) = lastReplyRig(scope, limit = 1, tool = tool) {
+            flowOf(
+                LlmChunk.Routed("p", "m", textOnlyFallback = true),
+                LlmChunk.TextDelta("Done: a."),
+                LlmChunk.ToolCallDelta(0, tool.name, "{}"),
+                LlmChunk.Done(),
+            )
+        }
+        runner.submit(request)
+        advanceUntilIdle()
+
+        val answer = events.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single()
+        assertEquals("Done: a.", answer.text)
+        assertTrue(answer.textOnlyFallback)
+        assertIs<TaskEvent.TaskFinished>(events.state.value.last())
+    }
+
+    @Test
+    fun aLastReplyThatFailsOrIsBlankFailsTheTaskWithBudgetExhaustedAfterTheNotice() = runnerTest { scope ->
+        val tool = FixtureTool { _, _ -> ToolOutcome("result") }
+        val replies = mapOf<String, Flow<LlmChunk>>(
+            "failed" to flowOf(LlmChunk.Failed(LlmError.Server)),
+            "blank" to flowOf(LlmChunk.TextDelta("  "), LlmChunk.Done()),
+            "only a call" to flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done()),
+            "context" to flowOf(LlmChunk.Failed(LlmError.ContextLimitExceeded)),
+        )
+        for ((name, reply) in replies) {
+            val (runner, _, events) = lastReplyRig(scope, limit = 1, tool = tool) { reply }
+            runner.submit(request)
+            advanceUntilIdle()
+
+            assertEquals(1, events.state.value.filterIsInstance<TaskEvent.BudgetReached>().size, name)
+            assertTrue(events.state.value.none { it is TaskEvent.AssistantMessage }, name)
+            assertEquals(FailureReason.BUDGET_EXHAUSTED, assertIs<TaskEvent.TaskFailed>(events.state.value.last()).reason, name)
+        }
+    }
+
+    @Test
+    fun aDeclineAtTheLimitStillGetsItsReplyFromTheLastReplyAllowance() = runnerTest { scope ->
+        val tool = FixtureTool(risk = RiskAssessment.DESTRUCTIVE) { _, _ -> error("Unexpected dispatch") }
+        val events = InMemoryEvents()
+        val requests = mutableListOf<LlmRequest>()
+        val llm = LlmPort { sent ->
+            requests += sent
+            if (sent.requireCompleteText) flowOf(LlmChunk.TextDelta("Left the file as it was."), LlmChunk.Done())
+            else flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+        }
+        val runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(), registryFor(tool), maxLlmCalls = { 1 }, resolveWorkspace = fixtureWorkspace,
+        )
+        runner.submit(request)
+        runCurrent()
+        assertTrue(runner.resolve(events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval.id, ApprovalDecision.DENY))
+        advanceUntilIdle()
+
+        assertEquals(listOf(1, 4), requests.map { it.maxAttempts })
+        val log = events.state.value
+        assertEquals(1, log.filterIsInstance<TaskEvent.BudgetReached>().single().limit)
+        assertTrue(log.none { it is TaskEvent.ToolResult })
+        assertEquals("Left the file as it was.", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        assertIs<TaskEvent.TaskFinished>(log.last())
+    }
+
+    @Test
+    fun aRouterThatRunsOutOfCallsMidReplyAsksForTheLastAnswerOnce() = runnerTest { scope ->
+        val tool = FixtureTool { _, _ -> ToolOutcome("result") }
+        val events = InMemoryEvents()
+        val requests = mutableListOf<LlmRequest>()
+        val llm = LlmPort { request ->
+            requests += request
+            when {
+                request.toolChoice == ToolChoice.NONE -> flowOf(LlmChunk.Routed("p", "m"), LlmChunk.TextDelta("best"), LlmChunk.Done())
+                requests.size == 1 -> flowOf(LlmChunk.Routed("p", "m"), LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+                else -> flowOf(LlmChunk.Routed("p", "m"), LlmChunk.Failed(LlmError.BudgetExhausted))
+            }
+        }
+        val runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(), registryFor(tool), maxLlmCalls = { 5 }, resolveWorkspace = fixtureWorkspace,
+        )
+        runner.submit(request)
+        advanceUntilIdle()
+
+        assertEquals(listOf(5, 4, 4), requests.map { it.maxAttempts })
+        val log = events.state.value
+        val reached = log.single { it is TaskEvent.BudgetReached } as TaskEvent.BudgetReached
+        assertEquals(5, reached.limit)
+        val usage = log.filterIsInstance<TaskEvent.LlmUsage>()
+        assertEquals(listOf(1, 2, 3), usage.map { it.callNumber })
+        assertTrue(log.indexOf(usage[1]) < log.indexOf(reached) && log.indexOf(reached) < log.indexOf(usage[2]))
+        assertEquals("best", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+    }
+
+    @Test
+    fun identicalCallsAreCountedInAnyKeyOrderAndAnUnparseableOneAsText() = runnerTest { scope ->
+        val tool = FixtureTool(properties = mapOf("a" to JsonObject(emptyMap()), "b" to JsonObject(emptyMap()))) { _, _ -> ToolOutcome("ok") }
+        val events = InMemoryEvents()
+        val calls = listOf(
+            """{"a":"1","b":"2"}""", """{"b":"2","a":"1"}""", """{ "a" : "1", "b" : "2" }""", """{"a":"2","b":"2"}""",
+            """{"a":"1","b":"2"}""", "{", "{", "{",
+        )
+        val llm = LlmPort { sent ->
+            val used = sent.messages.count { it.role == Role.TOOL }
+            if (used < calls.size) flowOf(LlmChunk.ToolCallDelta(0, tool.name, calls[used]), LlmChunk.Done())
+            else flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+        }
+        val runner = runnerFor(llm, events, scope, registryFor(tool))
+        runner.submit(request)
+        advanceUntilIdle()
+
+        val results = events.state.value.filterIsInstance<TaskEvent.ToolResult>()
+        assertEquals(calls.size, results.size)
+        // The 1st, 2nd, 3rd and 5th call are one call (key order and spacing differ); "{" is counted as the text it is.
+        val named = Regex("made this exact call (\\d+) times")
+        assertEquals(
+            listOf(null, null, "3", null, null, null, null, "3"),
+            results.map { result -> result.reminder?.let { named.find(it)?.groupValues?.get(1) } },
+        )
+    }
+
+    @Test
+    fun aReminderSurvivesAnApprovalBecauseTheCountsBelongToTheTask() = runnerTest { scope ->
+        val tool = FixtureTool(risk = RiskAssessment.EGRESS) { _, _ -> ToolOutcome("ok") }
+        val events = InMemoryEvents()
+        val llm = LlmPort { sent ->
+            val used = sent.messages.count { it.role == Role.TOOL }
+            if (used < 3) flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+            else flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+        }
+        val runner = runnerFor(llm, events, scope, registryFor(tool))
+        runner.submit(request)
+        repeat(3) {
+            runCurrent()
+            assertTrue(runner.resolve(events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().last().approval.id, ApprovalDecision.APPROVE))
+        }
+        advanceUntilIdle()
+
+        val results = events.state.value.filterIsInstance<TaskEvent.ToolResult>()
+        assertEquals(listOf(false, false, true), results.map { it.reminder != null })
+    }
+
+    @Test
+    fun continueStartsANewTaskWithTheEarlierToolResultsAndAFullLimitAndADoubleTapMakesOne() = runnerTest { scope ->
+        val tool = FixtureTool { _, _ -> ToolOutcome("earlier result") }
+        val events = InMemoryEvents()
+        val requests = mutableListOf<LlmRequest>()
+        val llm = LlmPort { sent ->
+            requests += sent
+            when {
+                sent.toolChoice == ToolChoice.NONE -> flowOf(LlmChunk.TextDelta("best so far"), LlmChunk.Done())
+                sent.messages.last().content == ContinueTask.TEXT -> flowOf(LlmChunk.TextDelta("finished the rest"), LlmChunk.Done())
+                else -> flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+            }
+        }
+        val runner = TaskRunner(
+            llm, events, scope, Clock { 1L }, Counter(), registryFor(tool), maxLlmCalls = { 1 }, resolveWorkspace = fixtureWorkspace,
+        )
+        val first = runner.submit(request)
+        advanceUntilIdle()
+        assertEquals(1, events.state.value.filterIsInstance<TaskEvent.BudgetReached>().size)
+
+        val continued = TaskRequest(Origin.Continue(first), request.conversationId, ContinueTask.TEXT)
+        val second = runner.submit(continued, ContinueTask.runKey(first))
+        val duplicate = runner.submit(continued, ContinueTask.runKey(first))
+        advanceUntilIdle()
+
+        assertNull(duplicate)
+        val sent = requests.last()
+        assertEquals(ContinueTask.TEXT, sent.messages.last().content)
+        assertEquals(listOf("earlier result"), sent.messages.filter { it.role == Role.TOOL }.map { it.content })
+        assertTrue(sent.messages.any { it.role == Role.ASSISTANT && it.content == "best so far" })
+        val log = events.state.value.filter { it.taskId == second }
+        assertEquals(Origin.Continue(first), log.filterIsInstance<TaskEvent.UserMessage>().single().origin)
+        assertEquals("finished the rest", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+        assertTrue(log.none { it is TaskEvent.BudgetReached })
     }
 }

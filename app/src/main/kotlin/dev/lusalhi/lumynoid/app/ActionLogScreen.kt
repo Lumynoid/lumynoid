@@ -221,6 +221,7 @@ private fun NoticeRow(event: TaskEvent) {
         is TaskEvent.TaskFinished -> stringResource(R.string.action_notice_finished)
         is TaskEvent.ToolCallRejected -> stringResource(R.string.action_notice_rejected, event.callNumber)
         is TaskEvent.LlmRetry -> stringResource(R.string.action_notice_retry, event.callNumber)
+        is TaskEvent.BudgetReached -> stringResource(R.string.action_notice_budget_reached, event.limit)
         is TaskEvent.Unknown -> stringResource(R.string.action_notice_unknown)
         else -> return
     }

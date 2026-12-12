@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.llm
 
+import dev.lusalhi.lumynoid.core.ToolChoice
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
@@ -69,7 +70,7 @@ class OpenAiCompatibleAdapterTest {
                 LlmChunk.TextDelta("Hel"),
                 LlmChunk.TextDelta("lo"),
                 LlmChunk.Usage(3, 2),
-                LlmChunk.Done,
+                LlmChunk.Done(),
             ),
             chunks,
         )
@@ -201,11 +202,13 @@ class OpenAiCompatibleAdapterTest {
     fun toolRoundsAcceptADoneMarkerAndRequireCompleteCalls() = runTest {
         suspend fun terminal(vararg frames: String) = readFrames(*frames).last()
 
-        assertEquals(LlmChunk.Done, terminal(firstCall, "data: [DONE]"))
+        assertEquals(LlmChunk.Done(), terminal(firstCall, "data: [DONE]"))
         assertEquals(LlmChunk.Failed(LlmError.Network), terminal(firstCall, partialCall))
         assertEquals(LlmChunk.Failed(LlmError.Server), terminal(firstCall, partialCall, """data: {"error":{"code":500}}"""))
-        assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), terminal(firstCall, chatFinish("length"), "data: [DONE]"))
-        assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), terminal(firstCall, partialCall, "data: [DONE]"))
+        // A reply the output limit cut off is reported as such; the runner answers the calls it cut (AD-26).
+        assertEquals(LlmChunk.Done(truncated = true), terminal(firstCall, chatFinish("length"), "data: [DONE]"))
+        assertEquals(LlmChunk.Done(), terminal(firstCall, partialCall, "data: [DONE]"))
+        assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), terminal(firstCall, chatFinish("content_filter"), "data: [DONE]"))
         assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), terminal(chatFinish("tool_calls")))
     }
 
@@ -213,7 +216,7 @@ class OpenAiCompatibleAdapterTest {
     fun aCompletedToolRoundRequiresEverySlotStartingAtZero() = runTest {
         val secondCall = toolFrame(1, "web_read", """{"limit":2}""")
         assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), readFrames(secondCall, chatFinish("tool_calls")).last())
-        assertEquals(LlmChunk.Done, readFrames(secondCall, firstCall, chatFinish("tool_calls")).last())
+        assertEquals(LlmChunk.Done(), readFrames(secondCall, firstCall, chatFinish("tool_calls")).last())
     }
 
     @Test
@@ -221,7 +224,7 @@ class OpenAiCompatibleAdapterTest {
         val finish = chatFinish("stop")
         val usage = """data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}"""
 
-        assertEquals(listOf(LlmChunk.Usage(3, 2), LlmChunk.Done), readFrames(finish, usage, "data: [DONE]"))
+        assertEquals(listOf(LlmChunk.Usage(3, 2), LlmChunk.Done()), readFrames(finish, usage, "data: [DONE]"))
         assertEquals(
             listOf(LlmChunk.Usage(3, 2), LlmChunk.Failed(LlmError.MalformedToolCall)),
             readFrames(finish, firstCall, usage, "data: [DONE]"),
@@ -237,10 +240,11 @@ class OpenAiCompatibleAdapterTest {
     }
 
     @Test
-    fun toolArgumentsMustBeStrictJsonObjects() = runTest {
+    fun argumentsThatAreNotStrictJsonObjectsReachTheRunnerAsTheyAre() = runTest {
         for (arguments in listOf("""{"limit":""", """{"limit":bogus}""", "[]")) {
             val chunks = readFrames(firstCall, toolFrame(1, "web_read", arguments), chatFinish("tool_calls"))
-            assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), chunks.last(), arguments)
+            assertEquals(LlmChunk.Done(), chunks.last(), arguments)
+            assertEquals(LlmChunk.ToolCallDelta(1, "web_read", arguments), chunks[1], arguments)
         }
     }
 
@@ -251,7 +255,7 @@ class OpenAiCompatibleAdapterTest {
 
         for (nameOnly in listOf(partialCall, nullArguments)) {
             val chunks = readFrames(firstCall, nameOnly, arguments, chatFinish("tool_calls"))
-            assertEquals(listOf(LlmChunk.ToolCallDelta(1, "web_read"), LlmChunk.ToolCallDelta(1, argumentsFragment = "{}"), LlmChunk.Done), chunks.drop(1))
+            assertEquals(listOf(LlmChunk.ToolCallDelta(1, "web_read"), LlmChunk.ToolCallDelta(1, argumentsFragment = "{}"), LlmChunk.Done()), chunks.drop(1))
         }
     }
 
@@ -311,7 +315,7 @@ class OpenAiCompatibleAdapterTest {
             )
         }
         val chunks = adapterFor(engine).stream(TEST_URL, TEST_MODEL, SECRET, request).toList()
-        assertEquals(listOf(LlmChunk.TextDelta("ok"), LlmChunk.Done), chunks)
+        assertEquals(listOf(LlmChunk.TextDelta("ok"), LlmChunk.Done()), chunks)
     }
 
     @Test
@@ -399,5 +403,52 @@ class OpenAiCompatibleAdapterTest {
         val engine = MockEngine { throw IOException("unreachable") }
         val chunks = adapterFor(engine).stream(TEST_URL, TEST_MODEL, SECRET, request).toList()
         assertEquals(listOf<LlmChunk>(LlmChunk.Failed(LlmError.Network)), chunks)
+    }
+
+    @Test
+    fun theLastReplyKeepsTheToolListAndSendsToolChoiceNoneOnlyWhenToolsExist() = runTest {
+        val tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap())))
+        val engine = MockEngine { respond(okStream) }
+        val adapter = adapterFor(engine)
+        adapter.stream(TEST_URL, TEST_MODEL, SECRET, request.copy(tools = tools, toolChoice = ToolChoice.NONE)).toList()
+        adapter.stream(TEST_URL, TEST_MODEL, SECRET, request.copy(toolChoice = ToolChoice.NONE)).toList()
+        adapter.stream(TEST_URL, TEST_MODEL, SECRET, request.copy(tools = tools)).toList()
+
+        assertEquals(JsonPrimitive("none"), engine.requestJson(0)["tool_choice"])
+        assertEquals(1, engine.requestJson(0).getValue("tools").jsonArray.size)
+        assertFalse("tool_choice" in engine.requestJson(1))
+        assertFalse("tools" in engine.requestJson(1))
+        assertFalse("tool_choice" in engine.requestJson(2))
+    }
+
+    @Test
+    fun aReplyThatMayNotCallToolsIsNotCheckedForCallsButReportsTruncation() = runTest {
+        val tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap())))
+        val asked = request.copy(tools = tools, toolChoice = ToolChoice.NONE)
+        suspend fun last(vararg frames: String) =
+            adapterFor(MockEngine { respond(sse(*frames)) }).stream(TEST_URL, TEST_MODEL, SECRET, asked).toList().last()
+
+        assertEquals(LlmChunk.Done(truncated = true), last(firstCall, partialCall, chatFinish("length"), "data: [DONE]"))
+        assertEquals(LlmChunk.Done(), last(firstCall, chatFinish("tool_calls"), "data: [DONE]"))
+        assertEquals(LlmChunk.Failed(LlmError.Server), last(chatFinish("content_filter"), "data: [DONE]"))
+    }
+
+    @Test
+    fun aRefusedToolChoiceIsNamedAndNeverReadAsARefusalOfTools() = runTest {
+        val tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap())))
+        val asked = request.copy(tools = tools, toolChoice = ToolChoice.NONE)
+        for (status in listOf(HttpStatusCode.BadRequest, HttpStatusCode.UnprocessableEntity)) {
+            val body = """{"error":{"message":"Unknown parameter: tool_choice. No endpoints support tool use."}}"""
+            val chunk = adapterFor(MockEngine { respond(body, status) })
+                .stream(TEST_URL, TEST_MODEL, SECRET, asked).toList().single()
+            assertEquals(LlmChunk.Failed(LlmError.ToolChoiceUnsupported), chunk)
+        }
+        val inStream = adapterFor(MockEngine { respond(sse("""data: {"error":{"message":"tool_choice is not supported"}}""")) })
+            .stream(TEST_URL, TEST_MODEL, SECRET, asked).toList()
+        assertEquals(listOf<LlmChunk>(LlmChunk.Failed(LlmError.ToolChoiceUnsupported)), inStream)
+        // Without the choice in the request the same body still means "no tools".
+        val plain = adapterFor(MockEngine { respond("""{"error":{"message":"No endpoints support tool use."}}""", HttpStatusCode.NotFound) })
+            .stream(TEST_URL, TEST_MODEL, SECRET, request.copy(tools = tools)).toList().single()
+        assertEquals(LlmChunk.Failed(LlmError.ToolsUnsupported), plain)
     }
 }

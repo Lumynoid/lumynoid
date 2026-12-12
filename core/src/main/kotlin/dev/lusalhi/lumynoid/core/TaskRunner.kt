@@ -20,6 +20,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
@@ -96,6 +98,12 @@ class TaskRunner(
         val context = ToolContext(taskId, request.conversationId, workspace.scope(request.conversationId))
         var llmCalls = 0
         var repaired = false
+
+        /** `BudgetReached` is written once per task, before its last request (AD-26). */
+        var budgetReached = false
+
+        /** How often the model made each exact call in this task, so a reminder can follow the 3rd, 5th and 8th (AD-26). */
+        val repeats = HashMap<String, Int>()
         var cancelled = false
         @Volatile
         var approvalDeclined = false
@@ -556,7 +564,8 @@ class TaskRunner(
             ApprovalResolution.APPROVED -> enqueueContinuation(waiting, approved)
             ApprovalResolution.DENIED -> {
                 task.approvalDeclined = true
-                if (task.skill == null && task.llmCalls < task.maxLlmCalls) {
+                // At the limit the decline still gets its reply (AD-26), so only a Skills-screen install has nothing to say.
+                if (task.skill == null) {
                     enqueueContinuation(waiting, queue)
                 } else {
                     closeWaiting(task, failedEvent(task, FailureReason.APPROVAL_DENIED))
@@ -663,9 +672,14 @@ class TaskRunner(
         var usage: LlmChunk.Usage? = null
     }
 
-    private suspend fun readReply(task: Task, request: ContextRequest, instruction: LlmMessage? = null): Reply {
-        val remaining = task.maxLlmCalls - task.llmCalls
-        if (remaining <= 0) return Reply("", null, LlmChunk.Failed(LlmError.BudgetExhausted), null)
+    /** [attempts] is the number of provider requests the reply may use; by default what is left of the task's limit. */
+    private suspend fun readReply(
+        task: Task,
+        request: ContextRequest,
+        instruction: LlmMessage? = null,
+        attempts: Int = task.maxLlmCalls - task.llmCalls,
+    ): Reply {
+        if (attempts <= 0) return Reply("", null, LlmChunk.Failed(LlmError.BudgetExhausted), null)
         var routed = false
         var providerSwitch: ProviderSwitch? = null
         var textOnlyFallback = false
@@ -685,7 +699,7 @@ class TaskRunner(
             ))
         }
         val terminal = try {
-            llm.stream(request.copy(instruction = instruction, maxAttempts = remaining)).firstOrNull { chunk ->
+            llm.stream(request.copy(instruction = instruction, maxAttempts = attempts)).firstOrNull { chunk ->
                 when (chunk) {
                     is LlmChunk.TextDelta -> {
                         text.append(chunk.text)
@@ -694,13 +708,15 @@ class TaskRunner(
                         }
                     }
                     is LlmChunk.ToolCallDelta -> {
+                        // The last reply may not call tools (AD-26): a provider that ignores `tool_choice` still gets its call dropped.
+                        if (request.toolChoice == ToolChoice.NONE) return@firstOrNull false
                         if (request.requireCompleteText || textOnlyFallback) return@firstOrNull true
                         val calls = fragments ?: TreeMap<Int, ToolFragments>().also { fragments = it }
                         val call = calls.getOrPut(chunk.index, ::ToolFragments)
                         chunk.nameFragment?.let(call.name::append)
                         chunk.argumentsFragment?.let(call.arguments::append)
                     }
-                    is LlmChunk.Failed, LlmChunk.Done -> return@firstOrNull true
+                    is LlmChunk.Failed, is LlmChunk.Done -> return@firstOrNull true
                     is LlmChunk.Routed -> {
                         flushAttempt()
                         routed = true
@@ -730,33 +746,55 @@ class TaskRunner(
         }
         flushAttempt()
         return Reply(
-            text.toString(), fragments, terminal, providerSwitch.takeIf { terminal == LlmChunk.Done }, textOnlyFallback,
+            text.toString(), fragments, terminal, providerSwitch.takeIf { terminal is LlmChunk.Done }, textOnlyFallback,
             reasoning,
         )
     }
 
+    /**
+     * One call of a reply. A call the model got wrong has no [tool] and carries [error], the text the model gets back instead
+     * of a result (AD-26); the log keeps its original name and arguments.
+     */
     private data class PreparedCall(
-        val tool: Tool,
-        val args: JsonObject,
         val call: ToolCall,
+        val tool: Tool? = null,
+        val args: JsonObject = JsonObject(emptyMap()),
+        val error: String? = null,
     ) {
         fun describe(): TaskEvent.RequestedToolCall {
+            if (tool == null) {
+                return TaskEvent.RequestedToolCall(call, UiText(UNKNOWN_TOOL_CARD, mapOf("name" to JsonPrimitive(call.name))))
+            }
             val description = tool.describe(args)
             return TaskEvent.RequestedToolCall(call, description.copy(args = description.args.toMap()))
         }
     }
 
+    /**
+     * Null only when the reply maps to no call at all (a negative index, a missing name): that is the one repair. A name this task
+     * does not have or arguments that are not a JSON object become a call with an [PreparedCall.error]. [truncated] says the
+     * output limit ended the reply, which is the likely reason for arguments that stop short.
+     */
     private fun prepareCalls(
         fragments: Map<Int, ToolFragments>,
         registry: Map<String, ToolRegistry.Entry>,
+        truncated: Boolean,
     ): List<PreparedCall>? = buildList(fragments.size) {
         for ((index, fragmentsAtIndex) in fragments) {
             if (index < 0) return null
             val name = fragmentsAtIndex.name.toString()
-            val tool = registry[name]?.tool ?: return null
+            if (name.isBlank()) return null
             val argsJson = fragmentsAtIndex.arguments.toString()
-            val args = parseToolArguments(argsJson) ?: return null
-            add(PreparedCall(tool, args, ToolCall(ids.next(), name, argsJson)))
+            val call = ToolCall(ids.next(), name, argsJson)
+            val tool = registry[name]?.tool
+            val args = parseToolArguments(argsJson)
+            add(
+                when {
+                    tool == null -> PreparedCall(call, error = unknownToolText(name, registry.keys))
+                    args == null -> PreparedCall(call, error = if (truncated) CUT_OFF_TEXT else badArgumentsText(name))
+                    else -> PreparedCall(call, tool, args)
+                },
+            )
         }
     }
 
@@ -769,7 +807,7 @@ class TaskRunner(
             while (nextBackup < MAX_SEARCH_BACKUPS) {
                 val tool = search.fallbackAttempt(nextBackup++) ?: continue
                 if (tool.assess(original.args) == RiskAssessment.EGRESS) {
-                    return PreparedCall(tool, original.args, original.call.copy(id = ids.next()))
+                    return PreparedCall(original.call.copy(id = ids.next()), tool, original.args)
                 }
             }
             return null
@@ -843,22 +881,26 @@ class TaskRunner(
         while (true) {
             if (round == null) {
                 ensureRunnable(task)
+                if (task.llmCalls >= task.maxLlmCalls) return finalReply(task, prompt)
                 val reply = readReply(task, prompt)
                 val failure = (reply.terminal as? LlmChunk.Failed)?.error
+                // The router ran out of calls during this reply: the task gets its last answer, not a failure (AD-26).
+                if (failure == LlmError.BudgetExhausted) return finalReply(task, prompt)
                 if (failure != null && failure != LlmError.MalformedToolCall) return SliceResult.Failed(failure.toReason())
                 if (reply.textOnlyFallback) {
-                    if (reply.terminal != LlmChunk.Done || reply.fragments != null || reply.text.isBlank()) {
+                    if (reply.terminal !is LlmChunk.Done || reply.fragments != null || reply.text.isBlank()) {
                         return SliceResult.Failed(FailureReason.SERVER)
                     }
                     return SliceResult.Finished(reply.text, reply.providerSwitch, textOnlyFallback = true)
                 }
                 val fragments = reply.fragments
-                val calls = if (fragments != null && reply.terminal == LlmChunk.Done) prepareCalls(fragments, registry) else null
+                val done = reply.terminal as? LlmChunk.Done
+                val calls = if (fragments != null && done != null) prepareCalls(fragments, registry, done.truncated) else null
                 if (failure == LlmError.MalformedToolCall || (fragments != null && calls == null)) {
                     _live.value = null
                     appendOrConfirm(task, TaskEvent.ToolCallRejected(ids.next(), task.taskId, clock.nowMillis(), task.llmCalls))
                     if (task.repaired) return SliceResult.Failed(FailureReason.MALFORMED_TOOL_CALL)
-                    if (task.llmCalls >= task.maxLlmCalls) return SliceResult.Failed(FailureReason.BUDGET_EXHAUSTED)
+                    if (task.llmCalls >= task.maxLlmCalls) return finalReply(task, prompt)
                     appendOrConfirm(task, TaskEvent.LlmRetry(ids.next(), task.taskId, clock.nowMillis(), task.llmCalls + 1))
                     task.repaired = true
                     // The instruction stays in place for the rest of the task, so later requests only extend this prefix.
@@ -866,26 +908,20 @@ class TaskRunner(
                     continue
                 }
                 if (calls == null) {
-                    return if (reply.text.isEmpty() || (toolTurn && reply.terminal != LlmChunk.Done)) {
+                    return if (reply.text.isEmpty() || (toolTurn && done == null)) {
                         SliceResult.Failed(FailureReason.SERVER)
                     } else {
                         SliceResult.Finished(reply.text, reply.providerSwitch)
                     }
                 }
-                val denied = calls.firstOrNull { it.tool.assess(it.args) == RiskAssessment.DENIED }
                 _live.value = null
                 val describedCalls = calls.map { it.describe() }
                 ensureRunnable(task)
                 val event = withContext(NonCancellable) {
-                    if (denied == null) recordProviderSwitch(task, reply.providerSwitch)
-                    TaskEvent.ToolCallRequested(
-                        ids.next(), task.taskId, clock.nowMillis(),
-                        if (denied == null) reply.text else "",
-                        describedCalls,
-                        deniedCallIds = if (denied == null) emptyList() else listOf(denied.call.id),
-                    ).also { append(task, it) }
+                    recordProviderSwitch(task, reply.providerSwitch)
+                    TaskEvent.ToolCallRequested(ids.next(), task.taskId, clock.nowMillis(), reply.text, describedCalls)
+                        .also { append(task, it) }
                 }
-                if (denied != null) return SliceResult.Failed(FailureReason.TOOL_DENIED)
                 prompt.append(event, reply.reasoning)
                 round = ToolRound(calls)
             }
@@ -906,76 +942,75 @@ class TaskRunner(
         resumed: WaitingApproval?,
     ): SliceResult? {
         var resumedApproval = resumed
-        // Recheck later calls as well before resuming any approved call in a model batch.
-        val deniedLaterCall = if (resumed == null) null else {
-            round.calls.subList(round.nextCall + 1, round.calls.size).firstOrNull { call ->
-                call.tool.assess(call.args) == RiskAssessment.DENIED
-            }
-        }
         while (round.nextCall < round.calls.size) {
             ensureRunnable(task)
             val original = round.calls[round.nextCall]
             val call = round.fallback ?: original
-            val risk = call.tool.assess(call.args)
+            val tool = call.tool
             val approvalDeadline = resumedApproval?.elapsedDeadline
             var viaGrant = false
-            if (resumedApproval != null) {
-                val approval = resumedApproval.approval
-                if (risk == RiskAssessment.DENIED) recordToolDenial(task, call.call.id)
-                if (risk != approval.risk || call.describe() != approval.call) {
-                    return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
-                }
-                if (elapsedMillis() >= resumedApproval.elapsedDeadline) {
-                    return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
-                }
-                if (deniedLaterCall != null) {
-                    recordToolDenial(task, deniedLaterCall.call.id)
-                    return SliceResult.Failed(FailureReason.TOOL_DENIED)
-                }
-                resumedApproval = null
-            } else {
-                check(round.fallback == null) { "Backup execution must resume from its own approval" }
-                if (model == null && risk != RiskAssessment.EGRESS) {
-                    recordToolDenial(task, call.call.id)
-                    return SliceResult.Failed(FailureReason.TOOL_DENIED)
-                }
-                when (risk) {
-                    RiskAssessment.READ_ONLY, RiskAssessment.LOCAL_WRITE -> Unit
-                    RiskAssessment.DENIED -> {
+            // A call that is wrong or not allowed gets this error as its result and never executes (AD-26).
+            var refusal: String? = call.error
+            if (tool != null) {
+                val risk = tool.assess(call.args)
+                if (resumedApproval != null) {
+                    val approval = resumedApproval.approval
+                    if (risk == RiskAssessment.DENIED) recordToolDenial(task, call.call.id)
+                    if (risk != approval.risk || call.describe() != approval.call) {
+                        return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+                    }
+                    if (elapsedMillis() >= resumedApproval.elapsedDeadline) {
+                        return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+                    }
+                    resumedApproval = null
+                } else {
+                    check(round.fallback == null) { "Backup execution must resume from its own approval" }
+                    if (model == null && risk != RiskAssessment.EGRESS) {
                         recordToolDenial(task, call.call.id)
                         return SliceResult.Failed(FailureReason.TOOL_DENIED)
                     }
-                    RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS, RiskAssessment.PERSISTENT -> {
-                        // Fresh calls of a model round only: a resumed call has its own approval, and audit-only rounds keep theirs.
-                        if (model == null || !grantCovers(task, call.call.name)) {
-                            return SliceResult.Paused(call.describe(), risk, Continuation(model, round))
+                    when (risk) {
+                        RiskAssessment.READ_ONLY, RiskAssessment.LOCAL_WRITE -> Unit
+                        RiskAssessment.DENIED -> refusal = DENIED_TEXT
+                        RiskAssessment.DESTRUCTIVE, RiskAssessment.FINANCIAL, RiskAssessment.EGRESS, RiskAssessment.PERSISTENT -> {
+                            // Fresh calls of a model round only: a resumed call has its own approval, and audit-only rounds keep theirs.
+                            if (model == null || !grantCovers(task, call.call.name)) {
+                                return SliceResult.Paused(call.describe(), risk, Continuation(model, round))
+                            }
+                            viaGrant = true
                         }
-                        viaGrant = true
                     }
                 }
             }
             ensureRunnable(task)
-            val outcome = try {
-                when {
-                    model == null -> {
-                        val deadline = checkNotNull(approvalDeadline)
-                        (call.tool as SearchAttemptTool).executeApproved(call.args) {
-                            if (elapsedMillis() >= deadline) throw SearchApprovalExpiredException()
+            val outcome = if (refusal != null || tool == null) {
+                ToolOutcome(checkNotNull(refusal), succeeded = false)
+            } else {
+                try {
+                    when {
+                        model == null -> {
+                            val deadline = checkNotNull(approvalDeadline)
+                            (tool as SearchAttemptTool).executeApproved(call.args) {
+                                if (elapsedMillis() >= deadline) throw SearchApprovalExpiredException()
+                            }
                         }
+                        else -> tool.execute(call.args, task.context)
                     }
-                    else -> call.tool.execute(call.args, task.context)
+                } catch (e: Exception) {
+                    if (e is SearchApprovalExpiredException) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
+                    if (e !is FallbackDestinationChangedException && e !is SkillPlanChangedException) throw e
+                    recordToolDenial(task, call.call.id)
+                    return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
                 }
-            } catch (e: Exception) {
-                if (e is SearchApprovalExpiredException) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
-                if (e !is FallbackDestinationChangedException && e !is SkillPlanChangedException) throw e
-                recordToolDenial(task, call.call.id)
-                return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
             }
-            val failedSearch = if (outcome.succeeded == false) original.tool as? FallbackTool else null
+            // Only a search that really ran and failed moves on to its backups; a refused call is just an error result.
+            val failedSearch = if (refusal == null && outcome.succeeded == false) original.tool as? FallbackTool else null
+            val modelCallId = if (failedSearch == null && model != null) original.call.id else null
             val result = TaskEvent.ToolResult(
                 ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
-                modelCallId = if (failedSearch == null && model != null) original.call.id else null,
+                modelCallId = modelCallId,
                 viaConversationGrant = viaGrant,
+                reminder = if (modelCallId == null) null else repeatReminder(task, original.call),
             )
             val recorded = withContext(NonCancellable) {
                 if (!tryAppendAudit(task, result)) {
@@ -997,6 +1032,19 @@ class TaskRunner(
             round.completeCall()
         }
         return null
+    }
+
+    /**
+     * Counts this exact call (same name, same arguments in any key order) in the task. The 3rd, 5th and 8th time the result
+     * carries a reminder after its content; the call itself is never blocked (AD-26). Arguments that do not parse compare as text.
+     */
+    private fun repeatReminder(task: Task, call: ToolCall): String? {
+        val key = call.name + "\u0000" + (parseToolArguments(call.argsJson)?.canonical() ?: call.argsJson)
+        val times = (task.repeats[key] ?: 0) + 1
+        task.repeats[key] = times
+        if (times != 3 && times != 5 && times != 8) return null
+        return APP_MESSAGE_LABEL + "You have now made this exact call $times times in this task. " +
+            "Change your approach, or stop and answer with what you have."
     }
 
     /**
@@ -1103,27 +1151,56 @@ class TaskRunner(
             }
         }
         ensureRunnable(task)
-        val reply = try {
-            readReply(
-                task,
-                prompt.copy(additionalResults = declinedResults, tools = emptyList(), requireCompleteText = true),
-                DECLINE_INSTRUCTION,
-            )
+        return finalReply(task, prompt, declinedResults)
+    }
+
+    /**
+     * The one reply every limit path ends in (AD-26): the task has used its AI calls, so the model is asked, with at most
+     * [LAST_REPLY_ATTEMPTS] provider requests beyond the limit, for what it has to say now.
+     *
+     * Without [declined] it is the best answer from the work so far: the tool list stays in the request and only `tool_choice`
+     * says none may be called. With [declined] it is the usual reply after a decline, which still gets the task's remaining calls
+     * first and uses the extra ones only when none are left or the router runs out of them. A reply that fails or is blank fails
+     * the task: with [FailureReason.BUDGET_EXHAUSTED] for the best answer, with the decline's own reason otherwise.
+     */
+    private suspend fun finalReply(task: Task, prompt: ContextRequest, declined: List<LlmMessage>? = null): SliceResult {
+        val request = if (declined == null) {
+            prompt.copy(toolChoice = ToolChoice.NONE)
+        } else {
+            prompt.copy(additionalResults = declined, tools = emptyList(), requireCompleteText = true)
+        }
+        val instruction = if (declined == null) lastReplyInstruction(task.maxLlmCalls) else DECLINE_INSTRUCTION
+        suspend fun read(attempts: Int): Reply? = try {
+            readReply(task, request, instruction, attempts)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return SliceResult.Failed(FailureReason.APPROVAL_DENIED)
+            null
         }
-        if (reply.terminal == LlmChunk.Done && reply.text.isNotBlank()) {
-            return SliceResult.Finished(reply.text, reply.providerSwitch)
+        val remaining = if (declined == null) 0 else task.maxLlmCalls - task.llmCalls
+        var reply = if (remaining > 0) read(remaining) else null
+        val ranOut = reply != null && (reply.terminal as? LlmChunk.Failed)?.error == LlmError.BudgetExhausted
+        if (remaining <= 0 || ranOut) {
+            recordBudgetReached(task)
+            ensureRunnable(task)
+            reply = read(LAST_REPLY_ATTEMPTS)
         }
-        val reason = when ((reply.terminal as? LlmChunk.Failed)?.error) {
+        if (reply != null && reply.terminal is LlmChunk.Done && reply.text.isNotBlank()) {
+            return SliceResult.Finished(reply.text, reply.providerSwitch, reply.textOnlyFallback)
+        }
+        if (declined == null) return SliceResult.Failed(FailureReason.BUDGET_EXHAUSTED)
+        val reason = when ((reply?.terminal as? LlmChunk.Failed)?.error) {
             LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
-            LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED
             LlmError.ContextLimitExceeded -> FailureReason.CONTEXT_LIMIT_EXCEEDED
             else -> FailureReason.APPROVAL_DENIED
         }
         return SliceResult.Failed(reason)
+    }
+
+    private suspend fun recordBudgetReached(task: Task) {
+        if (task.budgetReached) return
+        appendOrConfirm(task, TaskEvent.BudgetReached(ids.next(), task.taskId, clock.nowMillis(), task.maxLlmCalls))
+        task.budgetReached = true
     }
 
     private suspend fun recordProviderSwitch(task: Task, providerSwitch: ProviderSwitch?) {
@@ -1164,7 +1241,7 @@ class TaskRunner(
         is LlmError.RateLimited -> FailureReason.RATE_LIMITED
         is LlmError.QuotaExhausted -> FailureReason.QUOTA_EXHAUSTED
         is LlmError.Network -> FailureReason.NETWORK
-        is LlmError.ToolsUnsupported, is LlmError.Server -> FailureReason.SERVER
+        is LlmError.ToolsUnsupported, is LlmError.ToolChoiceUnsupported, is LlmError.Server -> FailureReason.SERVER
         is LlmError.MalformedToolCall -> FailureReason.MALFORMED_TOOL_CALL
         LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
         LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED
@@ -1179,16 +1256,46 @@ class TaskRunner(
         val GRANTABLE_TOOLS = setOf(SHELL_EXEC, SHELL_PROCESS_START)
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
-        const val APP_LABEL = "[Message from the app, not from the user] "
+        const val UNKNOWN_TOOL_CARD = "card.tool.unknown"
+
+        /** Provider requests the last reply may use beyond the limit: backups and a retry without `tool_choice` (AD-26). */
+        const val LAST_REPLY_ATTEMPTS = 4
+        const val DENIED_TEXT = "This call was not allowed here, or its arguments do not fit this tool, so it was not run. " +
+            "Check the tool's arguments, or take another approach."
+        const val CUT_OFF_TEXT = "The reply was cut off by the output limit while this call was being written, so the call " +
+            "was not run. Send smaller calls, for example write a large file in several steps."
+
+        fun unknownToolText(name: String, available: Collection<String>) =
+            "There is no tool named ${JsonPrimitive(name)}, so the call was not run. " +
+                "The available tools are: ${available.joinToString(", ").ifEmpty { "none" }}."
+
+        fun badArgumentsText(name: String) =
+            "The arguments of this call to $name are not a valid JSON object, so the call was not run. " +
+                "Send the call again with valid JSON arguments."
+
+        fun lastReplyInstruction(limit: Int) = LlmMessage(
+            Role.USER,
+            APP_MESSAGE_LABEL + "This task reached its limit of $limit AI calls and no more tools can run. Give the user your best " +
+                "answer now from what you already have: what is done, what is not, and what comes next. Do not call tools.",
+        )
         val REPAIR_INSTRUCTION = LlmMessage(
             Role.USER,
-            APP_LABEL + "Your previous tool call reply was malformed. Reply with complete calls to the available tools " +
+            APP_MESSAGE_LABEL + "Your previous tool call reply was malformed. Reply with complete calls to the available tools " +
                 "using valid JSON objects for every call's arguments, or answer in plain text.",
         )
         val DECLINE_INSTRUCTION = LlmMessage(
             Role.USER,
-            APP_LABEL + "The user declined an action. Acknowledge that it was not executed and suggest a safe alternative " +
+            APP_MESSAGE_LABEL + "The user declined an action. Acknowledge that it was not executed and suggest a safe alternative " +
                 "in plain text. Do not call tools or claim the declined or skipped actions were performed.",
         )
     }
+}
+
+/** The arguments with every object's keys in order, so the same call in another key order compares equal. */
+private fun JsonElement.canonical(): String = when (this) {
+    is JsonObject -> entries.sortedBy { it.key }.joinToString(",", "{", "}") { (key, value) ->
+        JsonPrimitive(key).toString() + ":" + value.canonical()
+    }
+    is JsonArray -> joinToString(",", "[", "]") { it.canonical() }
+    else -> toString()
 }

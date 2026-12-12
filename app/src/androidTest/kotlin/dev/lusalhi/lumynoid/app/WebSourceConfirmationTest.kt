@@ -423,7 +423,7 @@ class WebSourceConfirmationTest {
                     check(request.messages.none { it.role == Role.TOOL })
                     flow {
                         emit(webCall("web_search", "query", WebFixture.QUERY))
-                        emit(LlmChunk.Done)
+                        emit(LlmChunk.Done())
                     }
                 }
                 try {

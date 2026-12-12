@@ -62,6 +62,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                 joinUrl(baseUrl, "/messages"),
                 prepared.body,
                 offersTools = request.tools.isNotEmpty(),
+                toolChoiceSent = request.forbidsCalls,
                 auth = { authenticate(apiKey) },
                 kind = ProviderKind.ANTHROPIC,
                 onRateLimits = onRateLimits,
@@ -100,6 +101,8 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
             }.ifEmpty { null },
             messages = turns.withCacheMarker(),
             tools = tools.mapIndexed { index, tool -> if (index == tools.lastIndex) tool.marked() else tool },
+            // The tool list and the system text keep their cache; only the messages after `tool_choice` change (AD-26).
+            toolChoice = if (request.forbidsCalls) buildJsonObject { put("type", "none") } else null,
         )
         return Prepared(
             wireJson.encodeToString(MessagesRequest.serializer(), body),
@@ -208,7 +211,8 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
     }
 
     private fun toolUseBlock(call: ToolCall): JsonObject {
-        val input = requireNotNull(parseToolArguments(call.argsJson))
+        // `:core` already sends `{}` for arguments that do not parse; a wrong call is never allowed to break the next request.
+        val input = parseToolArguments(call.argsJson) ?: JsonObject(emptyMap())
         return buildJsonObject {
             put("type", "tool_use")
             put("id", callId(call.id))
@@ -349,9 +353,13 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                 "error" -> {
                     val error = event.error
                     emit(LlmChunk.Failed(
-                        if (request.tools.isNotEmpty() && error?.type == "invalid_request_error" &&
-                            error.message.isToolRejection()
-                        ) LlmError.ToolsUnsupported else anthropicError(error?.type),
+                        when {
+                            request.forbidsCalls && error?.type == "invalid_request_error" &&
+                                error.message?.mentionsToolChoice() == true -> LlmError.ToolChoiceUnsupported
+                            request.tools.isNotEmpty() && error?.type == "invalid_request_error" &&
+                                error.message.isToolRejection() -> LlmError.ToolsUnsupported
+                            else -> anthropicError(error?.type)
+                        },
                     ))
                     return
                 }
@@ -364,10 +372,15 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
             return
         }
         val truncated = stopReason == "max_tokens" || stopReason == "model_context_window_exceeded"
+        if (request.forbidsCalls) {
+            // The last reply may not call tools (AD-26): any call it carries is dropped, so none is checked.
+            emit(if (stopReason == "refusal") LlmChunk.Failed(LlmError.Server) else LlmChunk.Done(truncated))
+            return
+        }
+        // Arguments that stop short or do not parse reach the runner as they are; it answers them with an error result (AD-26).
         if (malformed ||
             (stopReason == "tool_use" && toolBlocks.isEmpty()) ||
-            (toolBlocks.isNotEmpty() && truncated) ||
-            toolBlocks.values.any { !it.stopped || !it.hasValidArguments() }
+            toolBlocks.values.any { !it.stopped && !truncated }
         ) {
             emit(LlmChunk.Failed(LlmError.MalformedToolCall))
             return
@@ -382,7 +395,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                 emit(LlmChunk.ReasoningRecord(Reasoning(it.encode())))
             }
         }
-        emit(LlmChunk.Done)
+        emit(LlmChunk.Done(truncated))
     }
 
     /** Builds the blocks of an assistant reply from its stored thinking, or null when it no longer applies. */
@@ -461,6 +474,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         val system: List<SystemBlock>? = null,
         val messages: List<Turn>,
         val tools: List<ToolDefinition> = emptyList(),
+        @SerialName("tool_choice") val toolChoice: JsonObject? = null,
     )
 
     @Serializable
@@ -535,11 +549,6 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         fun appendArguments(fragment: String) {
             val fragments = argumentFragments ?: StringBuilder().also { argumentFragments = it }
             fragments.append(fragment)
-        }
-
-        fun hasValidArguments(): Boolean {
-            val arguments = argumentFragments?.toString() ?: initialInput?.toString() ?: return false
-            return parseToolArguments(arguments) != null
         }
     }
 

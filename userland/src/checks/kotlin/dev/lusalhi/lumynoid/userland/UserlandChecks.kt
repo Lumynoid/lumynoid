@@ -131,7 +131,9 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
 
         for (name in listOf("unknown", "versions")) {
             val unknown = fixture.submit(runner, name)
-            assertEquals(name, FailureReason.TOOL_DENIED, (fixture.terminal(unknown) as TaskEvent.TaskFailed).reason)
+            // A denied operation never runs: it comes back as an error result, and the task goes on (AD-26).
+            assertTrue(name, fixture.terminal(unknown) is TaskEvent.TaskFinished)
+            assertEquals(name, false, fixture.results(unknown).single().succeeded)
         }
         Files.createSymbolicLink(fixture.workspace.parent.resolve("wrong"), fixture.workspace)
         for (workspaceId in listOf("../workspace", "wrong")) {
@@ -1471,7 +1473,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
                             emit(LlmChunk.ToolCallDelta(index, call.name, call.args))
                         }
                     }
-                    emit(LlmChunk.Done)
+                    emit(LlmChunk.Done())
                 }
             }
             return TaskRunner(

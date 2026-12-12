@@ -287,6 +287,7 @@ internal fun Screens(
                                 },
                                 onRevokeShellGrant = viewModel::revokeShellGrant,
                                 onWatchProcessLog = viewModel::watchProcessLog,
+                                onContinue = viewModel::continueTask,
                             )
                         }
                     } else if (screen == Screen.WEB_SEARCH_SETTINGS) {

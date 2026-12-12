@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.llm
 
+import dev.lusalhi.lumynoid.core.ToolChoice
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.FailureReason
@@ -106,7 +107,7 @@ class AnthropicAdapterTest {
         val chunks = run(engine)
 
         assertEquals(
-            listOf(LlmChunk.Usage(12, 1), LlmChunk.TextDelta("Hel"), LlmChunk.TextDelta("lo"), LlmChunk.Usage(12, 5), LlmChunk.Done),
+            listOf(LlmChunk.Usage(12, 1), LlmChunk.TextDelta("Hel"), LlmChunk.TextDelta("lo"), LlmChunk.Usage(12, 5), LlmChunk.Done()),
             chunks,
         )
     }
@@ -289,7 +290,7 @@ class AnthropicAdapterTest {
             ),
         )
 
-        assertEquals(LlmChunk.Done, run(engine, history).last())
+        assertEquals(LlmChunk.Done(), run(engine, history).last())
         val body = engine.requestJson(0)
         assertFalse("tools" in body)
         val turns = body.getValue("messages").jsonArray.map { it.jsonObject }
@@ -316,7 +317,7 @@ class AnthropicAdapterTest {
                 LlmChunk.ToolCallDelta(0, nameFragment = "web_lookup"),
                 LlmChunk.ToolCallDelta(0, argumentsFragment = "{}"),
                 LlmChunk.Usage(null, 5),
-                LlmChunk.Done,
+                LlmChunk.Done(),
             ),
             chunks,
         )
@@ -331,12 +332,12 @@ class AnthropicAdapterTest {
         assertEquals(LlmChunk.Failed(LlmError.Network), terminal(tool, blockStop(0), stopReason("tool_use")))
         assertEquals(LlmChunk.Failed(LlmError.AuthFailed), terminal(tool, """{"type":"error","error":{"type":"permission_error"}}"""))
         assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), terminal(tool, stopReason("tool_use"), stop))
-        assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), terminal(tool, blockStop(0), stopReason("max_tokens"), stop))
+        assertEquals(LlmChunk.Done(truncated = true), terminal(tool, blockStop(0), stopReason("max_tokens"), stop))
         assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), terminal(stopReason("tool_use"), stop))
     }
 
     @Test
-    fun toolArgumentsMustBeStrictJsonObjects() = runTest {
+    fun argumentsThatAreNotStrictJsonObjectsReachTheRunnerAsTheyAre() = runTest {
         for (arguments in listOf("""{"limit":""", """{"limit":bogus}""", "[]")) {
             val body = events(
                 toolStart(0, "web_lookup", """{"key":"one"}"""),
@@ -347,7 +348,9 @@ class AnthropicAdapterTest {
                 stopReason("tool_use"),
                 stop,
             )
-            assertEquals(LlmChunk.Failed(LlmError.MalformedToolCall), run(MockEngine { respond(body) }).last(), arguments)
+            val chunks = run(MockEngine { respond(body) })
+            assertEquals(LlmChunk.Done(), chunks.last(), arguments)
+            assertTrue(LlmChunk.ToolCallDelta(1, argumentsFragment = arguments) in chunks, arguments)
         }
     }
 
@@ -397,7 +400,7 @@ class AnthropicAdapterTest {
     @Test
     fun anEmptyReplyStillEndsInDoneAndTheRunnerDecidesWhatThatMeans() = runTest {
         val chunks = run(MockEngine { respond(events(start, stop)) })
-        assertEquals(listOf(LlmChunk.Usage(12, 1), LlmChunk.Done), chunks)
+        assertEquals(listOf(LlmChunk.Usage(12, 1), LlmChunk.Done()), chunks)
     }
 
     @Test
@@ -426,7 +429,7 @@ class AnthropicAdapterTest {
         assertEquals(LlmChunk.Failed(LlmError.RateLimited(null)), failureFor("rate_limit_error"))
         assertEquals(LlmChunk.Failed(LlmError.AuthFailed), failureFor("authentication_error"))
         assertEquals(LlmChunk.Failed(LlmError.QuotaExhausted), failureFor("billing_error"))
-        assertTrue(run(MockEngine { respond(events(start, delta("par"), errorEvent("api_error"))) }).none { it == LlmChunk.Done })
+        assertTrue(run(MockEngine { respond(events(start, delta("par"), errorEvent("api_error"))) }).none { it == LlmChunk.Done() })
     }
 
     @Test
@@ -489,5 +492,63 @@ class AnthropicAdapterTest {
         assertEquals(ModelListResult.Unavailable(null), result(MockEngine { respond("""{"data":[]}""") }))
         assertEquals(ModelListResult.Unavailable(LlmError.Server), result(MockEngine { respond("<html>") }))
         assertEquals(ModelListResult.Unavailable(LlmError.Network), result(MockEngine { throw IOException("down") }))
+    }
+
+    @Test
+    fun theLastReplyKeepsTheToolListAndSendsToolChoiceNoneOnlyWhenToolsExist() = runTest {
+        val tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap())))
+        val engine = MockEngine { respond(events(start, stop)) }
+        run(engine, request.copy(tools = tools, toolChoice = ToolChoice.NONE))
+        run(engine, request.copy(toolChoice = ToolChoice.NONE))
+        run(engine, request.copy(tools = tools))
+
+        val first = engine.requestJson(0)
+        assertEquals(buildJsonObject { put("type", "none") }, first["tool_choice"])
+        assertEquals(1, first.getValue("tools").jsonArray.size)
+        assertFalse("tool_choice" in engine.requestJson(1))
+        assertFalse("tool_choice" in engine.requestJson(2))
+    }
+
+    @Test
+    fun aReplyThatMayNotCallToolsIsNotCheckedForCallsButReportsTruncation() = runTest {
+        val tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap())))
+        val asked = request.copy(tools = tools, toolChoice = ToolChoice.NONE)
+        suspend fun last(vararg streamEvents: String) = run(MockEngine { respond(events(*streamEvents)) }, asked).last()
+
+        assertEquals(LlmChunk.Done(truncated = true), last(toolStart(0, "lookup"), stopReason("max_tokens"), stop))
+        assertEquals(LlmChunk.Done(), last(toolStart(0, "lookup"), blockStop(0), stopReason("tool_use"), stop))
+        assertEquals(LlmChunk.Failed(LlmError.Server), last(stopReason("refusal"), stop))
+    }
+
+    @Test
+    fun aRefusedToolChoiceIsNamedAndNeverReadAsARefusalOfTools() = runTest {
+        val tools = listOf(ToolDefinition("lookup", "Look up a value", JsonObject(emptyMap())))
+        val asked = request.copy(tools = tools, toolChoice = ToolChoice.NONE)
+        val body = """{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice: Input should be auto, any or tool"}}"""
+        for (status in listOf(HttpStatusCode.BadRequest, HttpStatusCode.UnprocessableEntity)) {
+            assertEquals(
+                listOf<LlmChunk>(LlmChunk.Failed(LlmError.ToolChoiceUnsupported)),
+                run(MockEngine { respond(body, status) }, asked),
+            )
+        }
+        val inStream = events("""{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice is not supported"}}""")
+        assertEquals(listOf<LlmChunk>(LlmChunk.Failed(LlmError.ToolChoiceUnsupported)), run(MockEngine { respond(inStream) }, asked))
+    }
+
+    @Test
+    fun aResentCallWithUnreadableArgumentsNeverBreaksTheNextRequest() = runTest {
+        val engine = MockEngine { respond(events(start, stop)) }
+        val call = ToolCall("c1", "unknown_tool", "{")
+        run(
+            engine,
+            LlmRequest(
+                listOf(
+                    LlmMessage(Role.USER, "hi"),
+                    LlmMessage(Role.ASSISTANT, "", toolCalls = listOf(call)),
+                    LlmMessage(Role.TOOL, "error", toolCallId = "c1"),
+                ),
+            ),
+        )
+        assertEquals(1, engine.requestHistory.size)
     }
 }

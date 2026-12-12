@@ -13,6 +13,7 @@ import dev.lusalhi.lumynoid.core.ProviderSwitch
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.SecretPort
+import dev.lusalhi.lumynoid.core.ToolChoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -117,22 +118,38 @@ class LlmRouter(
         }
     }
 
+    /** How a reply's request is sent: as asked, for a model without tools, or after a provider refused `tool_choice` (AD-26). */
+    private enum class Form { NORMAL, TEXT_ONLY, CHOICE_REFUSED }
+
     override fun stream(request: LlmRequest): Flow<LlmChunk> =
-        streamRoute(request.tools.isNotEmpty(), request.maxAttempts, budgeted = false) { _, fallback ->
-            if (fallback) request.withoutTools() else request
+        streamRoute(
+            request.tools.isNotEmpty(), request.toolChoice == ToolChoice.NONE, request.maxAttempts, budgeted = false,
+        ) { _, form ->
+            when (form) {
+                Form.NORMAL -> request
+                Form.TEXT_ONLY -> request.asTranscript(requireCompleteText = true)
+                Form.CHOICE_REFUSED -> request.asTranscript(requireCompleteText = request.requireCompleteText)
+            }
         }
 
     override fun stream(request: ContextRequest): Flow<LlmChunk> =
-        streamRoute(request.tools.isNotEmpty(), request.maxAttempts, budgeted = true) { contextLimit, fallback ->
-            val input = if (fallback) request.copy(tools = emptyList(), requireCompleteText = true) else request
-            input.fit(contextLimit, transcript = if (fallback) LlmMessage::asToolTranscript else null)
+        streamRoute(
+            request.tools.isNotEmpty(), request.toolChoice == ToolChoice.NONE, request.maxAttempts, budgeted = true,
+        ) { contextLimit, form ->
+            val input = when (form) {
+                Form.NORMAL -> request
+                Form.TEXT_ONLY -> request.copy(tools = emptyList(), requireCompleteText = true, toolChoice = ToolChoice.AUTO)
+                Form.CHOICE_REFUSED -> request.copy(tools = emptyList(), toolChoice = ToolChoice.AUTO)
+            }
+            input.fit(contextLimit, transcript = if (form == Form.NORMAL) null else LlmMessage::asToolTranscript)
         }
 
     private fun streamRoute(
         requestOffersTools: Boolean,
+        requestForbidsCalls: Boolean,
         maxAttempts: Int,
         budgeted: Boolean,
-        fit: (Int, Boolean) -> LlmRequest?,
+        fit: (Int, Form) -> LlmRequest?,
     ): Flow<LlmChunk> = flow {
         val selection = configurationLock.withLock {
             val candidates = routeCandidates() ?: return@withLock null
@@ -170,43 +187,63 @@ class LlmRouter(
                     }
                     is Eligibility.Ready -> eligibility
                 }
-                if (attempts >= maxAttempts) {
-                    emit(LlmChunk.Failed(LlmError.BudgetExhausted))
-                    return@flow
-                }
-                val fitted = sentRequest ?: fit(contextLimit, textOnlyFallback) ?: run {
-                    emit(LlmChunk.Failed(LlmError.ContextLimitExceeded))
-                    return@flow
-                }
-                sentRequest = fitted
-                attempts++
-                // The attempt is announced before its request goes out, so a cancel while waiting for the first byte still
-                // leaves the runner knowing a request was made.
-                emit(
-                    LlmChunk.Routed(
-                        provider.id, candidate.modelId,
-                        primaryReason?.let { ProviderSwitch(primary.provider.activityName(), provider.activityName(), it) },
-                        textOnlyFallback,
-                    ),
-                )
-                var sawDelta = false
+                var form = if (textOnlyFallback) Form.TEXT_ONLY else Form.NORMAL
                 var retryReason: ProviderSwitchReason? = null
-                adapters.forKind(provider.kind)
-                    .stream(provider.baseUrl, candidate.modelId, ready.key, fitted) { limits ->
-                        recordRateLimits(candidate, limits)
-                    }.collect { chunk ->
-                        when (chunk) {
-                            is LlmChunk.TextDelta, is LlmChunk.ToolCallDelta -> {
-                                sawDelta = true
-                                emit(chunk)
-                            }
-                            is LlmChunk.Failed -> {
-                                retryReason = handleFailure(candidate, chunk.error, offersTools, sawDelta)
-                                if (retryReason == null) emit(chunk)
-                            }
-                            else -> emit(chunk)
-                        }
+                // The same model gets the transcript form straight after a provider refused `tool_choice`, as its next attempt.
+                while (true) {
+                    if (attempts >= maxAttempts) {
+                        emit(LlmChunk.Failed(LlmError.BudgetExhausted))
+                        return@flow
                     }
+                    val fitted = (
+                        if (form == Form.CHOICE_REFUSED) {
+                            fit(contextLimit, form)
+                        } else {
+                            sentRequest ?: fit(contextLimit, form)?.also { sentRequest = it }
+                        }
+                    ) ?: run {
+                        emit(LlmChunk.Failed(LlmError.ContextLimitExceeded))
+                        return@flow
+                    }
+                    attempts++
+                    // The attempt is announced before its request goes out, so a cancel while waiting for the first byte still
+                    // leaves the runner knowing a request was made.
+                    emit(
+                        LlmChunk.Routed(
+                            provider.id, candidate.modelId,
+                            primaryReason?.let { ProviderSwitch(primary.provider.activityName(), provider.activityName(), it) },
+                            textOnlyFallback,
+                        ),
+                    )
+                    var sawDelta = false
+                    var choiceRefused = false
+                    retryReason = null
+                    val choiceSent = requestForbidsCalls && form == Form.NORMAL
+                    val toolsSent = offersTools && form != Form.CHOICE_REFUSED
+                    adapters.forKind(provider.kind)
+                        .stream(provider.baseUrl, candidate.modelId, ready.key, fitted) { limits ->
+                            recordRateLimits(candidate, limits)
+                        }.collect { chunk ->
+                            when (chunk) {
+                                is LlmChunk.TextDelta, is LlmChunk.ToolCallDelta -> {
+                                    sawDelta = true
+                                    emit(chunk)
+                                }
+                                is LlmChunk.Failed -> {
+                                    // Not a verdict on the model's tools or the provider: only the request form changes.
+                                    if (choiceSent && !sawDelta && chunk.error == LlmError.ToolChoiceUnsupported) {
+                                        choiceRefused = true
+                                    } else {
+                                        retryReason = handleFailure(candidate, chunk.error, toolsSent, sawDelta)
+                                        if (retryReason == null) emit(chunk)
+                                    }
+                                }
+                                else -> emit(chunk)
+                            }
+                        }
+                    if (!choiceRefused) break
+                    form = Form.CHOICE_REFUSED
+                }
                 val reason = retryReason ?: return@flow
                 if (candidate === primary) primaryReason = reason
                 if (reason == ProviderSwitchReason.TOOLS_UNSUPPORTED) sawUnsupported = true
@@ -310,10 +347,10 @@ class LlmRouter(
     }
 }
 
-private fun LlmRequest.withoutTools(): LlmRequest {
+private fun LlmRequest.asTranscript(requireCompleteText: Boolean): LlmRequest {
     val hasToolHistory = messages.any { it.role == Role.TOOL || it.toolCalls.isNotEmpty() || it.toolCallId != null }
     val transcript = if (hasToolHistory) messages.map(LlmMessage::asToolTranscript) else messages
-    return copy(messages = transcript, tools = emptyList(), requireCompleteText = true)
+    return copy(messages = transcript, tools = emptyList(), requireCompleteText = requireCompleteText, toolChoice = ToolChoice.AUTO)
 }
 
 private fun LlmMessage.asToolTranscript(): LlmMessage = when {
