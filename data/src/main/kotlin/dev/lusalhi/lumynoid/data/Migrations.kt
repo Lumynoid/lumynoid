@@ -128,8 +128,17 @@ internal val MIGRATION_8_9 = Migration(8, 9) { connection ->
     connection.execSQL("ALTER TABLE `model_profile` ADD COLUMN `context_limit` INTEGER")
 }
 
+/**
+ * v10 keeps what a provider's refusal showed and what the user set apart from the catalog limit (AD-30). A limit saved so far
+ * came from a model list, so it stays in `context_limit` as the catalog value.
+ */
+internal val MIGRATION_9_10 = Migration(9, 10) { connection ->
+    connection.execSQL("ALTER TABLE `model_profile` ADD COLUMN `learned_context_limit` INTEGER")
+    connection.execSQL("ALTER TABLE `model_profile` ADD COLUMN `manual_context_limit` INTEGER")
+}
+
 internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): RoomDatabase.Builder<LumynoidDatabase> =
     addMigrations(
         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-        MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+        MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
     )

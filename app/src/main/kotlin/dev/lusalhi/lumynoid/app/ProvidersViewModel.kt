@@ -7,6 +7,8 @@ import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ConnectOutcome
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
+import dev.lusalhi.lumynoid.core.ContextLimit
+import dev.lusalhi.lumynoid.core.ContextLimitSource
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.ModelListResult
 import dev.lusalhi.lumynoid.core.ProviderDraft
@@ -86,6 +88,25 @@ data class CallLimitState(
     }
 }
 
+/**
+ * The sheet that sets one model's context limit (AD-30). An empty field means automatic; anything else is a whole number from
+ * [ContextLimit.MIN_MANUAL]. It is saved on its own, apart from the form.
+ */
+data class ContextLimitEdit(
+    val providerId: String,
+    val modelId: String,
+    val input: String,
+    val saving: Boolean = false,
+    val saveFailed: Boolean = false,
+) {
+    /** Null for an empty field, which clears the user's limit. */
+    val limit: Int? get() = input.trim().toIntOrNull()
+
+    val valid: Boolean get() = input.isBlank() || (limit?.let { it >= ContextLimit.MIN_MANUAL } == true)
+
+    val canSave: Boolean get() = valid && !saving
+}
+
 data class ProvidersState(
     val loaded: Boolean = false,
     val providers: List<ProviderSummary> = emptyList(),
@@ -95,6 +116,7 @@ data class ProvidersState(
     val backups: List<BackupModel> = emptyList(),
     val savingBackups: Boolean = false,
     val backupSaveFailed: Boolean = false,
+    val limitEdit: ContextLimitEdit? = null,
 ) {
     /** The form of the very first provider: nothing is saved yet, so setup is guided. */
     val isFirstRun get() = form != null && form.id == null && providers.isEmpty()
@@ -196,7 +218,44 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    fun closeForm() = _state.update { it.copy(form = null) }
+    fun closeForm() = _state.update { it.copy(form = null, limitEdit = null) }
+
+    /** Opens the sheet for [modelId] of the provider being edited, with the user's limit in the field or nothing for automatic. */
+    fun openContextLimit(providerId: String, modelId: String) = _state.update { current ->
+        val limit = current.providers.firstOrNull { it.id == providerId }?.contextLimits?.get(modelId)
+            ?.takeIf { it.source == ContextLimitSource.MANUAL }
+        current.copy(limitEdit = ContextLimitEdit(providerId, modelId, limit?.tokens?.toString().orEmpty()))
+    }
+
+    fun editContextLimit(input: String) = _state.update { current ->
+        val edit = current.limitEdit ?: return@update current
+        if (edit.saving) current else current.copy(limitEdit = edit.copy(input = input, saveFailed = false))
+    }
+
+    fun closeContextLimit() = _state.update { current ->
+        if (current.limitEdit?.saving == true) current else current.copy(limitEdit = null)
+    }
+
+    /** Saves at once, apart from the form: the sheet closes and the list shows the new limit and where it comes from. */
+    fun saveContextLimit() {
+        val edit = _state.value.limitEdit?.takeIf { it.canSave } ?: return
+        _state.update { it.copy(limitEdit = edit.copy(saving = true, saveFailed = false)) }
+        viewModelScope.launch {
+            val saved = try {
+                admin.setContextLimit(edit.providerId, edit.modelId, edit.limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (saved) {
+                reloadOverview(closeForm = false)
+                _state.update { it.copy(limitEdit = null) }
+            } else {
+                _state.update { it.copy(limitEdit = edit.copy(saving = false, saveFailed = true)) }
+            }
+        }
+    }
 
     /** A user edit: it makes an earlier test result stale. */
     fun edit(transform: (ProviderFormState) -> ProviderFormState) = patch { previous ->
@@ -247,6 +306,8 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 s.copy(form = current.copy(models = models))
             }
+            // Loading the list refreshes the limits of the saved models; the limit list reads them from the saved providers.
+            reloadOverview(closeForm = false)
         }
     }
 

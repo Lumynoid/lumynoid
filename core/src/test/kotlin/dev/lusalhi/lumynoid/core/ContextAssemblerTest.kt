@@ -279,6 +279,9 @@ class ContextAssemblerTest {
 
     private val lookup = ToolDefinition("web_fixture", "look up", JsonObject(emptyMap()))
 
+    /** The window the sizes of the reasoning tests were chosen for; the default is 400,000 now (AD-30). */
+    private val SMALL_WINDOW = 32_000
+
     @Test
     fun reasoningThatFitsTravelsWithItsToolCallAndNothingElseDoes() {
         val request = ContextAssembler.capture(listOf(user("old", "before"), answer("old", "earlier"), user("now", "go")), "now")
@@ -294,11 +297,11 @@ class ContextAssemblerTest {
     fun reasoningThatDoesNotFitIsLeftOutAndNeverCostsHistoryOrFailsTheRequest() {
         val history = listOf(user("old", "before"), answer("old", "earlier"), user("now", "go"))
         val withoutReasoning = ContextAssembler.capture(history, "now").copy(tools = listOf(lookup))
-        val baseline = assertNotNull(withoutReasoning.fit()).messages
+        val baseline = assertNotNull(withoutReasoning.fit(SMALL_WINDOW)).messages
 
         val request = ContextAssembler.capture(history, "now").copy(tools = listOf(lookup))
         roundWithReasoning(request, "a", 400_000)
-        val sent = assertNotNull(request.fit()).messages
+        val sent = assertNotNull(request.fit(SMALL_WINDOW)).messages
 
         assertTrue(sent.all { it.reasoning == null })
         // The older turn is still there: the reasoning was sized after it, from what was left over.
@@ -313,7 +316,7 @@ class ContextAssemblerTest {
         roundWithReasoning(request, "b", 60_000)
         roundWithReasoning(request, "c", 10)
 
-        val sent = assertNotNull(request.fit()).messages
+        val sent = assertNotNull(request.fit(SMALL_WINDOW)).messages
 
         // "b" does not fit in what "a" left, and "c" does: the provider side decides whether "c" still applies.
         assertEquals(listOf(90_000, 10), sent.mapNotNull { it.reasoning?.payload?.length })

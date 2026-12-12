@@ -168,6 +168,8 @@
     <string name="chat_switch_quota_exhausted">quota exhausted</string>
     <string name="chat_switch_auth_failed">key rejected</string>
     <string name="chat_switch_tools_unsupported">model does not support tools</string>
+    <string name="chat_switch_context_limit">the task does not fit its context limit</string>
+    <string name="chat_user_limit_note">The provider refused your context limit for %1$s (%2$s tokens). It allows at most %3$s.</string>
     <string name="chat_text_only_fallback">This reply is text only because none of the configured models support tools.</string>
     <string name="chat_failure_route_exhausted">No configured provider is available.</string>
     <string name="web_search_exhausted">Web search failed on every available search service.</string>
@@ -236,6 +238,19 @@
     <string name="provider_call_limit_invalid">Enter a positive whole number.</string>
     <string name="provider_call_limit_save_failed">Could not save the limit. Try again.</string>
     <string name="provider_save_call_limit">Save call limit</string>
+    <string name="provider_context_limit">Context limit</string>
+    <string name="provider_context_limit_help">How much of a conversation each model is sent, in tokens. Tap a model to set its limit.</string>
+    <string name="provider_context_limit_manual">Set by you</string>
+    <string name="provider_context_limit_learned">Learned from the provider</string>
+    <string name="provider_context_limit_catalog">From the provider</string>
+    <string name="provider_context_limit_default">Default</string>
+    <string name="provider_context_limit_allows">The model allows %1$s</string>
+    <string name="provider_context_limit_field">Context limit (tokens)</string>
+    <string name="provider_context_limit_automatic">Automatic</string>
+    <string name="provider_context_limit_invalid">Enter a whole number from %1$s, or leave it empty for automatic.</string>
+    <string name="provider_context_limit_save_failed">Could not save the limit. Try again.</string>
+    <string name="provider_context_limit_sheet_help">Leave it empty to let the app work it out from the provider and from refusals.</string>
+    <string name="provider_save_context_limit">Save</string>
     <string name="provider_backups_help">When the primary provider hits a limit or rejects its key, chat tries these providers in order. The primary is not retried as a backup.</string>
     <string name="provider_backups_off">No backups enabled.</string>
     <string name="provider_backups_save_failed">Could not save backups. Try again.</string>
@@ -535,6 +550,8 @@
     <string name="action_log_empty">No actions recorded in this conversation yet.</string>
     <string name="action_notice_finished">Task finished.</string>
     <string name="action_notice_budget_reached">The task reached its limit of %1$d AI calls.</string>
+    <string name="action_notice_limit_saved">The context limit of %1$s was lowered to %2$s tokens and saved.</string>
+    <string name="action_notice_limit_task_only">The context limit of %1$s was lowered to %2$s tokens for this task only.</string>
     <string name="action_notice_rejected">The provider returned an invalid tool call; it was discarded. (AI call %1$d)</string>
     <string name="action_notice_retry">A corrected request was prepared for AI call %1$d.</string>
     <string name="action_notice_unknown">An event could not be read.</string>

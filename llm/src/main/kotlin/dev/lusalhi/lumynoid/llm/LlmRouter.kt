@@ -1,12 +1,16 @@
 package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ContextAssembler
+import dev.lusalhi.lumynoid.core.ContextLimit
+import dev.lusalhi.lumynoid.core.ContextLimitSource
 import dev.lusalhi.lumynoid.core.ContextRequest
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.LlmRequest
+import dev.lusalhi.lumynoid.core.ModelProfile
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.ProviderConfig
 import dev.lusalhi.lumynoid.core.ProviderConfigStore
 import dev.lusalhi.lumynoid.core.ProviderSwitch
@@ -59,7 +63,8 @@ class LlmRouter(
     )
 
     private sealed interface Eligibility {
-        class Ready(val key: String) : Eligibility
+        /** [model] is the saved model as it was when the candidate was prepared; its limits are what the request is fitted to. */
+        class Ready(val key: String, val model: ModelProfile?) : Eligibility
         class Blocked(val reason: ProviderSwitchReason) : Eligibility
     }
 
@@ -124,6 +129,7 @@ class LlmRouter(
     override fun stream(request: LlmRequest): Flow<LlmChunk> =
         streamRoute(
             request.tools.isNotEmpty(), request.toolChoice == ToolChoice.NONE, request.maxAttempts, budgeted = false,
+            taskLimits = emptyMap(),
         ) { _, form ->
             when (form) {
                 Form.NORMAL -> request
@@ -135,6 +141,7 @@ class LlmRouter(
     override fun stream(request: ContextRequest): Flow<LlmChunk> =
         streamRoute(
             request.tools.isNotEmpty(), request.toolChoice == ToolChoice.NONE, request.maxAttempts, budgeted = true,
+            taskLimits = request.taskLimits,
         ) { contextLimit, form ->
             val input = when (form) {
                 Form.NORMAL -> request
@@ -144,29 +151,29 @@ class LlmRouter(
             input.fit(contextLimit, transcript = if (form == Form.NORMAL) null else LlmMessage::asToolTranscript)
         }
 
+    /**
+     * Each candidate gets a request fitted to its own limit (AD-30). A candidate whose limit the task does not fit is skipped like a
+     * blocked one. A refusal as too long is answered once per reply, by the same model with a smaller limit; it never blocks a
+     * provider and never moves the reply to another.
+     */
     private fun streamRoute(
         requestOffersTools: Boolean,
         requestForbidsCalls: Boolean,
         maxAttempts: Int,
         budgeted: Boolean,
+        taskLimits: Map<ModelRef, Int>,
         fit: (Int, Form) -> LlmRequest?,
     ): Flow<LlmChunk> = flow {
-        val selection = configurationLock.withLock {
-            val candidates = routeCandidates() ?: return@withLock null
-            val contextLimit = if (budgeted) candidates.minOf { candidate ->
-                configs.model(candidate.provider.id, candidate.modelId)?.contextLimit?.takeIf { it > 0 }
-                    ?: ContextAssembler.DEFAULT_CONTEXT_LIMIT
-            } else ContextAssembler.DEFAULT_CONTEXT_LIMIT
-            Route(candidates, contextLimit)
-        }
-        if (selection == null) {
+        val candidates = configurationLock.withLock { routeCandidates() }
+        if (candidates == null) {
             emit(LlmChunk.Failed(LlmError.RouteExhausted))
             return@flow
         }
-        val (candidates, contextLimit) = selection
+        // What a refusal showed too big for a model during this reply, on top of what the task already knew.
+        val taskSizes = HashMap(taskLimits)
+        var overflowRetried = false
 
         val primary = candidates.first()
-        var sentRequest: LlmRequest? = null
         var textOnlyFallback = false
         var attempts = 0
         while (true) {
@@ -174,7 +181,8 @@ class LlmRouter(
             var primaryReason: ProviderSwitchReason? = null
             var sawUnsupported = false
             var sawPotentialSupport = false
-            for (candidate in candidates) {
+            var sawTooSmall = false
+            candidates@ for (candidate in candidates) {
                 val provider = candidate.provider
                 val eligibility = configurationLock.withLock { eligibility(candidate, offersTools) }
                 val ready = when (eligibility) {
@@ -187,24 +195,30 @@ class LlmRouter(
                     }
                     is Eligibility.Ready -> eligibility
                 }
+                val ref = ModelRef(provider.id, candidate.modelId)
+                var limit = limitOf(ready.model, taskSizes[ref])
                 var form = if (textOnlyFallback) Form.TEXT_ONLY else Form.NORMAL
                 var retryReason: ProviderSwitchReason? = null
+                var tried = false
+                var retryRequest: LlmRequest? = null
                 // The same model gets the transcript form straight after a provider refused `tool_choice`, as its next attempt.
                 while (true) {
                     if (attempts >= maxAttempts) {
                         emit(LlmChunk.Failed(LlmError.BudgetExhausted))
                         return@flow
                     }
-                    val fitted = (
-                        if (form == Form.CHOICE_REFUSED) {
-                            fit(contextLimit, form)
-                        } else {
-                            sentRequest ?: fit(contextLimit, form)?.also { sentRequest = it }
+                    val fitted = retryRequest?.also { retryRequest = null } ?: fit(limit, form) ?: run {
+                        if (tried) {
+                            emit(LlmChunk.Failed(LlmError.ContextLimitExceeded))
+                            return@flow
                         }
-                    ) ?: run {
-                        emit(LlmChunk.Failed(LlmError.ContextLimitExceeded))
-                        return@flow
+                        // This model's limit is too small for the task: it is skipped, and the next one gets its own request.
+                        if (candidate === primary) primaryReason = ProviderSwitchReason.CONTEXT_LIMIT
+                        sawTooSmall = true
+                        sawPotentialSupport = true
+                        continue@candidates
                     }
+                    tried = true
                     attempts++
                     // The attempt is announced before its request goes out, so a cancel while waiting for the first byte still
                     // leaves the runner knowing a request was made.
@@ -217,6 +231,7 @@ class LlmRouter(
                     )
                     var sawDelta = false
                     var choiceRefused = false
+                    var overflow: LlmError.ContextOverflow? = null
                     retryReason = null
                     val choiceSent = requestForbidsCalls && form == Form.NORMAL
                     val toolsSent = offersTools && form != Form.CHOICE_REFUSED
@@ -233,6 +248,9 @@ class LlmRouter(
                                     // Not a verdict on the model's tools or the provider: only the request form changes.
                                     if (choiceSent && !sawDelta && chunk.error == LlmError.ToolChoiceUnsupported) {
                                         choiceRefused = true
+                                    } else if (chunk.error is LlmError.ContextOverflow) {
+                                        // Not a verdict on the provider either: what it says about the limit is used below.
+                                        overflow = chunk.error as LlmError.ContextOverflow
                                     } else {
                                         retryReason = handleFailure(candidate, chunk.error, toolsSent, sawDelta)
                                         if (retryReason == null) emit(chunk)
@@ -241,6 +259,26 @@ class LlmRouter(
                                 else -> emit(chunk)
                             }
                         }
+                    val refused = overflow
+                    if (refused != null) {
+                        val canRetry = budgeted && !sawDelta && !overflowRetried
+                        val adjustment = adjustAfterOverflow(
+                            candidate, ready.model, limit, fitted.estimatedTokens, refused.limitTokens, canRetry, taskSizes,
+                        )
+                        adjustment?.learned?.forEach { emit(it) }
+                        // The retry is always smaller than the request that was refused; when it cannot be, it is not sent.
+                        val smaller = adjustment?.takeIf { canRetry }?.let { fit(it.limit, form) }
+                            ?.takeIf { it.estimatedTokens < fitted.estimatedTokens }
+                        if (adjustment == null || smaller == null) {
+                            // The provider's refusal ends the reply: its number goes on, not the error of a request never built.
+                            emit(LlmChunk.Failed(refused))
+                            return@flow
+                        }
+                        overflowRetried = true
+                        limit = adjustment.limit
+                        retryRequest = smaller
+                        continue
+                    }
                     if (!choiceRefused) break
                     form = Form.CHOICE_REFUSED
                 }
@@ -250,15 +288,75 @@ class LlmRouter(
                 else sawPotentialSupport = true
             }
             if (!offersTools || !sawUnsupported || sawPotentialSupport) {
-                emit(LlmChunk.Failed(LlmError.RouteExhausted))
+                // No model fitted the task and none was tried: the task is too large, not the route exhausted.
+                emit(LlmChunk.Failed(if (sawTooSmall && attempts == 0) LlmError.ContextLimitExceeded else LlmError.RouteExhausted))
                 return@flow
             }
             textOnlyFallback = true
-            sentRequest = null
         }
     }
 
-    private data class Route(val candidates: List<Candidate>, val contextLimit: Int)
+    /**
+     * What the context limit becomes after [ref]'s provider refused a request as too long (AD-30), and what is saved of it.
+     *
+     * With S the smallest limit the refused request fits: a number below the limit in use becomes the limit when the request is
+     * larger than it allows; otherwise the limit is half of the smaller of the limit and S, never under
+     * [OVERFLOW_FLOOR]. A number below the limit is stored as the learned limit, unless the user set one: that is never changed,
+     * and the number then only holds for this task. Half is stored only when the refusal names no number and the model's limit was
+     * not known. Null when nothing changes: the limit cannot go lower, or there is nothing to learn.
+     */
+    private suspend fun adjustAfterOverflow(
+        candidate: Candidate,
+        snapshot: ModelProfile?,
+        limit: Int,
+        estimatedTokens: Int,
+        number: Int?,
+        retryAllowed: Boolean,
+        taskSizes: MutableMap<ModelRef, Int>,
+    ): Adjustment? {
+        val ref = ModelRef(candidate.provider.id, candidate.modelId)
+        val manual = snapshot?.manualContextLimit
+        val limitWasKnown = (snapshot?.contextWindow?.source ?: ContextLimitSource.DEFAULT) != ContextLimitSource.DEFAULT ||
+            ref in taskSizes
+        val lowerNumber = number?.takeIf { it < limit }
+        val canRefit = retryAllowed && estimatedTokens > 0
+        val smallestFit = if (estimatedTokens > 0) ContextAssembler.smallestLimitFor(estimatedTokens) else limit
+        val half = maxOf(OVERFLOW_FLOOR, minOf(limit, smallestFit) / 2).takeIf { canRefit && it < limit }
+
+        val retryLimit = if (canRefit && lowerNumber != null && smallestFit > lowerNumber) lowerNumber else half
+        val learn = lowerNumber ?: half.takeIf { number == null && !limitWasKnown }
+        if (retryLimit == null && learn == null) return null
+        val storable = learn?.takeIf { manual == null }
+        val saved = storable != null && configurationLock.withLock {
+            if (connectionRevision(ref.providerId) !== candidate.connectionRevision) return@withLock false
+            // A user's limit set, changed or removed while the request was out is never touched, and nothing is saved then.
+            val now = configs.model(ref.providerId, ref.modelId) ?: return@withLock false
+            if (now.manualContextLimit != snapshot?.manualContextLimit) return@withLock false
+            configs.learnContextLimit(ref.providerId, ref.modelId, storable)
+            true
+        }
+        if (retryLimit != null) taskSizes.merge(ref, retryLimit, ::minOf)
+        // A number the request already fits and the smaller size the retry uses are two facts: each is told on its own.
+        val learned = buildList {
+            if (learn != null) {
+                val userLimit = manual.takeIf { lowerNumber != null }
+                add(LlmChunk.LimitLearned(ref.providerId, ref.modelId, learn, saved, userLimit))
+            }
+            if (retryLimit != null && retryLimit != learn) {
+                add(LlmChunk.LimitLearned(ref.providerId, ref.modelId, retryLimit, saved = false))
+            }
+        }
+        return Adjustment(retryLimit ?: limit, learned)
+    }
+
+    /** [limit] is what the retry is fitted to: the new limit, or the unchanged one when only a number was learned. */
+    private class Adjustment(val limit: Int, val learned: List<LlmChunk.LimitLearned>)
+
+    /** The limit of a request to [model]: its own, lowered by a size this task found too big. */
+    private fun limitOf(model: ModelProfile?, taskSize: Int?): Int {
+        val own = (model?.contextWindow ?: ContextLimit.of(null, null, null)).tokens
+        return if (taskSize == null) own else minOf(own, taskSize)
+    }
 
     private suspend fun routeCandidates(): List<Candidate>? {
         val active = configs.active() ?: return null
@@ -279,10 +377,11 @@ class LlmRouter(
         val provider = candidate.provider
         // A backup disabled or changed while an earlier response streamed waits for the next reply.
         if (generations[provider.id] !== candidate.generation) return null
-        if (offersTools && configs.model(provider.id, candidate.modelId)?.supportsTools == false) {
+        val model = configs.model(provider.id, candidate.modelId)
+        if (offersTools && model?.supportsTools == false) {
             return Eligibility.Blocked(ProviderSwitchReason.TOOLS_UNSUPPORTED)
         }
-        return eligibility(provider)
+        return eligibility(provider, model)
     }
 
     private suspend fun handleFailure(
@@ -308,14 +407,14 @@ class LlmRouter(
         return block.reason
     }
 
-    private suspend fun eligibility(provider: ProviderConfig): Eligibility {
+    private suspend fun eligibility(provider: ProviderConfig, model: ModelProfile?): Eligibility {
         mutableState.value.blocks[provider.id]?.let { block ->
             val retryAt = block.retryAtElapsedMillis
             if (retryAt == null || elapsedMillis() < retryAt) return Eligibility.Blocked(block.reason)
             clearBlock(provider.id)
         }
         val key = secrets.get(provider.apiKey)
-        if (!key.isNullOrBlank()) return Eligibility.Ready(key)
+        if (!key.isNullOrBlank()) return Eligibility.Ready(key, model)
         val reason = ProviderSwitchReason.AUTH_FAILED
         setBlock(provider.id, ProviderBlock(reason))
         return Eligibility.Blocked(reason)
@@ -343,6 +442,9 @@ class LlmRouter(
 
     private companion object {
         const val DEFAULT_COOLDOWN_MILLIS = 60_000L
+
+        /** After a refusal without a usable number, half the request is not taken below this (AD-30). */
+        const val OVERFLOW_FLOOR = 8_192
         val EMPTY_QUOTA = ProviderQuota()
     }
 }

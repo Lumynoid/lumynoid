@@ -124,6 +124,16 @@ private val SEARCH_QUERY = "the original  query?"
 private val SEARCH_ARGUMENTS = """{"query":"$SEARCH_QUERY"}"""
 
 @OptIn(ExperimentalCoroutinesApi::class)
+/**
+ * A port that fits each request to a 32,000-token window, as the default window did before it became 400,000 (AD-30), so a test
+ * can keep the sizes that make its requests just fit or just not fit.
+ */
+private fun smallWindow(limit: Int = 32_000, send: (LlmRequest) -> Flow<LlmChunk>): LlmPort = object : LlmPort {
+    override fun stream(request: LlmRequest): Flow<LlmChunk> = send(request)
+    override fun stream(request: ContextRequest): Flow<LlmChunk> =
+        request.fit(limit)?.let(::stream) ?: flowOf(LlmChunk.Failed(LlmError.ContextLimitExceeded))
+}
+
 class TaskRunnerTest {
     private val request = TaskRequest(Origin.User, "conv-1", "hello")
     private val fixtureWorkspace: suspend (String) -> ConversationWorkspace = { ConversationWorkspace.Project("ws-1") }
@@ -503,7 +513,7 @@ class TaskRunnerTest {
         val safe = FixtureTool("shell_read_fixture") { _, _ -> ToolOutcome(firstOutput) }
         val approved = FixtureTool("shell_update_fixture", RiskAssessment.DESTRUCTIVE) { _, _ -> ToolOutcome(secondOutput) }
         val requests = mutableListOf<LlmRequest>()
-        val llm = LlmPort { sent ->
+        val llm = smallWindow { sent ->
             requests += sent
             when (requests.size) {
                 1 -> flowOf(LlmChunk.ToolCallDelta(0, safe.name, "{}"), LlmChunk.Done())
@@ -541,7 +551,7 @@ class TaskRunnerTest {
     fun malformedReplyRepairIsNotSentIfItsInstructionWouldExceedTheContextLimit() = runnerTest { scope ->
         val events = InMemoryEvents()
         val requests = mutableListOf<LlmRequest>()
-        val runner = runnerFor(LlmPort {
+        val runner = runnerFor(smallWindow {
             requests += it
             flowOf(LlmChunk.Failed(LlmError.MalformedToolCall))
         }, events, scope)
@@ -1264,7 +1274,7 @@ class TaskRunnerTest {
         }
         val skipped = FixtureTool("shell_skip_fixture") { _, _ -> error("Later tool executed") }
         val requests = mutableListOf<LlmRequest>()
-        val llm = LlmPort { req ->
+        val llm = smallWindow { req ->
             requests += req
             if (requests.size == 1) {
                 flowOf(
@@ -3644,5 +3654,122 @@ class TaskRunnerTest {
         assertEquals(Origin.Continue(first), log.filterIsInstance<TaskEvent.UserMessage>().single().origin)
         assertEquals("finished the rest", log.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
         assertTrue(log.none { it is TaskEvent.BudgetReached })
+    }
+
+    /** A port that hands the context request of each call to the test, so it can see what the runner sends along (AD-30). */
+    private class ContextRecordingPort(private val reply: (Int, ContextRequest) -> Flow<LlmChunk>) : LlmPort {
+        val seen = mutableListOf<ContextRequest>()
+        override fun stream(request: LlmRequest): Flow<LlmChunk> = error("the runner sends context requests")
+        override fun stream(request: ContextRequest): Flow<LlmChunk> {
+            seen += request
+            return reply(seen.size, request)
+        }
+    }
+
+    private fun learnedThenToolCall(tool: Tool, learned: LlmChunk.LimitLearned) = flowOf(
+        LlmChunk.Routed("p", "m"), learned, LlmChunk.Routed("p", "m"),
+        LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done(),
+    )
+
+    @Test
+    fun aLimitFoundTooHighIsWrittenAfterTheRefusedCallsUsageAndKeptForTheRestOfTheTask() = runnerTest { scope ->
+        val tool = FixtureTool { _, _ -> ToolOutcome("result") }
+        val events = InMemoryEvents()
+        val port = ContextRecordingPort { call, _ ->
+            if (call == 1) {
+                learnedThenToolCall(tool, LlmChunk.LimitLearned("p", "m", 31_000, saved = true))
+            } else {
+                flowOf(LlmChunk.Routed("p", "m"), LlmChunk.TextDelta("done"), LlmChunk.Done())
+            }
+        }
+        val runner = TaskRunner(port, events, scope, Clock { 1L }, Counter(), registryFor(tool), resolveWorkspace = fixtureWorkspace)
+        runner.submit(request)
+        advanceUntilIdle()
+
+        val log = events.state.value
+        // The refused call is recorded complete, then the note, then the retry and what follows: each request is its own call.
+        assertEquals(
+            listOf("LlmUsage", "ContextLimitAdjusted", "LlmUsage", "LlmUsage"),
+            log.filter { it is TaskEvent.LlmUsage || it is TaskEvent.ContextLimitAdjusted }.map { it::class.simpleName },
+        )
+        assertEquals(listOf(1, 2, 3), log.filterIsInstance<TaskEvent.LlmUsage>().map { it.callNumber })
+        val adjusted = log.filterIsInstance<TaskEvent.ContextLimitAdjusted>().single()
+        assertEquals(listOf("p", "m", 31_000, true, null), listOf(adjusted.providerId, adjusted.modelId, adjusted.tokens, adjusted.saved, adjusted.userLimit))
+        assertTrue(adjusted.needsRecovery)
+        assertEquals(emptyMap(), port.seen[0].taskLimits)
+        assertEquals(mapOf(ModelRef("p", "m") to 31_000), port.seen[1].taskLimits)
+        assertIs<TaskEvent.TaskFinished>(log.last())
+    }
+
+    @Test
+    fun aSizeIsPerModelAndOnlyEverGetsSmaller() = runnerTest { scope ->
+        val tool = FixtureTool { _, _ -> ToolOutcome("result") }
+        val events = InMemoryEvents()
+        val port = ContextRecordingPort { call, _ ->
+            when (call) {
+                1 -> learnedThenToolCall(tool, LlmChunk.LimitLearned("p", "m", 31_000, saved = false))
+                2 -> learnedThenToolCall(tool, LlmChunk.LimitLearned("p", "other", 9_000, saved = true))
+                3 -> learnedThenToolCall(tool, LlmChunk.LimitLearned("p", "m", 40_000, saved = false))
+                else -> flowOf(LlmChunk.Routed("p", "m"), LlmChunk.TextDelta("done"), LlmChunk.Done())
+            }
+        }
+        val runner = TaskRunner(port, events, scope, Clock { 1L }, Counter(), registryFor(tool), resolveWorkspace = fixtureWorkspace)
+        runner.submit(request)
+        advanceUntilIdle()
+
+        assertEquals(
+            mapOf(ModelRef("p", "m") to 31_000, ModelRef("p", "other") to 9_000),
+            port.seen.last().taskLimits,
+        )
+        // Another task starts with none.
+        runner.submit(request.copy(input = "again"))
+        advanceUntilIdle()
+        assertEquals(emptyMap(), port.seen[4].taskLimits)
+    }
+
+    @Test
+    fun aSizeSurvivesAnApprovalPauseAndReachesTheLastReply() = runnerTest { scope ->
+        val risky = FixtureTool(risk = RiskAssessment.DESTRUCTIVE) { _, _ -> ToolOutcome("result") }
+        val events = InMemoryEvents()
+        val port = ContextRecordingPort { call, _ ->
+            when (call) {
+                1 -> learnedThenToolCall(risky, LlmChunk.LimitLearned("p", "m", 20_000, saved = false, userLimit = 500_000))
+                else -> flowOf(LlmChunk.Routed("p", "m"), LlmChunk.TextDelta("best answer"), LlmChunk.Done())
+            }
+        }
+        // Two calls were used by the refused request and its retry, so the next reply is the last one.
+        val runner = TaskRunner(
+            port, events, scope, Clock { 1L }, Counter(), registryFor(risky), maxLlmCalls = { 2 }, resolveWorkspace = fixtureWorkspace,
+        )
+        runner.submit(request)
+        runCurrent()
+        val approval = events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval
+        assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+        advanceUntilIdle()
+
+        val last = port.seen.last()
+        assertEquals(ToolChoice.NONE, last.toolChoice)
+        assertEquals(mapOf(ModelRef("p", "m") to 20_000), last.taskLimits)
+        val adjusted = events.state.value.filterIsInstance<TaskEvent.ContextLimitAdjusted>().single()
+        assertEquals(500_000, adjusted.userLimit)
+        assertFalse(adjusted.saved)
+        assertEquals("best answer", events.state.value.filterIsInstance<TaskEvent.AssistantMessage>().single().text)
+    }
+
+    @Test
+    fun aRefusalThatCouldNotBeAnsweredFailsTheTaskAsTooLong() = runnerTest { scope ->
+        for (error in listOf(LlmError.ContextOverflow(8_192), LlmError.ContextOverflow(null), LlmError.ContextLimitExceeded)) {
+            val events = InMemoryEvents()
+            runnerFor(LlmPort { flowOf(LlmChunk.Failed(error)) }, events, scope).submit(request)
+            advanceUntilIdle()
+            assertEquals(FailureReason.CONTEXT_LIMIT_EXCEEDED, events.state.value.filterIsInstance<TaskEvent.TaskFailed>().single().reason)
+        }
+    }
+
+    @Test
+    fun theLimitNoteSurvivesStorageAndIsRecoverable() {
+        val note = TaskEvent.ContextLimitAdjusted("e", "t", 1L, "p", "m", 31_000, saved = true, userLimit = 500_000)
+        assertEquals(note, TaskEventJson.decode(TaskEventJson.encode(note)))
+        assertTrue(note.needsRecovery)
     }
 }

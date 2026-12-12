@@ -7,6 +7,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.ContextLimitSource
 import dev.lusalhi.lumynoid.core.ModelProfile
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderConfig
@@ -370,6 +371,92 @@ class MigrationTest {
             store.setBackups(emptyList())
             assertEquals(emptyList(), store.backupRows())
             assertEquals(active, store.active())
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test
+    fun v10KeepsEveryStoredContextLimitAsTheCatalogValueWithNothingLearnedOrSet() = runTest {
+        helper.createDatabase(9).use { v9 ->
+            v9.execSQL(
+                "INSERT INTO provider_config (id, name, preset_id, base_url, secret_ref, kind) VALUES " +
+                    "('p', 'Provider', NULL, 'https://one.test/v1', 'k', 'openai_compatible')",
+            )
+            v9.execSQL(
+                "INSERT INTO model_profile (provider_id, model_id, supports_tools, context_limit) VALUES " +
+                    "('p', 'small', 1, 8192), ('p', 'unknown', NULL, NULL), ('p', 'big', 0, 1000000)",
+            )
+        }
+
+        helper.runMigrationsAndValidate(10, listOf(MIGRATION_9_10)).use { v10 ->
+            assertEquals(
+                listOf(
+                    listOf("big", "0", "1000000", null, null),
+                    listOf("small", "1", "8192", null, null),
+                    listOf("unknown", null, null, null, null),
+                ),
+                v10.rows(
+                    "SELECT model_id, supports_tools, context_limit, learned_context_limit, manual_context_limit " +
+                        "FROM model_profile ORDER BY model_id",
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun contextLimitsFollowTheRulesOfAD30AndSurviveARestart() = runTest {
+        fun open() = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
+            .setDriver(BundledSQLiteDriver())
+            .build()
+        val provider = ProviderConfig("a", "One", null, "https://one.test/v1", SecretRef("k1"))
+
+        val first = open()
+        try {
+            val store = RoomProviderConfigStore(first.dao())
+            store.save(provider)
+            store.saveModel(ModelProfile("a", "m1", contextLimit = 64_000))
+            store.saveModel(ModelProfile("a", "m2"))
+
+            // A learned limit only goes down.
+            store.learnContextLimit("a", "m1", 16_000)
+            store.learnContextLimit("a", "m1", 20_000)
+            assertEquals(16_000, store.model("a", "m1")?.learnedContextLimit)
+            store.learnContextLimit("a", "m1", 8_000)
+            assertEquals(8_000, store.model("a", "m1")?.learnedContextLimit)
+            // A catalog refresh and a normal save keep it, and both new columns are carried through the merge.
+            store.updateModelMetadata(ModelProfile("a", "m1", contextLimit = 128_000))
+            store.saveModel(ModelProfile("a", "m1"))
+            assertEquals(ModelProfile("a", "m1", contextLimit = 128_000, learnedContextLimit = 8_000), store.model("a", "m1"))
+            assertEquals(ContextLimitSource.LEARNED, store.model("a", "m1")?.contextWindow?.source)
+
+            // The user's limit is never changed by learning.
+            store.setManualContextLimit("a", "m1", 50_000)
+            store.learnContextLimit("a", "m1", 4_000)
+            store.saveModel(ModelProfile("a", "m1", contextLimit = 70_000))
+            assertEquals(
+                ModelProfile("a", "m1", contextLimit = 70_000, learnedContextLimit = 8_000, manualContextLimit = 50_000),
+                store.model("a", "m1"),
+            )
+            // Clearing it drops the learned limit too: the model is back on its catalog limit.
+            store.setManualContextLimit("a", "m1", null)
+            assertEquals(ModelProfile("a", "m1", contextLimit = 70_000), store.model("a", "m1"))
+
+            store.learnContextLimit("a", "m2", 9_000)
+            store.setManualContextLimit("a", "m2", 12_000)
+            store.learnContextLimit("a", "m1", 6_000)
+        } finally {
+            first.close()
+        }
+
+        val reopened = open()
+        try {
+            val store = RoomProviderConfigStore(reopened.dao())
+            assertEquals(ModelProfile("a", "m2", learnedContextLimit = 9_000, manualContextLimit = 12_000), store.model("a", "m2"))
+            // Changing the connection drops what was learned about the old one, but never the user's limit.
+            store.clearModelMetadata("a")
+            assertEquals(ModelProfile("a", "m1"), store.model("a", "m1"))
+            assertEquals(ModelProfile("a", "m2", manualContextLimit = 12_000), store.model("a", "m2"))
         } finally {
             reopened.close()
         }

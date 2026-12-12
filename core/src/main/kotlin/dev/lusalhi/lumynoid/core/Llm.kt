@@ -46,7 +46,17 @@ data class LlmRequest(
     /** Remaining provider requests for this reply, including the first attempt. */
     val maxAttempts: Int = Int.MAX_VALUE,
     val toolChoice: ToolChoice = ToolChoice.AUTO,
-)
+) {
+    /**
+     * What the context assembler estimates this request to hold, in tokens; 0 for a request it did not assemble (AD-30). It
+     * describes how the request was built, so it is no part of what makes two requests equal and a copy does not carry it.
+     */
+    var estimatedTokens: Int = 0
+        internal set
+}
+
+/** One model of one provider. */
+data class ModelRef(val providerId: String, val modelId: String)
 
 /** A conversation snapshot plus the current reply's input, not yet fitted to a provider. */
 data class ContextRequest(
@@ -57,6 +67,11 @@ data class ContextRequest(
     val requireCompleteText: Boolean = false,
     val maxAttempts: Int = Int.MAX_VALUE,
     val toolChoice: ToolChoice = ToolChoice.AUTO,
+    /**
+     * A size a provider's refusal showed to be too big for one model, kept for the rest of the task (AD-30). It lowers the limit
+     * of that model only and never applies to another.
+     */
+    val taskLimits: Map<ModelRef, Int> = emptyMap(),
 ) {
     internal fun append(event: TaskEvent.ToolCallRequested, reasoning: Reasoning? = null) =
         assembler.appendToCurrent(event.toLlmMessage().copy(reasoning = reasoning))
@@ -84,6 +99,12 @@ sealed interface LlmError {
     data object BudgetExhausted : LlmError
     data object ContextLimitExceeded : LlmError
 
+    /**
+     * The provider refused the request as too long. [limitTokens] is the provider's maximum, not the size of the request, and is
+     * null when the refusal names none (AD-30).
+     */
+    data class ContextOverflow(val limitTokens: Int?) : LlmError
+
     /** The provider refused `tool_choice` before any output. The router answers it by sending the transcript form (AD-26). */
     data object ToolChoiceUnsupported : LlmError
 }
@@ -94,6 +115,9 @@ enum class ProviderSwitchReason {
     @SerialName("quota_exhausted") QUOTA_EXHAUSTED,
     @SerialName("auth_failed") AUTH_FAILED,
     @SerialName("tools_unsupported") TOOLS_UNSUPPORTED,
+
+    /** The task did not fit the model's context limit, so the model was skipped (AD-30). */
+    @SerialName("context_limit") CONTEXT_LIMIT,
 }
 
 data class ProviderSwitch(val primaryName: String, val backupName: String, val reason: ProviderSwitchReason)
@@ -122,6 +146,19 @@ sealed interface LlmChunk {
         val completionTokens: Int? = null,
         val cacheReadTokens: Int? = null,
         val cacheWriteTokens: Int? = null,
+    ) : LlmChunk
+
+    /**
+     * A refusal showed that a model's context limit was too high, and the reply is about to be fitted to [tokens] for that model.
+     * [saved] says whether the limit was stored for later tasks; [userLimit] is the limit the user set when the provider's number
+     * was below it. The runner keeps [tokens] for the rest of the task and records the change (AD-30).
+     */
+    data class LimitLearned(
+        val providerId: String,
+        val modelId: String,
+        val tokens: Int,
+        val saved: Boolean,
+        val userLimit: Int? = null,
     ) : LlmChunk
 
     /** The reasoning of the reply being streamed, sent before [Done]; the runner only passes it on with the tool calls. */

@@ -4,6 +4,8 @@ import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
+import dev.lusalhi.lumynoid.core.ContextLimit
+import dev.lusalhi.lumynoid.core.ContextLimitSource
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.ModelListResult
@@ -471,7 +473,11 @@ class ProviderAdminTest {
 
         val result = admin(MemoryStore(), engine).listModels(draft(url = "x.test/v1", presetId = "openrouter"))
 
-        assertEquals(listOf(CatalogModel("a/one"), CatalogModel("b/two")), assertIs<ModelListResult.Models>(result).entries)
+        // The limit is read on every endpoint; tool support only where the list says it (OpenRouter).
+        assertEquals(
+            listOf(CatalogModel("a/one", null, 8192), CatalogModel("b/two")),
+            assertIs<ModelListResult.Models>(result).entries,
+        )
         val sent = engine.requestHistory.single()
         assertEquals("https://x.test/v1/models", sent.url.toString())
         assertEquals("Bearer $SECRET", sent.headers[HttpHeaders.Authorization])
@@ -538,7 +544,11 @@ class ProviderAdminTest {
 
         val catalog = assertIs<ModelListResult.Models>(settings.listModels(saved))
         assertEquals(true, catalog.entries.single { it.id == "first" }.supportsTools)
-        assertEquals(before, settings.overview())
+        val after = settings.overview()
+        assertEquals(before.providers.map { it.id to it.models }, after.providers.map { it.id to it.models })
+        assertEquals(before.active, after.active)
+        assertEquals(before.backups, after.backups)
+        assertEquals(ContextLimit(4096, ContextLimitSource.CATALOG, 4096), after.providers.single { it.id == "p2" }.contextLimits["first"])
         assertEquals(
             listOf(ModelProfile("p2", "first", false, 4096), ModelProfile("p2", "second", true, 2048)),
             store.models("p2"),
@@ -732,5 +742,102 @@ class ProviderAdminTest {
 
         assertEquals(ConnectionTestResult.Success, result)
         assertEquals("Bearer $SECRET", engine.requestHistory.single().headers[HttpHeaders.Authorization])
+    }
+
+    private val catalogOf4096 = """{"data":[{"id":"m","context_length":4096}]}"""
+
+    @Test
+    fun theOverviewShowsEachModelsLimitAndWhereItComesFrom() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store, MockEngine { respond(catalogOf4096) })
+        settings.save(draft(model = "m"))
+        settings.save(draft(model = "other", id = "p1", key = ""))
+
+        suspend fun limits() = settings.overview().providers.single().contextLimits
+        assertEquals(ContextLimit(400_000, ContextLimitSource.DEFAULT), limits()["m"])
+
+        store.updateModelMetadata(ModelProfile("p1", "m", contextLimit = 1_000_000))
+        assertEquals(ContextLimit(400_000, ContextLimitSource.CATALOG, catalogTokens = 1_000_000), limits()["m"])
+
+        store.learnContextLimit("p1", "m", 31_000)
+        assertEquals(ContextLimit(31_000, ContextLimitSource.LEARNED, catalogTokens = 1_000_000), limits()["m"])
+
+        assertTrue(settings.setContextLimit("p1", "m", 900_000))
+        assertEquals(ContextLimit(900_000, ContextLimitSource.MANUAL, catalogTokens = 1_000_000), limits()["m"])
+    }
+
+    @Test
+    fun settingTheLimitNeedsASavedModelAndAtLeast1024Tokens() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.save(draft(model = "m"))
+
+        assertFalse(settings.setContextLimit("p1", "m", 1_023))
+        assertFalse(settings.setContextLimit("p1", "not-saved", 8_192))
+        assertFalse(settings.setContextLimit("nobody", "m", 8_192))
+        assertNull(store.model("p1", "m")?.manualContextLimit)
+        assertTrue(settings.setContextLimit("p1", "m", 1_024))
+        assertEquals(1_024, store.model("p1", "m")?.manualContextLimit)
+    }
+
+    @Test
+    fun clearingTheUsersLimitAlsoDropsTheLearnedOne() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.save(draft(model = "m"))
+        store.updateModelMetadata(ModelProfile("p1", "m", contextLimit = 64_000))
+        store.learnContextLimit("p1", "m", 16_000)
+        settings.setContextLimit("p1", "m", 100_000)
+
+        assertTrue(settings.setContextLimit("p1", "m", null))
+
+        // Back on the catalog: neither the user's limit nor the learned one is left.
+        assertEquals(ModelProfile("p1", "m", contextLimit = 64_000), store.model("p1", "m"))
+    }
+
+    @Test
+    fun theUsersLimitSurvivesLoadingTheModelListAgainAndSavingTheForm() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store, MockEngine { respond(catalogOf4096) })
+        val saved = draft(model = "m")
+        settings.save(saved)
+        settings.setContextLimit("p1", "m", 50_000)
+
+        val catalog = assertIs<ModelListResult.Models>(settings.listModels(saved.copy(id = "p1")))
+        settings.save(saved.copy(id = "p1", apiKey = "", catalog = catalog))
+
+        assertEquals(50_000, store.model("p1", "m")?.manualContextLimit)
+        assertEquals(50_000, settings.overview().providers.single().contextLimits.getValue("m").tokens)
+    }
+
+    @Test
+    fun aCatalogRefreshKeepsALearnedLimit() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store, MockEngine { respond("""{"data":[{"id":"m","context_length":200000}]}""") })
+        val saved = draft(model = "m")
+        settings.save(saved)
+        store.learnContextLimit("p1", "m", 20_000)
+
+        settings.listModels(saved.copy(id = "p1"))
+
+        assertEquals(ModelProfile("p1", "m", contextLimit = 200_000, learnedContextLimit = 20_000), store.model("p1", "m"))
+        assertEquals(20_000, store.model("p1", "m")?.contextWindow?.tokens)
+    }
+
+    @Test
+    fun changingTheConnectionDropsCatalogAndLearnedLimitsButKeepsTheUsers() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.save(draft(model = "m"))
+        settings.save(draft(model = "n", id = "p1", key = ""))
+        store.updateModelMetadata(ModelProfile("p1", "m", contextLimit = 64_000))
+        store.learnContextLimit("p1", "m", 16_000)
+        store.updateModelMetadata(ModelProfile("p1", "n", contextLimit = 32_000))
+        settings.setContextLimit("p1", "n", 12_000)
+
+        settings.save(draft(url = "https://elsewhere.test/v1", model = "n", id = "p1", key = ""))
+
+        assertEquals(ModelProfile("p1", "m"), store.model("p1", "m"))
+        assertEquals(ModelProfile("p1", "n", manualContextLimit = 12_000), store.model("p1", "n"))
     }
 }

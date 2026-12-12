@@ -101,7 +101,9 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             }
             val chunk = wireJson.decodeFromString(StreamChunk.serializer(), payload)
             val choice = chunk.choices.firstOrNull()
-            if (chunk.error != null && request.forbidsCalls && chunk.error.toString().mentionsToolChoice()) {
+            // A refusal for length that also mentions `tool_choice` is still a refusal for length.
+            val overflow = chunk.error?.let { ContextOverflowClassifier.classify(null, it.toString()) }
+            if (overflow == null && chunk.error != null && request.forbidsCalls && chunk.error.toString().mentionsToolChoice()) {
                 emit(LlmChunk.Failed(LlmError.ToolChoiceUnsupported))
                 return
             }
@@ -112,7 +114,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 usage = it
                 emit(it)
             }
-            if (!rejectsTools && (chunk.error != null || choice?.finishReason == "error")) {
+            if (!rejectsTools && overflow == null && (chunk.error != null || choice?.finishReason == "error")) {
                 emit(LlmChunk.Failed(LlmError.Server))
                 return
             }
@@ -139,6 +141,10 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 if (name != null || arguments != null) emit(LlmChunk.ToolCallDelta(index, name, arguments))
             }
             // A rejection can share a frame with partial output. Let the router see the delta before the failure.
+            if (overflow != null) {
+                emit(LlmChunk.Failed(overflow))
+                return
+            }
             if (rejectsTools) {
                 emit(LlmChunk.Failed(LlmError.ToolsUnsupported))
                 return

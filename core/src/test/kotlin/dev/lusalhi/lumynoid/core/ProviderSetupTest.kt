@@ -19,6 +19,7 @@ private class FakeAdmin(
     override suspend fun testConnection(draft: ProviderDraft): ConnectionTestResult { tested += draft; return test }
     override suspend fun select(providerId: String, modelId: String) = error("not used")
     override suspend fun setBackups(backups: List<BackupModel>) = error("not used")
+    override suspend fun setContextLimit(providerId: String, modelId: String, limit: Int?): Boolean = error("not used")
 }
 
 class ProviderSetupTest {

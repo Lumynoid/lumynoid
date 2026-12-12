@@ -234,6 +234,12 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         prepared: Prepared,
         captureThinking: Boolean,
     ) {
+        // Whether any text or tool call has gone out: a window that fills up before that is an overflow, not a cut-off reply.
+        var wroteOutput = false
+        suspend fun output(chunk: LlmChunk) {
+            wroteOutput = true
+            emit(chunk)
+        }
         var inputTokens: Int? = null
         var outputTokens: Int? = null
         var cacheReadTokens: Int? = null
@@ -279,7 +285,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                             } else {
                                 toolBlocks[index] = ToolBlockProgress(input)
                                 recorded[index] = RecordedBlock.Tool
-                                emit(LlmChunk.ToolCallDelta(index, nameFragment = block.name))
+                                output(LlmChunk.ToolCallDelta(index, nameFragment = block.name))
                             }
                         }
                         "thinking" -> if (index != null) {
@@ -297,7 +303,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                         "text" -> if (index != null) {
                             recorded[index] = RecordedBlock.Text(StringBuilder(block.text.orEmpty()))
                             // Text that arrives in the start block is part of the answer like any delta.
-                            block.text?.takeIf { it.isNotEmpty() }?.let { emit(LlmChunk.TextDelta(it)) }
+                            block.text?.takeIf { it.isNotEmpty() }?.let { output(LlmChunk.TextDelta(it)) }
                         }
                     }
                 }
@@ -312,7 +318,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                             malformed = true
                         } else {
                             block.appendArguments(fragment)
-                            emit(LlmChunk.ToolCallDelta(index, argumentsFragment = fragment))
+                            output(LlmChunk.ToolCallDelta(index, argumentsFragment = fragment))
                         }
                     } else if (block != null) {
                         malformed = true
@@ -321,7 +327,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                         delta?.thinking?.let { (progress as? RecordedBlock.Thinking)?.thinking?.append(it) }
                         delta?.signature?.let { (progress as? RecordedBlock.Thinking)?.signature?.append(it) }
                         delta?.text?.takeIf { it.isNotEmpty() }?.let { text ->
-                            emit(LlmChunk.TextDelta(text))
+                            output(LlmChunk.TextDelta(text))
                             when {
                                 progress is RecordedBlock.Text -> progress.text.append(text)
                                 index != null && progress == null ->
@@ -337,7 +343,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                         if (block.stopped) {
                             malformed = true
                         } else if (block.argumentFragments == null && block.initialInput != null) {
-                            emit(LlmChunk.ToolCallDelta(index, argumentsFragment = block.initialInput.toString()))
+                            output(LlmChunk.ToolCallDelta(index, argumentsFragment = block.initialInput.toString()))
                         }
                         block.stopped = true
                     }
@@ -352,8 +358,11 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                 }
                 "error" -> {
                     val error = event.error
+                    // The type is read with the message, whatever it is: a rate limit is excluded by the classifier itself.
+                    val overflow = error?.let { ContextOverflowClassifier.classify(null, "${it.type.orEmpty()}: ${it.message.orEmpty()}") }
                     emit(LlmChunk.Failed(
                         when {
+                            overflow != null -> overflow
                             request.forbidsCalls && error?.type == "invalid_request_error" &&
                                 error.message?.mentionsToolChoice() == true -> LlmError.ToolChoiceUnsupported
                             request.tools.isNotEmpty() && error?.type == "invalid_request_error" &&
@@ -369,6 +378,11 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         // A stream that ends without message_stop was cut off: never record it as an answer.
         if (!finished) {
             emit(LlmChunk.Failed(LlmError.Network))
+            return
+        }
+        // The window filled up before anything was written: nothing to keep, and no number to learn (AD-30).
+        if (stopReason == "model_context_window_exceeded" && !wroteOutput) {
+            emit(LlmChunk.Failed(LlmError.ContextOverflow(null)))
             return
         }
         val truncated = stopReason == "max_tokens" || stopReason == "model_context_window_exceeded"

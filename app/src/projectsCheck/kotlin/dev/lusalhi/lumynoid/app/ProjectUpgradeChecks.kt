@@ -189,7 +189,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
             terminal = TaskEvent.TaskFinished("e2", "t1", 4L)
             first.data.events.append("a-file", largeResult)
             first.data.events.append("a-file", terminal)
-            expectEqual(9, pragmaUserVersion(context), "migrated schema version")
+            expectEqual(10, pragmaUserVersion(context), "migrated schema version")
 
             expectEqual(TaskEventJson.encode(originalPreview), eventPayload(context, originalPreview.id), "v4 preview payload survived migration")
             val originalPayloads = expectedOrder.associateWith { eventPayload(context, it) }
@@ -288,7 +288,7 @@ internal suspend fun checkLegacyUpgrade(context: Context) {
                 expectEqual("saved draft", draft.readText(), "untitled draft")
                 expect(!workspaces.resolve("b-package").exists()) { "Package-only adoption must not copy a workspace" }
                 expectEqual(listOf(listOf("t1", "a-file", "a-file")), taskRows(context), "historical task row preserved")
-                expectEqual(9, pragmaUserVersion(context), "final schema version")
+                expectEqual(10, pragmaUserVersion(context), "final schema version")
             } finally {
                 reopened.close()
             }

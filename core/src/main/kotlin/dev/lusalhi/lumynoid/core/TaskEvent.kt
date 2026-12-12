@@ -75,7 +75,7 @@ sealed class TaskEvent {
         get() = when (this) {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
             is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
-            is ProviderSwitched, is LlmUsage, is BudgetReached -> true
+            is ProviderSwitched, is LlmUsage, is BudgetReached, is ContextLimitAdjusted -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -166,6 +166,24 @@ sealed class TaskEvent {
         override val taskId: String,
         override val at: Long,
         val limit: Int,
+    ) : TaskEvent()
+
+    /**
+     * A provider refused a request as too long, and the next request of the reply was fitted to [tokens] for this model (AD-30).
+     * [saved] says whether the limit was stored for later tasks. [userLimit] is the limit the user set, when the provider's own
+     * number was below it; the chat then tells the user. Never holds request content or the provider's error text.
+     */
+    @Serializable
+    @SerialName("context_limit_adjusted")
+    data class ContextLimitAdjusted(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        val providerId: String,
+        val modelId: String,
+        val tokens: Int,
+        val saved: Boolean,
+        val userLimit: Int? = null,
     ) : TaskEvent()
 
     /** A previously requested call was denied when its risk was checked again. Older logs only; new denials are results. */

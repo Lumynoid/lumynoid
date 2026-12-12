@@ -36,6 +36,11 @@ internal sealed interface ChatRow {
         override val key get() = event.id
     }
 
+    /** The user's own context limit was above what a provider accepts; only such a change shows in the chat (AD-30). */
+    data class UserLimitNote(val event: TaskEvent.ContextLimitAdjusted) : ChatRow {
+        override val key get() = event.id
+    }
+
     /** The one Continue offer of the chat: after the last answer or failure of a task that stopped at its limit. */
     data class Continue(val taskId: String) : ChatRow {
         override val key get() = "continue:$taskId"
@@ -86,6 +91,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
                 set(index, (get(index) as ChatRow.Activity).copy(outcome = event.outcome, resultEventId = event.id))
             }
             is TaskEvent.BudgetReached -> add(ChatRow.LimitNotice(event))
+            is TaskEvent.ContextLimitAdjusted -> if (event.userLimit != null) add(ChatRow.UserLimitNote(event))
             is TaskEvent.ApprovalRequested -> {
                 approvalRows[event.taskId] = size
                 add(ChatRow.Approval(event))
@@ -332,8 +338,8 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                 }
                 add(ActionLogRow.Notice(event, event.id))
             }
-            is TaskEvent.ToolCallRejected, is TaskEvent.LlmRetry, is TaskEvent.BudgetReached ->
-                add(ActionLogRow.Notice(event, event.id))
+            is TaskEvent.ToolCallRejected, is TaskEvent.LlmRetry, is TaskEvent.BudgetReached,
+            is TaskEvent.ContextLimitAdjusted -> add(ActionLogRow.Notice(event, event.id))
             is TaskEvent.Unknown -> add(ActionLogRow.Notice(event, "unknown-$size"))
             else -> Unit
         }

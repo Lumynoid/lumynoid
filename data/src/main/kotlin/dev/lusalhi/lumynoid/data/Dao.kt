@@ -295,6 +295,8 @@ internal interface LumynoidDao {
                 supportsTools = if (previous?.supportsTools == TOOLS_REJECTED) TOOLS_REJECTED
                     else model.supportsTools ?: previous?.supportsTools,
                 contextLimit = model.contextLimit ?: previous?.contextLimit,
+                learnedContextLimit = model.learnedContextLimit ?: previous?.learnedContextLimit,
+                manualContextLimit = model.manualContextLimit ?: previous?.manualContextLimit,
             ),
         )
     }
@@ -311,8 +313,30 @@ internal interface LumynoidDao {
     @Query("UPDATE model_profile SET supports_tools = $TOOLS_REJECTED WHERE provider_id = :providerId AND model_id = :modelId")
     suspend fun rejectTools(providerId: String, modelId: String)
 
-    @Query("UPDATE model_profile SET supports_tools = NULL, context_limit = NULL WHERE provider_id = :providerId")
+    /** A new connection drops what was learned about the old one; the user's limit stays. */
+    @Query(
+        """UPDATE model_profile SET supports_tools = NULL, context_limit = NULL, learned_context_limit = NULL
+           WHERE provider_id = :providerId""",
+    )
     suspend fun clearModelMetadata(providerId: String)
+
+    /** Keeps a smaller learned limit already stored, and never touches a model with a user's limit. */
+    @Query(
+        """UPDATE model_profile
+           SET learned_context_limit = CASE WHEN learned_context_limit IS NULL OR learned_context_limit > :limit
+                                            THEN :limit ELSE learned_context_limit END
+           WHERE provider_id = :providerId AND model_id = :modelId AND manual_context_limit IS NULL""",
+    )
+    suspend fun learnContextLimit(providerId: String, modelId: String, limit: Int)
+
+    /** Removing the user's limit removes the learned one too, so the model is back on catalog or default. */
+    @Query(
+        """UPDATE model_profile
+           SET manual_context_limit = :limit,
+               learned_context_limit = CASE WHEN :limit IS NULL THEN NULL ELSE learned_context_limit END
+           WHERE provider_id = :providerId AND model_id = :modelId""",
+    )
+    suspend fun setManualContextLimit(providerId: String, modelId: String, limit: Int?)
 
     @Query("SELECT * FROM model_profile WHERE provider_id = :providerId ORDER BY rowid")
     suspend fun models(providerId: String): List<ModelProfileEntity>

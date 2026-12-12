@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.CatalogModel
+import dev.lusalhi.lumynoid.core.ContextLimit
+import dev.lusalhi.lumynoid.core.ContextLimitSource
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderPreset
@@ -87,6 +89,12 @@ internal fun ProvidersRoute(
     } else if (form != null) {
         ProviderFormScreen(
             form = form,
+            saved = state.providers.firstOrNull { it.id == form.id },
+            limitEdit = state.limitEdit,
+            onOpenLimit = viewModel::openContextLimit,
+            onEditLimit = viewModel::editContextLimit,
+            onSaveLimit = viewModel::saveContextLimit,
+            onCloseLimit = viewModel::closeContextLimit,
             canCancel = state.providers.isNotEmpty(),
             onEdit = viewModel::edit,
             onPreset = viewModel::choosePreset,
@@ -469,6 +477,13 @@ private fun CallLimitSetting(state: CallLimitState, onEdit: (String) -> Unit, on
 @Composable
 private fun ProviderFormScreen(
     form: ProviderFormState,
+    /** The saved provider being edited, null while adding one. */
+    saved: ProviderSummary?,
+    limitEdit: ContextLimitEdit?,
+    onOpenLimit: (String, String) -> Unit,
+    onEditLimit: (String) -> Unit,
+    onSaveLimit: () -> Unit,
+    onCloseLimit: () -> Unit,
     canCancel: Boolean,
     onEdit: ((ProviderFormState) -> ProviderFormState) -> Unit,
     onPreset: (ProviderPreset?) -> Unit,
@@ -585,6 +600,7 @@ private fun ProviderFormScreen(
                     )
                 }
             }
+            if (saved != null && saved.models.isNotEmpty()) ContextLimitList(saved, onOpenLimit)
             TestResult(form.test)
             Spacer(Modifier.height(4.dp))
         }
@@ -597,6 +613,105 @@ private fun ProviderFormScreen(
                 enabled = form.test != TestState.Running && !form.busy,
             )
             PrimaryButton(stringResource(R.string.provider_save), onSave, Modifier.weight(1f).height(52.dp), enabled = !form.busy)
+        }
+    }
+    limitEdit?.let { ContextLimitSheet(it, onEditLimit, onSaveLimit, onCloseLimit) }
+}
+
+/**
+ * The saved models of a provider with the context limit each is fitted to and where it comes from (AD-30). A tap opens the sheet
+ * to set one. These save on their own, apart from the form.
+ */
+@Composable
+private fun ContextLimitList(provider: ProviderSummary, onOpen: (String, String) -> Unit) {
+    val colors = LumynoidTheme.colors
+    val locale = Locale.getDefault()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GroupLabel(stringResource(R.string.provider_context_limit))
+        Text(stringResource(R.string.provider_context_limit_help), style = MaterialTheme.typography.bodySmall, color = colors.text3)
+        Column(Modifier.fillMaxWidth().clip(LumynoidShapes.card).border(1.dp, colors.border, LumynoidShapes.card)) {
+            provider.models.forEachIndexed { index, modelId ->
+                if (index > 0) HorizontalDivider(color = colors.border)
+                val limit = provider.contextLimits[modelId] ?: ContextLimit.of(null, null, null)
+                val tokens = Formatters.formatCount(limit.tokens.toLong(), locale)
+                val allows = limit.catalogTokens?.takeIf { it > limit.tokens && limit.source != ContextLimitSource.MANUAL }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) { onOpen(provider.id, modelId) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        modelId, Modifier.weight(1f),
+                        style = LumynoidTheme.mono.copy(fontSize = 14.sp), color = colors.text,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(tokens, style = LumynoidTheme.mono.copy(fontSize = 14.sp), color = colors.text)
+                        Text(
+                            stringResource(limit.source.labelRes()),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                            color = colors.text3,
+                        )
+                        if (allows != null) {
+                            Text(
+                                stringResource(R.string.provider_context_limit_allows, Formatters.formatCount(allows.toLong(), locale)),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                                color = colors.text3,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun ContextLimitSource.labelRes(): Int = when (this) {
+    ContextLimitSource.MANUAL -> R.string.provider_context_limit_manual
+    ContextLimitSource.LEARNED -> R.string.provider_context_limit_learned
+    ContextLimitSource.CATALOG -> R.string.provider_context_limit_catalog
+    ContextLimitSource.DEFAULT -> R.string.provider_context_limit_default
+}
+
+/** One number field for one model's limit; saving it empty goes back to automatic. */
+@Composable
+private fun ContextLimitSheet(
+    edit: ContextLimitEdit,
+    onEdit: (String) -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    LumynoidBottomSheet(onDismiss, canDismiss = !edit.saving) {
+        Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            GroupLabel(stringResource(R.string.provider_context_limit), Modifier.padding(top = 8.dp))
+            Text(edit.modelId, style = LumynoidTheme.mono.copy(fontSize = 14.sp), color = colors.text)
+            val error = when {
+                !edit.valid -> stringResource(R.string.provider_context_limit_invalid, Formatters.formatCount(ContextLimit.MIN_MANUAL.toLong(), Locale.getDefault()))
+                edit.saveFailed -> stringResource(R.string.provider_context_limit_save_failed)
+                else -> null
+            }
+            OnboardingField(
+                label = stringResource(R.string.provider_context_limit_field),
+                value = edit.input,
+                onValueChange = onEdit,
+                placeholder = stringResource(R.string.provider_context_limit_automatic),
+                mono = true,
+                errorText = error,
+                enabled = !edit.saving,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                shape = LumynoidShapes.card,
+            )
+            if (error == null) {
+                Text(stringResource(R.string.provider_context_limit_sheet_help), style = MaterialTheme.typography.bodySmall, color = colors.text3)
+            }
+            PrimaryButton(
+                stringResource(R.string.provider_save_context_limit), onSave, Modifier.fillMaxWidth().height(52.dp),
+                enabled = edit.canSave,
+            )
         }
     }
 }
@@ -723,7 +838,7 @@ internal fun LlmError.reasonRes(): Int = when (this) {
     is LlmError.RateLimited -> R.string.provider_reason_rate_limited
     LlmError.QuotaExhausted -> R.string.provider_reason_quota
     LlmError.Network -> R.string.provider_reason_network
-    LlmError.ContextLimitExceeded -> R.string.error_context_limit_exceeded
+    LlmError.ContextLimitExceeded, is LlmError.ContextOverflow -> R.string.error_context_limit_exceeded
     LlmError.Server, LlmError.ToolsUnsupported, LlmError.ToolChoiceUnsupported, LlmError.MalformedToolCall,
     LlmError.RouteExhausted, LlmError.BudgetExhausted -> R.string.provider_reason_server
 }

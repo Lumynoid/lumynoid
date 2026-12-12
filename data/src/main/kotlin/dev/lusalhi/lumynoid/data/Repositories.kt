@@ -100,7 +100,8 @@ internal class RoomEventRepository(
         if (event is TaskEvent.ToolCallRequested || event is TaskEvent.ToolResult ||
             event is TaskEvent.ApprovalRequested || event is TaskEvent.ApprovalResolved ||
             event is TaskEvent.ToolCallRejected || event is TaskEvent.ToolExecutionDenied ||
-            event is TaskEvent.LlmRetry || event is TaskEvent.LlmUsage || event is TaskEvent.BudgetReached
+            event is TaskEvent.LlmRetry || event is TaskEvent.LlmUsage || event is TaskEvent.BudgetReached ||
+            event is TaskEvent.ContextLimitAdjusted
         ) {
             check(rowId != -1L) { "Cannot append required event to missing conversation: $conversationId" }
         }
@@ -405,7 +406,12 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
         dao.savedModel(providerId, modelId)?.toProfile()
 
     override suspend fun saveModel(model: ModelProfile) {
-        dao.saveModel(ModelProfileEntity(model.providerId, model.modelId, model.toolSupport(), model.contextLimit))
+        dao.saveModel(
+            ModelProfileEntity(
+                model.providerId, model.modelId, model.toolSupport(), model.contextLimit,
+                model.learnedContextLimit, model.manualContextLimit,
+            ),
+        )
     }
 
     override suspend fun updateModelMetadata(model: ModelProfile) =
@@ -414,6 +420,12 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
     override suspend fun rejectTools(providerId: String, modelId: String) = dao.rejectTools(providerId, modelId)
 
     override suspend fun clearModelMetadata(providerId: String) = dao.clearModelMetadata(providerId)
+
+    override suspend fun learnContextLimit(providerId: String, modelId: String, limit: Int) =
+        dao.learnContextLimit(providerId, modelId, limit)
+
+    override suspend fun setManualContextLimit(providerId: String, modelId: String, limit: Int?) =
+        dao.setManualContextLimit(providerId, modelId, limit)
 
     override suspend fun active(): ActiveModel? = dao.active()?.let { ActiveModel(it.providerId, it.modelId) }
 
@@ -425,7 +437,9 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
 
     private fun ModelProfile.toolSupport() = supportsTools?.let { if (it) 1 else 0 }
 
-    private fun ModelProfileEntity.toProfile() = ModelProfile(providerId, modelId, supportsTools?.let { it > 0 }, contextLimit)
+    private fun ModelProfileEntity.toProfile() = ModelProfile(
+        providerId, modelId, supportsTools?.let { it > 0 }, contextLimit, learnedContextLimit, manualContextLimit,
+    )
 
     private fun ProviderConfigEntity.toConfig() = ProviderConfig(
         id, name, presetId, baseUrl, SecretRef(secretRef), ProviderKind.fromWireName(kind), backupRank, backupModelId,

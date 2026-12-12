@@ -85,6 +85,7 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.TaskEvent
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 /** What the line above the composer says while a task runs. */
 internal enum class StatusLine { NONE, WAITING, WORKING }
@@ -285,6 +286,14 @@ internal fun ChatScreen(
                                 is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact)
                                 is ChatRow.LimitNotice -> CenteredNote(
                                     R.drawable.ic_lucide_gauge, stringResource(R.string.chat_limit_notice, row.event.limit),
+                                )
+                                is ChatRow.UserLimitNote -> CenteredNote(
+                                    R.drawable.ic_lucide_gauge,
+                                    stringResource(
+                                        R.string.chat_user_limit_note, row.event.modelId,
+                                        Formatters.formatCount(checkNotNull(row.event.userLimit).toLong(), Locale.getDefault()),
+                                        Formatters.formatCount(row.event.tokens.toLong(), Locale.getDefault()),
+                                    ),
                                 )
                                 is ChatRow.Continue -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     SmallPill(stringResource(R.string.chat_continue), onClick = { onContinue(row.taskId) })
@@ -759,6 +768,7 @@ internal fun ProviderSwitchReason.messageRes(): Int = when (this) {
     ProviderSwitchReason.QUOTA_EXHAUSTED -> R.string.chat_switch_quota_exhausted
     ProviderSwitchReason.AUTH_FAILED -> R.string.chat_switch_auth_failed
     ProviderSwitchReason.TOOLS_UNSUPPORTED -> R.string.chat_switch_tools_unsupported
+    ProviderSwitchReason.CONTEXT_LIMIT -> R.string.chat_switch_context_limit
 }
 
 /** Offers the saved crash report. Shown above every screen, so a crash during first-run setup can be shared too. */

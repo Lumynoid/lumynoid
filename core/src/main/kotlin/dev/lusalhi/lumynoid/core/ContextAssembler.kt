@@ -29,7 +29,8 @@ class ContextAssembler private constructor(
         transcript: ((LlmMessage) -> LlmMessage)?,
     ): LlmRequest? {
         // Round down to whole prompt tokens before converting back to characters.
-        var remaining = (contextLimit * 4L / 5) * 4
+        val budget = (contextLimit * 4L / 5) * 4
+        var remaining = budget
         val current = history.currentMessages.forRequest(transcript)
         val additionalResults = request.additionalResults.forRequest(transcript)
         // A tools-free adapter may embed structured tool data as literal JSON in the prompt.
@@ -52,19 +53,28 @@ class ContextAssembler private constructor(
             val kept = retained ?: ArrayDeque<List<LlmMessage>>().also { retained = it }
             kept.addFirst(messages)
         }
+        val currentWithReasoning = current.withReasoningThatFits(remaining, request.tools.isNotEmpty() && transcript == null)
         val messages = buildList {
             add(basePrompt)
             addAll(pinned.instructions)
             retained?.forEach { addAll(it) }
-            addAll(current.withReasoningThatFits(remaining, request.tools.isNotEmpty() && transcript == null))
+            addAll(currentWithReasoning)
             addAll(additionalResults)
             request.instruction?.let { add(it) }
         }
-        return LlmRequest(messages, request.tools, request.requireCompleteText, request.maxAttempts, request.toolChoice)
+        val estimatedChars = budget - remaining + currentWithReasoning.sumOf { it.reasoning?.payload?.length ?: 0 }
+        return LlmRequest(messages, request.tools, request.requireCompleteText, request.maxAttempts, request.toolChoice).apply {
+            estimatedTokens = ((estimatedChars + 3) / 4).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        }
     }
 
     companion object {
-        const val DEFAULT_CONTEXT_LIMIT = 32_000
+        /** The limit of a model with no known one, and the most a limit that is not the user's can be (AD-30). */
+        const val DEFAULT_CONTEXT_LIMIT = 400_000
+
+        /** The smallest context limit a request estimated at [estimatedTokens] still fits; the inverse of the 80 % fit above. */
+        fun smallestLimitFor(estimatedTokens: Int): Int =
+            ((estimatedTokens * 5L + 3) / 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
         /** Capture only this conversation, stopping before user messages queued behind this task. */
         fun capture(

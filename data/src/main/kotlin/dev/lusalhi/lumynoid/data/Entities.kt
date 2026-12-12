@@ -122,7 +122,12 @@ internal data class ModelProfileEntity(
     @ColumnInfo(name = "provider_id") val providerId: String,
     @ColumnInfo(name = "model_id") val modelId: String,
     @ColumnInfo(name = "supports_tools") val supportsTools: Int?,
+    /** What the provider's model list says; a catalog refresh replaces it. */
     @ColumnInfo(name = "context_limit") val contextLimit: Int? = null,
+    /** What a provider's refusal showed (AD-30); a catalog refresh never replaces it. */
+    @ColumnInfo(name = "learned_context_limit") val learnedContextLimit: Int? = null,
+    /** What the user set; only the user changes it. */
+    @ColumnInfo(name = "manual_context_limit") val manualContextLimit: Int? = null,
 )
 
 /** At most one row (`id = 1`): the provider and model every message uses. */

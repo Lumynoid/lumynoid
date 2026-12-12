@@ -583,7 +583,7 @@ class LlmRouterTest {
     }
 
     @Test
-    fun primaryAndBackupReceiveTheSameBoundedContextWithCorrelatedTools() = runTest {
+    fun primaryAndBackupEachReceiveContextBoundedToTheirOwnLimitWithCorrelatedTools() = runTest {
         val fixture = Fixture(MockEngine { sent ->
             if (sent.url.host == "primary.test") respond("", HttpStatusCode.TooManyRequests) else respond(okStream)
         })
@@ -609,7 +609,9 @@ class LlmRouterTest {
         assertEquals(listOf("primary.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
         val primary = fixture.engine.requestJson(0)
         val backup = fixture.engine.requestJson(1)
-        assertEquals(primary.getValue("messages"), backup.getValue("messages"))
+        // Each model gets a request fitted to its own limit (AD-30): the primary's window holds the old turn, the backup's does not.
+        assertTrue("old question" in primary.getValue("messages").toString())
+        assertFalse("old question" in backup.getValue("messages").toString())
         assertEquals(primary.getValue("tools"), backup.getValue("tools"))
         assertTrue(backup.toString().length <= backupLimit * 16 / 5)
         val messages = backup.getValue("messages").jsonArray.map { it.jsonObject }
@@ -629,11 +631,11 @@ class LlmRouterTest {
     }
 
     @Test
-    fun irreducibleContextOnTheDefaultWindowDoesNotStartAnAttempt() = runTest {
+    fun irreducibleContextOnTheDefault400kWindowDoesNotStartAnAttempt() = runTest {
         val fixture = Fixture(MockEngine { respond(okStream) })
         fixture.configure()
         val context = ContextAssembler.capture(
-            listOf(TaskEvent.UserMessage("now-u", "now", 1L, Origin.User, "x".repeat(103_000))),
+            listOf(TaskEvent.UserMessage("now-u", "now", 1L, Origin.User, "x".repeat(1_281_000))),
             "now",
         )
 
@@ -646,6 +648,8 @@ class LlmRouterTest {
         val fixture = Fixture(MockEngine { respond(okStream) })
         fixture.configure()
         fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", contextLimit = 240))
+        fixture.store.updateModelMetadata(ModelProfile("p3", "second-model", contextLimit = 240))
+        fixture.store.updateModelMetadata(ModelProfile("p2", "backup-selected", contextLimit = 240))
         val events = listOf(TaskEvent.UserMessage("now-u", "now", 1L, Origin.User, "current question"))
         val skills = listOf(skill("alpha", "a".repeat(360)), skill("zeta", "b".repeat(360)))
         val context = ContextAssembler.capture(events, "now", "project rules", skills)

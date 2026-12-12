@@ -41,13 +41,49 @@ data class ProviderConfig(
     val backupModelId: String? = null,
 )
 
-/** A model a provider offers. Null metadata means the capability or limit is not yet known. */
+/**
+ * A model a provider offers. Null metadata means the capability or limit is not yet known. The three limits are kept apart so
+ * each rule of AD-30 holds without special cases: [contextLimit] is what the provider's model list says, [learnedContextLimit]
+ * what a refusal showed, [manualContextLimit] what the user set.
+ */
 data class ModelProfile(
     val providerId: String,
     val modelId: String,
     val supportsTools: Boolean? = null,
     val contextLimit: Int? = null,
-)
+    val learnedContextLimit: Int? = null,
+    val manualContextLimit: Int? = null,
+) {
+    /** The limit requests to this model are fitted to (AD-30). */
+    val contextWindow: ContextLimit get() = ContextLimit.of(contextLimit, learnedContextLimit, manualContextLimit)
+}
+
+enum class ContextLimitSource { MANUAL, LEARNED, CATALOG, DEFAULT }
+
+/**
+ * The limit of one model and where it comes from. Only the user's limit replaces the default, and only it may be above
+ * [ContextAssembler.DEFAULT_CONTEXT_LIMIT]; a learned or catalog limit counts at most that much (AD-30). [catalogTokens] is the
+ * provider's own figure, kept so the screen can say a model allows more than is used.
+ */
+data class ContextLimit(val tokens: Int, val source: ContextLimitSource, val catalogTokens: Int? = null) {
+    companion object {
+        /** Values that are not positive count as unknown. */
+        fun of(catalog: Int?, learned: Int?, manual: Int?): ContextLimit {
+            val provider = catalog?.takeIf { it > 0 }
+            val taught = learned?.takeIf { it > 0 }
+            val cap = ContextAssembler.DEFAULT_CONTEXT_LIMIT
+            return when {
+                manual != null && manual > 0 -> ContextLimit(manual, ContextLimitSource.MANUAL, provider)
+                taught != null -> ContextLimit(minOf(cap, taught), ContextLimitSource.LEARNED, provider)
+                provider != null -> ContextLimit(minOf(cap, provider), ContextLimitSource.CATALOG, provider)
+                else -> ContextLimit(cap, ContextLimitSource.DEFAULT)
+            }
+        }
+
+        /** The smallest limit the user may set. */
+        const val MIN_MANUAL = 1_024
+    }
+}
 
 /** The app-wide primary provider and model. */
 data class ActiveModel(val providerId: String, val modelId: String)
@@ -74,8 +110,17 @@ interface ProviderConfigStore {
     /** Records a provider rejection for one saved model without changing its context limit. */
     suspend fun rejectTools(providerId: String, modelId: String)
 
-    /** Clears metadata tied to a previous connection, without changing the saved selections. */
+    /**
+     * Clears metadata tied to a previous connection, without changing the saved selections: the catalog limit, the learned limit
+     * and the tool support. The user's limit stays (AD-30).
+     */
     suspend fun clearModelMetadata(providerId: String)
+
+    /** Stores a limit a provider's refusal showed. Keeps a smaller one already stored and never touches a user's limit. */
+    suspend fun learnContextLimit(providerId: String, modelId: String, limit: Int)
+
+    /** Stores the user's limit, or with null removes it and the learned limit too, so the model is back on catalog or default. */
+    suspend fun setManualContextLimit(providerId: String, modelId: String, limit: Int?)
 
     suspend fun active(): ActiveModel?
     suspend fun setActive(active: ActiveModel)
@@ -108,6 +153,8 @@ data class ProviderSummary(
     val baseUrl: String,
     val models: List<String>,
     val kind: ProviderKind = ProviderKind.OPENAI_COMPATIBLE,
+    /** The limit of each saved model, by model ID (AD-30). */
+    val contextLimits: Map<String, ContextLimit> = emptyMap(),
 )
 
 data class ProviderOverview(
@@ -158,6 +205,12 @@ interface ProviderAdminPort {
 
     /** Saves the ordered backups. Providers must be unique and each model must already be saved. */
     suspend fun setBackups(backups: List<BackupModel>)
+
+    /**
+     * Sets the user's context limit of a saved model, used from the next request on; null goes back to automatic. Returns false
+     * for a model that is not saved or a limit below [ContextLimit.MIN_MANUAL].
+     */
+    suspend fun setContextLimit(providerId: String, modelId: String, limit: Int?): Boolean
 }
 
 /** [title] is empty until a message names it; the UI then shows a placeholder. */

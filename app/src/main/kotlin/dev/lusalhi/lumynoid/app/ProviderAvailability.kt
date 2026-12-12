@@ -140,7 +140,7 @@ internal fun providerStatusRes(block: ProviderBlock?): Int = when (block?.reason
     ProviderSwitchReason.RATE_LIMITED -> R.string.provider_status_cooldown
     ProviderSwitchReason.QUOTA_EXHAUSTED -> R.string.provider_status_quota_exhausted
     ProviderSwitchReason.AUTH_FAILED -> R.string.provider_status_key_rejected
-    ProviderSwitchReason.TOOLS_UNSUPPORTED, null -> R.string.provider_status_ready
+    ProviderSwitchReason.TOOLS_UNSUPPORTED, ProviderSwitchReason.CONTEXT_LIMIT, null -> R.string.provider_status_ready
 }
 
 internal fun cooldownWallTime(deadline: Long, elapsed: Long, wall: Long): Long {

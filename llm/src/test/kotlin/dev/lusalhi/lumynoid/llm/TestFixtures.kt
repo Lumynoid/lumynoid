@@ -78,12 +78,33 @@ internal class MemoryStore : ProviderConfigStore, SecretPort {
 
     override suspend fun clearModelMetadata(providerId: String) {
         rejectedTools.removeAll { it.first == providerId }
-        modelRows.replaceAll { if (it.providerId == providerId) ModelProfile(it.providerId, it.modelId) else it }
+        modelRows.replaceAll {
+            if (it.providerId == providerId) ModelProfile(it.providerId, it.modelId, manualContextLimit = it.manualContextLimit) else it
+        }
+    }
+
+    override suspend fun learnContextLimit(providerId: String, modelId: String, limit: Int) {
+        val index = modelRows.indexOfFirst { it.providerId == providerId && it.modelId == modelId }
+        if (index < 0 || modelRows[index].manualContextLimit != null) return
+        val learned = modelRows[index].learnedContextLimit
+        modelRows[index] = modelRows[index].copy(learnedContextLimit = if (learned == null || learned > limit) limit else learned)
+    }
+
+    override suspend fun setManualContextLimit(providerId: String, modelId: String, limit: Int?) {
+        val index = modelRows.indexOfFirst { it.providerId == providerId && it.modelId == modelId }
+        if (index < 0) return
+        val row = modelRows[index]
+        modelRows[index] = row.copy(
+            manualContextLimit = limit,
+            learnedContextLimit = if (limit == null) null else row.learnedContextLimit,
+        )
     }
 
     private fun ModelProfile.mergeMetadata(previous: ModelProfile?) = copy(
         supportsTools = if ((providerId to modelId) in rejectedTools) false else supportsTools ?: previous?.supportsTools,
         contextLimit = contextLimit ?: previous?.contextLimit,
+        learnedContextLimit = learnedContextLimit ?: previous?.learnedContextLimit,
+        manualContextLimit = manualContextLimit ?: previous?.manualContextLimit,
     )
     override suspend fun active() = activeModel
     override suspend fun setActive(active: ActiveModel) { activeModel = active }

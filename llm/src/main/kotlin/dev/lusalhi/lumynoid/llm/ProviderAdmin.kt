@@ -4,6 +4,7 @@ import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.ConnectionTestResult
+import dev.lusalhi.lumynoid.core.ContextLimit
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
@@ -65,7 +66,11 @@ class ProviderAdmin(
         val providers = configs.providers()
         ProviderOverview(
             providers = providers.map { p ->
-                ProviderSummary(p.id, p.name, p.presetId, p.baseUrl, configs.models(p.id).map { it.modelId }, p.kind)
+                val models = configs.models(p.id)
+                ProviderSummary(
+                    p.id, p.name, p.presetId, p.baseUrl, models.map { it.modelId }, p.kind,
+                    contextLimits = models.associate { it.modelId to it.contextWindow },
+                )
             },
             active = configs.active(),
             backups = providers.orderedBackups().map { BackupModel(it.id, checkNotNull(it.backupModelId)) },
@@ -214,6 +219,14 @@ class ProviderAdmin(
             if (previousModel != selected[provider.id]?.modelId) router.invalidate(provider.id)
         }
     }
+
+    override suspend fun setContextLimit(providerId: String, modelId: String, limit: Int?): Boolean =
+        router.configurationLock.withLock {
+            if (limit != null && limit < ContextLimit.MIN_MANUAL) return@withLock false
+            if (configs.model(providerId, modelId) == null) return@withLock false
+            configs.setManualContextLimit(providerId, modelId, limit)
+            true
+        }
 
     private fun isComplete(draft: ProviderDraft): Boolean = draft.baseUrl.isNotBlank() && draft.model.isNotBlank()
 

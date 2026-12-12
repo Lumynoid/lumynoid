@@ -93,8 +93,11 @@ Open **Conversations → Projects → New Project**. Chats in the same project s
 
 Open **Instructions** on a project to set or clear shared instructions (up to 2,000 Unicode characters). Running tasks keep the instructions they started with, including after approval or retry. Changes apply when the next task starts. Ordinary chats do not use project instructions.
 
-For every AI request, Lumynoid estimates prompt size against the smallest context window in the
-active model and backup chain. Models without a known window use 32,000 tokens. It shortens long
+For every AI request, Lumynoid estimates prompt size against the context limit of the model that
+receives it, so the active model and each backup get a request fitted to their own limit. The
+default limit is 400,000 tokens, or the model's own limit when that is smaller. If a provider
+refuses a request as too long, Lumynoid lowers that model's limit and sends the request once
+more. You can set a limit per model in the provider's edit form, also above 400,000. It shortens long
 tool results that opt in, such as file reads, then drops the oldest whole turns if needed. It keeps
 project instructions and the current turn and leaves 20% of the window free. If the required inputs
 still do not fit, the request is not sent. The full output remains in **Log**.

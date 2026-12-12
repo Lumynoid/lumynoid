@@ -102,6 +102,9 @@ class TaskRunner(
         /** `BudgetReached` is written once per task, before its last request (AD-26). */
         var budgetReached = false
 
+        /** What a provider's refusal showed too big for a model; lasts until the task ends, approval pauses included (AD-30). */
+        val modelLimits = HashMap<ModelRef, Int>()
+
         /** How often the model made each exact call in this task, so a reminder can follow the 3rd, 5th and 8th (AD-26). */
         val repeats = HashMap<String, Int>()
         var cancelled = false
@@ -699,7 +702,9 @@ class TaskRunner(
             ))
         }
         val terminal = try {
-            llm.stream(request.copy(instruction = instruction, maxAttempts = attempts)).firstOrNull { chunk ->
+            llm.stream(
+                request.copy(instruction = instruction, maxAttempts = attempts, taskLimits = task.modelLimits.toMap()),
+            ).firstOrNull { chunk ->
                 when (chunk) {
                     is LlmChunk.TextDelta -> {
                         text.append(chunk.text)
@@ -728,6 +733,15 @@ class TaskRunner(
                     }
                     is LlmChunk.Usage -> attempt?.let { it.usage = chunk } ?: run { unroutedUsage = chunk }
                     is LlmChunk.ReasoningRecord -> reasoning = chunk.reasoning
+                    is LlmChunk.LimitLearned -> {
+                        // The refused request is complete: record it before the note, then keep the size for the next ones.
+                        flushAttempt()
+                        task.modelLimits.merge(ModelRef(chunk.providerId, chunk.modelId), chunk.tokens, ::minOf)
+                        appendOrConfirm(task, TaskEvent.ContextLimitAdjusted(
+                            ids.next(), task.taskId, clock.nowMillis(),
+                            chunk.providerId, chunk.modelId, chunk.tokens, chunk.saved, chunk.userLimit,
+                        ))
+                    }
                 }
                 false
             }
@@ -1191,7 +1205,7 @@ class TaskRunner(
         if (declined == null) return SliceResult.Failed(FailureReason.BUDGET_EXHAUSTED)
         val reason = when ((reply?.terminal as? LlmChunk.Failed)?.error) {
             LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
-            LlmError.ContextLimitExceeded -> FailureReason.CONTEXT_LIMIT_EXCEEDED
+            LlmError.ContextLimitExceeded, is LlmError.ContextOverflow -> FailureReason.CONTEXT_LIMIT_EXCEEDED
             else -> FailureReason.APPROVAL_DENIED
         }
         return SliceResult.Failed(reason)
@@ -1245,7 +1259,7 @@ class TaskRunner(
         is LlmError.MalformedToolCall -> FailureReason.MALFORMED_TOOL_CALL
         LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
         LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED
-        LlmError.ContextLimitExceeded -> FailureReason.CONTEXT_LIMIT_EXCEEDED
+        LlmError.ContextLimitExceeded, is LlmError.ContextOverflow -> FailureReason.CONTEXT_LIMIT_EXCEEDED
     }
 
     private companion object {

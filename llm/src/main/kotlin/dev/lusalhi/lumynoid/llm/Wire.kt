@@ -158,7 +158,7 @@ internal fun toolCallWireId(prefix: String, localId: String): String {
  * [LlmChunk.Failed]. Cancellation and an exception thrown by the downstream collector propagate unchanged.
  * Call it inside the adapter's `flow`.
  *
- * A 400, 404 or 422 body is read once and offered to [resend] first. When it returns true the request was rejected for a reason
+ * A 400, 404, 413 or 422 body is read once and offered to [resend] first. When it returns true the request was rejected for a reason
  * the caller can fix by sending a different body: nothing is emitted, and this returns true so the caller sends it again as
  * the same attempt. Otherwise this returns false.
  */
@@ -201,13 +201,18 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         }.execute { response ->
             if (onRateLimits != null) response.headers.rateLimits(kind)?.let { onRateLimits(it) }
             if (!response.status.isSuccess()) {
-                val rejection = if (offersTools || toolChoiceSent || resend != null) response.readRejectionBody() else null
-                if (rejection != null && resend?.invoke(response.status.value, rejection) == true) {
+                val rejection = response.readRejectionBody()
+                // A refusal for length wins over the other readings of the body, which only look for a word: the request is not
+                // sent again in another form, and the tools and the provider are not blamed.
+                val overflow = rejection?.takeIf { response.status.value in OVERFLOW_STATUSES }
+                    ?.let { ContextOverflowClassifier.classify(response.status.value, it) }
+                if (overflow == null && rejection != null && resend?.invoke(response.status.value, rejection) == true) {
                     resendRequested = true
                 } else {
                     val refusedChoice = toolChoiceSent && rejection?.mentionsToolChoice() == true &&
                         (response.status.value == 400 || response.status.value == 422)
                     val error = when {
+                        overflow != null -> overflow
                         refusedChoice -> LlmError.ToolChoiceUnsupported
                         offersTools && rejection?.isToolRejectionBody() == true -> LlmError.ToolsUnsupported
                         else -> response.toLlmError()
@@ -226,6 +231,9 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
     }
     return resendRequested
 }
+
+/** The statuses providers refuse a request that is too long with. */
+private val OVERFLOW_STATUSES = setOf(400, 413, 422)
 
 private class RateLimitHeaders(val unit: RateLimitUnit, val remaining: String, val limit: String)
 
@@ -282,13 +290,25 @@ private class ModelEntry(
     val id: String,
     @SerialName("supported_parameters") val supportedParameters: JsonElement? = null,
     @SerialName("context_length") val contextLength: JsonElement? = null,
+    /** Groq's name for the window. */
+    @SerialName("context_window") val contextWindow: JsonElement? = null,
+    /** Anthropic's name for the most input a model takes. */
+    @SerialName("max_input_tokens") val maxInputTokens: JsonElement? = null,
 ) {
+    /** Every endpoint's limit is read; tool support only from OpenRouter, whose list says it. */
     fun toCatalogModel(readOpenRouterMetadata: Boolean): CatalogModel {
-        if (!readOpenRouterMetadata) return CatalogModel(id)
-        val supportsTools = (supportedParameters as? JsonArray)?.any { it.wireStringOrNull() == "tools" }
-        val contextLimit = (contextLength as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
+        val supportsTools = if (readOpenRouterMetadata) {
+            (supportedParameters as? JsonArray)?.any { it.wireStringOrNull() == "tools" }
+        } else {
+            null
+        }
+        val contextLimit = sequenceOf(maxInputTokens, contextWindow, contextLength).firstNotNullOfOrNull { it.wholeTokenCount() }
         return CatalogModel(id, supportsTools, contextLimit)
     }
+
+    /** A positive whole JSON number; a string, a fraction or anything else is no limit. */
+    private fun JsonElement?.wholeTokenCount(): Int? =
+        (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
 }
 
 private class CatalogEntries(override val entries: List<CatalogModel>) : ModelListResult.Models
