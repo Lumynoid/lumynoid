@@ -66,7 +66,7 @@ fn burn(p: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flare: f32) -> vec3
   let ripples: f32 = 0.67 * valueNoise(eddy) + 0.33 * valueNoise(octave(eddy));
   let wind: f32 = 0.078 * draft + 0.105 * billow + 0.043 * curl + 0.012 * ripples;
   let rise: f32 = 0.095 * curl + 0.088 * billow + 0.018 * ripples;
-  let turbulence: f32 = power * (0.028 + lift) + 0.32 * flare;
+  let turbulence: f32 = (power * (0.028 + lift) + 0.32 * flare) * smoothstep(-0.298, -0.18, p.y);
   let q: vec2f = p + turbulence * vec2f(wind, rise);
   let d: f32 = flameDistance(q);
   let rim: f32 = abs(d);
@@ -140,14 +140,13 @@ fn livingFlame(st: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flecks: f32
   let side: f32 = abs(p.x);
   let fade: f32 = (1.0 - smoothstep(0.51, 0.71, side)) * (1.0 - smoothstep(0.53, 0.60, p.y));
   let radius: f32 = length(p);
+  let aboveScreen: f32 = p.y + 0.38;
   var rgb: vec3f = vec3f(0.0);
   if (halo > 0.0) {
-    let floorUV: vec2f = vec2f(p.x, (p.y + 0.353) * 8.8);
-    let floorR: f32 = length(floorUV);
-    let pool: f32 = 0.45 * exp(-floorR * 9.0) + 0.24 * exp(-floorR * 3.8);
-    let reflection: f32 = 0.16 * exp(-abs(floorR - 0.263) * 84.0) * exp(-side * 5.0);
     let air: f32 = 0.30 * exp(-radius * radius * 5.8) * smoothstep(-0.48, -0.25, p.y) * smoothstep(0.20, 0.35, radius);
-    rgb = ink * (air + pool + reflection) * (0.45 + 0.75 * power);
+    let glass: f32 = length(vec2f(p.x, aboveScreen * 3.8));
+    let contact: f32 = 0.82 * exp(-glass * 24.0);
+    rgb = ink * (air + contact) * (0.45 + 0.75 * power);
   }
   if (flecks > 0.0 && power > 0.0) {
     let scatter: f32 = sparks(p, t, 11.0) + 0.83 * sparks(p + vec2f(3.1), t * 1.63, 16.0);
@@ -177,7 +176,17 @@ fn livingFlame(st: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flecks: f32
   rgb += ink * (0.14 * halo * push.y) + mix(ink, vec3f(1.0, 0.91, 0.72), 0.72) * cinders;
   if (side < 0.48 && p.y > -0.46) {
     let thrust: f32 = 0.115 * smoothstep(-0.13, 0.19, p.y) * (1.0 - smoothstep(0.39, 0.60, p.y));
-    let plume: vec2f = p - push * vec2f(1.0, thrust);
+    let base: f32 = smoothstep(0.10, 0.30, -p.y);
+    var plume: vec2f = p - push * vec2f(1.0 - base, thrust);
+    if (base > 0.0) {
+      // Let the current climb from a fixed tip. Sampling across the width
+      // bends each edge differently without rocking the whole mascot.
+      let current: f32 = valueNoise(vec2f(5.5 * p.x + 2.3, 11.0 * aboveScreen - 0.75 * t));
+      let wave: f32 = sin(23.0 * aboveScreen - 1.4 * t + 0.4);
+      let bend: f32 = 0.007 + power * (0.017 * wave + 0.021 * current);
+      plume.x -= base * smoothstep(0.0, 0.07, aboveScreen) * bend;
+      plume.y += (0.38 - 0.298) * base * exp(-20.0 * abs(plume.x));
+    }
     let margin: f32 = max(side, -p.y);
     rgb += burn(plume, t, power, ink, halo, push.y) * (1.0 - smoothstep(0.38, 0.46, margin));
   }

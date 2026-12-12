@@ -193,10 +193,10 @@ body.expanded { grid-template-rows: 1fr; }
 /* The shader surrounds the sharp, independently tracking visor. */
 .scene {
   position: absolute;
-  top: 48%; left: min(72.6cqw, 50cqw + 22.8rem);
-  width: min(47cqw, 96cqh, 48rem);
+  top: 50%; left: min(72.6cqw, 50cqw + 22.8rem);
+  width: min(47cqw, 90cqh, 48rem);
   aspect-ratio: 1;
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, -51.5%);
   pointer-events: none;
 }
 /* The shader maps this overscan back to the square mascot coordinates. */
@@ -205,6 +205,14 @@ body.expanded { grid-template-rows: 1fr; }
   inset: -6% -22%;
   isolation: isolate;
   background: var(--backdrop);
+}
+/* Center the screen at shader y = -.38, independent of the handset size. */
+.handset {
+  position: absolute;
+  top: calc(100% * 1.02 / 1.12); left: 50%;
+  transform: translate(-50%, -50%);
+  width: 19.5%; height: auto;
+  color: var(--accent);
 }
 .energy canvas {
   position: absolute;
@@ -215,7 +223,7 @@ body.expanded { grid-template-rows: 1fr; }
 #shader { opacity: 0; }
 .stoke {
   position: absolute;
-  inset: 0 17.5% 11%;
+  inset: 0 17.5% 2.5%;
   border-radius: 50% / 60% 60% 40% 40%;
   appearance: none;
   -webkit-tap-highlight-color: transparent;
@@ -348,7 +356,7 @@ dialog button { border-radius: .5rem; padding: .6rem 1rem; background: var(--ink
     position: relative;
     grid-row: 1;
     place-self: center;
-    height: min(100%, 99cqw, 29rem);
+    height: min(94%, 99cqw, 29rem);
     width: auto;
     top: auto; left: auto;
     transform: none;
