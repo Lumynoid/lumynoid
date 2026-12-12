@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07070a">
+  <title>Lumynoid · Open-source AI agent for Android</title>
+  <meta name="description" content="Build apps, search the web, and run Linux tools on Android. Bring your own API key. No Lumynoid account or relay server.">
+  <link rel="icon" href="art/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="flame-shader.js"></script>
+  <script defer src="flame.js"></script>
+  <script defer src="art/stars.js"></script>
+  <script defer src="sky.js"></script>
+  <script defer src="site.js"></script>
+</head>
+<body>
+  <svg class="definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <defs>
+      <symbol id="pause" viewBox="0 0 24 24"><path d="M8.5 5v14m7-14v14" stroke-width="3.2"/></symbol>
+      <symbol id="play" viewBox="0 0 24 24"><path d="M7 5v14l12-7z" fill="currentColor"/></symbol>
+      <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+      <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v18m-7-7 7 7 7-7"/></symbol>
+      <symbol id="file" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Zm0 0v7h7M8 13h8m-8 4h6"/></symbol>
+      <symbol id="chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></symbol>
+      <symbol id="orbit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><ellipse cx="12" cy="12" rx="12" ry="3" transform="rotate(-35 12 12)"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="location" viewBox="0 0 24 24"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></symbol>
+      <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11c0 5 4 9.2 8.5 11 4.5-1.8 8.5-6 8.5-11V5.5Z"/><path d="m8.5 11.5 2.5 2.6 4.8-4.7"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="bar" id="top">
+    <a class="brand" href="#top"><img src="art/mark.svg" alt="" width="26" height="35">Lumynoid</a>
+    <nav aria-label="Main">
+      <a href="#demo">Demo</a>
+      <a href="#inside">Inside</a>
+      <a href="#control">Privacy</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="github" href="https://github.com/lusalhi/lumynoid" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" stroke="none"><path d="M12 .7a11.6 11.6 0 0 0-3.66 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.35-1.29-1.7-1.29-1.7-1.06-.72.08-.71.08-.71 1.16.08 1.78 1.19 1.78 1.19 1.04 1.78 2.72 1.26 3.38.96.1-.75.41-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.46-2.31 1.2-3.12-.12-.3-.52-1.48.12-3.07 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.19-1.19 3.19-1.19.65 1.59.24 2.77.12 3.07.75.81 1.2 1.85 1.2 3.12 0 4.47-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.21c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+      <span>GitHub</span><svg class="arrow" aria-hidden="true"><use href="#external"/></svg>
+    </a>
+  </header>
+
+  <main>
+    <div class="journey">
+        <div class="nebula" aria-hidden="true"></div>
+        <div class="flare" aria-hidden="true"></div>
+        <div class="flame-range" aria-hidden="true"></div>
+        <div class="chat-range" aria-hidden="true"></div>
+        <section class="hero">
+          <div class="message">
+            <p class="eyebrow">
+              <svg viewBox="0 0 28 17" aria-hidden="true" fill="currentColor"><path d="M0 16.3C.45 11 3.35 7 7.8 4.9L5.3 1.1A.73.73 0 0 1 6.53.3L9.2 4.34a16 16 0 0 1 9.6 0L21.47.3a.73.73 0 0 1 1.23.8l-2.5 3.8C24.65 7 27.55 11 28 16.3ZM7.6 9.6a1.22 1.22 0 1 0 0 2.44 1.22 1.22 0 0 0 0-2.44Zm12.8 0a1.22 1.22 0 1 0 0 2.44 1.22 1.22 0 0 0 0-2.44Z" fill-rule="evenodd"/></svg>
+              Open source <span>/</span> Android
+            </p>
+            <h1>Your AI agent.<br><em>In your pocket.</em></h1>
+            <p class="lede">Build apps, search the web, and run Linux tools on your phone. Connect directly to your AI provider with your own key.</p>
+            <div class="cta">
+              <a class="primary" href="https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/lumynoid-v0.6.0.apk">
+                <svg aria-hidden="true"><use href="#download"/></svg>Download APK
+              </a>
+              <a href="#demo">Try the demo <svg aria-hidden="true"><use href="#down"/></svg></a>
+            </div>
+            <p class="release">v0.6.0 pre-release · Android 10+ · arm64</p>
+          </div>
+          <div class="origin">
+          <svg class="handset" aria-hidden="true" viewBox="0 0 420 108" fill="none">
+            <defs>
+              <linearGradient id="phone-rail">
+                <stop stop-color="#292732"/><stop offset=".055" stop-color="#aaa7b5"/>
+                <stop offset=".14" stop-color="#383542"/><stop offset=".5" stop-color="#1c1924"/>
+                <stop offset=".86" stop-color="#413e4b"/><stop offset=".945" stop-color="#a5a3b3"/>
+                <stop offset="1" stop-color="#292732"/>
+              </linearGradient>
+              <linearGradient id="phone-rim" x2=".9" y2=".45">
+                <stop stop-color="#fff"/><stop offset=".18" stop-color="#55515e"/>
+                <stop offset=".48" stop-color="currentColor"/><stop offset=".8" stop-color="#504e5e"/>
+                <stop offset="1" stop-color="#dedde6"/>
+              </linearGradient>
+              <linearGradient id="phone-glass" x2=".85" y2=".65">
+                <stop stop-color="#585868"/><stop offset=".19" stop-color="#252431"/>
+                <stop offset=".195" stop-color="#15141e"/><stop offset=".68" stop-color="#08080e"/>
+                <stop offset=".86" stop-color="#282532"/><stop offset="1" stop-color="#3e3d4d"/>
+              </linearGradient>
+            </defs>
+            <path fill="url(#phone-rail)" stroke="#858393" d="M3 79v13q0 13 25 13h364q25 0 25-13V79Z"/>
+            <path stroke="#08080d" stroke-width="5" stroke-linecap="round" d="M233 99h31m16 0h57"/>
+            <path stroke="#9693a2" stroke-width="2" d="M233 97h31m16 0h57"/>
+            <path fill="#050509" stroke="url(#phone-rim)" stroke-width="3"
+                  d="M44 16h332q22 0 25 10l15 53q3 13-24 13H28Q1 92 4 79l15-53q3-10 25-10Z"/>
+            <path fill="url(#phone-glass)" d="M46 21h328q15 0 17 6l14 50q2 9-16 9H31Q13 86 15 77l14-50q2-6 17-6Z"/>
+            <ellipse cx="381" cy="54" rx="7" ry="3.5" fill="#030308" stroke="#696776" stroke-width="1.5"/>
+            <g fill="#f3f2ff" opacity=".84">
+              <rect x="36" y="32" width="16" height="7" rx="2"/>
+              <ellipse cx="40" cy="54" rx="8" ry="3.8" fill="none" stroke="#f3f2ff" stroke-width="2.5"/>
+              <path d="M26 72l17-5v10Z"/>
+            </g>
+          </svg>
+            <div class="scene unavailable">
+              <div class="energy" aria-hidden="true">
+                <canvas id="local-flame"></canvas>
+                <!-- Shaders.com fixes the initial size in pixels unless both dimensions are inline. -->
+                <canvas id="shader" style="width:100%;height:100%" hidden></canvas>
+              </div>
+              <button class="stoke" type="button" aria-label="Stoke the flame" aria-description="Tap, drag sideways, or use the arrow keys to send sparks." disabled></button>
+              <div class="visor" aria-hidden="true"><div class="eyes"></div></div>
+            </div>
+          </div>
+          <div class="transport">
+            <a class="scroll-cue" href="#demo"><svg aria-hidden="true"><use href="#down"/></svg>Follow Lumy</a>
+            <button class="playback" aria-label="Pause animation" title="Pause animation" hidden><svg aria-hidden="true"><use href="#pause"/></svg></button>
+          </div>
+        </section>
+
+        <div id="demo" class="cue"></div>
+        <section class="build">
+          <div class="pitch">
+            <p class="chapter"><svg aria-hidden="true"><use href="#orbit"/></svg>01 / Example run</p>
+            <h2>From a prompt<br>to a <em>planetarium.</em></h2>
+            <p class="lede">Ask Lumy to turn a star catalog into a working app. It can write the code, check the math in Linux, and open the result on Android.</p>
+            <p class="tip" hidden></p>
+          </div>
+          <div class="phone">
+            <div class="glass">
+              <div class="status" aria-hidden="true">
+                <span>21:00</span>
+                <svg viewBox="0 0 48 14" fill="currentColor"><path d="M0 4q7-6 14 0l-7 9ZM16 12l11-11v11Z"/><rect x="31" y="3" width="15" height="9" rx="2" stroke="currentColor" fill="none"/><path d="M33 5h10v5H33zm14 1h1v3h-1z"/></svg>
+              </div>
+              <div class="conversation">
+                <div class="chat-title"><img src="art/mark.svg" alt="" width="20" height="27">Lumy<span>Example chat</span></div>
+                <p class="request">Build an offline planetarium. Let me switch cities and see the sky change through the night.</p>
+                <p class="reply">I’ll use the Hipparcos catalog and build a map that works without a connection.</p>
+                <ol class="activity">
+                  <li><svg aria-hidden="true"><use href="#check"/></svg>Read the catalog<small>832 stars · 31 star patterns</small></li>
+                  <li><svg aria-hidden="true"><use href="#check"/></svg>Build the sky projection<small>night-atlas.html</small></li>
+                  <li><svg aria-hidden="true"><use href="#check"/></svg>Check the horizon math<small>Linux · node check.mjs</small></li>
+                </ol>
+              </div>
+              <div class="atlas" hidden>
+                <h3><svg aria-hidden="true"><use href="#orbit"/></svg>Night Atlas</h3>
+                <div class="location">
+                  <svg aria-hidden="true"><use href="#location"/></svg>
+                  <select id="city" aria-label="City">
+                    <option value="jakarta">Jakarta</option>
+                    <option value="tokyo">Tokyo</option>
+                    <option value="london">London</option>
+                    <option value="sydney">Sydney</option>
+                  </select>
+                  <span id="night-date"></span>
+                </div>
+                <canvas id="sky" width="720" height="720" role="img" aria-label="Star map"></canvas>
+                <div class="readout">
+                  <label for="hour">Local time <output id="clock" for="hour"></output></label>
+                  <span><b id="visible-stars"></b> stars above horizon</span>
+                </div>
+                <input id="hour" type="range" min="1080" max="1800" step="15" value="1260">
+              </div>
+              <button id="switch-view" hidden>Open star map</button>
+            </div>
+          </div>
+        </section>
+
+        <div id="inside" class="cue"></div>
+        <section class="inside">
+          <div class="inside-heading">
+            <p class="chapter"><svg aria-hidden="true"><use href="#chip"/></svg>02 / Under the hood</p>
+            <h2>Inside Lumynoid.</h2>
+          </div>
+          <div class="assembly" aria-hidden="true">
+            <img src="art/workspace.svg" class="workspace" alt="" width="300" height="580">
+            <img src="art/linux.svg" class="linux" alt="" width="300" height="580">
+            <img src="art/tools.svg" class="tools" alt="" width="300" height="580">
+            <img src="art/model.svg" class="model" alt="" width="300" height="580">
+          </div>
+          <dl class="layers">
+            <div class="model"><dt>Model</dt><dd>Your AI provider plans the next step.</dd></div>
+            <div class="tools"><dt>Tools</dt><dd>Search the web, edit files, or schedule tasks.</dd></div>
+            <div class="linux"><dt>Linux runtime</dt><dd>Run Debian packages directly on Android.</dd></div>
+            <div class="workspace"><dt>Workspace</dt><dd>Project chats share files and instructions.</dd></div>
+          </dl>
+        </section>
+    </div>
+
+    <section id="control">
+      <div class="wrap split">
+        <div>
+          <p class="chapter"><svg aria-hidden="true"><use href="#shield"/></svg>03 / Permissions</p>
+          <h2>Your key.<br><em>Your call.</em></h2>
+          <p class="lede">Connect directly to Anthropic or an OpenAI-compatible provider. No Lumynoid account or relay server.</p>
+          <div class="route" aria-hidden="true">
+            <img src="art/mark.svg" alt="" width="23" height="31">
+            <svg viewBox="0 0 154 72" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M0 36h39C81 36 69 12 114 12h40M39 36C81 36 69 60 114 60h40"/>
+              <circle cx="4" cy="36" r="3"/><circle cx="150" cy="12" r="3"/><circle cx="150" cy="60" r="3"/>
+            </svg>
+            <div><span>Anthropic</span><span>OpenAI-compatible</span></div>
+          </div>
+          <p class="lede">Lumy asks before replacing a file. Try adding a fifth city to Night Atlas and see what your decision changes.</p>
+        </div>
+        <figure class="approval">
+          <figcaption><img src="art/mark.svg" width="20" height="27" alt="">Night Atlas<span>Example edit</span></figcaption>
+          <p class="request">Add Reykjavík to my star map.</p>
+          <div class="patch">
+            <p><svg aria-hidden="true"><use href="#file"/></svg>night-atlas.html</p>
+            <code><span>+</span> Reykjavík <small>64.15° N &nbsp; 21.94° W</small></code>
+          </div>
+          <div class="log"><span>Log</span><output>Approval required</output></div>
+          <div class="choices" hidden>
+            <button value="decline">Decline</button>
+            <button value="approve">Approve</button>
+          </div>
+          <div class="result" hidden>
+            <a href="#demo">View map <svg aria-hidden="true"><use href="#external"/></svg></a>
+            <button type="button">Reset example</button>
+          </div>
+        </figure>
+      </div>
+    </section>
+
+    <section id="faq" aria-labelledby="faq-title">
+      <div class="wrap split">
+        <h2 id="faq-title">Common questions</h2>
+        <div>
+          <details>
+            <summary>Is Lumynoid free?</summary>
+            <p>The app is free and open source under Apache 2.0. Your AI provider may charge for requests made with your key.</p>
+          </details>
+          <details>
+            <summary>Will it run on my phone?</summary>
+            <p>The signed APK requires Android 10 or newer and a 64-bit ARM processor (arm64-v8a). For coding tasks, choose a model that supports tool calls.</p>
+          </details>
+          <details>
+            <summary>Do I need a Linux server?</summary>
+            <p>No. For coding tasks, Lumynoid asks before downloading a Debian environment to your phone. You can install the tools you need from chat.</p>
+          </details>
+          <details>
+            <summary>How does the demo work?</summary>
+            <p>The chat is an example, not a live AI session. The map runs in your browser and plots 832 catalog stars for the night of 12–13 December 2026. In Lumynoid, offline HTML previews need Android 11+ and JavaScript is off until you enable it for that preview.</p>
+            <p>Star data: ESA Hipparcos via <a href="https://heasarc.gsfc.nasa.gov/w3browse/all/hipparcos.html">NASA HEASARC</a>. Names: <a href="https://iau.org/WG280/WG280/Home.aspx">IAU Working Group on Star Names</a> (CC BY).</p>
+          </details>
+          <details>
+            <summary>Where does my data go?</summary>
+            <p>Chat history and activity logs are stored on your phone. Your selected AI provider receives the context needed for a reply. Web searches send the approved query to the search service.</p>
+          </details>
+          <details>
+            <summary>How do I install updates?</summary>
+            <p>Download the newer signed APK from <a href="https://github.com/lusalhi/lumynoid/releases">GitHub Releases</a> and install it over your current version. Lumynoid doesn’t auto-update.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="sunrise"></div>
+      <button class="playback" aria-label="Pause animation" title="Pause animation" hidden><svg aria-hidden="true"><use href="#pause"/></svg></button>
+      <div class="wrap">
+        <h2>Take Lumy with you.</h2>
+        <div class="cta">
+          <a class="primary" href="https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/lumynoid-v0.6.0.apk">
+            <svg aria-hidden="true"><use href="#download"/></svg>Download APK
+          </a>
+          <a href="https://github.com/lusalhi/lumynoid/releases/tag/v0.6.0">Release notes<svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+        <p class="release">v0.6.0 pre-release · 31.8 MB · arm64</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="#top"><img src="art/mark.svg" alt="" width="22" height="29">Lumynoid</a>
+      <nav aria-label="Footer">
+        <a href="https://github.com/lusalhi/lumynoid">GitHub</a>
+        <a href="https://github.com/lusalhi/lumynoid/releases">Releases</a>
+        <a href="https://github.com/lusalhi/lumynoid/blob/main/LICENSE">Apache 2.0</a>
+      </nav>
+    </div>
+  </footer>
+
+</body>
+</html>
