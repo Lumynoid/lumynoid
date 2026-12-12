@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0c0e">
+  <title>Lumynoid · Living Flame Playground</title>
+  <meta name="description" content="Customize Lumynoid’s Living Flame. Adjust the color, motion, and glow, preview it on your phone, and share your settings.">
+  <link rel="icon" href="art/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="playground.css">
+  <script defer src="flame-shader.js"></script>
+  <script defer src="flame.js"></script>
+  <script defer src="playground.js"></script>
+</head>
+<body>
+  <svg class="definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <defs>
+      <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+      <symbol id="phone" viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+      <symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3.3 10A9 9 0 1 1 5 18"/></symbol>
+      <symbol id="link" viewBox="0 0 24 24"><path d="m10 13.8 4-4M8 10 5 13a4.25 4.25 0 0 0 6 6l3-3M16 14l3-3a4.25 4.25 0 0 0-6-6l-3 3"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="pause" viewBox="0 0 24 24"><path d="M8.5 5v14m7-14v14" stroke-width="3.2"/></symbol>
+      <symbol id="play" viewBox="0 0 24 24"><path d="M7 5v14l12-7z" fill="currentColor"/></symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+      <symbol id="shrink" viewBox="0 0 24 24"><path d="M9 4v5H4m11-5v5h5m0 6h-5v5M4 15h5v5"/></symbol>
+      <symbol id="picker" viewBox="0 0 24 24"><path d="m14 7 4-4a2.2 2.2 0 0 1 3 3l-4 4m-5-5 7 7m-6-5L4 16l-1 5 5-1 9-9"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="bar">
+    <div class="brand"><img src="art/mark.svg" alt="" width="26" height="33">Lumynoid<span>Living Flame</span></div>
+    <fieldset class="devices">
+      <legend class="sr-only">Preview size</legend>
+      <label title="Desktop"><input type="radio" name="device" value="desktop" checked><svg aria-hidden="true"><use href="#monitor"/></svg><span>Desktop</span></label>
+      <label title="Mobile"><input type="radio" name="device" value="mobile"><svg aria-hidden="true"><use href="#phone"/></svg><span>Mobile</span></label>
+    </fieldset>
+    <div class="actions">
+      <button type="reset" form="controls" title="Reset settings"><svg aria-hidden="true"><use href="#reset"/></svg><span>Reset</span></button>
+      <button id="copy" title="Copy link to this look"><svg aria-hidden="true"><use href="#link"/></svg><span aria-live="polite">Copy link</span></button>
+    </div>
+  </header>
+
+  <main class="stage" aria-label="Landing page preview">
+    <article class="hero">
+      <div class="message">
+        <p class="eyebrow">
+          <svg viewBox="0 0 28 17" aria-hidden="true" fill="currentColor" stroke="none"><path d="M0 16.3C.45 11 3.35 7 7.8 4.9L5.3 1.1A.73.73 0 0 1 6.53.3L9.2 4.34a16 16 0 0 1 9.6 0L21.47.3a.73.73 0 0 1 1.23.8l-2.5 3.8C24.65 7 27.55 11 28 16.3ZM7.6 9.6a1.22 1.22 0 1 0 0 2.44 1.22 1.22 0 0 0 0-2.44Zm12.8 0a1.22 1.22 0 1 0 0 2.44 1.22 1.22 0 0 0 0-2.44Z" fill-rule="evenodd"/></svg>
+          Open source <span aria-hidden="true">/</span> Android
+        </p>
+        <h1>Your AI agent.<br><span>In your pocket.</span></h1>
+        <p class="description">Search the web, edit files, and run code on your phone. Connect directly to your AI provider with your own key.</p>
+        <div class="cta">
+          <a class="download" href="https://github.com/lusalhi/lumynoid/releases" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+            Download APK
+          </a>
+          <a href="https://github.com/lusalhi/lumynoid" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" stroke="none"><path d="M12 .7a11.6 11.6 0 0 0-3.66 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.35-1.29-1.7-1.29-1.7-1.06-.72.08-.71.08-.71 1.16.08 1.78 1.19 1.78 1.19 1.04 1.78 2.72 1.26 3.38.96.1-.75.41-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.46-2.31 1.2-3.12-.12-.3-.52-1.48.12-3.07 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.19-1.19 3.19-1.19.65 1.59.24 2.77.12 3.07.75.81 1.2 1.85 1.2 3.12 0 4.47-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.21c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+            GitHub
+            <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+          </a>
+        </div>
+      </div>
+      <div class="scene">
+        <div class="energy" aria-hidden="true">
+          <canvas id="local-flame"></canvas>
+          <canvas id="shader" style="width:100%;height:100%" hidden></canvas>
+        </div>
+        <button class="stoke" type="button" aria-label="Stoke the flame" aria-description="Drag to leave a trail of sparks, or use the arrow keys for a burst in that direction." disabled></button>
+        <div class="visor" aria-hidden="true"><div class="eyes"></div></div>
+        <p class="renderer-notice">Live flame requires WebGL 2 or WebGPU.</p>
+      </div>
+    </article>
+    <div class="transport">
+      <button id="playback" aria-label="Pause animation" title="Pause animation"><svg aria-hidden="true"><use href="#pause"/></svg></button>
+      <button id="focus" aria-label="Expand preview" title="Expand preview"><svg aria-hidden="true"><use href="#expand"/></svg></button>
+    </div>
+  </main>
+
+  <form id="controls" aria-label="Living Flame controls">
+    <fieldset class="color">
+      <legend>Color</legend>
+      <div class="swatches">
+        <button type="button" aria-label="Pink" data-tint="#ff5c9a"></button>
+        <button type="button" aria-label="Tangerine" data-tint="#ff8b36"></button>
+        <button type="button" aria-label="Yellow" data-tint="#ffdb55"></button>
+        <button type="button" aria-label="Mint" data-tint="#52efb0"></button>
+        <button type="button" aria-label="Sky" data-tint="#76baff"></button>
+        <button type="button" aria-label="Violet" data-tint="#b08aff"></button>
+      </div>
+      <div class="picker">
+        <input type="text" id="hex" aria-label="Hex color" value="#FF5C9A" spellcheck="false" maxlength="7" autocomplete="off">
+        <label title="Choose a custom color"><input type="color" name="color" aria-label="Custom color" value="#ff5c9a"><svg aria-hidden="true"><use href="#picker"/></svg></label>
+      </div>
+    </fieldset>
+    <fieldset class="motion">
+      <legend>Motion</legend>
+      <label for="speed">Speed <output for="speed"></output></label>
+      <input type="range" min="0.1" max="2" step="0.1" value="1" id="speed" name="speed">
+      <label for="intensity">Intensity <output for="intensity"></output></label>
+      <input type="range" min="0" max="100" value="75" id="intensity" name="intensity">
+    </fieldset>
+    <fieldset class="effects">
+      <legend>Effects</legend>
+      <label>Glow<input type="checkbox" role="switch" name="glow" checked></label>
+      <label>Embers<input type="checkbox" role="switch" name="embers" checked></label>
+      <label>Follow cursor<input type="checkbox" role="switch" name="follow" checked></label>
+    </fieldset>
+  </form>
+  <dialog aria-label="Share this look">
+    <form method="dialog"><label>Copy this link<input id="share-url" readonly></label><button>Done</button></form>
+  </dialog>
+</body>
+</html>
