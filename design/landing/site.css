@@ -42,6 +42,7 @@ img, svg, canvas { display: block; }
 svg { width: 1.15em; height: 1.15em; flex-shrink: 0; }
 svg:not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .definitions { position: absolute; width: 0; height: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .wrap { margin-inline: var(--gutter); }
 h1, h2, h3 { font-weight: 600; text-wrap: balance; }
 h1, h2 { line-height: 1.025; letter-spacing: -.066em; margin-inline-start: -.045em; }
@@ -95,6 +96,8 @@ svg.arrow { width: 1em; height: 1em; }
 .cta svg { stroke-width: 2; }
 .cta .primary, button[value="approve"] { color: #190611; background: var(--accent); border-color: transparent; box-shadow: inset 0 1px #fff5, 0 5px 36px #ff40752e; }
 .release { color: var(--muted); margin-block-start: 1.25rem; }
+.release a, .tip a { display: inline-flex; align-items: center; gap: .35em; margin: -.5em 0 -.5em .75em; padding-block: .5em; font: 600 .84rem/1.5 Geist, sans-serif; }
+.release a, .steps a { color: var(--accent); }
 
 /* The unpinned layout is also the complete reading order without scroll motion. */
 .journey {
@@ -237,6 +240,7 @@ svg.arrow { width: 1em; height: 1em; }
 .readout output { display: block; color: white; font: 600 7cqw Geist, sans-serif; letter-spacing: -.025em; }
 .readout b { color: #eeabff; }
 #hour { display: block; width: 100%; height: 12cqw; accent-color: #e9abff; }
+#hour:focus-visible { outline-offset: 0; border-radius: 1rem; }
 #switch-view { border-radius: 8cqw; background: #f7dfff; color: #251330; font-size: max(.775rem, 4.2cqw); font-weight: 600; }
 
 /* Circuit planes share a scale and rotation with the handset they unfold from. */
@@ -292,8 +296,8 @@ dd { color: #bcb7c9; margin-block-start: .45rem; font-size: clamp(.9rem, .78rem 
 .layers div:nth-child(odd) dd { margin-inline-start: auto; }
 
 /* A decision here changes the actual set of cities in Night Atlas. */
-#control, #faq, footer { border-top: 1px solid var(--line); }
-#control, #faq { padding-block: clamp(5rem, 10vw, 10rem); }
+#control, #install, footer { border-top: 1px solid var(--line); }
+#control, #install { padding-block: clamp(5rem, 10vw, 10rem); }
 #control { isolation: isolate; position: relative; }
 .route { display: flex; align-items: center; gap: .9rem; margin-block-start: 1.8rem; max-width: 24rem; }
 .route img { box-sizing: content-box; padding: .85rem 1.05rem; background: #ff639f0d; border: 1px solid #ff639f55; border-radius: 1.2rem; }
@@ -304,6 +308,7 @@ dd { color: #bcb7c9; margin-block-start: .45rem; font-size: clamp(.9rem, .78rem 
 #control::before { opacity: .35; background-position: center; mask-image: radial-gradient(ellipse 50% 67% at 75% 50%, black, transparent); }
 .split { display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); gap: clamp(3rem, 8vw, 9rem); align-items: center; }
 .approval {
+  scroll-margin-block-start: clamp(1rem, 50svh - 13.5rem, 10rem);
   justify-self: center;
   width: min(100%, 30rem);
   padding: clamp(1rem, 2.1vw, 1.8rem);
@@ -326,9 +331,27 @@ figcaption { padding-block-end: 1.25rem; border-block-end: 1px solid var(--line)
 .choices button, .result a, .result button { min-block-size: 2.9rem; font-weight: 600; border-radius: .8rem; justify-content: center; font-size: .92rem; flex: 1; }
 .choices button[value="decline"], .result button { background: #27262e; }
 .result a { color: var(--accent); gap: .5rem; }
-#faq { background: #0d0c12; }
-#faq .split { align-items: start; }
-#faq h2 { max-inline-size: 9ch; font-size: clamp(2.5rem, 1rem + 3.35vw, 4.8rem); }
+
+/* Keep the route from the APK to a first prompt beside the questions it raises. */
+#install { background: #0d0c12; }
+#install .split { align-items: start; }
+#install .chapter + h2 { font-size: clamp(2.5rem, 1rem + 3.35vw, 4.8rem); }
+.steps { padding: 0; margin-top: 2.6rem; list-style: none; max-width: 26rem; }
+.steps li { position: relative; padding-inline-start: 3.3rem; }
+.steps li::before { content: counter(list-item, decimal-leading-zero); position: absolute; left: 0; top: .2rem; font: .85rem/1.5 var(--mono); color: var(--accent); }
+.steps li:not(:last-child) { padding-block-end: 1.75rem; }
+.steps li:not(:last-child)::after { content: ''; position: absolute; inset: 2.1rem auto .5rem .5rem; border-left: 1px solid #ff639f55; }
+.steps h3 { font-size: 1.17rem; letter-spacing: -.025em; }
+.steps p { color: #c0bdca; margin-block-start: .35rem; line-height: 1.6; text-wrap: pretty; }
+#faq { scroll-margin-block-start: 3rem; }
+#faq h2 { font-size: clamp(1.6rem, 1.1rem + 1vw, 2.1rem); letter-spacing: -.045em; margin-block-end: .65rem; }
+#verify { scroll-margin-block-start: 6rem; }
+#digest { display: block; overflow-wrap: anywhere; font: .83rem/1.7 var(--mono); color: #ebd3f5; background: #060609; border: 1px solid var(--line); border-radius: .7rem; padding: .85rem 1rem; margin-block-end: 1.3rem; user-select: all; }
+.checker { display: grid; gap: .8rem; padding-bottom: 1.25rem; font-size: .94rem; }
+.checker input { width: 100%; font-size: 1rem; color: var(--muted); }
+.checker input::file-selector-button { padding: .8rem 1.15rem; margin-right: .75rem; background: #29262f; border-radius: 2rem; border: 1px solid #ffffff40; color: var(--ink); cursor: pointer; font: 600 .95rem Geist, sans-serif; }
+.checker output { color: #8fe9ce; }
+.checker input[aria-invalid] + output { color: #ff9cb3; }
 details { border-block-end: 1px solid var(--line); }
 summary {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
@@ -423,8 +446,11 @@ footer .brand { font-size: 1.12rem; }
   .layers div::before, .layers div::after { content: none; }
   dt { font-size: 1.05rem; }
   dd { font-size: .87rem; margin-block-start: .25rem; }
-  #faq, #control { padding-block: 4.25rem; }
-  #faq h2 { max-inline-size: none; }
+  #install, #control { padding-block: 4.25rem; }
+  #install .split { gap: 4rem; }
+  .steps { margin-top: 2rem; }
+  .steps li { padding-inline-start: 2.5rem; }
+  .release a, .tip a { font-size: .76rem; }
   #control::before { mask-image: radial-gradient(ellipse at 50% 65%, black, transparent); }
   .closing h2 { font-size: clamp(2.4rem, 8vw, 3.8rem); }
   .closing .playback { top: 1.5rem; }
@@ -438,7 +464,7 @@ footer .brand { font-size: 1.12rem; }
   .github .arrow { display: none; }
   .github svg { width: 1.4rem; height: 1.4rem; }
   footer .wrap { flex-direction: column; gap: .5rem; }
-  footer nav { gap: 1.5rem; }
+  footer nav { justify-content: center; flex-wrap: wrap; gap: 0 1.2rem; font-size: .85rem; }
   .patch { padding: .8rem; }
   .patch small { display: block; margin-inline-start: 1.45em; }
 }
@@ -457,9 +483,26 @@ footer .brand { font-size: 1.12rem; }
   .bar .brand img { width: 1.4rem; }
   .cta { gap: .5rem; }
   .cta a { font-size: .81rem; padding-inline: .8em; }
-  .message .lede { font-size: .92rem; }
+  .message .lede { font-size: .92rem; max-width: 94vw; }
   .release { font-size: .62rem; }
+  .release a, .tip a { font-size: .7rem; margin-inline-start: .35em; }
+  footer nav { font-size: .78rem; gap: 0 .85rem; }
   figcaption span { font-size: .58rem; }
+}
+@media (orientation: landscape) and (min-width: 35rem) and (height < 35.5rem) {
+  :root { --bar: 3.5rem; --gutter: 4vw; }
+  .hero { flex-direction: row; min-block-size: 100svh; padding: var(--bar) var(--gutter) 1rem; }
+  .origin { position: absolute; inset: 53% auto auto 78%; translate: -50% -50%; width: min(38vw, 75svh); }
+  .message { width: 56vw; margin: 0; text-align: left; }
+  .eyebrow, .hero .cta { justify-content: start; }
+  .eyebrow { font-size: .64rem; margin-bottom: .55rem; }
+  h1 { font-size: clamp(2rem, .6rem + 4vw, 3rem); }
+  .message .lede { margin: .65rem 0 0; max-width: 26em; font-size: .92rem; line-height: 1.35; }
+  .hero .cta { margin-top: .9rem; gap: .5rem; }
+  .hero .cta a { min-block-size: 2.75rem; font-size: .87rem; padding-inline: 1em; }
+  .message .release { width: 66vw; margin-top: .6rem; font-size: .66rem; }
+  .transport { inset: auto 1rem 1rem auto; }
+  .scroll-cue { display: none; }
 }
 /* The three scenes occupy one sticky stage. Track the journey, not the page:
    expanding an FAQ below the stage must never move a scroll cue. */
@@ -653,6 +696,9 @@ footer .brand { font-size: 1.12rem; }
     animation-range: contain calc(var(--offset, 0) * 100%) contain calc(100% + var(--offset, 0) * 100%);
   }
 }
+/* Only the inactive chapter's controls need to leave keyboard navigation. */
+.pinned .message h1, .pinned .pitch h2, .pinned .inside-heading, .pinned .layers { visibility: visible; pointer-events: none; }
+.pinned .tip a { pointer-events: auto; }
 .pinned .phone:focus-within .activity li { animation: none; }
 @media (forced-colors: active) {
   em { -webkit-text-fill-color: currentColor; }
