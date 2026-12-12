@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.data
 
 import androidx.room3.Room
+import androidx.room3.useWriterConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
@@ -26,6 +27,7 @@ import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
+import dev.lusalhi.lumynoid.core.TaskKind
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.TaskSchedule
@@ -43,9 +45,14 @@ import dev.lusalhi.lumynoid.core.UuidV7
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -1686,8 +1693,9 @@ class PersistenceTest {
                 CompletedTask("task-sched-flight", scheduledChat.id, scheduledOrigin, null, FailureReason.INTERRUPTED),
                 byTask["task-sched-flight"],
             )
+            // Its card expired long ago (AD-22): that is decided from the log alone, so it no longer ends as interrupted.
             assertEquals(
-                CompletedTask("task-sched-approval", scheduledChat.id, awaitingOrigin, null, FailureReason.INTERRUPTED),
+                CompletedTask("task-sched-approval", scheduledChat.id, awaitingOrigin, null, FailureReason.APPROVAL_EXPIRED),
                 byTask["task-sched-approval"],
             )
             assertEquals(
@@ -1700,6 +1708,136 @@ class PersistenceTest {
             )
         } finally {
             second.close()
+        }
+    }
+
+    private fun openDurable(file: File): LumynoidDatabase =
+        Room.databaseBuilder<LumynoidDatabase>(file.path) { LumynoidDatabase_Impl() }
+            .setDriver(BundledSQLiteDriver())
+            .withDurableCommits()
+            .build()
+
+    // AD-22: a committed approval answer must be on disk before the call it allows runs.
+    @Test
+    fun commitsAreFullySyncedAndADatabaseOpenedInWalModeOpensWithItsDataIntact() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val wal = open(file)
+        val chat = conversationPort(wal.dao()).create("Kept")
+        repository(wal.dao()).append(chat.id, TaskEvent.TaskQueued("q", "t", 1L))
+        wal.close()
+
+        val durable = openDurable(file)
+        try {
+            // The connection that writes: a read of the pragma through the same connection pool as the DAO's writes.
+            val synchronous = durable.useWriterConnection { connection ->
+                connection.usePrepared("PRAGMA synchronous") { it.step(); it.getLong(0) }
+            }
+            assertEquals(2L, synchronous)
+            assertEquals(listOf("Kept"), conversationPort(durable.dao()).observeAll().first().map { it.title })
+        } finally {
+            durable.close()
+        }
+    }
+
+    @Test
+    fun theTaskRowKeepsItsLimitAndKindAndWorkspaceAcrossARestart() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val first = open(file)
+        val chat = conversationPort(first.dao()).create("Chat")
+        val events = repository(first.dao())
+        assertTrue(events.createTask("conversation", TaskRequest(Origin.User, chat.id, "a"), 1L, "ws-1", 256, TaskKind.CONVERSATION))
+        assertTrue(events.createTask("install", TaskRequest(Origin.User, chat.id, ""), 2L, null, 0, TaskKind.SKILL_INSTALL))
+        // A task row of the version before: nothing stored.
+        assertTrue(events.createTask("old", TaskRequest(Origin.User, chat.id, "c"), 3L, null))
+        first.close()
+
+        val second = open(file)
+        try {
+            assertEquals(
+                mapOf(
+                    "conversation" to UnfinishedTask("conversation", chat.id, Origin.User, "ws-1", 256, TaskKind.CONVERSATION),
+                    "install" to UnfinishedTask("install", chat.id, Origin.User, null, 0, TaskKind.SKILL_INSTALL),
+                    "old" to UnfinishedTask("old", chat.id, Origin.User, null, null, null),
+                ),
+                repository(second.dao()).unfinishedTasks().associateBy { it.taskId },
+            )
+        } finally {
+            second.close()
+        }
+    }
+
+    // AD-22 on a real file: the card comes back after the database is closed and opened again, the call runs once, and a third
+    // start finds nothing to restore.
+    @Test
+    fun aWaitingApprovalSurvivesARestartOfTheDatabaseAndTheCallRunsOnce() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val ran = mutableListOf<String>()
+        val shell = object : Tool {
+            override val name = "shell_exec"
+            override val description = "Run a command"
+            override val inputSchema = buildJsonObject { put("type", "object") }
+            override val workspaceNeed = WorkspaceNeed.ANY
+            override fun assess(args: JsonObject) = RiskAssessment.DESTRUCTIVE
+            override fun describe(args: JsonObject) =
+                UiText("card.shell", mapOf("command" to JsonPrimitive(args["command"]?.jsonPrimitive?.content.orEmpty())))
+            override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
+                ran += args["command"]?.jsonPrimitive?.content.orEmpty()
+                return ToolOutcome("ran", succeeded = true)
+            }
+        }
+        val llm = LlmPort { sent ->
+            if (sent.messages.any { it.role == Role.TOOL }) {
+                flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+            } else {
+                flowOf(LlmChunk.ToolCallDelta(0, "shell_exec", """{"command":"ls"}"""), LlmChunk.Done())
+            }
+        }
+        fun runner(db: LumynoidDatabase, scope: CoroutineScope) = TaskRunner(
+            llm, repository(db.dao()), scope,
+            tools = ToolRegistry(listOf(ToolProvider { listOf(shell) })),
+            resolveWorkspace = conversationPort(db.dao())::workspace,
+        )
+
+        val first = open(file)
+        val chat = conversationPort(first.dao()).create("Chat")
+        val firstScope = CoroutineScope(backgroundScope.coroutineContext + Job())
+        val firstRunner = runner(first, firstScope)
+        val taskId = firstRunner.submit(TaskRequest(Origin.User, chat.id, "list it"))
+        val card = firstRunner.pendingApprovals.first { it.isNotEmpty() }.values.single()
+        firstScope.coroutineContext.job.cancelAndJoin()
+        first.close()
+
+        val second = open(file)
+        val secondScope = CoroutineScope(backgroundScope.coroutineContext + Job())
+        try {
+            val secondRunner = runner(second, secondScope)
+            secondRunner.awaitRecovery()
+            assertEquals(card.event, secondRunner.pendingApprovals.value.values.single().event)
+            assertEquals(setOf(chat.id), secondRunner.pendingConversations.value)
+            assertTrue(ran.isEmpty())
+            assertTrue(secondRunner.resolve(card.event.approval.id, ApprovalDecision.APPROVE))
+            secondRunner.pendingConversations.first { it != null && it.isEmpty() }
+            assertEquals(listOf("ls"), ran)
+        } finally {
+            secondScope.coroutineContext.job.cancelAndJoin()
+            second.close()
+        }
+
+        val third = open(file)
+        val thirdScope = CoroutineScope(backgroundScope.coroutineContext + Job())
+        try {
+            val thirdRunner = runner(third, thirdScope)
+            thirdRunner.awaitRecovery()
+            assertTrue(thirdRunner.pendingApprovals.value.isEmpty())
+            assertEquals(emptySet(), thirdRunner.pendingConversations.value)
+            val log = repository(third.dao()).history(chat.id).filter { it.taskId == taskId }
+            assertEquals(1, log.filterIsInstance<TaskEvent.ToolResult>().size)
+            assertEquals(1, log.filterIsInstance<TaskEvent.ApprovalResolved>().size)
+            assertIs<TaskEvent.TaskFinished>(log.last())
+            assertEquals(listOf("ls"), ran)
+        } finally {
+            thirdScope.coroutineContext.job.cancelAndJoin()
+            third.close()
         }
     }
 

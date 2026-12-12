@@ -20,6 +20,7 @@ import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.TaskKind
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.TaskSchedule
@@ -165,7 +166,7 @@ class ScheduleToolsTest {
         private val flows = linkedMapOf<String, MutableStateFlow<List<TaskEvent>>>()
         private val runKeys = mutableSetOf<String>()
 
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
             val key = request.runKey
             if (key != null && !runKeys.add(key)) return false
             flows.getOrPut(request.conversationId) { MutableStateFlow(emptyList()) }

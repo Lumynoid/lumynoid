@@ -27,7 +27,7 @@ private class Log : EventRepository {
     val state = MutableStateFlow<List<TaskEvent>>(emptyList())
     private val conversations = linkedMapOf<String, String>()
     private val origins = linkedMapOf<String, Origin>()
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
         conversations[taskId] = request.conversationId
         origins[taskId] = request.origin
         return true

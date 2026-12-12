@@ -54,6 +54,7 @@ class LumynoidData(
         Room.databaseBuilder(appContext, LumynoidDatabase::class.java, "lumynoid.db")
             .setDriver(AndroidSQLiteDriver())
             .withLumynoidMigrations()
+            .withDurableCommits()
             .build()
     private val blobs = EventBlobStore(File(appContext.filesDir, "event-blobs"))
 

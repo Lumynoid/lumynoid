@@ -20,6 +20,7 @@ import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.TaskKind
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.Tool
@@ -145,7 +146,7 @@ internal suspend fun MockEngine.requestJson(index: Int): JsonObject =
 internal class ToolRunnerFixture(scope: CoroutineScope, llm: LlmPort, private val declineRead: Boolean = false) {
     private val events = MutableStateFlow<List<TaskEvent>>(emptyList())
     private val repository = object : EventRepository {
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean = true
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean = true
         override suspend fun append(conversationId: String, event: TaskEvent) {
             events.value += event
         }

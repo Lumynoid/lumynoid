@@ -75,7 +75,10 @@ class TaskRunner(
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     private val maxLlmCalls: suspend () -> Int = { DEFAULT_MAX_LLM_CALLS },
     private val resolveWorkspace: suspend (String) -> ConversationWorkspace?,
-    /** Read once per fresh request; repair and approval continuations keep the captured instructions. */
+    /**
+     * Read once per fresh request; repair and approval continuations keep the captured instructions, but a card restored after a
+     * restart reads them again when it is answered.
+     */
     private val instructionsForWorkspace: suspend (String) -> String? = { null },
     /** Invoked after terminal events are persisted and before `busy` clears. */
     private val onTaskCompleted: suspend (CompletedTask) -> Unit = {},
@@ -123,6 +126,28 @@ class TaskRunner(
 
     private class Work(val task: Task, val resumed: WaitingApproval? = null)
 
+    /**
+     * The round of a card that a restart rebuilt, as far as the log tells it: the reply's request, how many of its calls have a
+     * result for the model, those results, and the backup search the card is for, if it is for one. The calls themselves and the
+     * prompt are built when the card is answered (AD-22).
+     */
+    private class RestoredRound(
+        val request: TaskEvent.ToolCallRequested,
+        val nextCall: Int,
+        val results: List<TaskEvent.ToolResult>,
+        val backup: TaskEvent.RequestedToolCall?,
+    )
+
+    /** What start does with a task that has no terminal event (AD-22). */
+    private sealed interface Recovery {
+        class Restore(val task: Task, val waiting: WaitingApproval, val request: TaskEvent.ApprovalRequested) : Recovery
+
+        /** The card's 12 hours ended while the app was dead. */
+        class Expire(val request: TaskEvent.ApprovalRequested) : Recovery
+
+        data object Interrupt : Recovery
+    }
+
     private class WaitingApproval(
         val task: Task,
         val approval: ToolApproval,
@@ -132,6 +157,8 @@ class TaskRunner(
         val requestEventId: String,
         /** Every choice the card offers; the runner refuses any other (AD-7). */
         val offered: List<ApprovalDecision> = listOf(ApprovalDecision.APPROVE, ApprovalDecision.DENY),
+        /** What the log says of the round this card belongs to, for a card rebuilt at start; null for a live card (AD-22). */
+        val restored: RestoredRound? = null,
     ) {
         var expiryJob: Job? = null
         var resolution: TaskEvent.ApprovalResolved? = null
@@ -162,7 +189,7 @@ class TaskRunner(
 
     // Conversations in which the user allowed all shell commands. In memory only: a new process starts without any (AD-7, AD-29).
     private val _conversationGrants = MutableStateFlow<Set<String>>(emptySet())
-    /** Completed once crash recovery has closed the tasks of the previous run; submit waits for it. */
+    /** Completed once crash recovery has closed or restored the tasks of the previous run; submit waits for it. */
     private val recovered = CompletableDeferred<Unit>()
 
     val live: StateFlow<LiveAnswer?> = _live.asStateFlow()
@@ -176,7 +203,10 @@ class TaskRunner(
     /** Conversations with unfinished tasks, including those waiting for approval; null during recovery. */
     val pendingConversations: StateFlow<Set<String>?> = _pendingConversations.asStateFlow()
 
-    /** Live approvals keyed by request event ID; historical requests are never restored as live. */
+    /**
+     * Approvals waiting for an answer, keyed by request event ID: the live ones, and the ones rebuilt from the log at start for a
+     * task whose last event was an unanswered request that had not expired (AD-22). Any other historical request is never live.
+     */
     val pendingApprovals: StateFlow<Map<String, PendingApproval>> = _pendingApprovals.asStateFlow()
 
     /** Conversations in which `shell_exec` and `shell_process_start` run without a card (AD-29). */
@@ -200,7 +230,8 @@ class TaskRunner(
                 }
                 recoverInterrupted()
             } finally {
-                _pendingConversations.value = emptySet()
+                // Restored tasks are in `tasks` by now, so they are pending conversations from the first moment they are visible.
+                synchronized(stateLock) { updatePending() }
                 recovered.complete(Unit)
             }
             for (signal in wake) {
@@ -216,9 +247,13 @@ class TaskRunner(
         }
     }
 
-    /** AD-22: tasks left without a terminal event by a crash or kill are closed before new work starts. */
+    /**
+     * AD-22: tasks left without a terminal event by a crash or kill are closed before new work starts, except a task whose last
+     * event is an unanswered approval request that has not expired: its card is rebuilt and the task waits again. Everything is
+     * decided from the log and the task row alone; tools and the prompt are built when the user answers.
+     */
     private suspend fun recoverInterrupted() {
-        val tasks = try {
+        val unfinished = try {
             events.unfinishedTasks()
         } catch (e: CancellationException) {
             throw e
@@ -226,25 +261,192 @@ class TaskRunner(
             // A failed recovery must not keep the queue from running.
             return
         }
-        for (task in tasks) {
+        val logs = HashMap<String, List<TaskEvent>?>()
+        val restored = ArrayList<Recovery.Restore>()
+        for (record in unfinished) {
             try {
-                events.append(
-                    task.conversationId,
-                    TaskEvent.TaskFailed(ids.next(), task.taskId, clock.nowMillis(), FailureReason.INTERRUPTED),
-                )
-                notifyCompleted(
-                    CompletedTask(
-                        taskId = task.taskId,
-                        conversationId = task.conversationId,
-                        origin = task.origin,
-                        answerText = null,
-                        failureReason = FailureReason.INTERRUPTED,
-                    ),
-                )
+                if (record.conversationId !in logs) {
+                    logs[record.conversationId] = try {
+                        events.history(record.conversationId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val recovery = try {
+                    sortOut(record, logs[record.conversationId])
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    Recovery.Interrupt
+                }
+                when (recovery) {
+                    is Recovery.Restore -> restored += recovery
+                    is Recovery.Expire -> expire(record, recovery.request)
+                    Recovery.Interrupt -> failUnfinished(record, FailureReason.INTERRUPTED)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Keep closing the other tasks.
+            }
+        }
+        publishRestored(restored)
+    }
+
+    private suspend fun expire(task: UnfinishedTask, request: TaskEvent.ApprovalRequested) {
+        events.append(
+            task.conversationId,
+            TaskEvent.ApprovalResolved(
+                ids.next(), task.taskId, clock.nowMillis(), request.approval.id, request.approval.call.call.id,
+                ApprovalResolution.EXPIRED,
+            ),
+        )
+        failUnfinished(task, FailureReason.APPROVAL_EXPIRED)
+    }
+
+    private suspend fun failUnfinished(task: UnfinishedTask, reason: FailureReason) {
+        events.append(task.conversationId, TaskEvent.TaskFailed(ids.next(), task.taskId, clock.nowMillis(), reason))
+        notifyCompleted(
+            CompletedTask(
+                taskId = task.taskId,
+                conversationId = task.conversationId,
+                origin = task.origin,
+                answerText = null,
+                failureReason = reason,
+            ),
+        )
+    }
+
+    /**
+     * Decides, from [log] (the whole conversation, or null when it could not be read) and the task row, what happens to an
+     * unfinished task. Only a task whose last event is an approval request nobody answered is ever restored: any other task may
+     * have run its call already, so it ends as interrupted (AD-22). Anything missing, unreadable or contradictory is [Recovery.Interrupt].
+     */
+    private suspend fun sortOut(record: UnfinishedTask, log: List<TaskEvent>?): Recovery {
+        val own = log?.filter { it.taskId == record.taskId } ?: return Recovery.Interrupt
+        if (own.any { it is TaskEvent.Unknown }) return Recovery.Interrupt
+        val request = own.lastOrNull() as? TaskEvent.ApprovalRequested ?: return Recovery.Interrupt
+        val now = clock.nowMillis()
+        val remaining = minOf(request.approval.expiresAt - now, APPROVAL_LIFETIME_MS)
+        if (remaining <= 0) return Recovery.Expire(request)
+        val limit = record.maxLlmCalls ?: return Recovery.Interrupt
+        val kind = record.kind ?: return Recovery.Interrupt
+        val workspace = try {
+            resolveWorkspace(record.conversationId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return Recovery.Interrupt
+        val stored = record.workspaceId
+        val sameWorkspace = when (workspace) {
+            ConversationWorkspace.Plain -> stored == null
+            is ConversationWorkspace.Project -> stored == workspace.workspaceId
+        }
+        if (!sameWorkspace) return Recovery.Interrupt
+        val call = request.approval.call
+        val userMessages = own.filterIsInstance<TaskEvent.UserMessage>()
+        val task: Task
+        var round: RestoredRound? = null
+        when (kind) {
+            TaskKind.SKILL_INSTALL -> {
+                if (skillCatalog == null || skillPlans == null || userMessages.isNotEmpty() || call.call.name != SKILL_INSTALL) {
+                    return Recovery.Interrupt
+                }
+                val digest = (parseToolArguments(call.call.argsJson)?.get("plan") as? JsonPrimitive)
+                    ?.takeIf { it.isString }?.content?.takeIf(SkillManifest::isDigest) ?: return Recovery.Interrupt
+                val announced = own.any { it is TaskEvent.ToolCallRequested && it.auditOnly && it.calls.any { c -> c.call.id == call.call.id } }
+                if (!announced) return Recovery.Interrupt
+                task = Task(record.taskId, TaskRequest(record.origin, record.conversationId, ""), 0, workspace, SkillInstall(digest))
+            }
+            TaskKind.CONVERSATION -> {
+                if (limit <= 0) return Recovery.Interrupt
+                val message = userMessages.singleOrNull() ?: return Recovery.Interrupt
+                // A row whose origin could not be read comes back as a user task: it must not get a user's tools and rules.
+                if (message.origin != record.origin) return Recovery.Interrupt
+                round = openRound(own, call) ?: return Recovery.Interrupt
+                task = Task(record.taskId, TaskRequest(record.origin, record.conversationId, message.text), limit, workspace, null)
+                restoreCounters(task, own)
+            }
+        }
+        val elapsedDeadline = elapsedMillis() + remaining
+        val waiting = WaitingApproval(
+            task, request.approval, null, elapsedDeadline, ids.next(), request.id, offered = request.offered, restored = round,
+        )
+        return Recovery.Restore(task, waiting, request)
+    }
+
+    /**
+     * The round the unanswered card [asked] belongs to, read from the task's own events: the last request a model reply made, the
+     * calls that already have a result for the model, and the call that is next. The card must be for that call, or for a backup
+     * search of it; anything else is contradictory and null.
+     */
+    private fun openRound(own: List<TaskEvent>, asked: TaskEvent.RequestedToolCall): RestoredRound? {
+        val at = own.indexOfLast { it is TaskEvent.ToolCallRequested && !it.auditOnly }
+        if (at < 0) return null
+        val request = own[at] as TaskEvent.ToolCallRequested
+        val after = own.subList(at + 1, own.size)
+        val results = after.filterIsInstance<TaskEvent.ToolResult>()
+        val found = request.calls.map { requested -> results.firstOrNull { it.modelCallId == requested.call.id } }
+        val nextCall = found.indexOfFirst { it == null }
+        if (nextCall < 0 || found.drop(nextCall).any { it != null }) return null
+        val open = request.calls[nextCall].call
+        if (asked.call.name != open.name || asked.call.argsJson != open.argsJson) return null
+        if (asked.call.id == open.id) {
+            // The call's own card: nothing of it has run, so no result of it exists.
+            if (results.any { it.callId == open.id }) return null
+            return RestoredRound(request, nextCall, found.filterNotNull(), backup = null)
+        }
+        // A backup search: the first one failed, and the backup was announced before its card.
+        val failedFirst = results.any { it.callId == open.id && it.modelCallId == null }
+        val announced = after.any {
+            it is TaskEvent.ToolCallRequested && it.auditOnly && it.calls.size == 1 && it.calls[0].call.id == asked.call.id
+        }
+        if (!failedFirst || !announced) return null
+        return RestoredRound(request, nextCall, found.filterNotNull(), backup = asked)
+    }
+
+    /** What the task had used before the restart: AI calls, the repair, learned model limits, repeated calls, the budget note. */
+    private fun restoreCounters(task: Task, own: List<TaskEvent>) {
+        val answered = own.filterIsInstance<TaskEvent.ToolResult>().mapNotNullTo(HashSet()) { it.modelCallId }
+        for (event in own) {
+            when (event) {
+                is TaskEvent.LlmUsage -> task.llmCalls = maxOf(task.llmCalls, event.callNumber)
+                is TaskEvent.LlmRetry -> task.repaired = true
+                is TaskEvent.BudgetReached -> task.budgetReached = true
+                is TaskEvent.ContextLimitAdjusted ->
+                    task.modelLimits.merge(ModelRef(event.providerId, event.modelId), event.tokens, ::minOf)
+                is TaskEvent.ToolCallRequested -> if (!event.auditOnly) {
+                    for (requested in event.calls) {
+                        if (requested.call.id in answered) task.repeats.merge(repeatKey(requested.call), 1, Int::plus)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    /** Makes the restored cards visible together, after every task has been sorted, so nobody sees a half-restored start. */
+    private suspend fun publishRestored(restored: List<Recovery.Restore>) {
+        if (restored.isEmpty()) return
+        approvalLock.withLock {
+            for (entry in restored) {
+                val waiting = entry.waiting
+                val task = entry.task
+                synchronized(stateLock) {
+                    task.waiting = waiting
+                    tasks[task.taskId] = task
+                }
+                approvals[waiting.approval.id] = waiting
+                _pendingApprovals.value += entry.request.id to PendingApproval(
+                    conversationId = task.request.conversationId,
+                    event = entry.request,
+                    elapsedDeadline = waiting.elapsedDeadline,
+                    origin = task.request.origin,
+                )
+                waiting.expiryJob = scope.launch { resolveWhenDue(waiting) }
             }
         }
     }
@@ -253,6 +455,9 @@ class TaskRunner(
         _pendingConversations.value = tasks.values.mapTo(mutableSetOf()) { it.request.conversationId }
         _busy.value = runnable > 0
     }
+
+    /** Suspends until crash recovery is done: the tasks of the previous run are closed or restored and their cards are visible (AD-22). */
+    suspend fun awaitRecovery() = recovered.await()
 
     /** Records the task and its user message, queues it, and returns the task id. */
     suspend fun submit(request: TaskRequest): String =
@@ -310,7 +515,8 @@ class TaskRunner(
             task
         } ?: return null
         try {
-            val created = events.createTask(task.taskId, request, now, task.context.workspaceId)
+            val kind = if (skill == null) TaskKind.CONVERSATION else TaskKind.SKILL_INSTALL
+            val created = events.createTask(task.taskId, request, now, task.context.workspaceId, limit, kind)
             if (!created) {
                 synchronized(stateLock) {
                     tasks.remove(task.taskId)
@@ -938,6 +1144,12 @@ class TaskRunner(
         var fallback: PreparedCall? = null
         private var nextBackup = 0
 
+        /**
+         * True for the call a restart rebuilt: the order of its backup searches is lost, so a failed search is the model's result
+         * and no backup is tried. The next call of the round has backups as usual (AD-22).
+         */
+        var backupsLost = false
+
         fun nextBackup(search: FallbackTool, original: PreparedCall, ids: IdGenerator): PreparedCall? {
             while (nextBackup < MAX_SEARCH_BACKUPS) {
                 val tool = search.fallbackAttempt(nextBackup++) ?: continue
@@ -952,6 +1164,7 @@ class TaskRunner(
             nextCall++
             fallback = null
             nextBackup = 0
+            backupsLost = false
         }
     }
 
@@ -981,34 +1194,22 @@ class TaskRunner(
         val task = work.task
         val waiting = work.resumed
         task.skill?.let { return runSkillInstall(task, it, waiting) }
+        var resumed = waiting?.continuation
         if (waiting != null) {
             val resolution = waiting.resolution
             val declined = resolution?.decision == ApprovalResolution.DENIED && !resolution.isBlock
             if (resolveWorkspace(task.request.conversationId) != task.workspace) {
                 return SliceResult.Failed(if (declined) FailureReason.APPROVAL_DENIED else FailureReason.TOOL_DENIED)
             }
-            if (declined) return replyAfterDecline(task, checkNotNull(waiting.continuation))
-        }
-        val resumed = waiting?.continuation
-        val model = resumed?.model ?: run {
-            val skills = try {
-                skillCatalog?.active().orEmpty()
-            } catch (_: IOException) {
-                return SliceResult.Failed(FailureReason.SKILL_CATALOG_UNREADABLE)
+            // A card a restart rebuilt has no prompt or round yet: they are built now, from the log and the tools of today.
+            waiting.restored?.let { restored ->
+                resumed = rebuildRound(task, restored) ?: return SliceResult.Failed(FailureReason.SKILL_CATALOG_UNREADABLE)
             }
-            val registry = registryFor(task)
-            val prompt = ContextAssembler.capture(
-                events.history(task.request.conversationId),
-                task.taskId,
-                task.context.workspaceId?.let { instructionsForWorkspace(it) },
-                skills,
-                task.request.origin,
-                task.context.scope,
-                canRunShell = SHELL_EXEC in registry,
-                canInstallSkills = SKILL_INSTALL_PLAN in registry,
-            ).copy(tools = registry.values.map { it.definition })
-            ModelTurn(prompt, registry)
+            if (declined) return replyAfterDecline(task, checkNotNull(resumed))
         }
+        val model = resumed?.model
+            ?: modelTurnFor(task)
+            ?: return SliceResult.Failed(FailureReason.SKILL_CATALOG_UNREADABLE)
         val prompt = model.prompt
         val registry = model.registry
         var round = resumed?.round
@@ -1070,6 +1271,76 @@ class TaskRunner(
         }
     }
 
+    /** The tools and pinned content a fresh request starts from; null when the installed skills cannot be read. */
+    private suspend fun modelTurnFor(task: Task): ModelTurn? {
+        val skills = try {
+            skillCatalog?.active().orEmpty()
+        } catch (_: IOException) {
+            return null
+        }
+        val registry = registryFor(task)
+        val prompt = ContextAssembler.capture(
+            events.history(task.request.conversationId),
+            task.taskId,
+            task.context.workspaceId?.let { instructionsForWorkspace(it) },
+            skills,
+            task.request.origin,
+            task.context.scope,
+            canRunShell = SHELL_EXEC in registry,
+            canInstallSkills = SKILL_INSTALL_PLAN in registry,
+        ).copy(tools = registry.values.map { it.definition })
+        return ModelTurn(prompt, registry)
+    }
+
+    /**
+     * Builds what a live card would have kept in memory, for a card a restart rebuilt (AD-22): the tools and pinned content as they
+     * are now, the prompt up to the answered card's round (the request, and the results of the calls before the card), and the
+     * round with the stored call IDs and arguments. A call whose tool is gone, or whose backup search is not offered any more,
+     * becomes a call with an error, so the model hears of it and the task goes on. Null when the skills cannot be read.
+     */
+    private suspend fun rebuildRound(task: Task, restored: RestoredRound): Continuation? {
+        val model = modelTurnFor(task) ?: return null
+        model.prompt.append(restored.request)
+        for (result in restored.results) model.prompt.append(result)
+        val calls = restored.request.calls.map { prepareStored(it.call, model.registry) }
+        val round = ToolRound(calls)
+        round.nextCall = restored.nextCall
+        round.backupsLost = true
+        restored.backup?.let { stored ->
+            round.fallback = backupOf(calls[restored.nextCall], stored)
+        }
+        return Continuation(model, round)
+    }
+
+    /** A stored call of a reply, with its stored ID and arguments, against the tools of today. */
+    private fun prepareStored(call: ToolCall, registry: Map<String, ToolRegistry.Entry>): PreparedCall {
+        val tool = registry[call.name]?.tool
+        val args = parseToolArguments(call.argsJson)
+        return when {
+            tool == null -> PreparedCall(call, error = unknownToolText(call.name, registry.keys))
+            args == null -> PreparedCall(call, error = badArgumentsText(call.name))
+            else -> PreparedCall(call, tool, args)
+        }
+    }
+
+    /**
+     * The backup search a card was for. Backups are told apart by their description, which names the destination: the one whose
+     * description is the stored one. When there is none any more, the call has an error and is not run.
+     */
+    private fun backupOf(original: PreparedCall, stored: TaskEvent.RequestedToolCall): PreparedCall {
+        val search = original.tool as? FallbackTool
+        val args = parseToolArguments(stored.call.argsJson)
+        if (search != null && args != null) {
+            for (slot in 0 until MAX_SEARCH_BACKUPS) {
+                val tool = search.fallbackAttempt(slot) ?: continue
+                if (tool.assess(args) != RiskAssessment.EGRESS) continue
+                val backup = PreparedCall(stored.call, tool, args)
+                if (backup.describe() == stored) return backup
+            }
+        }
+        return PreparedCall(stored.call, error = CHANGED_TEXT)
+    }
+
     /** Shares approval and fallback handling between model calls and audit-only chat actions. */
     private suspend fun runToolRound(
         task: Task,
@@ -1084,27 +1355,31 @@ class TaskRunner(
             val call = round.fallback ?: original
             val tool = call.tool
             val approvalDeadline = resumedApproval?.elapsedDeadline
+            // The card answers this call only, whether or not the call still has a tool: it never carries over to the next one.
+            val resumedHere = resumedApproval
+            resumedApproval = null
+            // A card a restart rebuilt: a call that is not what was approved any more gets an error result, not a failed task (AD-22).
+            val restoredCard = resumedHere?.restored != null
             var permission: PermissionSource? = null
             // A call that is wrong or not allowed gets this error as its result and never executes (AD-26).
             var refusal: String? = call.error
             if (tool != null) {
                 val risk = tool.assess(call.args)
-                val resumedHere = resumedApproval
-                resumedApproval = null
                 val gate = if (resumedHere != null) {
                     val approval = resumedHere.approval
                     // A call the user blocked on its card is refused whatever it has become since.
                     val blockedOnCard = resumedHere.resolution?.isBlock == true
-                    if (risk == RiskAssessment.DENIED && !blockedOnCard) {
+                    if (risk == RiskAssessment.DENIED && !blockedOnCard && !restoredCard) {
                         recordToolDenial(task, call.call.id)
                         return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
                     }
                     // The rule is read first: a block set while the card waited refuses the call, changed or not, and the
                     // approval must still be alive after that read.
-                    val checked = checkCall(task, call.call, risk, resumedHere, fresh = false)
+                    var checked = checkCall(task, call.call, risk, resumedHere, fresh = false)
                     if (checked is Gate.Run) {
                         if (risk != approval.risk || call.describe() != approval.call) {
-                            return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+                            if (!restoredCard) return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
+                            checked = Gate.Refuse(CHANGED_TEXT)
                         }
                         if (elapsedMillis() >= resumedHere.elapsedDeadline) {
                             return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
@@ -1142,8 +1417,9 @@ class TaskRunner(
                 } catch (e: Exception) {
                     if (e is SearchApprovalExpiredException) return SliceResult.Failed(FailureReason.APPROVAL_EXPIRED)
                     if (e !is FallbackDestinationChangedException && e !is SkillPlanChangedException) throw e
-                    // A call a card approved fails the task; one a rule or the chat permission allowed is only not run (AD-7).
-                    if (permission == null) {
+                    // A call a live card approved fails the task; one a rule, the chat permission or a restored card allowed is
+                    // only not run (AD-7, AD-22).
+                    if (permission == null && !restoredCard) {
                         recordToolDenial(task, call.call.id)
                         return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
                     }
@@ -1153,7 +1429,11 @@ class TaskRunner(
                 }
             }
             // Only a search that really ran and failed moves on to its backups; a refused call is just an error result.
-            val failedSearch = if (refusal == null && outcome.succeeded == false) original.tool as? FallbackTool else null
+            val failedSearch = if (refusal == null && outcome.succeeded == false && !round.backupsLost) {
+                original.tool as? FallbackTool
+            } else {
+                null
+            }
             val modelCallId = if (failedSearch == null && model != null) original.call.id else null
             val result = TaskEvent.ToolResult(
                 ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
@@ -1191,13 +1471,16 @@ class TaskRunner(
      * carries a reminder after its content; the call itself is never blocked (AD-26). Arguments that do not parse compare as text.
      */
     private fun repeatReminder(task: Task, call: ToolCall): String? {
-        val key = call.name + "\u0000" + (parseToolArguments(call.argsJson)?.canonical() ?: call.argsJson)
+        val key = repeatKey(call)
         val times = (task.repeats[key] ?: 0) + 1
         task.repeats[key] = times
         if (times != 3 && times != 5 && times != 8) return null
         return APP_MESSAGE_LABEL + "You have now made this exact call $times times in this task. " +
             "Change your approach, or stop and answer with what you have."
     }
+
+    private fun repeatKey(call: ToolCall): String =
+        call.name + "\u0000" + (parseToolArguments(call.argsJson)?.canonical() ?: call.argsJson)
 
     /**
      * No skill runtime exists, and `skill_install` is the runner's own (AD-21): a provider can never expose either name. The

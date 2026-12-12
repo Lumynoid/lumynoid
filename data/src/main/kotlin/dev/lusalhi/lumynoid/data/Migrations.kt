@@ -145,8 +145,27 @@ internal val MIGRATION_10_11 = Migration(10, 11) { connection ->
     )
 }
 
+/**
+ * v12 stores the call limit and the kind of each task, so a task that waits for approval can be rebuilt after a restart (AD-22).
+ * A task from before has neither, and a restart still ends it as interrupted.
+ */
+internal val MIGRATION_11_12 = Migration(11, 12) { connection ->
+    connection.execSQL("ALTER TABLE `task` ADD COLUMN `max_llm_calls` INTEGER")
+    connection.execSQL("ALTER TABLE `task` ADD COLUMN `kind` TEXT")
+}
+
+/**
+ * Opens the database with a rollback journal that Room pairs with `synchronous = FULL`, not with its default WAL and
+ * `synchronous = NORMAL`. After a power loss WAL with NORMAL can lose a committed `ApprovalResolved` while the approved command
+ * already ran; the log would then end at the unanswered request, the card would come back, and the command could run twice.
+ * Every commit is on disk before the call it allows starts, so an approved call runs at most once (AD-22).
+ */
+internal fun RoomDatabase.Builder<LumynoidDatabase>.withDurableCommits(): RoomDatabase.Builder<LumynoidDatabase> =
+    setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+
 internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): RoomDatabase.Builder<LumynoidDatabase> =
     addMigrations(
         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
+        MIGRATION_11_12,
     )

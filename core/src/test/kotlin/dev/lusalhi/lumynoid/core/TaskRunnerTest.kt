@@ -37,7 +37,7 @@ private class InMemoryEvents : EventRepository {
     val conversations = linkedMapOf<String, String>()
     val origins = linkedMapOf<String, Origin>()
     val runKeys = mutableSetOf<String>()
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
         if (request.runKey != null && !runKeys.add(request.runKey)) return false
         tasks += taskId
         conversations[taskId] = request.conversationId
@@ -2203,10 +2203,10 @@ class TaskRunnerTest {
         val recorded = CompletableDeferred<Unit>()
         val storage = InMemoryEvents()
         val events = object : EventRepository by storage {
-            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
+            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
                 entered.complete(Unit)
                 recorded.await()
-                return storage.createTask(taskId, request, at, workspaceId)
+                return storage.createTask(taskId, request, at, workspaceId, maxLlmCalls, kind)
             }
         }
         val runner = TaskRunner(

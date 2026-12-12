@@ -148,8 +148,8 @@ internal interface LumynoidDao {
 
     /** Writes only while the conversation row exists and `run_key` is unused; -1 when rejected. */
     @Query(
-        "INSERT OR IGNORE INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) " +
-            "SELECT :id, :conversationId, :workspaceId, :origin, :createdAt, :runKey " +
+        "INSERT OR IGNORE INTO task (id, conversation_id, workspace_id, origin, created_at, run_key, max_llm_calls, kind) " +
+            "SELECT :id, :conversationId, :workspaceId, :origin, :createdAt, :runKey, :maxLlmCalls, :kind " +
             "WHERE EXISTS (SELECT 1 FROM conversation WHERE id = :conversationId)",
     )
     suspend fun insertTaskIfConversationExists(
@@ -159,6 +159,8 @@ internal interface LumynoidDao {
         origin: String,
         createdAt: Long,
         runKey: String?,
+        maxLlmCalls: Int? = null,
+        kind: String? = null,
     ): Long
 
     /** Atomically distinguishes missing conversation from duplicate non-null `run_key`. */
@@ -170,8 +172,10 @@ internal interface LumynoidDao {
         origin: String,
         createdAt: Long,
         runKey: String?,
+        maxLlmCalls: Int? = null,
+        kind: String? = null,
     ): Int {
-        val rowId = insertTaskIfConversationExists(id, conversationId, workspaceId, origin, createdAt, runKey)
+        val rowId = insertTaskIfConversationExists(id, conversationId, workspaceId, origin, createdAt, runKey, maxLlmCalls, kind)
         if (rowId != -1L) return TASK_INSERTED
         if (!conversationExists(conversationId)) return TASK_MISSING_CONVERSATION
         if (runKey != null && taskExistsWithRunKey(runKey)) return TASK_DUPLICATE_RUN_KEY
@@ -273,7 +277,8 @@ internal interface LumynoidDao {
 
     /** Every task with its origin and the payload of its last event (null when it has none). */
     @Query(
-        "SELECT t.id AS task_id, t.conversation_id AS conversation_id, t.origin AS origin, " +
+        "SELECT t.id AS task_id, t.conversation_id AS conversation_id, t.workspace_id AS workspace_id, t.origin AS origin, " +
+            "t.max_llm_calls AS max_llm_calls, t.kind AS kind, " +
             "(SELECT e.payload FROM task_event e WHERE e.conversation_id = t.conversation_id AND e.task_id = t.id " +
             "ORDER BY e.seq DESC LIMIT 1) AS last_payload FROM task t",
     )

@@ -610,20 +610,50 @@ object EmptyBackgroundProcessPort : BackgroundProcessPort {
     override suspend fun logTail(conversationId: String, processId: String): String? = null
 }
 
-/** A task that has no terminal event yet: a crash or kill cut it off, or it never started. */
+/** What a task row says the task is, so a restart can rebuild it (AD-22). The persisted names never change. */
+enum class TaskKind(val wireName: String) {
+    /** A task of a conversation: a user message, a model turn per request. */
+    CONVERSATION("conversation"),
+
+    /** The Skills screen's install of a staged plan: no user message, no model turn. */
+    SKILL_INSTALL("skill_install"),
+    ;
+
+    companion object {
+        /** Null for a name this build does not know, and for a row written before the kind was stored. */
+        fun fromWireName(name: String?): TaskKind? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/**
+ * A task that has no terminal event yet: a crash or kill cut it off, or it never started. [workspaceId], [maxLlmCalls] and
+ * [kind] are what the task row stored; each is null for a row that did not (a task from before they were stored, or a plain
+ * chat's task, which has no workspace ID).
+ */
 data class UnfinishedTask(
     val taskId: String,
     val conversationId: String,
     val origin: Origin = Origin.User,
+    val workspaceId: String? = null,
+    val maxLlmCalls: Int? = null,
+    val kind: TaskKind? = null,
 )
 
 /** Event log storage. Only [TaskRunner] may call the write functions (AD-4, AD-5). */
 interface EventRepository {
     /**
      * Persists a task row. Returns false when [request.runKey] was already recorded (AD-16);
-     * throws when the conversation is missing.
+     * throws when the conversation is missing. [maxLlmCalls] and [kind] are stored with the row so that a task waiting for
+     * approval can be rebuilt after a restart (AD-22); null stores nothing.
      */
-    suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean
+    suspend fun createTask(
+        taskId: String,
+        request: TaskRequest,
+        at: Long,
+        workspaceId: String?,
+        maxLlmCalls: Int? = null,
+        kind: TaskKind? = null,
+    ): Boolean
     /** Tool, approval and retry audit events must be stored before returning; throw if the conversation is gone. */
     suspend fun append(conversationId: String, event: TaskEvent)
     fun observe(conversationId: String): Flow<List<TaskEvent>>
@@ -632,8 +662,9 @@ interface EventRepository {
     suspend fun history(conversationId: String): List<TaskEvent>
 
     /**
-     * Tasks with no events or whose last event is nonterminal ([TaskEvent.needsRecovery]). Finished, failed,
-     * cancelled and [TaskEvent.Unknown]-ending tasks are not listed.
+     * Tasks with no events or whose last event is nonterminal ([TaskEvent.needsRecovery]), with what their row stored. Finished,
+     * failed, cancelled and [TaskEvent.Unknown]-ending tasks are not listed. At start [TaskRunner] restores the ones whose last
+     * event is an unanswered approval request and ends the others (AD-22).
      */
     suspend fun unfinishedTasks(): List<UnfinishedTask>
 }

@@ -88,6 +88,84 @@ class SkillInstallationTest {
         assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
     }
 
+    // AD-22: the install card of the Skills screen survives the death of the app, and the install needs no model call.
+    @Test
+    fun aSkillsScreenInstallCardIsRestoredAfterARestartAndInstallsOnceWithoutAModelCall() = runTest {
+        val fixture = Fixture(this)
+        fixture.events.keepsRowDetails = true
+        val firstScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext.job))
+        val first = fixture.runner(scope = firstScope)
+        val task = fixture.install(first, chat.conversationId, sample)
+        runCurrent()
+        val card = fixture.events.of(task).filterIsInstance<TaskEvent.ApprovalRequested>().single()
+        val size = fixture.events.of(task).size
+        firstScope.cancel()
+        runCurrent()
+
+        val second = fixture.runner()
+        runCurrent()
+        assertEquals(card, second.pendingApprovals.value.values.single().event)
+        assertEquals(setOf(chat.conversationId), second.pendingConversations.value)
+        assertEquals(size, fixture.events.of(task).size)
+        assertEquals(0, fixture.store.writes)
+        fixture.assertNoDispatch()
+
+        assertTrue(second.resolve(card.approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+
+        assertEquals(1, fixture.store.writes)
+        assertEquals(sample.digest, fixture.store.open().active().single().digest)
+        val results = fixture.events.of(task).filterIsInstance<TaskEvent.ToolResult>()
+        assertEquals(listOf(card.approval.call.call.id), results.map { it.callId })
+        assertIs<TaskEvent.TaskFinished>(fixture.events.of(task).last())
+        fixture.assertNoDispatch()
+
+        // The install is over: a third start restores nothing and installs nothing.
+        val third = fixture.runner()
+        runCurrent()
+        assertTrue(third.pendingApprovals.value.isEmpty())
+        assertEquals(1, fixture.store.writes)
+    }
+
+    @Test
+    fun aRestoredSkillsScreenCardForAPlanThatChangedFailsApprovalChangedAndInstallsNothing() = runTest {
+        val fixture = Fixture(this)
+        fixture.events.keepsRowDetails = true
+        val firstScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext.job))
+        val task = fixture.install(fixture.runner(scope = firstScope), chat.conversationId, sample)
+        runCurrent()
+        firstScope.cancel()
+        runCurrent()
+        fixture.plans.stage(chat.conversationId, artifact(description = "replaced"), SkillArtifact.LOCAL_SOURCE)
+
+        val second = fixture.runner()
+        runCurrent()
+        assertTrue(second.resolve(second.approvalId(), ApprovalDecision.APPROVE))
+        runCurrent()
+
+        assertEquals(FailureReason.APPROVAL_CHANGED, fixture.events.failure(task))
+        assertEquals(0, fixture.store.writes)
+        fixture.assertNoDispatch()
+    }
+
+    @Test
+    fun aSkillsScreenCardIsInterruptedWhenItsPlansCannotBeReadAnyMore() = runTest {
+        val fixture = Fixture(this)
+        fixture.events.keepsRowDetails = true
+        val firstScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext.job))
+        val task = fixture.install(fixture.runner(scope = firstScope), chat.conversationId, sample)
+        runCurrent()
+        firstScope.cancel()
+        runCurrent()
+
+        val second = fixture.runner(withPlans = false)
+        runCurrent()
+
+        assertTrue(second.pendingApprovals.value.isEmpty())
+        assertEquals(FailureReason.INTERRUPTED, fixture.events.failure(task))
+        assertEquals(0, fixture.store.writes)
+    }
+
     // AD-21 supersedes 6.3: the pinned message is now the skill index, never the SKILL.md body.
     @Test
     fun approvedRevisionSurvivesReopenAsPinnedIndexButNotAsHistory() = runTest {
@@ -944,13 +1022,20 @@ class SkillInstallationTest {
     }
 
     private class DurableEvents : EventRepository {
+        private class Row(val workspaceId: String?, val maxLlmCalls: Int?, val kind: TaskKind?)
+
         private val conversations = mutableMapOf<String, String>()
+        private val rows = mutableMapOf<String, Row>()
+
+        /** True stores the task row's limit and kind, as the database does since the version that restores approvals (AD-22). */
+        var keepsRowDetails = false
         private val log = MutableStateFlow<List<Pair<String, String>>>(emptyList())
         var nextId = 0
         var beforeAppend: (TaskEvent) -> Unit = {}
 
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
             conversations[taskId] = request.conversationId
+            rows[taskId] = Row(workspaceId, maxLlmCalls, kind)
             return true
         }
 
@@ -963,7 +1048,11 @@ class SkillInstallationTest {
         override fun observe(conversationId: String) = log.map { read(it, conversationId) }
         override suspend fun history(conversationId: String) = read(log.value, conversationId)
         override suspend fun unfinishedTasks() = conversations.mapNotNull { (task, conversation) ->
-            if (of(task).lastOrNull()?.needsRecovery == false) null else UnfinishedTask(task, conversation)
+            when {
+                of(task).lastOrNull()?.needsRecovery == false -> null
+                !keepsRowDetails -> UnfinishedTask(task, conversation)
+                else -> rows.getValue(task).let { UnfinishedTask(task, conversation, Origin.User, it.workspaceId, it.maxLlmCalls, it.kind) }
+            }
         }
 
         fun of(task: String) = read(log.value, conversations.getValue(task)).filter { it.taskId == task }

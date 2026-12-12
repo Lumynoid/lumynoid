@@ -65,6 +65,10 @@ internal data class TaskEntity(
     val origin: String,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "run_key") val runKey: String? = null,
+    /** The task's AI call limit when it was created; null for a row from before it was stored (AD-22). */
+    @ColumnInfo(name = "max_llm_calls") val maxLlmCalls: Int? = null,
+    /** [dev.lusalhi.lumynoid.core.TaskKind.wireName]; null for a row from before it was stored (AD-22). */
+    val kind: String? = null,
 )
 
 @Entity(
@@ -107,7 +111,10 @@ internal data class TaskEventEntity(
 internal data class TaskLastEventRow(
     @ColumnInfo(name = "task_id") val taskId: String,
     @ColumnInfo(name = "conversation_id") val conversationId: String,
+    @ColumnInfo(name = "workspace_id") val workspaceId: String?,
     val origin: String,
+    @ColumnInfo(name = "max_llm_calls") val maxLlmCalls: Int?,
+    val kind: String?,
     @ColumnInfo(name = "last_payload") val lastPayload: String?,
 )
 

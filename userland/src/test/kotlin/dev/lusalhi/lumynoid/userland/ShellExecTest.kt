@@ -1,11 +1,16 @@
 package dev.lusalhi.lumynoid.userland
 
 import dev.lusalhi.lumynoid.core.RiskAssessment
+import dev.lusalhi.lumynoid.core.TaskEvent
+import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.Tool
+import dev.lusalhi.lumynoid.core.ToolApproval
+import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
+import dev.lusalhi.lumynoid.core.parseToolArguments
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -595,6 +600,34 @@ class ShellExecTest {
         assertTrue(calls.isEmpty())
         assertTrue(tool(plans()).describe(args("ls")) != tool(plans()).describe(args("ls -l")))
         assertTrue(tool(plans()).describe(args(timeout = 10)) != tool(plans()).describe(args(timeout = 11)))
+    }
+
+    // AD-22: a card that comes back after the app died is checked against its stored JSON, so the description rebuilt from the
+    // stored arguments must equal the stored one, whatever the command holds.
+    @Test
+    fun theCardStoredInTheLogEqualsTheOneRebuiltFromItsStoredArguments() {
+        installRoot()
+        val shell = tool(plans())
+        val commands = listOf(
+            "ls",
+            "cd src && for f in *.py; do\n  python3 \"\$f\" | tee 'out \\ 1.txt'\ndone",
+            "echo \"héllo \\u00e9 \ud83d\ude00\" > notes.txt\tdone",
+        )
+        for (command in commands) {
+            for (arguments in listOf(args(command), args(command, cwd = "src", timeout = 45))) {
+                val call = TaskEvent.RequestedToolCall(
+                    ToolCall("call-1", "shell_exec", arguments.toString()),
+                    shell.describe(arguments).let { it.copy(args = it.args.toMap()) },
+                )
+                val event = TaskEvent.ApprovalRequested("ev", "task", 1L, ToolApproval("ap", call, shell.assess(arguments), 2L))
+                val stored = (TaskEventJson.decode(TaskEventJson.encode(event)) as TaskEvent.ApprovalRequested).approval
+                val rebuilt = parseToolArguments(stored.call.call.argsJson)!!
+                // After a restart the rebuilt side is a tool of a new snapshot, not the one that made the card.
+                val afterRestart = tool(plans())
+                assertEquals(command, stored.call.description, afterRestart.describe(rebuilt))
+                assertEquals(command, stored.risk, afterRestart.assess(rebuilt))
+            }
+        }
     }
 
     // --- tool visibility

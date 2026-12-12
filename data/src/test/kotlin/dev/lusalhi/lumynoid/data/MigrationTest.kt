@@ -424,6 +424,46 @@ class MigrationTest {
     }
 
     @Test
+    fun v12AddsTheCallLimitAndKindOfTasksAndKeepsEveryOldTaskWithoutThem() = runTest {
+        helper.createDatabase(11).use { v11 ->
+            v11.execSQL("INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) VALUES ('c1', 1, 'Chat', NULL, 0)")
+            v11.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, run_key) VALUES ('t1', 'c1', 'w1', '{\"type\":\"user\"}', 5, 'k1')")
+        }
+
+        helper.runMigrationsAndValidate(12, listOf(MIGRATION_11_12)).use { v12 ->
+            // An old task has no limit and no kind, so a restart still ends it as interrupted (AD-22).
+            assertEquals(
+                listOf(listOf<String?>("t1", "c1", "w1", "5", "k1", null, null)),
+                v12.rows("SELECT id, conversation_id, workspace_id, created_at, run_key, max_llm_calls, kind FROM task"),
+            )
+            v12.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, max_llm_calls, kind) VALUES ('t2', 'c1', NULL, 'user', 6, 256, 'conversation')")
+            assertEquals(
+                listOf(listOf<String?>("t2", "256", "conversation")),
+                v12.rows("SELECT id, max_llm_calls, kind FROM task WHERE id = 't2'"),
+            )
+        }
+    }
+
+    @Test
+    fun theChainFromV9ReachesV12WithItsDataIntact() = runTest {
+        helper.createDatabase(9).use { v9 ->
+            v9.execSQL("INSERT INTO model_profile (provider_id, model_id, supports_tools, context_limit) VALUES ('p', 'm', 1, 8192)")
+            v9.execSQL("INSERT INTO project (id, name, workspace_id, instructions, deleting) VALUES ('p1', 'One', 'w1', '', 0)")
+            v9.execSQL("INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) VALUES ('c1', 1, 'Chat', 'p1', 0)")
+            v9.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at) VALUES ('t1', 'c1', 'w1', 'user', 5)")
+        }
+
+        helper.runMigrationsAndValidate(12, listOf(MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)).use { v12 ->
+            assertEquals(listOf(listOf<String?>("m", "8192", null, null)), v12.rows("SELECT model_id, context_limit, learned_context_limit, manual_context_limit FROM model_profile"))
+            assertEquals(emptyList(), v12.rows("SELECT * FROM project_tool_rule"))
+            assertEquals(
+                listOf(listOf<String?>("t1", "c1", "w1", null, null)),
+                v12.rows("SELECT id, conversation_id, workspace_id, max_llm_calls, kind FROM task"),
+            )
+        }
+    }
+
+    @Test
     fun theChainFromV9ReachesV11WithItsDataIntact() = runTest {
         helper.createDatabase(9).use { v9 ->
             v9.execSQL(

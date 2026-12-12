@@ -381,8 +381,10 @@ class ChatViewModel internal constructor(
         notifications.openedTarget = null
         viewModelScope.launch {
             initialized.join()
+            // A notification can be tapped before the runner has rebuilt the cards of the previous run (AD-22).
+            val navigation = resolveTappedApproval(graph.runner, target)
             conversationLock.withLock {
-                when (val navigation = resolveApprovalNavigation(target, graph.runner.pendingApprovals.value)) {
+                when (navigation) {
                     is ApprovalNavigation.FocusCard -> {
                         openConversation(navigation.conversationId)
                         approvalFocus.value = ApprovalFocus(navigation.eventId)

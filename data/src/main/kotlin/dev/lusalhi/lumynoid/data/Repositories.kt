@@ -28,6 +28,7 @@ import dev.lusalhi.lumynoid.core.StopReason
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
+import dev.lusalhi.lumynoid.core.TaskKind
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.TaskScheduleJson
@@ -47,7 +48,14 @@ internal class RoomEventRepository(
     private val blobs: EventBlobStore,
 ) : EventRepository {
 
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?): Boolean {
+    override suspend fun createTask(
+        taskId: String,
+        request: TaskRequest,
+        at: Long,
+        workspaceId: String?,
+        maxLlmCalls: Int?,
+        kind: TaskKind?,
+    ): Boolean {
         return when (
             dao.createTaskAtomically(
                 id = taskId,
@@ -56,6 +64,8 @@ internal class RoomEventRepository(
                 origin = TaskEventJson.json.encodeToString(Origin.serializer(), request.origin),
                 createdAt = at,
                 runKey = request.runKey,
+                maxLlmCalls = maxLlmCalls,
+                kind = kind?.wireName,
             )
         ) {
             LumynoidDao.TASK_INSERTED -> true
@@ -140,7 +150,9 @@ internal class RoomEventRepository(
             val origin = runCatching {
                 TaskEventJson.json.decodeFromString(Origin.serializer(), row.origin)
             }.getOrDefault(Origin.User)
-            UnfinishedTask(row.taskId, row.conversationId, origin)
+            UnfinishedTask(
+                row.taskId, row.conversationId, origin, row.workspaceId, row.maxLlmCalls, TaskKind.fromWireName(row.kind),
+            )
         }
 
     private suspend fun TaskEventEntity.toEvent(): TaskEvent = try {

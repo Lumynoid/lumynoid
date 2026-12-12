@@ -15,10 +15,13 @@ import dev.lusalhi.lumynoid.core.PendingApproval
 import dev.lusalhi.lumynoid.core.TaskRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -76,6 +79,21 @@ internal fun approvalNotificationContent(
     return ApprovalNotificationContent(title = title, text = toolTitleText)
 }
 
+/**
+ * What the notifications follow: no approvals at all until recovery is done, then the approvals. Before that the approvals are
+ * still empty, and a notification of a card that comes back is not stale (AD-22): cancelling it would take away the way back.
+ */
+internal fun approvalsAfterRecovery(runner: TaskRunner): Flow<Map<String, PendingApproval>> = flow {
+    runner.awaitRecovery()
+    emitAll(runner.pendingApprovals)
+}
+
+/** Where a tapped notification leads: nothing is read before recovery is done, so a card that came back is found (AD-22). */
+internal suspend fun resolveTappedApproval(runner: TaskRunner, target: ApprovalTarget): ApprovalNavigation? {
+    runner.awaitRecovery()
+    return resolveApprovalNavigation(target, runner.pendingApprovals.value)
+}
+
 internal fun hasUnsettledApprovals(pendingIds: Set<String>, settledIds: Set<String>): Boolean =
     pendingIds.any { it !in settledIds }
 
@@ -116,7 +134,7 @@ internal class ApprovalNotifications(
             val posted = runCatching {
                 manager.activeNotifications.filter { it.id == ID }.mapNotNull { it.tag }.toMutableSet()
             }.getOrElse { mutableSetOf() }
-            combine(runner.pendingApprovals, permissionChecks) { pending, _ -> pending }.collect { pending ->
+            combine(approvalsAfterRecovery(runner), permissionChecks) { pending, _ -> pending }.collect { pending ->
                 try {
                     createChannel()
                     val allowed = isPostingAllowed()
