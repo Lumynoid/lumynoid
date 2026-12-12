@@ -54,11 +54,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Composition root (AD-1): the only place adapters are assembled, by hand and without a DI framework. */
 class AppGraph(private val application: Application) {
     /** Plain chats' scratch workspaces (AD-27): deleted with their chat and swept at start. */
     private val chatWorkspaces = UserlandRuntime.chatWorkspaces(application)
+
+    /** Moves the files of a message into its workspace (AD-33). It needs no Linux runtime; the chat only offers files when the runtime exists. */
+    private val attachmentPort = UserlandRuntime.attachments(application)
+
+    /** Where picked files wait until the message is accepted; this run's own folder (AD-33). */
+    internal val attachmentStaging = AttachmentStaging(application.cacheDir)
+
+    /** Runs a Save that must outlive the screen that started it, so a recreated activity cannot cut the file short (AD-33). */
+    internal val exportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val startedAtMillis = System.currentTimeMillis()
+    private val sweptTransientFiles = AtomicBoolean(false)
+
+    /**
+     * Deletes the staged files and share copies that earlier runs left behind (AD-33). Main process only, once, off the caller's
+     * thread, and never what this run made: its staging folder has its own name, and its share copies are newer than the start.
+     */
+    internal fun sweepTransientFiles() {
+        if (Application.getProcessName() != application.packageName) return
+        if (!sweptTransientFiles.compareAndSet(false, true)) return
+        exportScope.launch {
+            runCatching { attachmentStaging.sweepEarlierRuns() }
+            runCatching { sweepExports(File(application.cacheDir, EXPORT_FOLDER), startedAtMillis) }
+        }
+    }
 
     val data: LumynoidData = LumynoidData(
         application,
@@ -259,6 +285,7 @@ class AppGraph(private val application: Application) {
             skillPlans = data.skillPlans,
             beforeAdmission = ::sweepChatWorkspaces,
             zoneId = { ZoneId.systemDefault().id },
+            attachmentPort = attachmentPort,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
     val runner: TaskRunner get() = runnerHandle.value

@@ -1,7 +1,9 @@
 package dev.lusalhi.lumynoid.app
 
 import android.app.Application
+import android.content.ContentResolver
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.Toast
@@ -11,6 +13,10 @@ import androidx.lifecycle.viewModelScope
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
+import dev.lusalhi.lumynoid.core.AttachmentException
+import dev.lusalhi.lumynoid.core.AttachmentFailure
+import dev.lusalhi.lumynoid.core.AttachmentLimits
+import dev.lusalhi.lumynoid.core.StagedAttachment
 import dev.lusalhi.lumynoid.core.BackgroundProcess
 import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.ContinueTask
@@ -33,6 +39,7 @@ import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.TaskSchedule
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -59,6 +66,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -105,6 +113,12 @@ data class ChatState(
     val processes: List<BackgroundProcess> = emptyList(),
     /** The user allowed all shell commands in the open conversation; the chat shows it with Revoke (AD-29). */
     val shellGrant: Boolean = false,
+    /** The picked files waiting in the open composer; they go with the next message (AD-33). */
+    val attachments: List<StagedAttachment> = emptyList(),
+    /** False until the Linux runtime is known to exist: without it the agent has no tool to read a file, so the chat offers none. */
+    val canAttach: Boolean = false,
+    /** Picked files are still being copied for the open composer; Send waits until they are all in. */
+    val addingFiles: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -132,6 +146,10 @@ class ChatViewModel internal constructor(
     }
 
     private val conversation = MutableStateFlow(newDraft())
+    /** Every composer this run has shown, so a picker result is only given to one that is still alive here. */
+    private val openedComposers = mutableSetOf(conversation.value.composerKey)
+    /** Chats promoted from a draft in this run, by saved ID: each keeps the composer key of its draft, so its waiting files stay with it. */
+    private val promotedComposers = mutableMapOf<String, String>()
     private val projectPageId = MutableStateFlow<String?>(null)
     private val deletingProjects = MutableStateFlow<Set<String>>(emptySet())
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
@@ -290,16 +308,39 @@ class ChatViewModel internal constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), null)
 
+    /** Whether the Linux runtime exists, read off the main thread because the first read may build it. */
+    private val runtimeAvailable: Deferred<Boolean> = viewModelScope.async(Dispatchers.IO) {
+        try {
+            graph.userland != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+    private val canAttach = flow { emit(runtimeAvailable.await()) }.onStart { emit(false) }
+
+    /** Picked files per composer, in the order they were picked. Kept only in memory: they are lost with the app (AD-33). */
+    private val stagedFiles = MutableStateFlow<ComposerFiles>(emptyMap())
+    private val stagingLock = Mutex()
+    private val chatAttachments = combine(conversation, stagedFiles) { chat, all -> all[chat.composerKey].orEmpty() }.distinctUntilChanged()
+    /** Composer keys with files being copied, with how many picks are copying: Send is refused for them. */
+    private val copyingFiles = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val addingFiles = combine(conversation, copyingFiles) { chat, copying -> chat.composerKey in copying }.distinctUntilChanged()
+
     // Read against the same state's conversationId, so the strip and Revoke always speak about the chat in the header.
-    val state: StateFlow<ChatState> = combine(chatState, skills, taskLimit, chatProcesses, grants) { chat, skills, taskLimit, processes, grants ->
+    private val chatExtras = combine(chatState, skills, taskLimit, chatProcesses, grants) { chat, skills, taskLimit, processes, grants ->
         chat.copy(
             skills = skills, taskLimit = taskLimit, processes = processes,
             shellGrant = chat.conversationId?.let { it in grants } == true,
         )
+    }
+    val state: StateFlow<ChatState> = combine(chatExtras, chatAttachments, canAttach, addingFiles) { chat, attachments, canAttach, adding ->
+        chat.copy(attachments = attachments, canAttach = canAttach, addingFiles = adding)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
-        graph.data.conversations.latest()?.let { conversation.value = savedChat(it.id) }
+        graph.data.conversations.latest()?.let { selectChat(savedChat(it.id)) }
         screen.value = if (refreshConfigured()) Screen.CHAT else Screen.PROVIDER
     }
 
@@ -785,8 +826,8 @@ class ChatViewModel internal constructor(
 
     private fun savedChat(id: String): ChatSelection {
         val promotion = savedState.get<Bundle>(PROMOTED_COMPOSER)
-        val composerKey = promotion?.takeIf { it.getString(PROMOTED_CHAT_ID) == id }?.getString(COMPOSER_KEY)
-        return ChatSelection(id, composerKey = composerKey ?: id)
+        val restored = promotion?.takeIf { it.getString(PROMOTED_CHAT_ID) == id }?.getString(COMPOSER_KEY)
+        return ChatSelection(id, composerKey = composerKeyFor(promotedComposers, id, restored))
     }
 
     private fun startConversation(projectId: String?) {
@@ -796,6 +837,7 @@ class ChatViewModel internal constructor(
     }
 
     private fun selectChat(selection: ChatSelection) {
+        openedComposers += selection.composerKey
         conversation.value = selection
     }
 
@@ -914,15 +956,110 @@ class ChatViewModel internal constructor(
         }
     }
 
+    /**
+     * Sends the text with the files waiting in this composer. A message may be files only. The files are forgotten only when the
+     * message is accepted; when it is not, the runner has put them back in the staging folder, so the chips stay valid.
+     */
     fun send(text: String, onComplete: (Boolean) -> Unit = {}) {
         val input = text.trim()
-        if (input.isEmpty() || !providerConfigured.value) {
+        val key = conversation.value.composerKey
+        val files = stagedFiles.value[key].orEmpty()
+        // Files still being copied would be left out of the message without a word.
+        if ((input.isEmpty() && files.isEmpty()) || !providerConfigured.value || key in copyingFiles.value) {
             onComplete(false)
             return
         }
-        submitConversationAction(input, R.string.chat_send_failed, onComplete = onComplete) { runner, id ->
-            runner.submit(TaskRequest(Origin.User, id, input))
+        val title = input.ifEmpty { files.first().name }
+        val done: (Boolean) -> Unit = { accepted ->
+            if (accepted) forgetStaged(key, files)
+            onComplete(accepted)
         }
+        submitConversationAction(title, R.string.chat_send_failed, onComplete = done) { runner, id ->
+            runner.submit(TaskRequest(Origin.User, id, input, attachments = files))
+        }
+    }
+
+    /** Takes [files] out of the composer [key]'s list, without deleting them: the runner moved them into the workspace. */
+    private fun forgetStaged(key: String, files: List<StagedAttachment>) {
+        stagedFiles.update { it.without(key, files) }
+    }
+
+    /**
+     * The files the user picked for the open composer. Each is copied into the staging folder with the limits of AD-33 (25 MiB
+     * counted while copying, 10 per message with the waiting ones), and one that does not fit is refused with a message.
+     * [launchedFor] is the composer that opened the picker: after Android closed the app behind it, that chat may be gone.
+     */
+    internal fun attachFiles(uris: List<Uri>, launchedFor: String?) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            // After Android closed the app behind the picker, the result arrives before the start has chosen the open chat.
+            initialized.join()
+            val key = pickerTarget(launchedFor, conversation.value.composerKey, openedComposers)
+            if (key == null) {
+                Toast.makeText(getApplication(), R.string.chat_attach_chat_closed, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            copyingFiles.update { it + (key to ((it[key] ?: 0) + 1)) }
+            try {
+                copyPicked(uris, key)
+            } finally {
+                copyingFiles.update { copying ->
+                    val left = (copying[key] ?: 1) - 1
+                    if (left <= 0) copying - key else copying + (key to left)
+                }
+            }
+        }
+    }
+
+    private suspend fun copyPicked(uris: List<Uri>, key: String) {
+        stagingLock.withLock {
+            val resolver = getApplication<Application>().contentResolver
+            val room = attachmentRoom(stagedFiles.value[key].orEmpty().size, uris.size)
+            if (room < uris.size) {
+                Toast.makeText(
+                    getApplication(), getApplication<Application>().getString(R.string.chat_attach_too_many, AttachmentLimits.MAX_FILES),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            for (uri in uris.take(room)) {
+                val name = withContext(Dispatchers.IO) { pickedName(resolver, uri) }
+                try {
+                    val staged = withContext(Dispatchers.IO) {
+                        resolver.openInputStream(uri)?.use { graph.attachmentStaging.copy(it, name, resolver.getType(uri)) }
+                            ?: throw IOException("The provider gave no stream")
+                    }
+                    stagedFiles.update { it.with(key, staged) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val message = if (e is StagingRefused && e.tooBig) {
+                        getApplication<Application>().getString(
+                            R.string.chat_attach_too_big, name, AttachmentLimits.MAX_FILE_BYTES / (1024 * 1024),
+                        )
+                    } else {
+                        getApplication<Application>().getString(R.string.chat_attach_unreadable, name)
+                    }
+                    Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** The picked document's own name, or a plain one; it is only ever shown and cleaned later, never used as a path here. */
+    private fun pickedName(resolver: ContentResolver, uri: Uri): String {
+        val shown = try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        } catch (_: Exception) {
+            null
+        }
+        return shown?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "attachment"
+    }
+
+    /** The chip's remove: drops the file from the open composer and deletes it from the staging folder. */
+    internal fun removeAttachment(file: StagedAttachment) {
+        val key = conversation.value.composerKey
+        forgetStaged(key, listOf(file))
+        viewModelScope.launch(Dispatchers.IO) { runCatching { graph.attachmentStaging.delete(file) } }
     }
 
     /** The Continue button: a new task that starts from the one that stopped at its limit. A double tap finds the run key taken. */
@@ -962,22 +1099,30 @@ class ChatViewModel internal constructor(
                     if (conversation.value === selection && selection.id == null) {
                         // Only the current composer's text is saveable; retain its draft key
                         // in case startup selects this same saved chat after state restoration.
+                        promotedComposers[id] = selection.composerKey
                         savedState[PROMOTED_COMPOSER] = Bundle().apply {
                             putString(PROMOTED_CHAT_ID, id)
                             putString(COMPOSER_KEY, selection.composerKey)
                         }
-                        conversation.value = ChatSelection(id, composerKey = selection.composerKey, pickerScope = selection.pickerScope)
+                        selectChat(ChatSelection(id, composerKey = selection.composerKey, pickerScope = selection.pickerScope))
                     }
                     true
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    Toast.makeText(getApplication(), failureMessage, Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    val message = if (e is AttachmentException) attachmentFailureMessage(e.failure) else failureMessage
+                    Toast.makeText(getApplication(), message, if (e is AttachmentException) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
                     false
                 }
                 onComplete(accepted)
             }
         }
+    }
+
+    private fun attachmentFailureMessage(failure: AttachmentFailure): Int = when (failure) {
+        AttachmentFailure.NOT_A_FOLDER -> R.string.chat_attach_folder
+        AttachmentFailure.TOO_BIG, AttachmentFailure.TOO_MANY, AttachmentFailure.UNREADABLE, AttachmentFailure.FAILED ->
+            R.string.chat_attach_failed
     }
 
     override fun onCleared() {

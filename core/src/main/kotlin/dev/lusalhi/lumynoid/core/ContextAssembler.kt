@@ -129,7 +129,7 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
 
     fun project(includeAnswer: Boolean): MutableList<LlmMessage> =
         ArrayList<LlmMessage>().apply {
-            add(LlmMessage(Role.USER, user.text + SentLine.of(user)))
+            add(LlmMessage(Role.USER, user.text + AttachmentLine.of(user) + SentLine.of(user)))
             tools?.let { rounds ->
                 for (request in rounds.requests) {
                     if (request.calls.isEmpty() || request.calls.any { it.call.id !in rounds.results }) continue
@@ -212,6 +212,32 @@ private fun List<LlmMessage>.withReasoningThatFits(spare: Long, allowed: Boolean
             message
         } else {
             message.copy(reasoning = null)
+        }
+    }
+}
+
+/**
+ * The lines that tell the model which files the user attached (AD-33): after the user's text and before the sent-time line. They
+ * come from the stored message only, so history never changes; the last line is fixed text, so it stays the same when the tools of
+ * a later task differ. Names are data and have their control characters replaced, so none can start a line of its own.
+ */
+internal object AttachmentLine {
+    const val HEADER = "[Attached by the user, saved by the app in the workspace]"
+    const val FOOTER = "[shell_read_file reads text files up to 256 KiB; commands see them under /workspace/]"
+
+    private val control = Regex("[\\p{Cntrl}\\u2028\\u2029]")
+
+    fun of(message: TaskEvent.UserMessage): String {
+        if (message.attachments.isEmpty()) return ""
+        return buildString {
+            // A message of files only has no text for the block to follow.
+            if (message.text.isNotEmpty()) append('\n')
+            append(HEADER)
+            for (file in message.attachments) {
+                append("\n- ").append(file.path.replace(control, " ")).append(" (")
+                    .append(file.mediaType.replace(control, " ")).append(", ").append(file.size).append(" bytes)")
+            }
+            append('\n').append(FOOTER)
         }
     }
 }
@@ -334,4 +360,8 @@ object ConversationTitle {
         val collapsed = line.replace(Regex("\\s+"), " ")
         return if (collapsed.length > MAX_LENGTH) collapsed.take(MAX_LENGTH).trimEnd() + "…" else collapsed
     }
+
+    /** The title of a message that may carry only files: its text when it has any, else the first attached file's name. */
+    fun of(text: String, attachments: List<Attachment>): String =
+        from(text).ifEmpty { attachments.firstOrNull()?.let { from(it.name) }.orEmpty() }
 }

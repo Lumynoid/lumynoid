@@ -5,6 +5,7 @@ import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
+import dev.lusalhi.lumynoid.core.Attachment
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import kotlinx.coroutines.flow.Flow
@@ -254,10 +255,12 @@ internal interface LumynoidDao {
     suspend fun insertEventIfConversationExists(id: String, taskId: String, conversationId: String, at: Long, payload: String): Long
 
     @Transaction
-    suspend fun insertUserMessage(id: String, taskId: String, conversationId: String, at: Long, payload: String, text: String): Long {
+    suspend fun insertUserMessage(
+        id: String, taskId: String, conversationId: String, at: Long, payload: String, text: String, attachments: List<Attachment> = emptyList(),
+    ): Long {
         val rowId = insertEventIfConversationExists(id, taskId, conversationId, at, payload)
         if (rowId != -1L && isUntitled(conversationId)) {
-            val title = ConversationTitle.from(text)
+            val title = ConversationTitle.of(text, attachments)
             if (title.isNotEmpty()) setTitle(conversationId, title)
         }
         return rowId

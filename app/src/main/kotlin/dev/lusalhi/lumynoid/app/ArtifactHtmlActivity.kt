@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,8 +61,12 @@ class ArtifactHtmlActivity : ComponentActivity() {
             LumynoidTheme {
                 Surface(Modifier.fillMaxSize(), color = LumynoidTheme.colors.bg, contentColor = LumynoidTheme.colors.text) {
                     val file = published
+                    // The stored place of the file is the one this activity was started with.
+                    val export = rememberArtifactExport { intent.getIntExtra(ARTIFACT_INDEX, -1).takeIf { it >= 0 } }
                     if (file != null && networkDenied) {
-                        HtmlFilePreview(file.artifact, file.workspace, ::finish)
+                        CompositionLocalProvider(LocalArtifactExport provides export) {
+                            HtmlFilePreview(file.artifact, file.workspace, ::finish)
+                        }
                     } else {
                         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                             PreviewTopBar(file?.artifact?.path.orEmpty(), ::finish)
@@ -70,7 +75,13 @@ class ArtifactHtmlActivity : ComponentActivity() {
                                     CircularProgressIndicator(color = LumynoidTheme.colors.signal)
                                 }
                                 file == null -> PreviewUnavailable(R.string.preview_unavailable, ::finish, Modifier.weight(1f))
-                                else -> PreviewUnavailable(R.string.preview_sandbox_unavailable, ::finish, Modifier.weight(1f))
+                                else -> {
+                                    // The file was found, so the user can still take it out even though it cannot be shown here.
+                                    CompositionLocalProvider(LocalArtifactExport provides export) {
+                                        ExportActions(file.artifact, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+                                    }
+                                    PreviewUnavailable(R.string.preview_sandbox_unavailable, ::finish, Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -128,6 +139,7 @@ private fun HtmlFilePreview(file: ArtifactIdentity, workspace: WorkspacePreview,
     var javascript by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         PreviewTopBar(file.path, onClose)
+        ExportActions(file, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
         key(javascript) {
             var unavailable by remember { mutableStateOf(false) }
             if (unavailable) {

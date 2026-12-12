@@ -72,6 +72,7 @@ import java.util.Locale
 internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_read_file" -> R.string.tool_read_file
     "shell_create_file" -> R.string.tool_create_file
+    "shell_show_file" -> R.string.tool_show_file
     "shell_replace_file" -> R.string.tool_replace_file
     // History only: tools removed in 9.11 whose rows old chats still hold.
     "shell_npm_install" -> R.string.tool_npm_install
@@ -278,7 +279,7 @@ internal fun activityStatus(row: ChatRow.Activity, runningTaskId: String?): Acti
 
 /** Every card key that [toolTitle] names. A new tool needs an entry in both. */
 internal val TOOL_CARD_KEYS = listOf(
-    "shell_read_file", "shell_create_file", "shell_replace_file",
+    "shell_read_file", "shell_create_file", "shell_replace_file", "shell_show_file",
     // History only: tools removed in 9.11 whose rows old chats still hold.
     "shell_npm_install", "shell_run_script",
     "runtime_setup", "runtime_probe",
@@ -308,6 +309,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     "shell_read_file" -> R.drawable.ic_lucide_file_text
     "shell_create_file" -> R.drawable.ic_lucide_file_plus
     "shell_replace_file" -> R.drawable.ic_lucide_pencil
+    "shell_show_file" -> R.drawable.ic_lucide_eye
     // shell_npm_install and shell_run_script are history only (removed in 9.11).
     "shell_npm_install", "package_install", PACKAGE_CARD_INSTALL_WORKSPACE -> R.drawable.ic_lucide_package
     "shell_run_script", "package_run", SHELL_EXEC_CARD, SHELL_PROCESS_START_CARD -> R.drawable.ic_lucide_square_terminal

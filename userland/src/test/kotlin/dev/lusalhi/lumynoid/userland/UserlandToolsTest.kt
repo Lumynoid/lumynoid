@@ -201,6 +201,7 @@ class UserlandToolsTest {
     fun aPlainChatGetsSetupProbeTheFileToolsAndTheFivePackageTools() {
         val expected = listOf(
             "shell_runtime_setup", "shell_runtime_probe", "shell_read_file", "shell_create_file", "shell_replace_file",
+            "shell_show_file",
             "shell_package_plan", "shell_package_install", "shell_package_remove_plan", "shell_package_remove", "shell_exec",
             "shell_process_start", "shell_process_logs", "shell_process_list", "shell_process_stop",
         )

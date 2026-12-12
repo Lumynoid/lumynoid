@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.lusalhi.lumynoid.core.MediaTypes
 import java.nio.charset.CharacterCodingException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -50,6 +51,24 @@ import kotlinx.coroutines.withContext
 /** The bordered row that opens a published file's offline preview: eye, "Offline preview · file name", then "Open". */
 @Composable
 internal fun PreviewCard(artifact: ArtifactIdentity, onOpen: (ArtifactIdentity) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        PreviewRow(artifact, onOpen)
+        ExportActions(artifact)
+    }
+}
+
+/** Share and Save of one file: only the user's tap starts either, and the app finds the file through its stored event (AD-33). */
+@Composable
+internal fun ExportActions(artifact: ArtifactIdentity, modifier: Modifier = Modifier) {
+    val export = LocalArtifactExport.current ?: return
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SmallPill(stringResource(R.string.preview_share), { export.share(artifact) }, icon = R.drawable.ic_lucide_share_2)
+        SmallPill(stringResource(R.string.preview_save), { export.save(artifact) }, icon = R.drawable.ic_lucide_download)
+    }
+}
+
+@Composable
+private fun PreviewRow(artifact: ArtifactIdentity, onOpen: (ArtifactIdentity) -> Unit) {
     val colors = LumynoidTheme.colors
     val shape = RoundedCornerShape(10.dp)
     Row(
@@ -77,25 +96,50 @@ internal fun PreviewCard(artifact: ArtifactIdentity, onOpen: (ArtifactIdentity) 
     }
 }
 
+/** What the text dialog found in the file. Only [Text] has content to show. */
+private sealed interface TextPreview {
+    data object Loading : TextPreview
+    data object Unavailable : TextPreview
+
+    /** A file of another type, text over [TEXT_PREVIEW_LIMIT], or bytes that are not UTF-8: it can still be shared or saved. */
+    data object CannotShow : TextPreview
+    class Text(val content: String) : TextPreview
+}
+
+/** The most text the preview shows, the same limit the file tools read (AD-18). */
+internal const val TEXT_PREVIEW_LIMIT = 256 * 1024
+
+/** Text types, and a file of unknown type, are tried as UTF-8 text; a type that is known to be something else is not. */
+internal fun mayShowAsText(mediaType: String): Boolean = MediaTypes.isText(mediaType) || mediaType == MediaTypes.UNKNOWN
+
 @Composable
 internal fun ArtifactTextDialog(artifact: ArtifactIdentity, index: Int, onClose: () -> Unit) {
     val context = LocalContext.current
     val graph = (context.applicationContext as LumynoidApp).graph
-    var loaded by remember(artifact, index) { mutableStateOf(false) }
-    val text by produceState<String?>(null, graph, artifact, index) {
+    val found by produceState<TextPreview>(TextPreview.Loading, graph, artifact, index) {
         value = withContext(Dispatchers.IO) {
-            try {
-                val published = graph.previewArtifact(artifact.conversationId, artifact.resultEventId, index)
-                published?.takeIf { it.artifact == artifact }?.let {
-                    it.workspace.read(it.artifact.path)?.decodeToString(throwOnInvalidSequence = true)
+            val published = graph.previewArtifact(artifact.conversationId, artifact.resultEventId, index)?.takeIf { it.artifact == artifact }
+            val size = published?.workspace?.size(artifact.path)
+            when {
+                published == null || size == null -> TextPreview.Unavailable
+                !mayShowAsText(artifact.mediaType) || size > TEXT_PREVIEW_LIMIT -> TextPreview.CannotShow
+                else -> {
+                    val bytes = published.workspace.read(artifact.path)
+                    if (bytes == null) {
+                        TextPreview.Unavailable
+                    } else {
+                        try {
+                            TextPreview.Text(bytes.decodeToString(throwOnInvalidSequence = true))
+                        } catch (_: CharacterCodingException) {
+                            TextPreview.CannotShow
+                        }
+                    }
                 }
-            } catch (_: CharacterCodingException) {
-                null
             }
         }
-        loaded = true
     }
-    val content = text
+    val result = found
+    val content = (result as? TextPreview.Text)?.content
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -111,16 +155,21 @@ internal fun ArtifactTextDialog(artifact: ArtifactIdentity, index: Int, onClose:
                         )
                     }
                 }
-                when {
-                    !loaded -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                // Copy owns the top bar's one slot, so Share and Save sit in a row of their own.
+                if (result is TextPreview.Text || result is TextPreview.CannotShow) {
+                    ExportActions(artifact, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+                }
+                when (result) {
+                    TextPreview.Loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = LumynoidTheme.colors.signal)
                     }
-                    content == null -> PreviewUnavailable(R.string.preview_unavailable, onClose, Modifier.weight(1f))
-                    else -> PreviewContentCard(Modifier.weight(1f).padding(bottom = 16.dp)) {
-                        if (content.isEmpty()) {
+                    TextPreview.Unavailable -> PreviewUnavailable(R.string.preview_unavailable, onClose, Modifier.weight(1f))
+                    TextPreview.CannotShow -> PreviewUnavailable(R.string.preview_cannot_show, onClose, Modifier.weight(1f))
+                    is TextPreview.Text -> PreviewContentCard(Modifier.weight(1f).padding(bottom = 16.dp)) {
+                        if (result.content.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { PreviewMessage(R.string.preview_empty) }
                         } else {
-                            val chunks = remember(content) { outputChunks(content) }
+                            val chunks = remember(result.content) { outputChunks(result.content) }
                             SelectionContainer(Modifier.fillMaxSize()) {
                                 LazyColumn(contentPadding = PaddingValues(16.dp), modifier = Modifier.fillMaxSize()) {
                                     items(chunks.size) { index ->

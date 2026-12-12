@@ -178,6 +178,16 @@
     <string name="conversation_scheduled_label">Scheduled task conversation</string>
     <string name="conversation_delete_failed">Could not delete the conversation. Try again.</string>
     <string name="chat_send_failed">Could not send the message. Try again.</string>
+    <string name="chat_attach">Attach files</string>
+    <string name="chat_attach_remove">Remove %1$s</string>
+    <string name="chat_attach_adding">Adding files…</string>
+    <string name="chat_attach_chat_closed">That chat is no longer open. Pick the files again.</string>
+    <string name="chat_attach_too_many">You can attach up to %1$d files to a message. The first ones were kept.</string>
+    <string name="chat_attach_too_big">%1$s is larger than %2$d MB, so it was not attached.</string>
+    <string name="chat_attach_unreadable">%1$s could not be read, so it was not attached.</string>
+    <string name="chat_attach_no_picker">This phone has no app to pick files with.</string>
+    <string name="chat_attach_folder">This chat’s attachments path is not a normal folder, so nothing was sent. Your message and files are still here.</string>
+    <string name="chat_attach_failed">The files could not be attached, so nothing was sent. Your message and files are still here.</string>
     <string name="chat_provider_switched">Switched from %1$s to %2$s: %3$s</string>
     <string name="chat_switch_rate_limited">rate limit reached</string>
     <string name="chat_switch_quota_exhausted">quota exhausted</string>
@@ -398,6 +408,7 @@
 
     <string name="tool_read_file">Read a workspace file</string>
     <string name="tool_create_file">Create a workspace file</string>
+    <string name="tool_show_file">Show a file</string>
     <string name="tool_replace_file">Replace a workspace file</string>
     <!-- History only: titles of tools removed in 9.11 that old chats still show. -->
     <string name="tool_npm_install">Install the bundled npm package</string>
@@ -601,6 +612,15 @@
     <string name="action_status_pending">No result yet</string>
     <string name="action_field_approval">Approval</string>
     <string name="preview_open">Offline preview</string>
+    <string name="preview_share">Share</string>
+    <string name="preview_save">Save</string>
+    <string name="preview_cannot_show">This file cannot be shown here. You can share it or save it to your phone.</string>
+    <string name="export_unavailable">The file is gone or has changed, so nothing was shared or saved.</string>
+    <string name="export_too_big">The file is larger than %1$d MB, so it cannot be shared. You can save it instead.</string>
+    <string name="export_share_failed">Could not share the file. Try again.</string>
+    <string name="export_save_failed">Could not save the file.</string>
+    <string name="export_save_incomplete">Saving did not finish. If a copy was left, it may be incomplete.</string>
+    <string name="export_saved">Saved.</string>
     <string name="preview_open_row">Offline preview · %1$s</string>
     <string name="preview_open_action">Open</string>
     <string name="preview_close">Close</string>

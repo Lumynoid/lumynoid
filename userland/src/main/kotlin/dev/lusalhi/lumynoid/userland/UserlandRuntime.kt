@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Build
 import dev.lusalhi.lumynoid.core.BackgroundProcessPort
+import dev.lusalhi.lumynoid.core.AttachmentPort
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
@@ -392,6 +393,11 @@ class UserlandRuntime internal constructor(
         fun chatWorkspaces(context: Context): ChatWorkspacePort = chatWorkspaces(workspaceRoot(context))
 
         internal fun chatWorkspaces(workspaceRoot: Path): ChatWorkspacePort = ChatWorkspaces(chatWorkspaceRoot(workspaceRoot))
+
+        /** Moves staged files into a task's workspace (AD-33). Works without the runtime (any ABI) and never touches packages. */
+        fun attachments(context: Context): AttachmentPort = attachments(workspaceRoot(context))
+
+        internal fun attachments(workspaceRoot: Path): AttachmentPort = Attachments(workspaceDirectories(workspaceRoot))
 
         /** Per-workspace package plans, keyed by workspace ID like the other roots. Never holds a package root since 9.9. */
         private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(LEGACY_PACKAGE_PLANS_DIRECTORY)

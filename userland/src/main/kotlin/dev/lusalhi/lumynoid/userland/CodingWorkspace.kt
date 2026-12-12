@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.userland
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -19,6 +20,14 @@ import java.nio.file.attribute.BasicFileAttributes
 
 /** Maximum size of a workspace file the coding tools read or write. */
 internal const val CODING_FILE_LIMIT = 256 * 1024
+
+/**
+ * The one lock of every write the app makes into a workspace on its own (the file tools and the attachments), so a name checked
+ * free is still free when it is taken. It cannot hold back a program a command started.
+ */
+internal object WorkspaceWriteLock {
+    val mutex = Mutex()
+}
 
 /** An expected, data-only rejection. The message is safe to show: it never carries host paths or file contents. */
 internal class CodingReject(message: String) : Exception(message)

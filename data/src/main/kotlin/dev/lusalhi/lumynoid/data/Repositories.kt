@@ -98,7 +98,7 @@ internal class RoomEventRepository(
         }
         val rowId = try {
             if (event is TaskEvent.UserMessage) {
-                dao.insertUserMessage(event.id, event.taskId, conversationId, event.at, payload, event.text)
+                dao.insertUserMessage(event.id, event.taskId, conversationId, event.at, payload, event.text, event.attachments)
             } else {
                 dao.insertEventIfConversationExists(event.id, event.taskId, conversationId, event.at, payload)
             }

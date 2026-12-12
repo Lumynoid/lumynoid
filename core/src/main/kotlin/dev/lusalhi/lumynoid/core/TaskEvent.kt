@@ -23,6 +23,17 @@ sealed interface Origin {
     data class Continue(val taskId: String) : Origin
 }
 
+/**
+ * A file the user attached to a message, as the app saved it in the task's workspace (AD-33): [path] is relative to the
+ * workspace root (`attachments/data.csv`), [mediaType] comes from the file name and [size] is in bytes. The content is never in
+ * the log; the model reads it through the file tools.
+ */
+@Serializable
+data class Attachment(val path: String, val mediaType: String, val size: Long) {
+    /** The last path segment, which is the saved file's name. */
+    val name: String get() = path.substringAfterLast('/')
+}
+
 /** Why a task ended in failure. Stored by name; the UI maps each to a plain-language string. */
 @Serializable
 enum class FailureReason {
@@ -105,6 +116,8 @@ sealed class TaskEvent {
         val text: String,
         /** The device's time zone when the message was sent; null on older messages. */
         val zoneId: String? = null,
+        /** The files the user attached, as the app saved them in the workspace (AD-33). Empty on older messages. */
+        val attachments: List<Attachment> = emptyList(),
     ) : TaskEvent()
 
     @Serializable

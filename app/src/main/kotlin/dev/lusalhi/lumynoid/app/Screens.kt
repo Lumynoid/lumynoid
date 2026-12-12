@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -83,6 +85,7 @@ import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
+import dev.lusalhi.lumynoid.core.StagedAttachment
 import dev.lusalhi.lumynoid.core.TaskEvent
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -160,6 +163,9 @@ internal fun ChatScreen(
     onRevokeShellGrant: () -> Unit = {},
     /** Starts a new task that carries on from the one that stopped at its call limit (AD-26). */
     onContinue: (String) -> Unit = {},
+    /** Opens the system document picker for files to attach to the next message (AD-33). */
+    onAttach: () -> Unit = {},
+    onRemoveAttachment: (StagedAttachment) -> Unit = {},
 ) {
     val colors = LumynoidTheme.colors
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
@@ -333,7 +339,13 @@ internal fun ChatScreen(
                 draft = draft,
                 onDraft = { draft = it },
                 running = state.runningTaskId != null,
-                canSend = draft.isNotBlank() && !sending,
+                canSend = (draft.isNotBlank() || state.attachments.isNotEmpty()) && !sending && !state.addingFiles,
+                attachments = state.attachments,
+                addingFiles = state.addingFiles,
+                // Files cannot change while a message is being accepted: the runner is moving them.
+                onAttach = onAttach.takeIf { state.canAttach },
+                attachEnabled = !sending,
+                onRemoveAttachment = onRemoveAttachment.takeIf { !sending },
                 onSend = {
                     val submitted = draft
                     sending = true
@@ -448,12 +460,20 @@ private fun StatusRow(status: StatusLine) {
     }
 }
 
+private val ATTACHMENT_CHIPS_MAX_HEIGHT = 108.dp
+
 @Composable
 private fun Composer(
     draft: String,
     onDraft: (String) -> Unit,
     running: Boolean,
     canSend: Boolean,
+    attachments: List<StagedAttachment>,
+    addingFiles: Boolean,
+    /** Null hides the button: without the Linux runtime the agent cannot read a file. */
+    onAttach: (() -> Unit)?,
+    attachEnabled: Boolean,
+    onRemoveAttachment: ((StagedAttachment) -> Unit)?,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -463,74 +483,105 @@ private fun Composer(
     val hint = stringResource(R.string.chat_input_hint)
     val stopLabel = stringResource(R.string.chat_stop)
     val bodyStyle = MaterialTheme.typography.bodyLarge
-    // The hint lives in the field's decoration, so TalkBack reads it with the field. The button keeps its own focus.
-    BasicTextField(
-        value = draft,
-        onValueChange = onDraft,
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp),
-        textStyle = bodyStyle.copy(color = colors.text),
-        cursorBrush = SolidColor(colors.signal),
-        maxLines = 5,
-        decorationBox = { inner ->
-            Row(
+    val attachLabel = stringResource(R.string.chat_attach)
+    Column {
+        if (attachments.isNotEmpty()) {
+            // About three rows, then it scrolls: ten long names must not push the field and Send off a short screen.
+            AttachmentChips(
+                attachments.map { it.name },
                 Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (dark) Modifier
-                        else Modifier.shadow(6.dp, shape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000)),
+                    .padding(start = 16.dp, top = 6.dp, end = 16.dp)
+                    .heightIn(max = ATTACHMENT_CHIPS_MAX_HEIGHT)
+                    .verticalScroll(rememberScrollState()),
+                onRemove = onRemoveAttachment?.let { remove -> { index: Int -> remove(attachments[index]) } },
+            )
+        }
+        if (addingFiles) {
+            Text(
+                stringResource(R.string.chat_attach_adding),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.text2,
+                modifier = Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp),
+            )
+        }
+        // The hint lives in the field's decoration, so TalkBack reads it with the field. The button keeps its own focus.
+        BasicTextField(
+            value = draft,
+            onValueChange = onDraft,
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp),
+            textStyle = bodyStyle.copy(color = colors.text),
+            cursorBrush = SolidColor(colors.signal),
+            maxLines = 5,
+            decorationBox = { inner ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (dark) Modifier
+                            else Modifier.shadow(6.dp, shape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000)),
+                        )
+                        .background(if (dark) colors.fill else colors.bg, shape)
+                        .border(1.dp, colors.borderStrong, shape)
+                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (onAttach != null) {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = attachEnabled, role = Role.Button, onClickLabel = attachLabel, onClick = onAttach),
+                            contentAlignment = Alignment.Center,
+                        ) { LucideIcon(R.drawable.ic_lucide_paperclip, attachLabel, size = 20.dp, tint = colors.text2) }
+                    }
+                    Box(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                        if (draft.isEmpty()) Text(hint, style = bodyStyle, color = colors.text3)
+                        inner()
+                    }
+                    val sendContainer by animateColorAsState(
+                        if (canSend) colors.signal else colors.fillStrong, LumynoidMotion.standard(), label = "send-container",
                     )
-                    .background(if (dark) colors.fill else colors.bg, shape)
-                    .border(1.dp, colors.borderStrong, shape)
-                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                    if (draft.isEmpty()) Text(hint, style = bodyStyle, color = colors.text3)
-                    inner()
-                }
-                val sendContainer by animateColorAsState(
-                    if (canSend) colors.signal else colors.fillStrong, LumynoidMotion.standard(), label = "send-container",
-                )
-                val sendTint by animateColorAsState(
-                    if (canSend) colors.onSignal else colors.text3, LumynoidMotion.standard(), label = "send-tint",
-                )
-                AnimatedContent(
-                    targetState = running,
-                    transitionSpec = {
-                        (fadeIn(tween(LumynoidMotion.SHORT)) + scaleIn(LumynoidMotion.snappy(), initialScale = 0.6f)) togetherWith
-                            (fadeOut(tween(LumynoidMotion.SHORT)) + scaleOut(tween(LumynoidMotion.SHORT), targetScale = 0.6f))
-                    },
-                    contentAlignment = Alignment.Center,
-                    label = "composer-button",
-                ) { isRunning ->
-                    if (isRunning) {
-                        ComposerButton(enabled = true, onClick = onStop, containerColor = colors.signal) {
-                            Box(
-                                Modifier
-                                    .size(13.dp)
-                                    .background(colors.onSignal, RoundedCornerShape(3.dp))
-                                    .semantics { contentDescription = stopLabel },
-                            )
-                        }
-                    } else {
-                        ComposerButton(
-                            enabled = canSend,
-                            onClick = onSend,
-                            containerColor = sendContainer,
-                        ) {
-                            LucideIcon(
-                                R.drawable.ic_lucide_arrow_up,
-                                stringResource(R.string.chat_send),
-                                size = 18.dp,
-                                tint = sendTint,
-                            )
+                    val sendTint by animateColorAsState(
+                        if (canSend) colors.onSignal else colors.text3, LumynoidMotion.standard(), label = "send-tint",
+                    )
+                    AnimatedContent(
+                        targetState = running,
+                        transitionSpec = {
+                            (fadeIn(tween(LumynoidMotion.SHORT)) + scaleIn(LumynoidMotion.snappy(), initialScale = 0.6f)) togetherWith
+                                (fadeOut(tween(LumynoidMotion.SHORT)) + scaleOut(tween(LumynoidMotion.SHORT), targetScale = 0.6f))
+                        },
+                        contentAlignment = Alignment.Center,
+                        label = "composer-button",
+                    ) { isRunning ->
+                        if (isRunning) {
+                            ComposerButton(enabled = true, onClick = onStop, containerColor = colors.signal) {
+                                Box(
+                                    Modifier
+                                        .size(13.dp)
+                                        .background(colors.onSignal, RoundedCornerShape(3.dp))
+                                        .semantics { contentDescription = stopLabel },
+                                )
+                            }
+                        } else {
+                            ComposerButton(
+                                enabled = canSend,
+                                onClick = onSend,
+                                containerColor = sendContainer,
+                            ) {
+                                LucideIcon(
+                                    R.drawable.ic_lucide_arrow_up,
+                                    stringResource(R.string.chat_send),
+                                    size = 18.dp,
+                                    tint = sendTint,
+                                )
+                            }
                         }
                     }
                 }
-            }
-        },
-    )
+            },
+        )
+    }
 }
 
 @Composable
@@ -631,7 +682,7 @@ private fun EventRow(
         // The Continue text is the app's own, so it is a small note and never a bubble the user seems to have written.
         is TaskEvent.UserMessage ->
             if (event.origin is Origin.Continue) CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_continued_note))
-            else UserBubble(event.text)
+            else UserBubble(event.text, event.attachments.map { it.name })
         is TaskEvent.AssistantMessage -> AssistantText(event.text)
         is TaskEvent.ToolCallRequested -> AssistantText(event.assistantText)
         is TaskEvent.ProviderSwitched -> CenteredNote(
@@ -721,15 +772,15 @@ private fun FailureBlock(
 }
 
 @Composable
-private fun UserBubble(text: String) {
+private fun UserBubble(text: String, attachmentNames: List<String> = emptyList()) {
     val colors = LumynoidTheme.colors
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Surface(shape = RoundedCornerShape(18.dp), color = colors.fill, contentColor = colors.text, modifier = Modifier.widthIn(max = 280.dp)) {
-            Text(
-                text,
-                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodyLarge,
-            )
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // A message of files only has no text, and then the bubble is just its chips.
+                if (text.isNotEmpty()) Text(text, style = MaterialTheme.typography.bodyLarge)
+                if (attachmentNames.isNotEmpty()) AttachmentChips(attachmentNames)
+            }
         }
     }
 }

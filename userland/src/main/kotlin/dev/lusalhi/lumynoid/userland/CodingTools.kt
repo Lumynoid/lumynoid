@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.userland
 
+import dev.lusalhi.lumynoid.core.MediaTypes
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolArtifact
@@ -13,7 +14,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -24,12 +24,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.nio.charset.CharacterCodingException
+import java.nio.file.Files
 import java.nio.file.Path
 
 /** The file tools, in a project's workspace or a plain chat's own scratch workspace (AD-27). */
 internal class CodingTools(private val directories: WorkspaceDirectories) {
     private val workspace = directories.operations
-    private val lock = Mutex()
+    private val lock = WorkspaceWriteLock.mutex
     private val registered = Operation.entries.map(::CodingTool)
 
     fun tools(): List<Tool> = registered
@@ -45,6 +46,9 @@ internal class CodingTools(private val directories: WorkspaceDirectories) {
             RiskAssessment.LOCAL_WRITE, "path", "content"),
         REPLACE("shell_replace_file", "Replace a workspace file with approval and its current SHA-256.",
             RiskAssessment.DESTRUCTIVE, "path", "content", "expectedSha256"),
+        SHOW(SHOW_FILE, "Show the user a finished workspace file of any type (a PDF, spreadsheet, image, archive, text) as a card " +
+            "they can open, share or save. Use it for a file a command made and the user should get. Returns the path and size, " +
+            "never the content.", RiskAssessment.READ_ONLY, "path"),
     }
 
     private inner class CodingTool(private val operation: Operation) : Tool {
@@ -86,6 +90,7 @@ internal class CodingTools(private val directories: WorkspaceDirectories) {
                         Operation.READ -> read(context, args.text("path"))
                         Operation.CREATE -> write(context, args.text("path"), args.text("content"), null)
                         Operation.REPLACE -> write(context, args.text("path"), args.text("content"), args.text("expectedSha256"))
+                        Operation.SHOW -> show(context, args.text("path"))
                     }
                 } catch (e: CodingReject) {
                     ToolOutcome(e.message.orEmpty(), succeeded = false)
@@ -103,6 +108,18 @@ internal class CodingTools(private val directories: WorkspaceDirectories) {
             put("sha256", sha256Hex(bytes))
         }
         ToolOutcome(output.toString(), target = path, truncationHint = TruncationHint.FILE_CONTENT, succeeded = true)
+    }
+
+    /** Names one existing regular file for the user's card. The content never reaches the model (AD-33). */
+    private suspend fun show(context: ToolContext, path: String): ToolOutcome = inWorkspace(context) { directory, _ ->
+        val size = Files.size(workspace.regularFile(directory, components(path)))
+        val output = buildJsonObject {
+            put("path", path)
+            put("size", size)
+        }
+        ToolOutcome(
+            output.toString(), target = path, artifacts = listOf(ToolArtifact(path, MediaTypes.forName(path))), succeeded = true,
+        )
     }
 
     private suspend fun write(context: ToolContext, path: String, content: String, expected: String?): ToolOutcome {
@@ -139,6 +156,9 @@ internal class CodingTools(private val directories: WorkspaceDirectories) {
     }
 
     private companion object {
+        /** The read-only tool that gives a file the user should get a card (AD-33). */
+        const val SHOW_FILE = "shell_show_file"
+
         val SHA256 = Regex("[0-9a-fA-F]{64}")
 
         fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content

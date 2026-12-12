@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.app
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -26,6 +27,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,6 +86,7 @@ class MainActivity : ComponentActivity() {
         graph.adoptLegacyWorkspaces()
         graph.removeLegacyUserlandData()
         graph.reconcileSchedulesInBackground()
+        graph.sweepTransientFiles()
         viewModel.connectAgent()
     }
 
@@ -185,7 +188,11 @@ private fun Root(
             Modifier.weight(1f).fillMaxWidth()
                 .then(if (report != null || memoryKill != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
         ) {
-            Screens(state, viewModel, providers, webSearchSettings, themeMode, onThemeMode)
+            // Share and Save of every file card and preview below find a file through the open chat's stored events (AD-33).
+            val export = rememberArtifactExport { artifact -> artifact.publishedIndex(state.conversationId, state.events) }
+            CompositionLocalProvider(LocalArtifactExport provides export) {
+                Screens(state, viewModel, providers, webSearchSettings, themeMode, onThemeMode)
+            }
         }
     }
 
@@ -232,6 +239,11 @@ internal fun Screens(
                 selected = IndexedValue(index, artifact)
             }
         }
+    }
+    // The composer that opened the picker: Android may close the app behind it, and the chat open on return may be another.
+    var pickerFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        viewModel.attachFiles(uris, pickerFor)
     }
     // The last project page, so the project screen keeps its content while it animates away.
     var lastProject by remember { mutableStateOf(state.projectPage) }
@@ -289,6 +301,15 @@ internal fun Screens(
                                 onRevokeShellGrant = viewModel::revokeShellGrant,
                                 onWatchProcessLog = viewModel::watchProcessLog,
                                 onContinue = viewModel::continueTask,
+                                onAttach = {
+                                    try {
+                                        pickerFor = state.composerKey
+                                        pickFiles.launch(arrayOf("*/*"))
+                                    } catch (_: ActivityNotFoundException) {
+                                        Toast.makeText(context, R.string.chat_attach_no_picker, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onRemoveAttachment = viewModel::removeAttachment,
                             )
                         }
                     } else if (screen == Screen.WEB_SEARCH_SETTINGS) {

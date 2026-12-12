@@ -93,6 +93,8 @@ class TaskRunner(
     private val zoneId: () -> String? = { null },
     /** The projects' tool rules (AD-32). Without it no rule exists and a card offers no rule choice. */
     private val projectRules: ProjectRulePort? = null,
+    /** Moves the files a user message carries into the task's workspace (AD-33). Without it a request with files is refused. */
+    private val attachmentPort: AttachmentPort? = null,
 ) : ApprovalPort {
     /** A Skills-screen install of the plan its conversation staged. */
     private class SkillInstall(val planDigest: String)
@@ -514,10 +516,20 @@ class TaskRunner(
             }
             task
         } ?: return null
+        // The files enter the workspace once the task counts as pending, which keeps the chat from being deleted under them (AD-27, AD-33).
+        var placed = emptyList<PlacedAttachment>()
+        var messageWritten = false
         try {
+            if (request.attachments.isNotEmpty()) {
+                val port = checkNotNull(attachmentPort) { "Attachments unavailable" }
+                // Assigned inside, so a cancelled caller still knows what was moved: leaving the port's dispatcher would drop the result.
+                withContext(NonCancellable) { placed = port.place(checkNotNull(task.context.scope), request.attachments) }
+                currentCoroutineContext().ensureActive()
+            }
             val kind = if (skill == null) TaskKind.CONVERSATION else TaskKind.SKILL_INSTALL
             val created = events.createTask(task.taskId, request, now, task.context.workspaceId, limit, kind)
             if (!created) {
+                giveBack(task, placed)
                 synchronized(stateLock) {
                     tasks.remove(task.taskId)
                     runnable--
@@ -527,11 +539,19 @@ class TaskRunner(
             }
             append(task, TaskEvent.TaskQueued(ids.next(), task.taskId, now))
             if (skill == null) {
-                append(task, TaskEvent.UserMessage(ids.next(), task.taskId, now, request.origin, request.input, zoneId()))
+                messageWritten = true
+                append(
+                    task,
+                    TaskEvent.UserMessage(
+                        ids.next(), task.taskId, now, request.origin, request.input, zoneId(), placed.map { it.attachment },
+                    ),
+                )
             }
             synchronized(stateLock) { queue.addLast(Work(task)) }
             wake.trySend(Unit)
         } catch (e: Throwable) {
+            // A write that was cut off may still have committed: the files stay with a message that names them.
+            if (placed.isNotEmpty() && !(messageWritten && messageIsStored(task))) giveBack(task, placed)
             synchronized(stateLock) {
                 tasks.remove(task.taskId)
                 runnable--
@@ -540,6 +560,27 @@ class TaskRunner(
             throw e
         }
         return task.taskId
+    }
+
+    /** Puts placed files back in the staging folder, also when the caller was cancelled. A file that cannot go back is not an error here. */
+    private suspend fun giveBack(task: Task, placed: List<PlacedAttachment>) {
+        if (placed.isEmpty()) return
+        val port = attachmentPort ?: return
+        withContext(NonCancellable) {
+            try {
+                port.giveBack(checkNotNull(task.context.scope), placed)
+            } catch (_: Exception) {
+                // The original failure is the one to report.
+            }
+        }
+    }
+
+    private suspend fun messageIsStored(task: Task): Boolean = withContext(NonCancellable) {
+        try {
+            events.history(task.request.conversationId).any { it is TaskEvent.UserMessage && it.taskId == task.taskId }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** Serializes membership changes and project deletion intent against task admission. */

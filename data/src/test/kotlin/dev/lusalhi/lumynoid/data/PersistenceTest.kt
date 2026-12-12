@@ -6,6 +6,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.Attachment
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.CompletedTask
@@ -464,6 +465,29 @@ class PersistenceTest {
             assertEquals("first question", port.latest()?.title)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun aMessageKeepsItsAttachmentsAcrossARestartAndAFilesOnlyOneTitlesAnUntitledChat() = runTest {
+        val file = folder.newFile("lumynoid.db")
+        val files = listOf(
+            Attachment("attachments/q3 report.pdf", "application/pdf", 2048),
+            Attachment("attachments/data.csv", "text/csv", 10),
+        )
+        val first = open(file)
+        val chat = conversationPort(first.dao()).create("")
+        repository(first.dao()).append(chat.id, TaskEvent.UserMessage("m1", "t1", 3L, Origin.User, "", attachments = files))
+        first.close()
+
+        val second = open(file)
+        try {
+            val message = repository(second.dao()).history(chat.id).filterIsInstance<TaskEvent.UserMessage>().single()
+            assertEquals(files, message.attachments)
+            assertEquals("", message.text)
+            assertEquals("q3 report.pdf", conversationPort(second.dao()).latest()?.title)
+        } finally {
+            second.close()
         }
     }
 

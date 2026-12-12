@@ -3,6 +3,25 @@ package dev.lusalhi.lumynoid.userland
 import android.content.Context
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import java.io.IOException
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption.READ
+
+/** Why a file cannot leave the workspace; nothing has been written to the destination yet. */
+enum class ExportRejection {
+    /** Missing, not a regular file, a link, hard-linked, or in a workspace that is gone. */
+    UNAVAILABLE,
+    TOO_BIG,
+}
+
+/** The file was refused before the first byte went out. */
+class ExportRejectedException(val reason: ExportRejection) : Exception("The file cannot be exported: $reason")
+
+/** The copy started and did not end: the file changed or could not be read, so what was written is incomplete. */
+class ExportInterruptedException(message: String) : IOException(message)
 
 /**
  * Read-only access to one existing workspace for the offline artifact preview: a project's, or a plain chat's own scratch
@@ -24,17 +43,66 @@ class WorkspacePreview internal constructor(
         require(WorkspaceDirectories.isValid(scope)) { "Invalid workspace ID" }
     }
 
-    /** The current bytes of one workspace-relative file, or null when it is unavailable or rejected. */
-    fun read(relativePath: String): ByteArray? {
+    /** The size of one workspace-relative file under the same checks as [read] but without its size limit; null when it is unavailable. */
+    fun size(relativePath: String): Long? = try {
+        regularFile(relativePath)?.let { Files.size(it) }
+    } catch (_: IOException) {
+        null
+    }
+
+    /**
+     * Streams one workspace-relative file to [out], at most [limit] bytes, and returns the byte count. Only a regular file
+     * without other hard links leaves the workspace, and no link is followed (AD-18, AD-33). Throws [ExportRejectedException]
+     * before the first byte, [ExportInterruptedException] when the file changes during the copy, and the [IOException] of [out]
+     * when writing fails. Blocking: never call it on the main thread.
+     */
+    fun copyTo(relativePath: String, limit: Long, out: OutputStream): Long {
+        val path = regularFile(relativePath) ?: throw ExportRejectedException(ExportRejection.UNAVAILABLE)
+        val channel = try {
+            Files.newByteChannel(path, READ, NOFOLLOW_LINKS)
+        } catch (_: IOException) {
+            throw ExportRejectedException(ExportRejection.UNAVAILABLE)
+        }
+        channel.use {
+            val size = it.size()
+            if (size > limit) throw ExportRejectedException(ExportRejection.TOO_BIG)
+            val buffer = ByteBuffer.allocate(COPY_BUFFER)
+            var copied = 0L
+            while (true) {
+                buffer.clear()
+                val read = it.read(buffer)
+                if (read < 0) break
+                copied += read
+                if (copied > size) throw ExportInterruptedException("The file changed while it was copied.")
+                out.write(buffer.array(), 0, read)
+            }
+            if (copied != size || it.size() != size) throw ExportInterruptedException("The file changed while it was copied.")
+            return copied
+        }
+    }
+
+    private fun regularFile(relativePath: String): Path? {
         val components = CodingWorkspace.pathComponents(relativePath) ?: return null
         return try {
             val directory = directories.existingFiles(scope) ?: return null
-            val files = directories.operations
-            files.readBounded(files.regularFile(directory, components))
+            directories.operations.regularFile(directory, components)
         } catch (_: CodingReject) {
             null
         } catch (_: IOException) {
             null
         }
+    }
+
+    /** The current bytes of one workspace-relative file, or null when it is unavailable or rejected. */
+    fun read(relativePath: String): ByteArray? = try {
+        regularFile(relativePath)?.let(directories.operations::readBounded)
+    } catch (_: CodingReject) {
+        null
+    } catch (_: IOException) {
+        null
+    }
+
+    private companion object {
+        const val COPY_BUFFER = 64 * 1024
     }
 }

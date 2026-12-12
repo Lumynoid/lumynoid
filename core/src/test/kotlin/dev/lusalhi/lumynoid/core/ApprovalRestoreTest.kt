@@ -180,6 +180,7 @@ private class RestartPhone(private val test: TestScope) {
     var wall = 1_000_000_000L
     var limit = 8
     var rules: ProjectRulePort? = null
+    var attachments: AttachmentPort? = null
 
     /** From this many requests on, the model's reply is a malformed tool call. */
     var malformedFrom = Int.MAX_VALUE
@@ -224,6 +225,7 @@ private class RestartPhone(private val test: TestScope) {
             resolveWorkspace = { workspaces[it] },
             onTaskCompleted = { completed += it },
             projectRules = rules,
+            attachmentPort = attachments,
         )
     }
 
@@ -260,6 +262,7 @@ class ApprovalRestoreTest {
         expiresAt: Long = 1_000_000_000L + HOURS_12,
         withRequest: Boolean = true,
         origin: Origin = Origin.User,
+        files: List<Attachment> = emptyList(),
     ): Array<TaskEvent> {
         val requested = calls.map {
             TaskEvent.RequestedToolCall(it, UiText("card.exec", mapOf("command" to JsonPrimitive("ls"))))
@@ -267,7 +270,7 @@ class ApprovalRestoreTest {
         val approval = ToolApproval("ap-$taskId", requested[asked], RiskAssessment.DESTRUCTIVE, expiresAt)
         return buildList {
             add(TaskEvent.TaskQueued("q-$taskId", taskId, 1L))
-            add(TaskEvent.UserMessage("u-$taskId", taskId, 2L, origin, "hello"))
+            add(TaskEvent.UserMessage("u-$taskId", taskId, 2L, origin, "hello", attachments = files))
             if (withRequest) add(TaskEvent.ToolCallRequested("tr-$taskId", taskId, 3L, "", requested))
             addAll(more)
             add(TaskEvent.ApprovalRequested("ar-$taskId", taskId, 4L, approval))
@@ -281,6 +284,30 @@ class ApprovalRestoreTest {
         )
         assertTrue(phone.requests.isEmpty())
         assertTrue(phone.ran.isEmpty())
+    }
+
+    // A message's files were placed when it was accepted; a restart reads them from the stored message and moves nothing (AD-22, AD-33).
+    @Test
+    fun aRestoredApprovalPlacesNothingAndLaterRequestsStillNameTheFiles() = runTest {
+        val port = object : AttachmentPort {
+            var calls = 0
+            override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment> {
+                calls++
+                return emptyList()
+            }
+
+            override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) { calls++ }
+        }
+        val phone = RestartPhone(this).apply { attachments = port }
+        phone.log.seed("t1", *events("t1", files = listOf(Attachment("attachments/data.csv", "text/csv", 10))))
+        val runner = phone.start()
+        runCurrent()
+        assertTrue(runner.resolve(runner.card().event.approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+
+        assertEquals(0, port.calls)
+        val user = phone.requests.last().messages.last { it.role == Role.USER }.content
+        assertTrue("- attachments/data.csv (text/csv, 10 bytes)" in user, user)
     }
 
     // The same card, the same choices; the call runs once, then the rest of its reply, then the model goes on (AD-22).

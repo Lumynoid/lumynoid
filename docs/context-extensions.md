@@ -107,3 +107,17 @@ Since story 6.17 a chat outside any project also gets `shell_runtime_setup`, `sh
 - `shell_package_remove_plan` accepts `ecosystem` `pip`/`npm` (location `global` only) and lists the dependencies it removes; npm removal prunes the stored tree on the host without contacting the registry. A Debian removal card lists, as `interpreterOrphans`, the global pip/npm packages that lose `python3` or `nodejs`.
 - `shell_exec` runs `bash --noprofile --norc -c <command>` and puts the workspace prefixes first on `PATH`, `PYTHONPATH` and `NODE_PATH`, then `/usr/local`, and sets `PIP_TARGET`/`NPM_CONFIG_PREFIX` to the workspace prefixes; it never sets `PIP_BREAK_SYSTEM_PACKAGES`. Node's `import` ignores `NODE_PATH`, so every run also gets `NODE_OPTIONS=--import=<data URL>`: a resolve hook that retries a bare package name not found the usual way from inside each `NODE_PATH` folder. A project's own `node_modules` still comes first.
 - The requested-packages list tags pip and npm lines (`pip:name`, `npm:name`); untagged lines are Debian packages.
+
+## Epic 12: attached files (story 12.7)
+
+A user message may carry files (AD-33). `TaskRequest.attachments` holds the staged files; `TaskRunner` places them with `AttachmentPort` after the task counts as pending and before the task row is made, then stores the result in `TaskEvent.UserMessage.attachments` (path, media type, size; an old message without the field decodes with an empty list). If the task row or the message cannot be stored, the files are given back to the staging folder. A task restored after a restart places nothing: it reads the stored message.
+
+`ContextAssembler` adds this block after the user's text and before the sent-time line, from the stored message only, so history never changes:
+
+```
+[Attached by the user, saved by the app in the workspace]
+- attachments/data.csv (text/csv, 48213 bytes)
+[shell_read_file reads text files up to 256 KiB; commands see them under /workspace/]
+```
+
+The last line is fixed text, so a later task with other tools does not change it. The file's content never enters the context unless the model reads it with a tool. A message of files only has no text before the block; its chat title is the first file name. `shell_show_file {path}` is read-only and needs no card: it checks that the path is a regular, single-linked workspace file and returns its path and size with one `ToolArtifact` of the type of its extension. The content does not go to the model.

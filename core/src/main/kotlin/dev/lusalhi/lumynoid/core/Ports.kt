@@ -339,7 +339,48 @@ data class TaskRequest(
     val conversationId: String,
     val input: String,
     val runKey: String? = null,
+    /** Files the user picked, waiting in the staging folder; the runner places them in the task's workspace on acceptance (AD-33). */
+    val attachments: List<StagedAttachment> = emptyList(),
 )
+
+/** The limits of attachments, enforced by the app while it copies and again when the files are placed (AD-33). */
+object AttachmentLimits {
+    const val MAX_FILE_BYTES = 25L * 1024 * 1024
+    const val MAX_FILES = 10
+
+    /** The folder of the workspace that holds attached files. */
+    const val FOLDER = "attachments"
+}
+
+/**
+ * A picked file the app copied into its staging folder. [name] is what the picker called it and is never trusted; [location] is
+ * the staged file, opaque to `:core`. The size and the media type are the app's own findings.
+ */
+data class StagedAttachment(val name: String, val mediaType: String, val size: Long, val location: String)
+
+/** An attachment that entered a workspace, with the staged file it came from so it can be given back. */
+data class PlacedAttachment(val attachment: Attachment, val staged: StagedAttachment)
+
+/** Why files could not enter a workspace. */
+enum class AttachmentFailure { NOT_A_FOLDER, TOO_BIG, TOO_MANY, UNREADABLE, FAILED }
+
+/** Nothing was left in the workspace and the staged files are where they were. The message never carries a host path. */
+class AttachmentException(val failure: AttachmentFailure, message: String) : Exception(message)
+
+/**
+ * Moves staged files into `attachments/` of a task's workspace and back (AD-33), implemented by `:userland` without the Linux
+ * runtime. A file never replaces another and a link is never followed.
+ */
+interface AttachmentPort {
+    /**
+     * Places all of [files] in [scope] or none: on any failure everything moved is back where it was and an
+     * [AttachmentException] is thrown. The returned list is in the order of [files].
+     */
+    suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment>
+
+    /** Moves placed files back to their staged locations; a file that cannot go back is deleted. Never throws for one file's failure. */
+    suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>)
+}
 
 /** Day of week for [TaskSchedule.Weekly], persisted as snake_case `@SerialName` (AD-16, AD-19). */
 @Serializable
