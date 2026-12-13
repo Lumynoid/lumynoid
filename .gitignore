@@ -1,6 +1,17 @@
 # Claude Code personal settings
 .claude/settings.local.json
 
+# Local BMAD tools and planning files
+/_bmad/
+/_bmad-output/
+/.agents/skills/bmad
+/.agents/skills/bmad-*
+/.agents/skills/bmod-*
+/.claude/skills/bmad
+/.claude/skills/bmad-*
+/.claude/skills/bmod-*
+/skills-lock.json
+
 # Gradle / Android
 .gradle/
 build/
