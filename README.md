@@ -1,12 +1,22 @@
+<img src="design/logo/api-bot/icon-light-512.png" alt="" width="88" height="88">
+
 # Lumynoid
 
-Lumynoid is an Android app for chatting with an AI model using your own API key. There is no Lumynoid account and no Lumynoid server: the app talks directly to the endpoint you choose (an OpenAI-compatible provider or Anthropic).
+Lumynoid is an open-source AI agent for Android. Chat with a model, search the web, or work on files and run Linux tools on your phone. Bring your own API key for Anthropic or an OpenAI-compatible provider. The app sends model requests directly to your chosen endpoint. No Lumynoid account or server is involved.
 
-> Status: early development. Releases are pre-releases (`v0.x`); the latest is `v0.4.1` (Projects). Scheduled tasks and quota saving (provider fallback, context trimming) are in progress and will ship together in one release.
+**[Download APK · v0.6.0](https://github.com/Lumynoid/lumynoid/releases/download/v0.6.0/lumynoid-v0.6.0.apk)** · Android 10+ · arm64 · [Pre-release notes](https://github.com/Lumynoid/lumynoid/releases/tag/v0.6.0)
+
+[Install](#install) · [Backup providers](#backup-providers) · [Web search](#browse-the-public-web-from-chat) · [Coding and projects](#coding-in-chat) · [Build](#build) · [Contributing](#contributing)
 
 ## Install
 
-Lumynoid is distributed only as a signed APK downloaded manually from this repository's [GitHub Releases](../../releases). There is no Play Store or F-Droid listing and the app does not update itself: to update, download the newer APK.
+1. Download the signed APK from [GitHub Releases](https://github.com/Lumynoid/lumynoid/releases). You only need the `.apk` file, not the Debian archive.
+2. Open the APK from Downloads. If Android prompts you, allow installation from that source, then tap **Install**.
+3. Open **AI providers**, add your provider and API key, and select a model. For web search and coding, choose a model that supports tool calls.
+
+To update, install the newer signed APK over the existing app. Lumynoid does not update automatically and is not distributed through Google Play or F-Droid.
+
+The sections below describe `main`. Some features may not yet be in the signed APK.
 
 New releases carry the signed `lumynoid-<version>.apk`, a versioned arm64 Debian (glibc) rootfs, source provenance, and a `SHA256SUMS` file. Release signing-key SHA-256 fingerprint:
 
@@ -138,7 +148,7 @@ For a macOS app build, install GNU Make as `gmake`.
 
 ```
 ./gradlew :app:assembleDebug          # debug APK, package dev.lusalhi.lumynoid.debug
-./gradlew :core:test :llm:test :data:testDebugUnitTest :app:testDebugUnitTest
+./gradlew :core:test :llm:test :scheduler:test :data:testDebugUnitTest :app:testDebugUnitTest :userland:testDebugUnitTest
 ./gradlew :app:assembleRelease        # unsigned arm64-v8a APK unless the release key env vars are set
 ```
 
