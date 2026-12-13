@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
+import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult
 import dev.lusalhi.lumynoid.core.ProviderKind
@@ -15,9 +16,14 @@ import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -44,6 +50,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 wireJson.encodeToString(ChatRequest.serializer(), chatRequest(baseUrl, model, request, sendUsageOption)),
                 offersTools = request.tools.isNotEmpty(),
                 toolChoiceSent = request.forbidsCalls,
+                imagesSent = request.carriesImages,
                 auth = { header(HttpHeaders.Authorization, "Bearer $apiKey") },
                 kind = ProviderKind.OPENAI_COMPATIBLE,
                 onRateLimits = onRateLimits,
@@ -63,7 +70,8 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             messages = request.messages.map { message ->
                 ChatMessage(
                     role = message.role.wire(),
-                    content = message.content,
+                    // A message without images keeps its plain text; only one with images has parts (AD-33).
+                    content = if (message.images.isEmpty()) JsonPrimitive(message.content) else message.contentParts(),
                     toolCalls = message.toolCalls.map { call ->
                         FunctionCall(callId(call.id), "function", FunctionArguments(call.name, call.argsJson))
                     },
@@ -79,6 +87,19 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
             // OpenRouter caches an Anthropic model only on request (AD-11); every other endpoint caches by prefix alone.
             cacheControl = if (isOpenRouterEndpoint(baseUrl) && model.startsWith("anthropic/")) CacheControl("ephemeral") else null,
         )
+
+    private fun LlmMessage.contentParts(): JsonElement = JsonArray(buildList {
+        add(buildJsonObject {
+            put("type", "text")
+            put("text", content)
+        })
+        for (image in images) {
+            add(buildJsonObject {
+                put("type", "image_url")
+                put("image_url", buildJsonObject { put("url", "data:${image.mediaType};base64," + Base64.getEncoder().encodeToString(image.data)) })
+            })
+        }
+    })
 
     private fun String.rejectsUsageOption(): Boolean =
         contains("stream_options", ignoreCase = true) || contains("include_usage", ignoreCase = true)
@@ -108,6 +129,15 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 return
             }
             val rejectsTools = chunk.error != null && request.tools.isNotEmpty() && chunk.error.hasToolRejectionMessage()
+            // An error frame that is not a server fault, for a request with images, may be their refusal (AD-33).
+            val rejectsImages = if (overflow == null && !rejectsTools && request.carriesImages &&
+                (chunk.error != null || choice?.finishReason == "error")
+            ) {
+                // A bare `finish_reason: "error"` names nothing: for a request with images it is an unknown refusal.
+                ImageRefusalClassifier.classify(ImageRefusalClassifier.statusOfFrame(chunk.error), chunk.error?.toString())
+            } else {
+                null
+            }
             // A frame that reports usage is passed on at once, so a stream that breaks later has still told what it used; the
             // last one wins.
             chunk.usage?.toChunk()?.takeIf { it != usage }?.let {
@@ -115,7 +145,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
                 emit(it)
             }
             if (!rejectsTools && overflow == null && (chunk.error != null || choice?.finishReason == "error")) {
-                emit(LlmChunk.Failed(LlmError.Server))
+                emit(LlmChunk.Failed(rejectsImages ?: LlmError.Server))
                 return
             }
             val delta = choice?.delta
@@ -199,7 +229,7 @@ class OpenAiCompatibleAdapter(private val client: HttpClient) : WireAdapter {
     @Serializable
     private class ChatMessage(
         val role: String,
-        val content: String,
+        val content: JsonElement,
         @SerialName("tool_calls") val toolCalls: List<FunctionCall> = emptyList(),
         @SerialName("tool_call_id") val toolCallId: String? = null,
     )

@@ -179,6 +179,8 @@
     <string name="conversation_delete_failed">Could not delete the conversation. Try again.</string>
     <string name="chat_send_failed">Could not send the message. Try again.</string>
     <string name="chat_attach">Attach files</string>
+    <string name="chat_attach_photos">Photos</string>
+    <string name="chat_attach_files">Files</string>
     <string name="chat_attach_remove">Remove %1$s</string>
     <string name="chat_attach_adding">Adding files…</string>
     <string name="chat_attach_chat_closed">That chat is no longer open. Pick the files again.</string>
@@ -195,6 +197,7 @@
     <string name="chat_switch_tools_unsupported">model does not support tools</string>
     <string name="chat_switch_context_limit">the task does not fit its context limit</string>
     <string name="chat_user_limit_note">The provider refused your context limit for %1$s (%2$s tokens). It allows at most %3$s.</string>
+    <string name="chat_images_left_out">The model could not see every image you attached. The files are still saved in this chat.</string>
     <string name="chat_text_only_fallback">This reply is text only because none of the configured models support tools.</string>
     <string name="chat_failure_route_exhausted">No configured provider is available.</string>
     <string name="web_search_exhausted">Web search failed on every available search service.</string>

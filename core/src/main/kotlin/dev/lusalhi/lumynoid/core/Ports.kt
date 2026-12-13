@@ -53,6 +53,8 @@ data class ModelProfile(
     val contextLimit: Int? = null,
     val learnedContextLimit: Int? = null,
     val manualContextLimit: Int? = null,
+    /** Whether the model takes images: null is not known yet and is tried; false is the catalog's word or a refusal (AD-33). */
+    val supportsImages: Boolean? = null,
 ) {
     /** The limit requests to this model are fitted to (AD-30). */
     val contextWindow: ContextLimit get() = ContextLimit.of(contextLimit, learnedContextLimit, manualContextLimit)
@@ -110,9 +112,12 @@ interface ProviderConfigStore {
     /** Records a provider rejection for one saved model without changing its context limit. */
     suspend fun rejectTools(providerId: String, modelId: String)
 
+    /** Records that a provider refused images for one saved model, on a refusal text with a known source (AD-33). */
+    suspend fun rejectImages(providerId: String, modelId: String)
+
     /**
      * Clears metadata tied to a previous connection, without changing the saved selections: the catalog limit, the learned limit
-     * and the tool support. The user's limit stays (AD-30).
+     * and the tool and image support. The user's limit stays (AD-30).
      */
     suspend fun clearModelMetadata(providerId: String)
 
@@ -166,7 +171,12 @@ data class ProviderOverview(
 enum class ProviderSaveResult { SAVED, INCOMPLETE }
 
 /** One advertised model, not necessarily saved as a provider's active or backup choice. */
-data class CatalogModel(val id: String, val supportsTools: Boolean? = null, val contextLimit: Int? = null)
+data class CatalogModel(
+    val id: String,
+    val supportsTools: Boolean? = null,
+    val contextLimit: Int? = null,
+    val supportsImages: Boolean? = null,
+)
 
 sealed interface ModelListResult {
     interface Models : ModelListResult {
@@ -356,10 +366,56 @@ object AttachmentLimits {
  * A picked file the app copied into its staging folder. [name] is what the picker called it and is never trusted; [location] is
  * the staged file, opaque to `:core`. The size and the media type are the app's own findings.
  */
-data class StagedAttachment(val name: String, val mediaType: String, val size: Long, val location: String)
+data class StagedAttachment(
+    val name: String,
+    val mediaType: String,
+    val size: Long,
+    val location: String,
+    /** The small copy the app made of a picture for the model, or null for a file that is no picture or could not be decoded (AD-33). */
+    val image: StagedImage? = null,
+)
+
+/** The copy of a picture that models get (AD-33): orientation applied, at most 1,568 px on the long side, JPEG without metadata. */
+data class StagedImage(val location: String, val size: Long, val width: Int, val height: Int)
+
+/** Where an image copy is kept, and the limits of what a request carries (AD-33). */
+object ImageLimits {
+    /** The long side of a copy, in pixels; a smaller picture is never enlarged. */
+    const val MAX_SIDE = 1_568
+
+    /** A picture with more pixels than this is attached as a file only. */
+    const val MAX_PIXELS = 100_000_000L
+
+    /** Images one request carries, the newest ones. */
+    const val MAX_IMAGES = 20
+
+    /** Bytes of images one request carries. */
+    const val MAX_BYTES = 15L * 1024 * 1024
+
+    /** Characters per token the context estimate counts. */
+    const val CHARS_PER_TOKEN = 4
+
+    /** The tokens a picture of [width] by [height] costs, as `ceil(w/28) × ceil(h/28)` (AD-33). */
+    fun tokens(width: Int, height: Int): Int = ((width + 27) / 28) * ((height + 27) / 28)
+}
 
 /** An attachment that entered a workspace, with the staged file it came from so it can be given back. */
 data class PlacedAttachment(val attachment: Attachment, val staged: StagedAttachment)
+
+/**
+ * Keeps the copies of pictures that models get, in the folder of the conversation (AD-19, AD-33). Implemented by `:data`; `:llm` never
+ * reads it, `ContextAssembler` is given the bytes.
+ */
+interface AttachmentBlobPort {
+    /** Stores the staged copy and returns its stored form. Throws when it cannot be read or written. */
+    suspend fun put(conversationId: String, image: StagedImage): AttachmentImage
+
+    /** The bytes, or null when the copy is missing or damaged. */
+    suspend fun read(conversationId: String, image: AttachmentImage): ByteArray?
+
+    /** Removes a copy whose message never committed. A copy that is already gone is fine. */
+    suspend fun discard(conversationId: String, image: AttachmentImage)
+}
 
 /** Why files could not enter a workspace. */
 enum class AttachmentFailure { NOT_A_FOLDER, TOO_BIG, TOO_MANY, UNREADABLE, FAILED }

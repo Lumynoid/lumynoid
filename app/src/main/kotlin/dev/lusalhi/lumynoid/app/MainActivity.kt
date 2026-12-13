@@ -245,6 +245,7 @@ internal fun Screens(
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         viewModel.attachFiles(uris, pickerFor)
     }
+    val pickPhotos = rememberLauncherForActivityResult(PickPhotos()) { uris -> viewModel.attachFiles(uris, pickerFor) }
     // The last project page, so the project screen keeps its content while it animates away.
     var lastProject by remember { mutableStateOf(state.projectPage) }
     if (state.projectPage != null && state.projectPage != lastProject) lastProject = state.projectPage
@@ -307,6 +308,19 @@ internal fun Screens(
                                         pickFiles.launch(arrayOf("*/*"))
                                     } catch (_: ActivityNotFoundException) {
                                         Toast.makeText(context, R.string.chat_attach_no_picker, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onAttachPhotos = {
+                                    pickerFor = state.composerKey
+                                    try {
+                                        pickPhotos.launch(PickPhotos.MAX_PHOTOS)
+                                    } catch (_: ActivityNotFoundException) {
+                                        // A system without the photo picker gets the document picker, for images only.
+                                        try {
+                                            pickFiles.launch(arrayOf("image/*"))
+                                        } catch (_: ActivityNotFoundException) {
+                                            Toast.makeText(context, R.string.chat_attach_no_picker, Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 },
                                 onRemoveAttachment = viewModel::removeAttachment,

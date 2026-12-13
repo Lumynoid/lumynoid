@@ -335,6 +335,8 @@ internal interface LumynoidDao {
                 contextLimit = model.contextLimit ?: previous?.contextLimit,
                 learnedContextLimit = model.learnedContextLimit ?: previous?.learnedContextLimit,
                 manualContextLimit = model.manualContextLimit ?: previous?.manualContextLimit,
+                supportsImages = if (previous?.supportsImages == IMAGES_REJECTED) IMAGES_REJECTED
+                    else model.supportsImages ?: previous?.supportsImages,
             ),
         )
     }
@@ -343,17 +345,22 @@ internal interface LumynoidDao {
         """UPDATE model_profile
            SET supports_tools = CASE WHEN supports_tools = $TOOLS_REJECTED THEN supports_tools
                                      ELSE COALESCE(:toolSupport, supports_tools) END,
-               context_limit = COALESCE(:contextLimit, context_limit)
+               context_limit = COALESCE(:contextLimit, context_limit),
+               supports_images = CASE WHEN supports_images = $IMAGES_REJECTED THEN supports_images
+                                      ELSE COALESCE(:imageSupport, supports_images) END
            WHERE provider_id = :providerId AND model_id = :modelId""",
     )
-    suspend fun updateModelMetadata(providerId: String, modelId: String, toolSupport: Int?, contextLimit: Int?)
+    suspend fun updateModelMetadata(providerId: String, modelId: String, toolSupport: Int?, contextLimit: Int?, imageSupport: Int?)
 
     @Query("UPDATE model_profile SET supports_tools = $TOOLS_REJECTED WHERE provider_id = :providerId AND model_id = :modelId")
     suspend fun rejectTools(providerId: String, modelId: String)
 
+    @Query("UPDATE model_profile SET supports_images = $IMAGES_REJECTED WHERE provider_id = :providerId AND model_id = :modelId")
+    suspend fun rejectImages(providerId: String, modelId: String)
+
     /** A new connection drops what was learned about the old one; the user's limit stays. */
     @Query(
-        """UPDATE model_profile SET supports_tools = NULL, context_limit = NULL, learned_context_limit = NULL
+        """UPDATE model_profile SET supports_tools = NULL, supports_images = NULL, context_limit = NULL, learned_context_limit = NULL
            WHERE provider_id = :providerId""",
     )
     suspend fun clearModelMetadata(providerId: String)

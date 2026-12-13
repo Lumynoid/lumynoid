@@ -27,6 +27,7 @@ class ContextAssembler private constructor(
         request: ContextRequest,
         contextLimit: Int,
         transcript: ((LlmMessage) -> LlmMessage)?,
+        imageMode: ImageMode = ImageMode.ALL,
     ): LlmRequest? {
         // Round down to whole prompt tokens before converting back to characters.
         val budget = (contextLimit * 4L / 5) * 4
@@ -44,6 +45,21 @@ class ContextAssembler private constructor(
         remaining -= basePrompt.estimatedChars()
         if (remaining < 0) return null
 
+        // Pictures are sized after the text of the turn they belong to, newest turn first. One that does not fit is left out and its
+        // path is told instead (AD-33).
+        val picker = ImagePicker(imageMode)
+        fun withImages(messages: List<LlmMessage>): List<LlmMessage> {
+            if (messages.none { it.slots.isNotEmpty() }) return messages
+            return messages.asReversed().map { message ->
+                if (message.slots.isEmpty()) return@map message
+                val (kept, charged) = picker.pick(message.slots, remaining)
+                remaining -= charged
+                message.withDecided(kept)
+            }.asReversed()
+        }
+        val currentDecided = withImages(current)
+        val currentImagesLeftOut = current.firstOrNull()?.let { it.slots.isNotEmpty() && currentDecided.first().images.size < it.slots.size } == true
+
         var retained: ArrayDeque<List<LlmMessage>>? = null
         for (index in history.turns.indices.reversed()) {
             val messages = history.turns[index].messages.forRequest(transcript)
@@ -51,9 +67,9 @@ class ContextAssembler private constructor(
             if (cost > remaining) break
             remaining -= cost
             val kept = retained ?: ArrayDeque<List<LlmMessage>>().also { retained = it }
-            kept.addFirst(messages)
+            kept.addFirst(withImages(messages))
         }
-        val currentWithReasoning = current.withReasoningThatFits(remaining, request.tools.isNotEmpty() && transcript == null)
+        val currentWithReasoning = currentDecided.withReasoningThatFits(remaining, request.tools.isNotEmpty() && transcript == null)
         val messages = buildList {
             add(basePrompt)
             addAll(pinned.instructions)
@@ -65,6 +81,7 @@ class ContextAssembler private constructor(
         val estimatedChars = budget - remaining + currentWithReasoning.sumOf { it.reasoning?.payload?.length ?: 0 }
         return LlmRequest(messages, request.tools, request.requireCompleteText, request.maxAttempts, request.toolChoice).apply {
             estimatedTokens = ((estimatedChars + 3) / 4).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+            this.currentImagesLeftOut = currentImagesLeftOut
         }
     }
 
@@ -75,6 +92,41 @@ class ContextAssembler private constructor(
         /** The smallest context limit a request estimated at [estimatedTokens] still fits; the inverse of the 80 % fit above. */
         fun smallestLimitFor(estimatedTokens: Int): Int =
             ((estimatedTokens * 5L + 3) / 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+        /**
+         * The stored pictures a request for [taskId] would carry at most, newest first, within the limits of one request (AD-33): the
+         * caller reads these and hands the bytes to [capture]. Sizes are the stored ones, so nothing is read to choose.
+         */
+        internal fun picturesFor(history: List<TaskEvent>, taskId: String): List<AttachmentImage> {
+            // Only the turns a request keeps count: the completed ones and the running one, like `capture` chooses them.
+            val (earlier, current) = turnsOf(history, taskId, emptyMap())
+            val all = (earlier.filter { it.completed } + current).flatMap { it.storedImages }
+            val chosen = ArrayList<AttachmentImage>()
+            var bytes = 0L
+            for (image in all.asReversed()) {
+                if (chosen.size >= ImageLimits.MAX_IMAGES || bytes + image.size > ImageLimits.MAX_BYTES) break
+                chosen += image
+                bytes += image.size
+            }
+            return chosen
+        }
+
+        /** The turns before [taskId] in order, with their events recorded, and the turn of [taskId]; user messages queued behind it are left out. */
+        private fun turnsOf(history: List<TaskEvent>, taskId: String, images: Map<String, ByteArray>): Pair<List<ContextTurn>, ContextTurn> {
+            val turns = linkedMapOf<String, ContextTurn>()
+            var reachedCurrent = false
+            for (event in history) {
+                if (event is TaskEvent.UserMessage) {
+                    if (reachedCurrent) continue
+                    turns.putIfAbsent(event.taskId, ContextTurn(event, images))
+                    reachedCurrent = event.taskId == taskId
+                } else {
+                    turns[event.taskId]?.record(event)
+                }
+            }
+            val current = checkNotNull(turns.remove(taskId)) { "No user message for task $taskId" }
+            return turns.values.toList() to current
+        }
 
         /** Capture only this conversation, stopping before user messages queued behind this task. */
         fun capture(
@@ -88,25 +140,16 @@ class ContextAssembler private constructor(
             canRunShell: Boolean = false,
             /** True only when the task's snapshot holds `skill_install_plan`, so the index names the install path it has. */
             canInstallSkills: Boolean = false,
+            /** The bytes of the pictures that were read, by blob ID. A picture that is not here is told by its path only (AD-33). */
+            images: Map<String, ByteArray> = emptyMap(),
         ): ContextRequest {
-            val turns = linkedMapOf<String, ContextTurn>()
-            var reachedCurrent = false
-            for (event in history) {
-                if (event is TaskEvent.UserMessage) {
-                    if (reachedCurrent) continue
-                    turns.putIfAbsent(event.taskId, ContextTurn(event))
-                    reachedCurrent = event.taskId == taskId
-                } else {
-                    turns[event.taskId]?.record(event)
-                }
-            }
-            val current = checkNotNull(turns.remove(taskId)) { "No user message for task $taskId" }
+            val (earlier, current) = turnsOf(history, taskId, images)
             val snapshot = ContextAssembler(
                 ContextContributor.Pinned(buildList {
                     instructions?.takeIf { it.isNotBlank() }?.let { add(LlmMessage(Role.SYSTEM, it)) }
                     SkillIndex.message(skills, canRunShell, canInstallSkills)?.let { add(LlmMessage(Role.SYSTEM, it)) }
                 }, BasePrompt.Setting(origin, scope)),
-                ContextContributor.Trimmable(turns.values.filter { it.completed }, current.project(includeAnswer = false)),
+                ContextContributor.Trimmable(earlier.filter { it.completed }, current.project(includeAnswer = false)),
             )
             return ContextRequest(snapshot)
         }
@@ -114,7 +157,13 @@ class ContextAssembler private constructor(
 }
 
 // Keep the original tool outcomes available here for per-result truncation policies.
-internal class ContextTurn(private val user: TaskEvent.UserMessage) {
+internal class ContextTurn(
+    private val user: TaskEvent.UserMessage,
+    private val images: Map<String, ByteArray> = emptyMap(),
+) {
+    /** The stored copies of the pictures attached to this turn's message, in order. */
+    val storedImages: List<AttachmentImage> get() = user.attachments.mapNotNull { it.image }
+
     private var answer: TaskEvent.AssistantMessage? = null
     private var end: TaskEvent? = null
     private var tools: ToolRounds? = null
@@ -129,7 +178,9 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
 
     fun project(includeAnswer: Boolean): MutableList<LlmMessage> =
         ArrayList<LlmMessage>().apply {
-            add(LlmMessage(Role.USER, user.text + AttachmentLine.of(user) + SentLine.of(user)))
+            val slots = slotsOf(user)
+            val sent = SentLine.of(user)
+            add(LlmMessage(Role.USER, user.text + AttachmentLine.of(user) + sent, slots = slots, tail = if (slots.isEmpty()) "" else sent))
             tools?.let { rounds ->
                 for (request in rounds.requests) {
                     if (request.calls.isEmpty() || request.calls.any { it.call.id !in rounds.results }) continue
@@ -146,6 +197,12 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
                     ended is TaskEvent.TaskCancelled -> add(statusNote("the user stopped it"))
                 }
             }
+        }
+
+    private fun slotsOf(message: TaskEvent.UserMessage): List<ImageSlot> =
+        message.attachments.mapNotNull { attachment ->
+            val image = attachment.image ?: return@mapNotNull null
+            ImageSlot(attachment.path, images[image.blobId]?.let { ImagePart(IMAGE_MEDIA_TYPE, image.width, image.height, image.sha256, it) })
         }
 
     fun record(event: TaskEvent) {
@@ -166,6 +223,68 @@ internal class ContextTurn(private val user: TaskEvent.UserMessage) {
         val requests = mutableListOf<TaskEvent.ToolCallRequested>()
         val results = mutableMapOf<String, TaskEvent.ToolResult>()
     }
+}
+
+/** The copies the app makes of pictures are all JPEG (AD-33). */
+internal const val IMAGE_MEDIA_TYPE = "image/jpeg"
+
+/**
+ * Decides which pictures of a request are sent (AD-33): the newest first, at most [ImageLimits.MAX_IMAGES] and [ImageLimits.MAX_BYTES],
+ * fewer for [ImageMode.NEWEST] and none for [ImageMode.NONE], and only what the rest of the context budget leaves room for.
+ */
+private class ImagePicker(mode: ImageMode) {
+    private val maxCount = when (mode) {
+        ImageMode.ALL -> ImageLimits.MAX_IMAGES
+        ImageMode.NEWEST -> 1
+        ImageMode.NONE -> 0
+    }
+    private var count = 0
+    private var bytes = 0L
+
+    /** The slots of one message that are sent, and the characters they cost out of [room]. A slot without bytes is never sent. */
+    fun pick(slots: List<ImageSlot>, room: Long): Pair<Set<ImageSlot>, Long> {
+        var left = room
+        val kept = HashSet<ImageSlot>()
+        for (slot in slots.asReversed()) {
+            val part = slot.part ?: continue
+            val cost = part.estimatedChars()
+            if (count >= maxCount || bytes + part.data.size > ImageLimits.MAX_BYTES || cost > left) continue
+            count++
+            bytes += part.data.size
+            left -= cost
+            kept += slot
+        }
+        return kept to (room - left)
+    }
+}
+
+private fun ImagePart.estimatedChars(): Long =
+    ImageLimits.tokens(width, height).toLong() * ImageLimits.CHARS_PER_TOKEN
+
+/**
+ * The message with the pictures that were chosen; the ones that were not are told by their paths beside the attachment lines, so
+ * before the sent-time line, which stays last.
+ */
+private fun LlmMessage.withDecided(kept: Set<ImageSlot>): LlmMessage {
+    val left = slots.filter { it !in kept }
+    val told = if (left.isEmpty()) content else content.substring(0, content.length - tail.length) + LeftOutLine.of(left.map { it.path }) + tail
+    return copy(images = slots.filter { it in kept }.mapNotNull { it.part }, slots = emptyList(), tail = "", content = told)
+}
+
+/**
+ * The line that tells the model which pictures of a message it was not shown (AD-33): they stay in the workspace, so the model can say
+ * so instead of guessing. Names are data and have their control characters replaced.
+ */
+internal object LeftOutLine {
+    private const val HEADER = "\n[Images not shown to you: "
+    private const val FOOTER = ". The files are in the workspace.]"
+    private val control = Regex("[\\p{Cntrl}\\u2028\\u2029]")
+
+    /** What the line costs besides the paths, so a request sized before the choice never comes out larger than it was told. */
+    const val OVERHEAD = 80L
+
+    fun of(paths: List<String>): String =
+        paths.joinToString(", ", HEADER, FOOTER) { it.replace(control, " ") }
 }
 
 /** Marks every message the app writes to the model, so none can pass for the user's own words (AD-8, AD-13). */
@@ -272,7 +391,9 @@ private fun LlmMessage.estimatedChars(measureToolHistoryAsText: Boolean = false)
     } else {
         content.length.toLong()
     }
-    return 32L + contentChars + (toolCallId?.length ?: 0) +
+    // The line for pictures that are left out is counted for all of them: the choice is made after the text is sized.
+    val leftOutChars = if (slots.isEmpty()) 0L else LeftOutLine.OVERHEAD + slots.sumOf { it.path.length + 2L }
+    return 32L + contentChars + (toolCallId?.length ?: 0) + leftOutChars +
         toolCalls.sumOf { 64L + it.id.length + it.name.length + it.argsJson.length }
 }
 

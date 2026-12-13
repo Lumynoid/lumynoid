@@ -181,6 +181,7 @@ private class RestartPhone(private val test: TestScope) {
     var limit = 8
     var rules: ProjectRulePort? = null
     var attachments: AttachmentPort? = null
+    var blobs: AttachmentBlobPort? = null
 
     /** From this many requests on, the model's reply is a malformed tool call. */
     var malformedFrom = Int.MAX_VALUE
@@ -226,6 +227,7 @@ private class RestartPhone(private val test: TestScope) {
             onTaskCompleted = { completed += it },
             projectRules = rules,
             attachmentPort = attachments,
+            attachmentBlobs = blobs,
         )
     }
 
@@ -308,6 +310,32 @@ class ApprovalRestoreTest {
         assertEquals(0, port.calls)
         val user = phone.requests.last().messages.last { it.role == Role.USER }.content
         assertTrue("- attachments/data.csv (text/csv, 10 bytes)" in user, user)
+    }
+
+    // The picture is read from its stored copy when the card is rebuilt, so the model sees it in the next request (AD-22, AD-33).
+    @Test
+    fun aRestoredApprovalStillCarriesThePicturesOfItsMessage() = runTest {
+        val image = AttachmentImage("blob-1", "sha-1", 3, 56, 28)
+        val store = object : AttachmentBlobPort {
+            val reads = mutableListOf<String>()
+            override suspend fun put(conversationId: String, image: StagedImage): AttachmentImage = error("nothing is stored on a restart")
+            override suspend fun read(conversationId: String, image: AttachmentImage): ByteArray? {
+                reads += image.blobId
+                return byteArrayOf(1, 2, 3)
+            }
+            override suspend fun discard(conversationId: String, image: AttachmentImage) = error("nothing is discarded on a restart")
+        }
+        val phone = RestartPhone(this).apply { blobs = store }
+        phone.log.seed("t1", *events("t1", files = listOf(Attachment("attachments/photo.jpg", "image/jpeg", 1_000, image))))
+        val runner = phone.start()
+        runCurrent()
+        assertTrue(runner.resolve(runner.card().event.approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+
+        val user = phone.requests.last().messages.last { it.role == Role.USER }
+        assertEquals(listOf(listOf<Byte>(1, 2, 3)), user.images.map { it.data.toList() })
+        assertTrue("- attachments/photo.jpg (image/jpeg, 1000 bytes)" in user.content, user.content)
+        assertEquals(listOf("blob-1"), store.reads.distinct())
     }
 
     // The same card, the same choices; the call runs once, then the rest of its reply, then the model goes on (AD-22).

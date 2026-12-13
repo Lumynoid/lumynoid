@@ -29,10 +29,23 @@ sealed interface Origin {
  * the log; the model reads it through the file tools.
  */
 @Serializable
-data class Attachment(val path: String, val mediaType: String, val size: Long) {
+data class Attachment(
+    val path: String,
+    val mediaType: String,
+    val size: Long,
+    /** The copy of a picture that models get; null for a file without one (AD-33). */
+    val image: AttachmentImage? = null,
+) {
     /** The last path segment, which is the saved file's name. */
     val name: String get() = path.substringAfterLast('/')
 }
+
+/**
+ * The stored copy of a picture that a model gets (AD-33): [blobId] names a blob of the conversation, [sha256] is the hash of its bytes,
+ * [size] is in bytes and [width] by [height] in pixels. The bytes are never in the log.
+ */
+@Serializable
+data class AttachmentImage(val blobId: String, val sha256: String, val size: Long, val width: Int, val height: Int)
 
 /** Why a task ended in failure. Stored by name; the UI maps each to a plain-language string. */
 @Serializable
@@ -129,6 +142,8 @@ sealed class TaskEvent {
         val text: String,
         /** Stored with the reply so reopening chat cannot show a notice without its message. */
         val textOnlyFallback: Boolean = false,
+        /** An image of the message this answers was not shown to the model; stored for the same reason (AD-33). */
+        val imagesLeftOut: Boolean = false,
     ) : TaskEvent()
 
     @Serializable

@@ -28,11 +28,18 @@ internal fun JsonElement?.hasToolRejectionMessage(): Boolean =
     (this as? JsonObject)?.get("message").wireStringOrNull().isToolRejection()
 
 /**
- * The body of a 400, 404, 413 or 422 answer, read once and bounded; null for any other status or for a body that is too large.
+ * The body of a 400, 404, 413 or 422 answer, and of a 415 for a request with images, read once and bounded; null for any other
+ * status or for a body that is too large.
  * One reader feeds every classifier of a rejected request, because a response body can be read only once.
  */
-internal suspend fun HttpResponse.readRejectionBody(): String? {
-    if (status.value != 400 && status.value != 404 && status.value != 413 && status.value != 422) return null
+internal suspend fun HttpResponse.readRejectionBody(includeUnsupportedMedia: Boolean = false): String? {
+    val value = status.value
+    if (value != 400 && value != 404 && value != 413 && value != 422 && !(includeUnsupportedMedia && value == 415)) return null
+    return readBoundedBody()
+}
+
+/** The body of an answer, bounded; null for one that is too large. It can be read once. */
+internal suspend fun HttpResponse.readBoundedBody(): String? {
     val source = bodyAsChannel().readRemaining(MAX_ERROR_BYTES + 1)
     if (source.request(MAX_ERROR_BYTES + 1)) return null
     return source.readString().trim()

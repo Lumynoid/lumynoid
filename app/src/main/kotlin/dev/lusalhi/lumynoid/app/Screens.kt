@@ -165,6 +165,8 @@ internal fun ChatScreen(
     onContinue: (String) -> Unit = {},
     /** Opens the system document picker for files to attach to the next message (AD-33). */
     onAttach: () -> Unit = {},
+    /** Opens the system photo picker, or the document picker for images only where there is none (AD-33). */
+    onAttachPhotos: () -> Unit = {},
     onRemoveAttachment: (StagedAttachment) -> Unit = {},
 ) {
     val colors = LumynoidTheme.colors
@@ -289,6 +291,7 @@ internal fun ChatScreen(
                             when (row) {
                                 is ChatRow.Event -> EventRow(row.event, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog)
                                 is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
+                                is ChatRow.ImagesLeftOut -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_images_left_out))
                                 is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact)
                                 is ChatRow.LimitNotice -> CenteredNote(
                                     R.drawable.ic_lucide_gauge, stringResource(R.string.chat_limit_notice, row.event.limit),
@@ -344,6 +347,7 @@ internal fun ChatScreen(
                 addingFiles = state.addingFiles,
                 // Files cannot change while a message is being accepted: the runner is moving them.
                 onAttach = onAttach.takeIf { state.canAttach },
+                onAttachPhotos = onAttachPhotos,
                 attachEnabled = !sending,
                 onRemoveAttachment = onRemoveAttachment.takeIf { !sending },
                 onSend = {
@@ -472,6 +476,7 @@ private fun Composer(
     addingFiles: Boolean,
     /** Null hides the button: without the Linux runtime the agent cannot read a file. */
     onAttach: (() -> Unit)?,
+    onAttachPhotos: () -> Unit,
     attachEnabled: Boolean,
     onRemoveAttachment: ((StagedAttachment) -> Unit)?,
     onSend: () -> Unit,
@@ -527,13 +532,37 @@ private fun Composer(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (onAttach != null) {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = attachEnabled, role = Role.Button, onClickLabel = attachLabel, onClick = onAttach),
-                            contentAlignment = Alignment.Center,
-                        ) { LucideIcon(R.drawable.ic_lucide_paperclip, attachLabel, size = 20.dp, tint = colors.text2) }
+                        var attachMenu by remember { mutableStateOf(false) }
+                        Box {
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        enabled = attachEnabled, role = Role.Button, onClickLabel = attachLabel,
+                                        onClick = { attachMenu = true },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) { LucideIcon(R.drawable.ic_lucide_paperclip, attachLabel, size = 20.dp, tint = colors.text2) }
+                            LumynoidMenu(expanded = attachMenu, onDismiss = { attachMenu = false }) {
+                                LumynoidMenuItem(
+                                    stringResource(R.string.chat_attach_photos),
+                                    onClick = {
+                                        attachMenu = false
+                                        onAttachPhotos()
+                                    },
+                                    icon = R.drawable.ic_lucide_image,
+                                )
+                                LumynoidMenuItem(
+                                    stringResource(R.string.chat_attach_files),
+                                    onClick = {
+                                        attachMenu = false
+                                        onAttach()
+                                    },
+                                    icon = R.drawable.ic_lucide_files,
+                                )
+                            }
+                        }
                     }
                     Box(Modifier.weight(1f).padding(vertical = 6.dp)) {
                         if (draft.isEmpty()) Text(hint, style = bodyStyle, color = colors.text3)

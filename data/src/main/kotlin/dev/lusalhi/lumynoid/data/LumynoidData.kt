@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.room3.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import dev.lusalhi.lumynoid.core.AttachmentBlobPort
 import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
@@ -60,6 +61,9 @@ class LumynoidData(
 
     private val eventRepository = RoomEventRepository(database.dao(), blobs)
     val events: EventRepository = eventRepository
+
+    /** The copies of attached pictures that models get, stored with the chat's blobs and deleted with it (AD-19, AD-33). */
+    val attachmentBlobs: AttachmentBlobPort = RoomAttachmentBlobs(blobs)
     private val skillStore = InstalledSkillStore(
         File(appContext.filesDir, "installed-skills"), File(appContext.filesDir, "skills"),
         plans = File(appContext.filesDir, "skill-plans"),

@@ -62,6 +62,18 @@ internal class EventBlobStore(private val root: File) {
         return bytes.decodeToString(throwOnInvalidSequence = true)
     }
 
+    /** The bytes of a binary blob, or null when it is missing, has another size, or does not match its hash. */
+    fun readBytesOrNull(conversationId: String, ref: EventBlobRef): ByteArray? {
+        if (runCatching { UUID.fromString(ref.id).toString() == ref.id }.getOrDefault(false).not()) return null
+        val file = File(directory(conversationId), ref.id)
+        return try {
+            if (!file.isFile || file.length() != ref.size.toLong()) return null
+            file.readBytes().takeIf { it.size == ref.size && sha256(it) == ref.sha256 }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     /** Removes a blob whose event row never committed; other blobs stay untouched. */
     fun discard(conversationId: String, ref: EventBlobRef) {
         requireRootIsNotSymlink()

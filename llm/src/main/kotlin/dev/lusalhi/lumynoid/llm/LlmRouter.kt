@@ -4,6 +4,7 @@ import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.ContextLimit
 import dev.lusalhi.lumynoid.core.ContextLimitSource
 import dev.lusalhi.lumynoid.core.ContextRequest
+import dev.lusalhi.lumynoid.core.ImageMode
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
@@ -129,26 +130,27 @@ class LlmRouter(
     override fun stream(request: LlmRequest): Flow<LlmChunk> =
         streamRoute(
             request.tools.isNotEmpty(), request.toolChoice == ToolChoice.NONE, request.maxAttempts, budgeted = false,
-            taskLimits = emptyMap(),
-        ) { _, form ->
+            taskLimits = emptyMap(), taskImages = emptyMap(),
+        ) { _, form, images ->
+            val shown = request.withImages(images)
             when (form) {
-                Form.NORMAL -> request
-                Form.TEXT_ONLY -> request.asTranscript(requireCompleteText = true)
-                Form.CHOICE_REFUSED -> request.asTranscript(requireCompleteText = request.requireCompleteText)
+                Form.NORMAL -> shown
+                Form.TEXT_ONLY -> shown.asTranscript(requireCompleteText = true)
+                Form.CHOICE_REFUSED -> shown.asTranscript(requireCompleteText = request.requireCompleteText)
             }
         }
 
     override fun stream(request: ContextRequest): Flow<LlmChunk> =
         streamRoute(
             request.tools.isNotEmpty(), request.toolChoice == ToolChoice.NONE, request.maxAttempts, budgeted = true,
-            taskLimits = request.taskLimits,
-        ) { contextLimit, form ->
+            taskLimits = request.taskLimits, taskImages = request.taskImages,
+        ) { contextLimit, form, images ->
             val input = when (form) {
                 Form.NORMAL -> request
                 Form.TEXT_ONLY -> request.copy(tools = emptyList(), requireCompleteText = true, toolChoice = ToolChoice.AUTO)
                 Form.CHOICE_REFUSED -> request.copy(tools = emptyList(), toolChoice = ToolChoice.AUTO)
             }
-            input.fit(contextLimit, transcript = if (form == Form.NORMAL) null else LlmMessage::asToolTranscript)
+            input.fit(contextLimit, images, transcript = if (form == Form.NORMAL) null else LlmMessage::asToolTranscript)
         }
 
     /**
@@ -162,7 +164,8 @@ class LlmRouter(
         maxAttempts: Int,
         budgeted: Boolean,
         taskLimits: Map<ModelRef, Int>,
-        fit: (Int, Form) -> LlmRequest?,
+        taskImages: Map<ModelRef, ImageMode>,
+        fit: (Int, Form, ImageMode) -> LlmRequest?,
     ): Flow<LlmChunk> = flow {
         val candidates = configurationLock.withLock { routeCandidates() }
         if (candidates == null) {
@@ -172,6 +175,9 @@ class LlmRouter(
         // What a refusal showed too big for a model during this reply, on top of what the task already knew.
         val taskSizes = HashMap(taskLimits)
         var overflowRetried = false
+        // What a refusal showed about the images of a model, on top of what the task already knew. It holds for that model only, so a
+        // model without images never takes them away from the next one (AD-12, AD-33).
+        val shownImages = HashMap(taskImages)
 
         val primary = candidates.first()
         var textOnlyFallback = false
@@ -197,6 +203,9 @@ class LlmRouter(
                 }
                 val ref = ModelRef(provider.id, candidate.modelId)
                 var limit = limitOf(ready.model, taskSizes[ref])
+                // Pictures are a third input of the request, not a reason to skip a candidate: this model gets what it can take.
+                var imageMode = (if (ready.model?.supportsImages == false) ImageMode.NONE else ImageMode.ALL)
+                    .limitedBy(shownImages[ref] ?: ImageMode.ALL)
                 var form = if (textOnlyFallback) Form.TEXT_ONLY else Form.NORMAL
                 var retryReason: ProviderSwitchReason? = null
                 var tried = false
@@ -207,7 +216,7 @@ class LlmRouter(
                         emit(LlmChunk.Failed(LlmError.BudgetExhausted))
                         return@flow
                     }
-                    val fitted = retryRequest?.also { retryRequest = null } ?: fit(limit, form) ?: run {
+                    val fitted = retryRequest?.also { retryRequest = null } ?: fit(limit, form, imageMode) ?: run {
                         if (tried) {
                             emit(LlmChunk.Failed(LlmError.ContextLimitExceeded))
                             return@flow
@@ -226,12 +235,14 @@ class LlmRouter(
                         LlmChunk.Routed(
                             provider.id, candidate.modelId,
                             primaryReason?.let { ProviderSwitch(primary.provider.activityName(), provider.activityName(), it) },
-                            textOnlyFallback,
+                            textOnlyFallback, fitted.currentImagesLeftOut,
                         ),
                     )
                     var sawDelta = false
                     var choiceRefused = false
                     var overflow: LlmError.ContextOverflow? = null
+                    var imageRefusal: LlmError? = null
+                    val carriedImages = fitted.messages.sumOf { it.images.size }
                     retryReason = null
                     val choiceSent = requestForbidsCalls && form == Form.NORMAL
                     val toolsSent = offersTools && form != Form.CHOICE_REFUSED
@@ -251,9 +262,14 @@ class LlmRouter(
                                     } else if (chunk.error is LlmError.ContextOverflow) {
                                         // Not a verdict on the provider either: what it says about the limit is used below.
                                         overflow = chunk.error as LlmError.ContextOverflow
+                                    } else if (!sawDelta && carriedImages > 0 && chunk.error.isImageRefusal()) {
+                                        // Not a verdict on the provider: the same model is asked again with fewer images, below.
+                                        imageRefusal = chunk.error
                                     } else {
-                                        retryReason = handleFailure(candidate, chunk.error, toolsSent, sawDelta)
-                                        if (retryReason == null) emit(chunk)
+                                        // A refusal of images that cannot be answered is a failure of the provider like any other.
+                                        val error = if (chunk.error.isImageRefusal()) LlmError.Server else chunk.error
+                                        retryReason = handleFailure(candidate, error, toolsSent, sawDelta)
+                                        if (retryReason == null) emit(if (error === chunk.error) chunk else LlmChunk.Failed(error))
                                     }
                                 }
                                 else -> emit(chunk)
@@ -267,7 +283,7 @@ class LlmRouter(
                         )
                         adjustment?.learned?.forEach { emit(it) }
                         // The retry is always smaller than the request that was refused; when it cannot be, it is not sent.
-                        val smaller = adjustment?.takeIf { canRetry }?.let { fit(it.limit, form) }
+                        val smaller = adjustment?.takeIf { canRetry }?.let { fit(it.limit, form, imageMode) }
                             ?.takeIf { it.estimatedTokens < fitted.estimatedTokens }
                         if (adjustment == null || smaller == null) {
                             // The provider's refusal ends the reply: its number goes on, not the error of a request never built.
@@ -277,6 +293,23 @@ class LlmRouter(
                         overflowRetried = true
                         limit = adjustment.limit
                         retryRequest = smaller
+                        continue
+                    }
+                    val imagesRefused = imageRefusal
+                    if (imagesRefused != null) {
+                        // Count or size: the newest image alone, then none. Anything else: none. Each try is a call of its own (AD-33).
+                        val next = if (imagesRefused is LlmError.ImagesRejected && imagesRefused.countOrSize &&
+                            imageMode == ImageMode.ALL && carriedImages > 1
+                        ) {
+                            ImageMode.NEWEST
+                        } else {
+                            ImageMode.NONE
+                        }
+                        // Only a text with a known source says that a model takes no images, and only that is saved.
+                        if (imagesRefused == LlmError.ImagesUnsupported) rejectImages(candidate)
+                        shownImages.merge(ref, next) { known, shown -> known.limitedBy(shown) }
+                        imageMode = imageMode.limitedBy(next)
+                        emit(LlmChunk.ImagesLimited(provider.id, candidate.modelId, next))
                         continue
                     }
                     if (!choiceRefused) break
@@ -347,6 +380,15 @@ class LlmRouter(
             }
         }
         return Adjustment(retryLimit ?: limit, learned)
+    }
+
+    /** Saves that a model takes no images, unless the connection changed while the request was out (AD-33). */
+    private suspend fun rejectImages(candidate: Candidate) {
+        configurationLock.withLock {
+            if (connectionRevision(candidate.provider.id) === candidate.connectionRevision) {
+                configs.rejectImages(candidate.provider.id, candidate.modelId)
+            }
+        }
     }
 
     /** [limit] is what the retry is fitted to: the new limit, or the unchanged one when only a number was learned. */
@@ -447,6 +489,24 @@ class LlmRouter(
         const val OVERFLOW_FLOOR = 8_192
         val EMPTY_QUOTA = ProviderQuota()
     }
+}
+
+private fun LlmError.isImageRefusal() = this == LlmError.ImagesUnsupported || this is LlmError.ImagesRejected
+
+/** The more limited of two ways to send images. */
+private fun ImageMode.limitedBy(other: ImageMode) = if (ordinal >= other.ordinal) this else other
+
+/** A request that was not assembled has its images cut the same way: the newest only, or none. */
+private fun LlmRequest.withImages(mode: ImageMode): LlmRequest {
+    if (mode == ImageMode.ALL || messages.none { it.images.isNotEmpty() }) return this
+    var keep = if (mode == ImageMode.NEWEST) 1 else 0
+    val cut = messages.asReversed().map { message ->
+        if (message.images.isEmpty()) return@map message
+        val kept = message.images.takeLast(keep)
+        keep -= kept.size
+        message.copy(images = kept)
+    }.asReversed()
+    return copy(messages = cut)
 }
 
 private fun LlmRequest.asTranscript(requireCompleteText: Boolean): LlmRequest {

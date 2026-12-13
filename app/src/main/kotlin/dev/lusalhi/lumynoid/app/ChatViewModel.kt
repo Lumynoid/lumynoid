@@ -971,7 +971,11 @@ class ChatViewModel internal constructor(
         }
         val title = input.ifEmpty { files.first().name }
         val done: (Boolean) -> Unit = { accepted ->
-            if (accepted) forgetStaged(key, files)
+            if (accepted) {
+                forgetStaged(key, files)
+                // The runner stored the copies of pictures that models get; the staged ones are no use any more.
+                viewModelScope.launch(Dispatchers.IO) { runCatching { files.forEach(graph.attachmentStaging::deleteImage) } }
+            }
             onComplete(accepted)
         }
         submitConversationAction(title, R.string.chat_send_failed, onComplete = done) { runner, id ->

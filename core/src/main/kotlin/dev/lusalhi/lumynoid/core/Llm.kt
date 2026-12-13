@@ -17,6 +17,31 @@ class Reasoning(val payload: String) {
     override fun toString() = "Reasoning(opaque)"
 }
 
+/**
+ * A picture a model is shown (AD-33): the app's own small JPEG copy of what the user attached. [sha256] is the hash of [data] and tells
+ * two pictures apart, so equality never reads the bytes. The bytes never reach a log, a text or an error: [toString] says nothing of them.
+ */
+class ImagePart(
+    val mediaType: String,
+    val width: Int,
+    val height: Int,
+    val sha256: String,
+    val data: ByteArray,
+) {
+    override fun equals(other: Any?) = other is ImagePart && other.sha256 == sha256 && other.mediaType == mediaType
+    override fun hashCode() = sha256.hashCode()
+    override fun toString() = "ImagePart(${width}x$height)"
+}
+
+/** How many of the pictures of a request a model gets: all that fit the limits, only the newest one, or none (AD-33). */
+enum class ImageMode { ALL, NEWEST, NONE }
+
+/**
+ * A picture the user attached to a message: its [path] in the workspace, and [part] when its copy could be read. Only `:core` sees it;
+ * the assembler turns the slots of a message into [LlmMessage.images] and a line for the ones left out.
+ */
+class ImageSlot internal constructor(val path: String, val part: ImagePart?)
+
 data class LlmMessage(
     val role: Role,
     val content: String,
@@ -24,6 +49,12 @@ data class LlmMessage(
     val toolCallId: String? = null,
     /** Only an assistant message that requested tools in the running task carries it; null everywhere else. */
     val reasoning: Reasoning? = null,
+    /** The pictures of a user message, in the order they were attached; filled by `:core` and never read from storage by an adapter (AD-33). */
+    val images: List<ImagePart> = emptyList(),
+    /** The pictures a message was attached with, before the request decides which of them it carries. */
+    internal val slots: List<ImageSlot> = emptyList(),
+    /** The end of [content] that stays last when a line is added before it (the sent-time line); set only while [slots] are. */
+    internal val tail: String = "",
 )
 
 /** Whether the model may call the listed tools. Adapters send it only when the request lists tools (AD-11, AD-26). */
@@ -53,6 +84,13 @@ data class LlmRequest(
      */
     var estimatedTokens: Int = 0
         internal set
+
+    /**
+     * An image of the message the task answers is not in this request, so the model could not see it (AD-33). Like [estimatedTokens]
+     * it describes how the request was built and is no part of what makes two requests equal.
+     */
+    var currentImagesLeftOut: Boolean = false
+        internal set
 }
 
 /** One model of one provider. */
@@ -72,6 +110,11 @@ data class ContextRequest(
      * of that model only and never applies to another.
      */
     val taskLimits: Map<ModelRef, Int> = emptyMap(),
+    /**
+     * What a provider's refusal showed about the images of one model, kept for the rest of the task (AD-33). It limits that model
+     * only and is never saved.
+     */
+    val taskImages: Map<ModelRef, ImageMode> = emptyMap(),
 ) {
     internal fun append(event: TaskEvent.ToolCallRequested, reasoning: Reasoning? = null) =
         assembler.appendToCurrent(event.toLlmMessage().copy(reasoning = reasoning))
@@ -79,11 +122,15 @@ data class ContextRequest(
     internal fun appendInstruction(message: LlmMessage) = assembler.appendToCurrent(message)
     internal fun append(event: TaskEvent.ToolResult) = assembler.appendToCurrent(event.toLlmMessage())
 
-    /** Null when even the mandatory context does not fit. Convert to transcript before sizing if needed. */
+    /**
+     * Null when even the mandatory context does not fit. Convert to transcript before sizing if needed. Pictures are a separate input:
+     * they never make this null, they are left out when they do not fit or when [images] allows fewer (AD-33).
+     */
     fun fit(
         contextLimit: Int = ContextAssembler.DEFAULT_CONTEXT_LIMIT,
+        images: ImageMode = ImageMode.ALL,
         transcript: ((LlmMessage) -> LlmMessage)? = null,
-    ): LlmRequest? = assembler.assemble(this, contextLimit, transcript)
+    ): LlmRequest? = assembler.assemble(this, contextLimit, transcript, images)
 }
 
 /** Errors normalised by the adapters (AD-11). They travel as [LlmChunk.Failed], never as exceptions. */
@@ -107,6 +154,19 @@ sealed interface LlmError {
 
     /** The provider refused `tool_choice` before any output. The router answers it by sending the transcript form (AD-26). */
     data object ToolChoiceUnsupported : LlmError
+
+    /**
+     * The provider refused a request that carried images, in words from a known source: this model takes none (AD-33). The router
+     * saves it and asks again without images.
+     */
+    data object ImagesUnsupported : LlmError
+
+    /**
+     * The provider refused a request that carried images, for a reason that does not say it takes none. [countOrSize] is a refusal of
+     * how many or how big: the router asks again with the newest image only. Any other refusal is asked again without images and is not
+     * saved (AD-33).
+     */
+    data class ImagesRejected(val countOrSize: Boolean) : LlmError
 }
 
 @Serializable
@@ -129,6 +189,8 @@ sealed interface LlmChunk {
         val modelId: String,
         val providerSwitch: ProviderSwitch? = null,
         val textOnlyFallback: Boolean = false,
+        /** An image of the message the task answers is not in this request (AD-33). */
+        val imagesLeftOut: Boolean = false,
     ) : LlmChunk
     data class TextDelta(val text: String) : LlmChunk
     /** The index groups fragments within this assistant reply; it is not a durable call ID. */
@@ -160,6 +222,12 @@ sealed interface LlmChunk {
         val saved: Boolean,
         val userLimit: Int? = null,
     ) : LlmChunk
+
+    /**
+     * A refusal showed that a model gets at most [mode] of the images for the rest of the task, and the reply is about to be sent again
+     * with that. Nothing of it is saved (AD-33).
+     */
+    data class ImagesLimited(val providerId: String, val modelId: String, val mode: ImageMode) : LlmChunk
 
     /** The reasoning of the reply being streamed, sent before [Done]; the runner only passes it on with the tool calls. */
     data class ReasoningRecord(val reasoning: Reasoning) : LlmChunk

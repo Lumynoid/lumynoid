@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.app
 import dev.lusalhi.lumynoid.core.AttachmentLimits
 import dev.lusalhi.lumynoid.core.MediaTypes
 import dev.lusalhi.lumynoid.core.StagedAttachment
+import dev.lusalhi.lumynoid.core.StagedImage
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -16,7 +17,12 @@ internal class StagingRefused(val tooBig: Boolean) : Exception()
  * name each, so the name the picker gave never becomes a path. Nothing here is a permission or a shared folder. A start sweep
  * deletes the folders of earlier runs and never this run's.
  */
-internal class AttachmentStaging(private val cacheRoot: File, private val runId: String = UUID.randomUUID().toString()) {
+internal class AttachmentStaging(
+    private val cacheRoot: File,
+    private val runId: String = UUID.randomUUID().toString(),
+    /** Makes the copy of a picture that models get; decoding needs Android, so tests bring their own. */
+    private val pictures: PictureCopier = ImageCopy,
+) {
     private val parent get() = File(cacheRoot, FOLDER)
     private val folder get() = File(parent, runId)
 
@@ -44,16 +50,39 @@ internal class AttachmentStaging(private val cacheRoot: File, private val runId:
             val byName = MediaTypes.forName(name)
             val type = if (byName != MediaTypes.UNKNOWN) byName else MediaTypes.clean(declaredType)
             kept = true
-            return StagedAttachment(name, type, size, file.absolutePath)
+            return StagedAttachment(name, type, size, file.absolutePath, pictureOf(file, type))
         } finally {
             if (!kept) file.delete()
         }
     }
 
-    /** Deletes one staged file. A file that is already gone is fine. */
+    /** The copy a model gets of a picture, or null for a file that is no picture or cannot be decoded: it is then attached as a file only. */
+    private fun pictureOf(original: File, mediaType: String): StagedImage? {
+        if (!ImageCopy.isPicture(mediaType)) return null
+        val target = File(folder, UUID.randomUUID().toString())
+        val image = try {
+            pictures.copy(original, target)?.takeIf { it.width > 0 && it.height > 0 && it.size > 0 }
+        } catch (_: Exception) {
+            null
+        }
+        // A copy that was refused or failed leaves nothing in the cache, whatever the copier wrote before.
+        if (image == null) target.delete()
+        return image
+    }
+
+    /** Deletes one staged file and the copy made of it. A file that is already gone is fine. */
     fun delete(file: StagedAttachment) {
-        val staged = File(file.location)
-        // Only a file of this run's own folder is ever deleted here.
+        deleteOwn(File(file.location))
+        file.image?.let { deleteOwn(File(it.location)) }
+    }
+
+    /** Deletes only the copy a model gets, once the message that holds it was accepted: the original went to the workspace. */
+    fun deleteImage(file: StagedAttachment) {
+        file.image?.let { deleteOwn(File(it.location)) }
+    }
+
+    // Only a file of this run's own folder is ever deleted here.
+    private fun deleteOwn(staged: File) {
         if (staged.parentFile?.canonicalFile == folder.canonicalFile) staged.delete()
     }
 

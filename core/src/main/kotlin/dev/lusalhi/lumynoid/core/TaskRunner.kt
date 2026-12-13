@@ -95,6 +95,8 @@ class TaskRunner(
     private val projectRules: ProjectRulePort? = null,
     /** Moves the files a user message carries into the task's workspace (AD-33). Without it a request with files is refused. */
     private val attachmentPort: AttachmentPort? = null,
+    /** Keeps the copies of attached pictures that models get (AD-33). Without it a picture is told to the model by its path only. */
+    private val attachmentBlobs: AttachmentBlobPort? = null,
 ) : ApprovalPort {
     /** A Skills-screen install of the plan its conversation staged. */
     private class SkillInstall(val planDigest: String)
@@ -116,6 +118,9 @@ class TaskRunner(
 
         /** What a provider's refusal showed too big for a model; lasts until the task ends, approval pauses included (AD-30). */
         val modelLimits = HashMap<ModelRef, Int>()
+
+        /** What a provider's refusal showed about the pictures of a model; lasts until the task ends and is never saved (AD-33). */
+        val modelImages = HashMap<ModelRef, ImageMode>()
 
         /** How often the model made each exact call in this task, so a reminder can follow the 3rd, 5th and 8th (AD-26). */
         val repeats = HashMap<String, Int>()
@@ -518,10 +523,13 @@ class TaskRunner(
         } ?: return null
         // The files enter the workspace once the task counts as pending, which keeps the chat from being deleted under them (AD-27, AD-33).
         var placed = emptyList<PlacedAttachment>()
+        // The pictures' copies are stored before the files move, and go with them when the message does not (AD-33).
+        val pictures = LinkedHashMap<StagedAttachment, AttachmentImage>()
         var messageWritten = false
         try {
             if (request.attachments.isNotEmpty()) {
                 val port = checkNotNull(attachmentPort) { "Attachments unavailable" }
+                withContext(NonCancellable) { storePictures(task, request.attachments, pictures) }
                 // Assigned inside, so a cancelled caller still knows what was moved: leaving the port's dispatcher would drop the result.
                 withContext(NonCancellable) { placed = port.place(checkNotNull(task.context.scope), request.attachments) }
                 currentCoroutineContext().ensureActive()
@@ -530,6 +538,7 @@ class TaskRunner(
             val created = events.createTask(task.taskId, request, now, task.context.workspaceId, limit, kind)
             if (!created) {
                 giveBack(task, placed)
+                discardPictures(task, pictures.values)
                 synchronized(stateLock) {
                     tasks.remove(task.taskId)
                     runnable--
@@ -543,7 +552,8 @@ class TaskRunner(
                 append(
                     task,
                     TaskEvent.UserMessage(
-                        ids.next(), task.taskId, now, request.origin, request.input, zoneId(), placed.map { it.attachment },
+                        ids.next(), task.taskId, now, request.origin, request.input, zoneId(),
+                        placed.map { it.attachment.copy(image = pictures[it.staged]) },
                     ),
                 )
             }
@@ -551,7 +561,10 @@ class TaskRunner(
             wake.trySend(Unit)
         } catch (e: Throwable) {
             // A write that was cut off may still have committed: the files stay with a message that names them.
-            if (placed.isNotEmpty() && !(messageWritten && messageIsStored(task))) giveBack(task, placed)
+            if ((placed.isNotEmpty() || pictures.isNotEmpty()) && !(messageWritten && messageIsStored(task))) {
+                giveBack(task, placed)
+                discardPictures(task, pictures.values)
+            }
             synchronized(stateLock) {
                 tasks.remove(task.taskId)
                 runnable--
@@ -571,6 +584,34 @@ class TaskRunner(
                 port.giveBack(checkNotNull(task.context.scope), placed)
             } catch (_: Exception) {
                 // The original failure is the one to report.
+            }
+        }
+    }
+
+    /**
+     * Stores the copy of each picture into [stored], one by one, so what was stored is known even when a later one fails or the caller
+     * is cancelled. A copy that cannot be stored fails the submit like any other step, so the user is told and can send again: the
+     * copies stored so far are discarded and nothing is placed (AD-33). Without a blob port, a picture is an ordinary file.
+     */
+    private suspend fun storePictures(task: Task, files: List<StagedAttachment>, stored: MutableMap<StagedAttachment, AttachmentImage>) {
+        val port = attachmentBlobs ?: return
+        for (file in files) {
+            val image = file.image ?: continue
+            stored[file] = port.put(task.request.conversationId, image)
+        }
+    }
+
+    /** Removes the copies of a message that was not stored, also when the caller was cancelled. A copy that cannot go is not an error here. */
+    private suspend fun discardPictures(task: Task, pictures: Collection<AttachmentImage>) {
+        val port = attachmentBlobs ?: return
+        if (pictures.isEmpty()) return
+        withContext(NonCancellable) {
+            for (image in pictures) {
+                try {
+                    port.discard(task.request.conversationId, image)
+                } catch (_: Exception) {
+                    // The original failure is the one to report.
+                }
             }
         }
     }
@@ -657,6 +698,7 @@ class TaskRunner(
                     result.text?.let { text ->
                         append(task, TaskEvent.AssistantMessage(
                             ids.next(), task.taskId, clock.nowMillis(), text, textOnlyFallback = result.textOnlyFallback,
+                            imagesLeftOut = result.imagesLeftOut,
                         ))
                     }
                     append(task, TaskEvent.TaskFinished(ids.next(), task.taskId, clock.nowMillis()))
@@ -1036,6 +1078,8 @@ class TaskRunner(
         val textOnlyFallback: Boolean = false,
         /** The final attempt's reasoning; the caller keeps it only with a tool reply. */
         val reasoning: Reasoning? = null,
+        /** The final attempt left out an image of the message this answers (AD-33). */
+        val imagesLeftOut: Boolean = false,
     )
 
     /** One provider request, from its `Routed` chunk until the next one or the end of the stream. */
@@ -1054,6 +1098,7 @@ class TaskRunner(
         var routed = false
         var providerSwitch: ProviderSwitch? = null
         var textOnlyFallback = false
+        var imagesLeftOut = false
         val text = StringBuilder()
         var fragments: TreeMap<Int, ToolFragments>? = null
         var attempt: Attempt? = null
@@ -1071,7 +1116,10 @@ class TaskRunner(
         }
         val terminal = try {
             llm.stream(
-                request.copy(instruction = instruction, maxAttempts = attempts, taskLimits = task.modelLimits.toMap()),
+                request.copy(
+                    instruction = instruction, maxAttempts = attempts, taskLimits = task.modelLimits.toMap(),
+                    taskImages = task.modelImages.toMap(),
+                ),
             ).firstOrNull { chunk ->
                 when (chunk) {
                     is LlmChunk.TextDelta -> {
@@ -1098,6 +1146,13 @@ class TaskRunner(
                         reasoning = null
                         providerSwitch = chunk.providerSwitch
                         textOnlyFallback = chunk.textOnlyFallback
+                        imagesLeftOut = chunk.imagesLeftOut
+                    }
+                    is LlmChunk.ImagesLimited -> {
+                        // The most limited of what was shown stays for the rest of the task, for that model only.
+                        task.modelImages.merge(ModelRef(chunk.providerId, chunk.modelId), chunk.mode) { known, shown ->
+                            if (known.ordinal >= shown.ordinal) known else shown
+                        }
                     }
                     is LlmChunk.Usage -> attempt?.let { it.usage = chunk } ?: run { unroutedUsage = chunk }
                     is LlmChunk.ReasoningRecord -> reasoning = chunk.reasoning
@@ -1129,7 +1184,7 @@ class TaskRunner(
         flushAttempt()
         return Reply(
             text.toString(), fragments, terminal, providerSwitch.takeIf { terminal is LlmChunk.Done }, textOnlyFallback,
-            reasoning,
+            reasoning, imagesLeftOut,
         )
     }
 
@@ -1222,6 +1277,7 @@ class TaskRunner(
             val text: String? = null,
             val providerSwitch: ProviderSwitch? = null,
             val textOnlyFallback: Boolean = false,
+            val imagesLeftOut: Boolean = false,
         ) : SliceResult
         data class Failed(val reason: FailureReason) : SliceResult
         data class Paused(
@@ -1269,7 +1325,7 @@ class TaskRunner(
                     if (reply.terminal !is LlmChunk.Done || reply.fragments != null || reply.text.isBlank()) {
                         return SliceResult.Failed(FailureReason.SERVER)
                     }
-                    return SliceResult.Finished(reply.text, reply.providerSwitch, textOnlyFallback = true)
+                    return SliceResult.Finished(reply.text, reply.providerSwitch, textOnlyFallback = true, imagesLeftOut = reply.imagesLeftOut)
                 }
                 val fragments = reply.fragments
                 val done = reply.terminal as? LlmChunk.Done
@@ -1289,7 +1345,7 @@ class TaskRunner(
                     return if (reply.text.isEmpty() || (toolTurn && done == null)) {
                         SliceResult.Failed(FailureReason.SERVER)
                     } else {
-                        SliceResult.Finished(reply.text, reply.providerSwitch)
+                        SliceResult.Finished(reply.text, reply.providerSwitch, imagesLeftOut = reply.imagesLeftOut)
                     }
                 }
                 _live.value = null
@@ -1320,8 +1376,9 @@ class TaskRunner(
             return null
         }
         val registry = registryFor(task)
+        val history = events.history(task.request.conversationId)
         val prompt = ContextAssembler.capture(
-            events.history(task.request.conversationId),
+            history,
             task.taskId,
             task.context.workspaceId?.let { instructionsForWorkspace(it) },
             skills,
@@ -1329,8 +1386,31 @@ class TaskRunner(
             task.context.scope,
             canRunShell = SHELL_EXEC in registry,
             canInstallSkills = SKILL_INSTALL_PLAN in registry,
+            images = readPictures(task, history),
         ).copy(tools = registry.values.map { it.definition })
         return ModelTurn(prompt, registry)
+    }
+
+    /**
+     * The bytes of the pictures a request of [task] may carry, read here because assembling is not suspending (AD-33). A copy that is
+     * missing or damaged is not in the result, so its picture is told by its path. This is also how a task that was rebuilt after a
+     * restart gets its pictures back.
+     */
+    private suspend fun readPictures(task: Task, history: List<TaskEvent>): Map<String, ByteArray> {
+        val port = attachmentBlobs ?: return emptyMap()
+        val wanted = ContextAssembler.picturesFor(history, task.taskId)
+        if (wanted.isEmpty()) return emptyMap()
+        val read = LinkedHashMap<String, ByteArray>()
+        for (image in wanted) {
+            try {
+                port.read(task.request.conversationId, image)?.let { read[image.blobId] = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Told by its path.
+            }
+        }
+        return read
     }
 
     /**
@@ -1655,7 +1735,7 @@ class TaskRunner(
             reply = read(LAST_REPLY_ATTEMPTS)
         }
         if (reply != null && reply.terminal is LlmChunk.Done && reply.text.isNotBlank()) {
-            return SliceResult.Finished(reply.text, reply.providerSwitch, reply.textOnlyFallback)
+            return SliceResult.Finished(reply.text, reply.providerSwitch, reply.textOnlyFallback, reply.imagesLeftOut)
         }
         if (declined == null) return SliceResult.Failed(FailureReason.BUDGET_EXHAUSTED)
         val reason = when ((reply?.terminal as? LlmChunk.Failed)?.error) {
@@ -1710,7 +1790,8 @@ class TaskRunner(
         is LlmError.RateLimited -> FailureReason.RATE_LIMITED
         is LlmError.QuotaExhausted -> FailureReason.QUOTA_EXHAUSTED
         is LlmError.Network -> FailureReason.NETWORK
-        is LlmError.ToolsUnsupported, is LlmError.ToolChoiceUnsupported, is LlmError.Server -> FailureReason.SERVER
+        is LlmError.ToolsUnsupported, is LlmError.ToolChoiceUnsupported, is LlmError.Server,
+        is LlmError.ImagesUnsupported, is LlmError.ImagesRejected -> FailureReason.SERVER
         is LlmError.MalformedToolCall -> FailureReason.MALFORMED_TOOL_CALL
         LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
         LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED

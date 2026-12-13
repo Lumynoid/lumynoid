@@ -32,7 +32,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.IOException
 import java.security.MessageDigest
@@ -88,6 +90,9 @@ internal fun JsonElement?.wireStringOrNull(): String? =
  * sent only when the request lists tools, so it is never sent alone.
  */
 internal val LlmRequest.forbidsCalls: Boolean get() = tools.isNotEmpty() && toolChoice == ToolChoice.NONE
+
+/** At least one message carries an image: a refusal of the request may be a refusal of its images (AD-33). */
+internal val LlmRequest.carriesImages: Boolean get() = messages.any { it.images.isNotEmpty() }
 
 /** HTTP statuses both wire formats report the same way. */
 internal fun HttpResponse.toLlmError(): LlmError = when (status) {
@@ -173,6 +178,8 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
     resend: ((status: Int, body: String) -> Boolean)? = null,
     /** The request carries `tool_choice`; a 400 or 422 that names it is [LlmError.ToolChoiceUnsupported], not a verdict on the tools. */
     toolChoiceSent: Boolean = false,
+    /** The request carries an image: a refusal that is not one of the others is then a refusal of images (AD-33). */
+    imagesSent: Boolean = false,
     readStream: suspend FlowCollector<LlmChunk>.(HttpResponse) -> Unit,
 ): Boolean {
     // An exception thrown by the downstream collector must pass through untouched: emitting again after it would break
@@ -201,7 +208,10 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         }.execute { response ->
             if (onRateLimits != null) response.headers.rateLimits(kind)?.let { onRateLimits(it) }
             if (!response.status.isSuccess()) {
-                val rejection = response.readRejectionBody()
+                val rejection = response.readRejectionBody(includeUnsupportedMedia = imagesSent)
+                // An error of another status is read only for a request with images, which any error whose text names images may refuse.
+                val status = response.status.value
+                val elsewhere = if (imagesSent && status !in REJECTION_STATUSES && status !in AUTH_STATUSES) response.readBoundedBody() else null
                 // A refusal for length wins over the other readings of the body, which only look for a word: the request is not
                 // sent again in another form, and the tools and the provider are not blamed.
                 val overflow = rejection?.takeIf { response.status.value in OVERFLOW_STATUSES }
@@ -215,7 +225,8 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
                         overflow != null -> overflow
                         refusedChoice -> LlmError.ToolChoiceUnsupported
                         offersTools && rejection?.isToolRejectionBody() == true -> LlmError.ToolsUnsupported
-                        else -> response.toLlmError()
+                        else -> (if (imagesSent) ImageRefusalClassifier.classify(status, rejection ?: elsewhere) else null)
+                            ?: response.toLlmError()
                     }
                     guarded.emit(LlmChunk.Failed(error))
                 }
@@ -231,6 +242,12 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
     }
     return resendRequested
 }
+
+/** The statuses whose bodies are read as a refusal. */
+private val REJECTION_STATUSES = setOf(400, 404, 413, 415, 422)
+
+/** The statuses that are sign-in, quota and rate-limit errors, never read as another kind of refusal. */
+private val AUTH_STATUSES = setOf(401, 402, 403, 429)
 
 /** The statuses providers refuse a request that is too long with. */
 private val OVERFLOW_STATUSES = setOf(400, 413, 422)
@@ -294,16 +311,41 @@ private class ModelEntry(
     @SerialName("context_window") val contextWindow: JsonElement? = null,
     /** Anthropic's name for the most input a model takes. */
     @SerialName("max_input_tokens") val maxInputTokens: JsonElement? = null,
+    /** OpenRouter's description of what a model takes in and gives back. */
+    val architecture: JsonElement? = null,
+    /** Anthropic's description of what a model can do. */
+    val capabilities: JsonElement? = null,
 ) {
-    /** Every endpoint's limit is read; tool support only from OpenRouter, whose list says it. */
-    fun toCatalogModel(readOpenRouterMetadata: Boolean): CatalogModel {
+    /**
+     * Every endpoint's limit is read; tool support and what a model takes in only from OpenRouter, whose list says it, and image support
+     * from Anthropic's capabilities.
+     */
+    fun toCatalogModel(readOpenRouterMetadata: Boolean, readAnthropicMetadata: Boolean): CatalogModel {
         val supportsTools = if (readOpenRouterMetadata) {
             (supportedParameters as? JsonArray)?.any { it.wireStringOrNull() == "tools" }
         } else {
             null
         }
         val contextLimit = sequenceOf(maxInputTokens, contextWindow, contextLength).firstNotNullOfOrNull { it.wholeTokenCount() }
-        return CatalogModel(id, supportsTools, contextLimit)
+        val supportsImages = when {
+            readOpenRouterMetadata -> openRouterImages()
+            readAnthropicMetadata -> anthropicImages()
+            else -> null
+        }
+        return CatalogModel(id, supportsTools, contextLimit, supportsImages)
+    }
+
+    /** `architecture.input_modalities`: a model takes images when it lists "image". An absent or empty list says nothing. */
+    private fun openRouterImages(): Boolean? {
+        val modalities = ((architecture as? JsonObject)?.get("input_modalities") as? JsonArray)?.mapNotNull { it.wireStringOrNull() }
+        return modalities?.takeIf { it.isNotEmpty() }?.any { it.equals("image", ignoreCase = true) }
+    }
+
+    /** `capabilities.image_input.supported`, or `capabilities.image_input` itself when it is a plain boolean. Only a clear answer counts. */
+    private fun anthropicImages(): Boolean? {
+        val input = (capabilities as? JsonObject)?.get("image_input")
+        val flag = ((input as? JsonObject)?.get("supported") ?: input) as? JsonPrimitive
+        return flag?.takeUnless { it.isString }?.booleanOrNull
     }
 
     /** A positive whole JSON number; a string, a fraction or anything else is no limit. */
@@ -320,6 +362,7 @@ private class CatalogEntries(override val entries: List<CatalogModel>) : ModelLi
 internal suspend fun HttpClient.listModelCatalog(
     url: String,
     readOpenRouterMetadata: Boolean = false,
+    readAnthropicMetadata: Boolean = false,
     auth: HttpRequestBuilder.() -> Unit,
 ): ModelListResult = try {
     val response = get(url) {
@@ -330,7 +373,7 @@ internal suspend fun HttpClient.listModelCatalog(
         ModelListResult.Unavailable(response.toLlmError())
     } else {
         val data = wireJson.decodeFromString(ModelList.serializer(), response.bodyAsText()).data
-        val entries = data.distinctBy { it.id }.map { it.toCatalogModel(readOpenRouterMetadata) }
+        val entries = data.distinctBy { it.id }.map { it.toCatalogModel(readOpenRouterMetadata, readAnthropicMetadata) }
         if (entries.isEmpty()) ModelListResult.Unavailable(null) else CatalogEntries(entries)
     }
 } catch (e: CancellationException) {

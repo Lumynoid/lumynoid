@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.llm
 
+import dev.lusalhi.lumynoid.core.ImagePart
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -29,6 +31,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
 
@@ -63,6 +66,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                 prepared.body,
                 offersTools = request.tools.isNotEmpty(),
                 toolChoiceSent = request.forbidsCalls,
+                imagesSent = request.carriesImages,
                 auth = { authenticate(apiKey) },
                 kind = ProviderKind.ANTHROPIC,
                 onRateLimits = onRateLimits,
@@ -118,7 +122,8 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
             put("model", route.model)
             put("system", JsonArray(system.map(::JsonPrimitive)))
             put("tools", wireJson.encodeToJsonElement(ListSerializer(ToolDefinition.serializer()), tools))
-            put("messages", wireJson.encodeToJsonElement(ListSerializer(Turn.serializer()), turns))
+            // A picture counts by its hash, not its data, so a reply's thinking is tied to it without hashing megabytes (AD-33).
+            put("messages", wireJson.encodeToJsonElement(ListSerializer(Turn.serializer()), turns.map { Turn(it.role, it.digest) }))
         }
         return MessageDigest.getInstance("SHA-256").digest(canonical.toString().encodeToByteArray())
             .joinToString("") { "%02x".format(it) }
@@ -158,7 +163,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         contains("thinking", ignoreCase = true) || contains("signature", ignoreCase = true)
 
     override suspend fun models(baseUrl: String, apiKey: String): ModelListResult =
-        client.listModelCatalog(joinUrl(baseUrl, "/models?limit=$MODEL_LIST_LIMIT")) { authenticate(apiKey) }
+        client.listModelCatalog(joinUrl(baseUrl, "/models?limit=$MODEL_LIST_LIMIT"), readAnthropicMetadata = true) { authenticate(apiKey) }
 
     /**
      * [replay] is asked for the stored thinking of each assistant message that requested tools; it gets that message and the turns
@@ -189,13 +194,39 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                 if (message.role == Role.ASSISTANT) {
                     val replayed = if (mayReplay && message.reasoning != null) replay(message, this) else null
                     Turn("assistant", replayed ?: message.assistantContent(textOnly))
-                } else {
+                } else if (message.images.isEmpty()) {
                     Turn("user", JsonPrimitive(message.content))
+                } else {
+                    message.userTurnWithImages()
                 },
             )
         }
         if (results.isNotEmpty()) add(Turn("user", JsonArray(results).toolResultsContent(textOnly)))
     }
+
+    /** The pictures come before the text, so the cache marker of the last block stays on text (AD-33). */
+    private fun LlmMessage.userTurnWithImages(): Turn {
+        val text = textBlock(content)
+        return Turn(
+            "user",
+            JsonArray(images.map(::imageBlock) + text),
+            JsonArray(images.map(::imageDigest) + text),
+        )
+    }
+
+    private fun imageSource(image: ImagePart, field: String, value: String) = buildJsonObject {
+        put("type", "image")
+        put("source", buildJsonObject {
+            put("type", "base64")
+            put("media_type", image.mediaType)
+            put(field, value)
+        })
+    }
+
+    private fun imageBlock(image: ImagePart) = imageSource(image, "data", Base64.getEncoder().encodeToString(image.data))
+
+    /** What stands for a picture in the hash of a request. */
+    private fun imageDigest(image: ImagePart) = imageSource(image, "sha256", image.sha256)
 
     // Anthropic rejects native tool blocks with no tool definitions. Keep their correlated data as text.
     private fun JsonArray.toolResultsContent(textOnly: Boolean): JsonElement =
@@ -360,6 +391,12 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                     val error = event.error
                     // The type is read with the message, whatever it is: a rate limit is excluded by the classifier itself.
                     val overflow = error?.let { ContextOverflowClassifier.classify(null, "${it.type.orEmpty()}: ${it.message.orEmpty()}") }
+                    // An error that is not a server fault, for a request with images, may be their refusal (AD-33).
+                    val imageRefusal = if (request.carriesImages && error != null) {
+                        ImageRefusalClassifier.classify(ImageRefusalClassifier.statusOfAnthropicType(error.type), error.message)
+                    } else {
+                        null
+                    }
                     emit(LlmChunk.Failed(
                         when {
                             overflow != null -> overflow
@@ -367,6 +404,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                                 error.message?.mentionsToolChoice() == true -> LlmError.ToolChoiceUnsupported
                             request.tools.isNotEmpty() && error?.type == "invalid_request_error" &&
                                 error.message.isToolRejection() -> LlmError.ToolsUnsupported
+                            imageRefusal != null -> imageRefusal
                             else -> anthropicError(error?.type)
                         },
                     ))
@@ -507,8 +545,9 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         }
     }
 
+    /** [digest] is what the request's hash covers: [content], with each picture's hash in place of its data. */
     @Serializable
-    private class Turn(val role: String, val content: JsonElement)
+    private class Turn(val role: String, val content: JsonElement, @Transient val digest: JsonElement = content)
 
     @Serializable
     private class ToolDefinition(

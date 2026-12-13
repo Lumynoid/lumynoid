@@ -445,6 +445,60 @@ class MigrationTest {
     }
 
     @Test
+    fun v13AddsImageSupportAndEveryOldModelIsNotKnownYet() = runTest {
+        helper.createDatabase(12).use { v12 ->
+            v12.execSQL("INSERT INTO model_profile (provider_id, model_id, supports_tools, context_limit) VALUES ('p', 'm', 1, 8192)")
+        }
+
+        helper.runMigrationsAndValidate(13, listOf(MIGRATION_12_13)).use { v13 ->
+            assertEquals(
+                listOf(listOf<String?>("m", "1", "8192", null)),
+                v13.rows("SELECT model_id, supports_tools, context_limit, supports_images FROM model_profile"),
+            )
+            v13.execSQL("UPDATE model_profile SET supports_images = 0 WHERE model_id = 'm'")
+            assertEquals(listOf(listOf<String?>("0")), v13.rows("SELECT supports_images FROM model_profile"))
+        }
+    }
+
+    @Test
+    fun aLearnedRefusalOfImagesSurvivesCatalogRefreshesAndSavesButNotANewConnection() = runTest {
+        fun open() = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
+            .setDriver(BundledSQLiteDriver())
+            .build()
+        val db = open()
+        try {
+            val store = RoomProviderConfigStore(db.dao())
+            store.save(ProviderConfig("a", "One", null, "https://one.test/v1", SecretRef("k1")))
+            store.saveModel(ModelProfile("a", "m1"))
+            store.saveModel(ModelProfile("a", "m2"))
+            assertEquals(null, store.model("a", "m1")?.supportsImages)
+
+            // A catalog's word is kept; a later catalog replaces it.
+            store.updateModelMetadata(ModelProfile("a", "m1", supportsImages = false))
+            assertEquals(false, store.model("a", "m1")?.supportsImages)
+            store.updateModelMetadata(ModelProfile("a", "m1", supportsImages = true))
+            assertEquals(true, store.model("a", "m1")?.supportsImages)
+
+            // A refusal is not undone by a catalog that says yes, by a save, or by a catalog with no word.
+            store.rejectImages("a", "m1")
+            store.updateModelMetadata(ModelProfile("a", "m1", supportsImages = true))
+            store.saveModel(ModelProfile("a", "m1", supportsImages = true))
+            store.updateModelMetadata(ModelProfile("a", "m1", contextLimit = 5_000))
+            assertEquals(false, store.model("a", "m1")?.supportsImages)
+            assertEquals(5_000, store.model("a", "m1")?.contextLimit)
+            // Another model of the provider is untouched.
+            assertEquals(null, store.model("a", "m2")?.supportsImages)
+
+            // A new connection forgets it, and the models' choice stays.
+            store.clearModelMetadata("a")
+            assertEquals(null, store.model("a", "m1")?.supportsImages)
+            assertEquals(setOf("m1", "m2"), store.models("a").map { it.modelId }.toSet())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun theChainFromV9ReachesV12WithItsDataIntact() = runTest {
         helper.createDatabase(9).use { v9 ->
             v9.execSQL("INSERT INTO model_profile (provider_id, model_id, supports_tools, context_limit) VALUES ('p', 'm', 1, 8192)")

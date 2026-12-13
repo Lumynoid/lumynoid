@@ -154,6 +154,11 @@ internal val MIGRATION_11_12 = Migration(11, 12) { connection ->
     connection.execSQL("ALTER TABLE `task` ADD COLUMN `kind` TEXT")
 }
 
+/** v13 records whether a model takes images (AD-33). No model has been asked yet, so every row is not known. */
+internal val MIGRATION_12_13 = Migration(12, 13) { connection ->
+    connection.execSQL("ALTER TABLE `model_profile` ADD COLUMN `supports_images` INTEGER")
+}
+
 /**
  * Opens the database with a rollback journal that Room pairs with `synchronous = FULL`, not with its default WAL and
  * `synchronous = NORMAL`. After a power loss WAL with NORMAL can lose a committed `ApprovalResolved` while the approved command
@@ -167,5 +172,5 @@ internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): Ro
     addMigrations(
         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-        MIGRATION_11_12,
+        MIGRATION_11_12, MIGRATION_12_13,
     )

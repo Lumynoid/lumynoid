@@ -21,6 +21,11 @@ internal sealed interface ChatRow {
         override val key get() = "$assistantMessageId:text_only_fallback"
     }
 
+    /** The model could not see an image of the message this reply answers (AD-33). */
+    data class ImagesLeftOut(val assistantMessageId: String) : ChatRow {
+        override val key get() = "$assistantMessageId:images_left_out"
+    }
+
     data class Activity(
         override val key: String,
         /** The task that requested the call; the chat uses it to tell a running call from one that never got a result. */
@@ -73,6 +78,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
             is TaskEvent.UserMessage, is TaskEvent.ProviderSwitched -> add(ChatRow.Event(event))
             is TaskEvent.AssistantMessage -> {
                 if (event.textOnlyFallback) add(ChatRow.TextOnlyFallback(event.id))
+                if (event.imagesLeftOut) add(ChatRow.ImagesLeftOut(event.id))
                 add(ChatRow.Event(event))
             }
             is TaskEvent.TaskFinished, is TaskEvent.TaskFailed, is TaskEvent.TaskCancelled -> {

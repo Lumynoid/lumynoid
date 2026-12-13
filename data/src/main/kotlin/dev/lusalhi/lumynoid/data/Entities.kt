@@ -134,6 +134,9 @@ internal data class ProviderConfigEntity(
 // The existing nullable INTEGER uses -1 for a learned rejection, separate from a catalog's 0.
 internal const val TOOLS_REJECTED = -1
 
+// The same column holds a learned refusal of images as -1, apart from a catalog's 0 (AD-33).
+internal const val IMAGES_REJECTED = -1
+
 @Entity(tableName = "model_profile", primaryKeys = ["provider_id", "model_id"])
 internal data class ModelProfileEntity(
     @ColumnInfo(name = "provider_id") val providerId: String,
@@ -145,6 +148,8 @@ internal data class ModelProfileEntity(
     @ColumnInfo(name = "learned_context_limit") val learnedContextLimit: Int? = null,
     /** What the user set; only the user changes it. */
     @ColumnInfo(name = "manual_context_limit") val manualContextLimit: Int? = null,
+    /** 1 the catalog says the model takes images, 0 it says it does not, [IMAGES_REJECTED] a refusal showed it; null is not known. */
+    @ColumnInfo(name = "supports_images") val supportsImages: Int? = null,
 )
 
 /** At most one row (`id = 1`): the provider and model every message uses. */

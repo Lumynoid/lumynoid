@@ -51,6 +51,7 @@ internal class MemoryStore : ProviderConfigStore, SecretPort {
     val configs = linkedMapOf<String, ProviderConfig>()
     val modelRows = mutableListOf<ModelProfile>()
     private val rejectedTools = mutableSetOf<Pair<String, String>>()
+    private val rejectedImages = mutableSetOf<Pair<String, String>>()
     var activeModel: ActiveModel? = null
     val secrets = mutableMapOf<String, String>()
     override suspend fun providers() = configs.values.toList()
@@ -77,8 +78,15 @@ internal class MemoryStore : ProviderConfigStore, SecretPort {
         updateModelMetadata(ModelProfile(providerId, modelId, supportsTools = false))
     }
 
+    override suspend fun rejectImages(providerId: String, modelId: String) {
+        if (model(providerId, modelId) == null) return
+        rejectedImages += providerId to modelId
+        updateModelMetadata(ModelProfile(providerId, modelId, supportsImages = false))
+    }
+
     override suspend fun clearModelMetadata(providerId: String) {
         rejectedTools.removeAll { it.first == providerId }
+        rejectedImages.removeAll { it.first == providerId }
         modelRows.replaceAll {
             if (it.providerId == providerId) ModelProfile(it.providerId, it.modelId, manualContextLimit = it.manualContextLimit) else it
         }
@@ -103,6 +111,7 @@ internal class MemoryStore : ProviderConfigStore, SecretPort {
 
     private fun ModelProfile.mergeMetadata(previous: ModelProfile?) = copy(
         supportsTools = if ((providerId to modelId) in rejectedTools) false else supportsTools ?: previous?.supportsTools,
+        supportsImages = if ((providerId to modelId) in rejectedImages) false else supportsImages ?: previous?.supportsImages,
         contextLimit = contextLimit ?: previous?.contextLimit,
         learnedContextLimit = learnedContextLimit ?: previous?.learnedContextLimit,
         manualContextLimit = manualContextLimit ?: previous?.manualContextLimit,

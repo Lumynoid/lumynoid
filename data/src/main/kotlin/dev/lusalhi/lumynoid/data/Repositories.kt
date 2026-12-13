@@ -447,15 +447,17 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
         dao.saveModel(
             ModelProfileEntity(
                 model.providerId, model.modelId, model.toolSupport(), model.contextLimit,
-                model.learnedContextLimit, model.manualContextLimit,
+                model.learnedContextLimit, model.manualContextLimit, model.imageSupport(),
             ),
         )
     }
 
     override suspend fun updateModelMetadata(model: ModelProfile) =
-        dao.updateModelMetadata(model.providerId, model.modelId, model.toolSupport(), model.contextLimit)
+        dao.updateModelMetadata(model.providerId, model.modelId, model.toolSupport(), model.contextLimit, model.imageSupport())
 
     override suspend fun rejectTools(providerId: String, modelId: String) = dao.rejectTools(providerId, modelId)
+
+    override suspend fun rejectImages(providerId: String, modelId: String) = dao.rejectImages(providerId, modelId)
 
     override suspend fun clearModelMetadata(providerId: String) = dao.clearModelMetadata(providerId)
 
@@ -475,8 +477,11 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
 
     private fun ModelProfile.toolSupport() = supportsTools?.let { if (it) 1 else 0 }
 
+    private fun ModelProfile.imageSupport() = supportsImages?.let { if (it) 1 else 0 }
+
     private fun ModelProfileEntity.toProfile() = ModelProfile(
         providerId, modelId, supportsTools?.let { it > 0 }, contextLimit, learnedContextLimit, manualContextLimit,
+        supportsImages?.let { it > 0 },
     )
 
     private fun ProviderConfigEntity.toConfig() = ProviderConfig(

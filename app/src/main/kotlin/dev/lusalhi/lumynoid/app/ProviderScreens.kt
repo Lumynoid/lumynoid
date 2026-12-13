@@ -840,6 +840,7 @@ internal fun LlmError.reasonRes(): Int = when (this) {
     LlmError.Network -> R.string.provider_reason_network
     LlmError.ContextLimitExceeded, is LlmError.ContextOverflow -> R.string.error_context_limit_exceeded
     LlmError.Server, LlmError.ToolsUnsupported, LlmError.ToolChoiceUnsupported, LlmError.MalformedToolCall,
+    LlmError.ImagesUnsupported, is LlmError.ImagesRejected,
     LlmError.RouteExhausted, LlmError.BudgetExhausted -> R.string.provider_reason_server
 }
 

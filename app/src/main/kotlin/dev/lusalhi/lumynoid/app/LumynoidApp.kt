@@ -286,6 +286,7 @@ class AppGraph(private val application: Application) {
             beforeAdmission = ::sweepChatWorkspaces,
             zoneId = { ZoneId.systemDefault().id },
             attachmentPort = attachmentPort,
+            attachmentBlobs = data.attachmentBlobs,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
     val runner: TaskRunner get() = runnerHandle.value

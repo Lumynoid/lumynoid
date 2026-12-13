@@ -129,7 +129,7 @@ class ProviderAdmin(
         if (!connectionChanged && existing != config) router.invalidate(id)
         if (connectionChanged && catalog != null) refreshModels(id, catalog.entries)
         val entry = catalog?.entries?.firstOrNull { it.id == model }
-        configs.saveModel(ModelProfile(id, model, entry?.supportsTools, entry?.contextLimit))
+        configs.saveModel(ModelProfile(id, model, entry?.supportsTools, entry?.contextLimit, supportsImages = entry?.supportsImages))
         // Preserve the active choice when editing any other provider, unless explicitly setting it active.
         if (draft.makeActive || active == null || active.providerId == id) setActive(active, ActiveModel(id, model))
         ProviderSaveResult.SAVED
@@ -170,12 +170,14 @@ class ProviderAdmin(
         val savedIds = configs.models(providerId).mapTo(HashSet()) { it.modelId }
         for (entry in entries) {
             if (entry.hasMetadata && entry.id in savedIds) {
-                configs.updateModelMetadata(ModelProfile(providerId, entry.id, entry.supportsTools, entry.contextLimit))
+                configs.updateModelMetadata(
+                    ModelProfile(providerId, entry.id, entry.supportsTools, entry.contextLimit, supportsImages = entry.supportsImages),
+                )
             }
         }
     }
 
-    private val CatalogModel.hasMetadata get() = supportsTools != null || contextLimit != null
+    private val CatalogModel.hasMetadata get() = supportsTools != null || contextLimit != null || supportsImages != null
 
     private fun keyDigest(key: String) = MessageDigest.getInstance("SHA-256").digest(key.encodeToByteArray())
 
