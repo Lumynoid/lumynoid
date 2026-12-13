@@ -98,6 +98,18 @@ svg.arrow { width: 1em; height: 1em; }
 .release { color: var(--muted); margin-block-start: 1.25rem; }
 .release a, .tip a { display: inline-flex; align-items: center; gap: .35em; margin: -.5em 0 -.5em .75em; padding-block: .5em; font: 600 .84rem/1.5 Geist, sans-serif; }
 .release a, .steps a { color: var(--accent); }
+.safety-link {
+  display: inline-flex;
+  align-items: center;
+  gap: .5em;
+  min-block-size: 1.75rem;
+  margin-block-start: .4rem;
+  color: #ffd0e1;
+  font-size: .84rem;
+  text-decoration-color: #ff639f80;
+}
+.safety-link:hover { text-decoration-color: currentColor; }
+.safety-link svg, #safety svg { color: var(--accent); }
 
 /* The unpinned layout is also the complete reading order without scroll motion. */
 .journey {
@@ -327,6 +339,17 @@ figcaption { padding-block-end: 1.25rem; border-block-end: 1px solid var(--line)
 .install-intro .lede { max-inline-size: 49ch; }
 .install-actions { flex: none; text-align: center; }
 .install-actions .cta { margin: 0; }
+#safety {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .65rem clamp(2rem, 5vw, 5rem);
+  margin-block-start: clamp(2rem, 4vw, 3.5rem);
+  padding-block: 1.5rem;
+  border-block: 1px solid #ff639f40;
+  scroll-margin-block-start: 2rem;
+}
+#safety h3 { display: flex; align-items: center; gap: .55em; font-size: 1.1rem; letter-spacing: -.025em; }
+#safety p { flex: 1 1 32rem; color: #c0bdca; line-height: 1.6; text-wrap: pretty; }
 .steps {
   padding: 0;
   margin-block-start: clamp(3rem, 5vw, 5rem);
@@ -352,7 +375,7 @@ figcaption { padding-block-end: 1.25rem; border-block-end: 1px solid var(--line)
 }
 .steps h3 { margin-block-start: 1rem; font-size: clamp(1.2rem, 1rem + .55vw, 1.55rem); letter-spacing: -.035em; line-height: 1.2; }
 .steps p { color: #c0bdca; margin-block-start: .65rem; line-height: 1.6; text-wrap: pretty; }
-.steps strong, .install-intro strong { color: var(--ink); font-weight: 600; }
+#install strong { color: var(--ink); font-weight: 600; }
 .steps .setup-shot {
   display: block;
   position: relative;
@@ -422,6 +445,7 @@ details a { color: var(--accent); }
 .closing .playback { position: absolute; right: var(--gutter); top: 3rem; }
 .closing h2 { margin-block-start: 2.5rem; }
 .closing .cta { justify-content: center; }
+.closing .release span { display: inline-block; }
 footer { padding-block: 1.45rem max(1.45rem, env(safe-area-inset-bottom)); }
 footer .brand { font-size: 1.12rem; }
 
@@ -456,8 +480,8 @@ footer .brand { font-size: 1.12rem; }
   .brand img { width: 1.32rem; height: auto; }
   .journey {
     --axis: 50vw;
-    --start-y: calc((100svh - 18rem) / 2);
-    --flame: min(96vw, max(14rem, 100svh - 27.8rem), 29rem);
+    --start-y: calc((100svh - 20rem) / 2);
+    --flame: min(96vw, max(14rem, 100svh - 29.8rem), 29rem);
     --width: min(81vw, 22rem);
     --plate: min(42vw, 12rem);
     --gap: min(12.5vw, 4.4rem);
@@ -508,6 +532,8 @@ footer .brand { font-size: 1.12rem; }
   .closing h2 { font-size: clamp(2.4rem, 8vw, 3.8rem); }
   .closing .playback { top: 1.5rem; }
   .closing .wrap { margin-inline: 1rem; }
+  .closing .release span { display: block; margin-block-start: .75rem; }
+  .closing .release a:first-child { margin-inline-start: 0; }
 }
 @media (max-width: 39rem) {
   .bar { gap: .8rem; }
@@ -648,7 +674,7 @@ footer .brand { font-size: 1.12rem; }
 }
 @media (max-width: 51rem) and (max-height: 43rem) {
   .journey.pinned {
-    --flame: min(85vw, 100svh - 25rem);
+    --flame: min(85vw, 100svh - 27rem);
     --start-y: calc(var(--bar) + var(--flame) / 2);
     --phone-y: 61.5svh;
     --width: 36.5svh;

@@ -24,6 +24,11 @@
   <a href="#quick-start">Quick start</a> · <a href="https://github.com/Lumynoid/lumynoid/releases">All releases</a> · <a href="docs/development.md">Build from source</a>
 </p>
 
+> [!WARNING]
+> **Review each shell command before approving it.** A workspace is not a security sandbox. Commands can read or change files in other Lumynoid projects and send private app data over the internet.
+>
+> Keep passwords and sensitive files out of chat. Web pages, files, and skills can influence which commands the AI suggests. Leave shell permissions on **Ask** rather than **Always allow** when working with untrusted content.
+
 <p align="center">
   <img src="design/landing/art/screens/code.webp" width="23%" alt="Lumy creates moon.html in chat">
   <img src="design/landing/art/screens/offline.webp" width="23%" alt="Moon Dial running in the offline preview">
