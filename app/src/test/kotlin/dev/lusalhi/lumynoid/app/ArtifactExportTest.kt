@@ -54,7 +54,7 @@ class ArtifactExportTest {
         assertFalse(File(export, "s2").exists())
 
         val broken = ExportSource { _, _, out -> out.write(1); throw IOException("disk") }
-        assertThrows(IOException::class.java) { copyForShare(broken, "a.zip", export, "s3") }
+        assertEquals(ExportProblem.FAILED, (copyForShare(broken, "a.zip", export, "s3") as ShareCopy.Problem).problem)
         assertFalse(File(export, "s3").exists())
     }
 
@@ -95,6 +95,22 @@ class ArtifactExportTest {
 
         val interrupted = ExportSource { _, _, _ -> ExportCopy.Interrupted }
         assertEquals(SaveOutcome.INCOMPLETE, saveToDocument(interrupted, "a.bin", { true }, { ByteArrayOutputStream() }, {}))
+    }
+
+    @Test
+    fun aCloseThatFailsKeepsTheResultOfTheCopy() {
+        val failingClose = object : OutputStream() {
+            override fun write(b: Int) = Unit
+            override fun close() = throw IOException("provider")
+        }
+        var discarded = false
+        val refused = ExportSource { _, _, _ -> ExportCopy.Refused(ExportRejection.UNAVAILABLE) }
+        assertEquals(SaveOutcome.UNAVAILABLE, saveToDocument(refused, "a.bin", { true }, { failingClose }, { discarded = true }))
+        assertTrue(discarded)
+
+        discarded = false
+        assertEquals(SaveOutcome.INCOMPLETE, saveToDocument(source(ByteArray(2)), "a.bin", { true }, { failingClose }, { discarded = true }))
+        assertTrue(discarded)
     }
 
     @Test
