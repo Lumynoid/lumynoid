@@ -165,7 +165,7 @@ internal fun fixtureHttpClient(context: Context): HttpClient {
     val tag = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     val rootfsAsset = expectNotNull(rootfs.getProperty("asset"), "rootfs spec asset name in lumynoid-userland-glibc.properties")
     val served = mapOf(
-        "https://github.com/lusalhi/lumynoid/releases/download/$tag/$rootfsAsset" to
+        "https://github.com/Lumynoid/lumynoid/releases/download/$tag/$rootfsAsset" to
             (rootfsAsset to expectNotNull(rootfs.getProperty("size"), "rootfs spec size")),
     )
     return HttpClient(MockEngine) {

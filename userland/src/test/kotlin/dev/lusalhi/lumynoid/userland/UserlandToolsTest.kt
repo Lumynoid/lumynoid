@@ -38,7 +38,7 @@ class UserlandToolsTest {
         31_598_273L,
         "9abe69af1d07826ba8c6b9c9dcd6e380eaf7926891b37117f10026778faf1407",
     )
-    private val url = "https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/${spec.asset}"
+    private val url = "https://github.com/Lumynoid/lumynoid/releases/download/v0.6.0/${spec.asset}"
 
     private fun runtime() = UserlandRuntime(
         base.resolve("native"),

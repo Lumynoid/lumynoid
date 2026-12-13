@@ -340,7 +340,7 @@ class UserlandRuntime internal constructor(
             val releaseTag = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
             check(RELEASE_TAG.matches(releaseTag)) { "Invalid runtime release tag" }
             val glibcSpec = RootfsSpec.load(context.assets, RootfsSpec.GLIBC_PROPERTIES)
-            val glibcUrl = "https://github.com/lusalhi/lumynoid/releases/download/$releaseTag/${glibcSpec.asset}"
+            val glibcUrl = "https://github.com/Lumynoid/lumynoid/releases/download/$releaseTag/${glibcSpec.asset}"
             val processes = UserlandProcesses(supervisor)
             val files = context.filesDir.toPath()
             // The installer clears abandoned `.install-*` stages in the directory it owns.
