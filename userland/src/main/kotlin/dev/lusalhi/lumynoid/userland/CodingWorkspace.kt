@@ -132,6 +132,14 @@ internal class CodingWorkspace(private val root: Path) {
         /** The same identity rules as [directory], checked without creating anything. */
         fun isValidId(id: String): Boolean = WORKSPACE_ID.matches(id)
 
+        /**
+         * The workspace-relative form of a path a model wrote: commands see the workspace at [WORKSPACE_GUEST], so models name
+         * files by that path too. The workspace itself becomes ".". Any other path is returned as it is. This checks nothing:
+         * [pathComponents] still decides whether the result is safe.
+         */
+        fun relativePath(path: String): String =
+            if (path == WORKSPACE_GUEST || path == "$WORKSPACE_GUEST/") "." else path.removePrefix("$WORKSPACE_GUEST/")
+
         /** Splits a safe workspace-relative path into components, or null for absolute, traversal, empty or NUL-bearing paths. */
         fun pathComponents(path: String): List<String>? {
             if (path.isEmpty() || path.startsWith("/") || '\u0000' in path) return null

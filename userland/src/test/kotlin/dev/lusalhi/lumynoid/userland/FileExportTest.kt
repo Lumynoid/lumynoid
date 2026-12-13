@@ -61,6 +61,53 @@ class FileExportTest {
     }
 
     @Test
+    fun theFileToolsTakeAGuestPathAndKeepTheRelativeFormInCardsAndResults() = runBlocking {
+        val tools = CodingTools(directories).tools().associateBy { it.name }
+        fun request(path: String, vararg more: Pair<String, String>) = buildJsonObject {
+            put("path", path)
+            for ((key, value) in more) put(key, value)
+        }
+        val create = request("/workspace/out/a.txt", "content" to "one")
+        val created = tools.getValue("shell_create_file")
+        assertEquals(RiskAssessment.LOCAL_WRITE, created.assess(create))
+        assertEquals("out/a.txt", created.describe(create).args.getValue("path").content)
+        val made = created.execute(create, context)
+        assertEquals("Created out/a.txt.", made.output)
+        assertEquals(listOf("out/a.txt"), made.artifacts.map { it.path })
+        assertEquals("one", Files.readString(root.resolve("out/a.txt")))
+
+        val read = tools.getValue("shell_read_file").execute(request("/workspace/out/a.txt"), context)
+        assertEquals(tools.getValue("shell_read_file").execute(request("out/a.txt"), context), read)
+        val hash = Json.parseToJsonElement(read.output).jsonObject.getValue("sha256").jsonPrimitive.content
+        val replaced = tools.getValue("shell_replace_file")
+            .execute(request("/workspace/out/a.txt", "content" to "two", "expectedSha256" to hash), context)
+        assertEquals("Replaced out/a.txt.", replaced.output)
+        assertEquals("two", Files.readString(root.resolve("out/a.txt")))
+
+        val shown = run("/workspace/out/a.txt")
+        assertEquals(listOf("out/a.txt"), shown.artifacts.map { it.path })
+        // The card opens the file through the recorded path.
+        assertEquals(3L, preview.size(shown.artifacts.single().path))
+    }
+
+    @Test
+    fun aGuestPathThatLeavesTheWorkspaceOrNamesItsRootIsDenied() {
+        val paths = listOf(
+            "/workspace", "/workspace/", "/workspace/.", "/workspace/../outside.pdf", "/workspace//etc/passwd", "/workspace/a/",
+            "/workspaces/a", "/etc/passwd", "/",
+        )
+        for (path in paths) {
+            assertEquals(path, RiskAssessment.DENIED, show.assess(args(path)))
+            assertEquals(path, false, run(path).succeeded)
+            // The log shows the path that was asked for.
+            assertEquals(path, show.describe(args(path)).args.getValue("path").content)
+        }
+        // A link is still never followed, whichever form names it.
+        Files.createSymbolicLink(root.resolve("link.pdf"), base.resolve("outside.pdf").also { Files.writeString(it, "secret") })
+        assertEquals(false, run("/workspace/link.pdf").succeeded)
+    }
+
+    @Test
     fun aMissingFolderLinkOrHardLinkedPathIsAnErrorWithoutACard() {
         Files.createDirectories(root.resolve("folder"))
         val outside = base.resolve("outside.pdf").also { Files.writeString(it, "secret") }

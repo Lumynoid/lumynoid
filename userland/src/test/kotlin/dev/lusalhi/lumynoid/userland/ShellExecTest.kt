@@ -464,13 +464,13 @@ class ShellExecTest {
         Files.createSymbolicLink(workspaceFiles.resolve("link"), workspaceFiles.resolve("src"))
         val plans = plans()
         // Bad syntax: no card is shown for it, and nothing starts.
-        for (cwd in listOf("../x", "../outside", "/etc", "src//x", "src/..", "")) {
+        for (cwd in listOf("../x", "../outside", "/etc", "src//x", "src/..", "", "/workspace/../etc", "/workspace//etc", "/workspaces/src", "/")) {
             val request = args(cwd = cwd)
             assertEquals(cwd, RiskAssessment.DENIED, tool(plans).assess(request))
             assertEquals(cwd, false, run(plans, request).succeeded)
         }
         // A valid path that is missing or not a real folder is a card the owner can see, then refused at run time.
-        for (cwd in listOf("missing", "file.txt", "link")) {
+        for (cwd in listOf("missing", "file.txt", "link", "/workspace/missing", "/workspace/link")) {
             val request = args(cwd = cwd)
             assertEquals(cwd, RiskAssessment.DESTRUCTIVE, tool(plans).assess(request))
             val outcome = run(plans, request)
@@ -529,6 +529,16 @@ class ShellExecTest {
         run(plans(), args(cwd = "a/b"))
         run(plans(), args(cwd = "."))
         assertEquals(listOf("/workspace/a/b", "/workspace"), calls.map { it.cwd })
+    }
+
+    @Test
+    fun aWorkingFolderNamedByItsGuestPathIsTheSameFolder() {
+        installRoot()
+        Files.createDirectories(workspaceFiles.resolve("a/b"))
+        for (cwd in listOf("/workspace", "/workspace/", "/workspace/a/b")) assertEquals(cwd, true, run(plans(), args(cwd = cwd)).succeeded)
+        assertEquals(listOf("/workspace", "/workspace", "/workspace/a/b"), calls.map { it.cwd })
+        // The card is the same whichever form the model used.
+        assertEquals(tool(plans()).describe(args(cwd = "a/b")), tool(plans()).describe(args(cwd = "/workspace/a/b")))
     }
 
     @Test

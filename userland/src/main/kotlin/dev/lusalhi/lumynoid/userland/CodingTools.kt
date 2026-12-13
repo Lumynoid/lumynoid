@@ -80,17 +80,22 @@ internal class CodingTools(private val directories: WorkspaceDirectories) {
             for (key in operation.keys) {
                 if (key != "content") (args[key] as? JsonPrimitive)?.let { put(key, it) }
             }
+            // A refused path stays as the model wrote it, so the log shows what was asked.
+            val path = (args["path"] as? JsonPrimitive)?.takeIf { it.isString && valid("path", it.content) }
+            if (path != null) put("path", JsonPrimitive(CodingWorkspace.relativePath(path.content)))
         })
 
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
             if (assess(args) == RiskAssessment.DENIED) return ToolOutcome("Invalid coding arguments.", succeeded = false)
+            // Results and artifacts keep the relative form: the preview and the export read it later.
+            val path = CodingWorkspace.relativePath(args.text("path"))
             return withContext(Dispatchers.IO) {
                 try {
                     when (operation) {
-                        Operation.READ -> read(context, args.text("path"))
-                        Operation.CREATE -> write(context, args.text("path"), args.text("content"), null)
-                        Operation.REPLACE -> write(context, args.text("path"), args.text("content"), args.text("expectedSha256"))
-                        Operation.SHOW -> show(context, args.text("path"))
+                        Operation.READ -> read(context, path)
+                        Operation.CREATE -> write(context, path, args.text("content"), null)
+                        Operation.REPLACE -> write(context, path, args.text("content"), args.text("expectedSha256"))
+                        Operation.SHOW -> show(context, path)
                     }
                 } catch (e: CodingReject) {
                     ToolOutcome(e.message.orEmpty(), succeeded = false)
@@ -169,7 +174,7 @@ internal class CodingTools(private val directories: WorkspaceDirectories) {
             if (path.endsWith(".html", ignoreCase = true) || path.endsWith(".htm", ignoreCase = true)) "text/html" else "text/plain"
 
         fun valid(key: String, value: String): Boolean = when (key) {
-            "path" -> CodingWorkspace.pathComponents(value) != null
+            "path" -> CodingWorkspace.pathComponents(CodingWorkspace.relativePath(value)) != null
             "content" -> value.length <= CODING_FILE_LIMIT
             "expectedSha256" -> SHA256.matches(value)
             else -> false

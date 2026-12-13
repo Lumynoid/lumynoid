@@ -257,10 +257,12 @@ class BackgroundProcessesTest {
         script = printing("x")
         start(plans(registry), cwd = "web")
         assertEquals("/workspace/web", launched.single().cwd)
+        start(plans(registry), cwd = "/workspace/web")
+        assertEquals(listOf("/workspace/web", "/workspace/web"), launched.map { it.cwd })
         val missing = start(plans(registry), cwd = "nope")
         assertEquals(false, missing.succeeded)
         assertTrue(missing.output, "Nothing was started" in missing.output)
-        assertEquals(1, launched.size)
+        assertEquals(2, launched.size)
     }
 
     @Test

@@ -89,13 +89,13 @@ internal fun integerIn(element: JsonElement?, range: LongRange): Long? {
     return primitive.content.toLongOrNull()?.takeIf { it in range }
 }
 
-/** The `command` and optional `cwd` of a shell request. */
+/** The `command` and optional `cwd` of a shell request; the folder is workspace-relative, or "." for the workspace itself. */
 internal data class CommandAndFolder(val command: String, val cwd: String?)
 
 /** The `command` and `cwd` arguments of a shell request, or null when their form is broken (the other keys are checked by the caller). */
 internal fun commandAndFolder(args: JsonObject): CommandAndFolder? {
     val command = boundedText(args["command"], ShellExecTool.COMMAND_BYTES)?.takeIf { it.isNotEmpty() } ?: return null
-    val cwd = if (args["cwd"] == null) null else boundedText(args["cwd"], ShellExecTool.CWD_LIMIT) ?: return null
+    val cwd = args["cwd"]?.let { CodingWorkspace.relativePath(boundedText(it, ShellExecTool.CWD_LIMIT) ?: return null) }
     // A folder that can never be valid is a broken request: no card is shown for it. Existence is checked at run time.
     if (cwd != null && cwd != "." && CodingWorkspace.pathComponents(cwd) == null) return null
     return CommandAndFolder(command, cwd)
