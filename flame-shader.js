@@ -52,7 +52,7 @@ fn fireColor(heat: f32, ink: vec3f) -> vec3f {
   return mix(edge, vec3f(1.0, 0.985, 0.96), smoothstep(0.85, 1.08, heat));
 }
 
-fn burn(p: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flare: f32) -> vec3f {
+fn burn(p: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flare: f32) -> vec4f {
   // Sample progressively shorter travel times per unit of height. The same
   // eddies stretch and accelerate as they rise from the bowl into the tips.
   let height: f32 = max(0.0, p.y + 0.30);
@@ -76,7 +76,7 @@ fn burn(p: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flare: f32) -> vec3
   let fringe: f32 = d - (0.021 + 0.061 * lift) * power * (0.53 + curl + 1.13 * ripples);
   let wisp: f32 = smoothstep(-0.20, 0.51, curl + 0.65 * billow + 0.32 * ripples) * exp(-abs(fringe) * 205.0);
   let vapor: vec3f = ink * (aura + wisp * lift * (power + flare));
-  if (d > 0.014) { return vapor; }
+  if (d > 0.014) { return vec4f(vapor, 0.0); }
 
   // Sweep folded sheets through the bowl. Their hot seams travel upward
   // while the outer silhouette stays anchored at the bottom.
@@ -97,7 +97,7 @@ fn burn(p: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flare: f32) -> vec3
   let light: f32 = flame + band + streak + 0.33 * exp(-rim * 170.0) + flare * (0.40 + 0.18 * curl);
   let density: f32 = 1.0 - smoothstep(-0.005, 0.008, d);
   let body: vec3f = fireColor(light, ink) * (0.61 + 0.52 * power);
-  return mix(vapor, body, density);
+  return vec4f(mix(vapor, body, density), density);
 }
 
 // Move the cell grid itself upward; each ember has a stable size and phase.
@@ -135,10 +135,12 @@ fn flamePoint(st: vec2f) -> vec2f {
 }
 
 fn livingFlame(st: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flecks: f32,
-               tick: f32, taps: array<vec3f, ${flareCount}>) -> vec3f {
+               tick: f32, taps: array<vec3f, ${flareCount}>) -> vec4f {
   let p: vec2f = flamePoint(st);
   let side: f32 = abs(p.x);
-  let fade: f32 = (1.0 - smoothstep(0.51, 0.71, side)) * (1.0 - smoothstep(0.53, 0.60, p.y));
+  // Use the full side and top margins for embers without rescaling the flame or taps.
+  let reach: f32 = length(p / vec2f(0.72, 0.64));
+  let airFade: f32 = 1.0 - smoothstep(0.66, 1.0, reach);
   let radius: f32 = length(p);
   let aboveScreen: f32 = p.y + 0.38;
   var rgb: vec3f = vec3f(0.0);
@@ -174,7 +176,8 @@ fn livingFlame(st: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flecks: f32
   }
   push /= sqrt(1.0 + 1.56 * push.y * push.y);
   rgb += ink * (0.14 * halo * push.y) + mix(ink, vec3f(1.0, 0.91, 0.72), 0.72) * cinders;
-  if (side < 0.48 && p.y > -0.46) {
+  var flame: vec4f = vec4f(0.0);
+  if (side < 0.48 && p.y > -0.46 && p.y < 0.60) {
     let thrust: f32 = 0.115 * smoothstep(-0.13, 0.19, p.y) * (1.0 - smoothstep(0.39, 0.60, p.y));
     let base: f32 = smoothstep(0.10, 0.30, -p.y);
     var plume: vec2f = p - push * vec2f(1.0 - base, thrust);
@@ -188,8 +191,19 @@ fn livingFlame(st: vec2f, t: f32, power: f32, ink: vec3f, halo: f32, flecks: f32
       plume.y += (0.38 - 0.298) * base * exp(-20.0 * abs(plume.x));
     }
     let margin: f32 = max(side, -p.y);
-    rgb += burn(plume, t, power, ink, halo, push.y) * (1.0 - smoothstep(0.38, 0.46, margin));
+    flame = burn(plume, t, power, ink, halo, push.y) * (1.0 - smoothstep(0.38, 0.46, margin));
   }
-  return clamp(rgb * fade, vec3f(0.0), vec3f(1.0));
+
+  // Preserve the original tip and phone-contact falloff on the plume. Only
+  // exposed sky uses the wider, elliptical fade instead of the old canvas mask.
+  let tip: f32 = 1.0 - smoothstep(0.53, 0.60, p.y);
+  let light: vec3f = rgb * mix(airFade, tip, flame.a) + flame.rgb * tip;
+  let color: vec3f = clamp(light, vec3f(0.0), vec3f(1.0));
+  let top: f32 = mix(1.0, min(1.0, st.y / 0.10), flame.a);
+  let bottom: f32 = min(1.0, (1.0 - st.y) / 0.11);
+
+  // Premultiplied emission: keep the body solid, but never lay black over the sky.
+  let alpha: f32 = max(flame.a * tip, max(color.r, max(color.g, color.b)));
+  return vec4f(color, alpha) * (top * bottom);
 }
 `;

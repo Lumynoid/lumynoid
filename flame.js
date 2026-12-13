@@ -6,8 +6,8 @@ function tapProps(taps) {
   return props;
 }
 
-// The Shaders.com paint function works in linear light. The local shader
-// writes the same sRGB values directly into its default framebuffer.
+// Shaders.com expects straight linear color and premultiplies after encoding.
+// WebGL takes the field's premultiplied sRGB directly.
 async function createSurface(canvas, props, onReady, onError) {
   if (!await navigator.gpu.requestAdapter()) return;
   const { createShader, defineShader, wgsl } = await import(
@@ -32,8 +32,9 @@ async function createSurface(canvas, props, onReady, onError) {
     helpers: wgsl(flameShader),
     paint: wgsl`
       let hits = array<vec3f, ${flareCount}>(${vectors.join(', ')});
-      let rgb = livingFlame(uv, time + startTime, power, vec3f(red, green, blue), halo, flecks, tick, hits);
-      return vec4f(pow(rgb, vec3f(2.2)), 1.0);
+      let light = livingFlame(uv, time + startTime, power, vec3f(red, green, blue), halo, flecks, tick, hits);
+      let rgb = light.rgb / max(light.a, 0.00001);
+      return vec4f(pow(rgb, vec3f(2.2)), light.a);
     `,
   });
   return createShader(canvas, {
@@ -83,7 +84,7 @@ function localSurface(canvas) {
     out vec4 pixel;
     ${glslField(flameShader)}
     void main() {
-      pixel = vec4(livingFlame(uv, animation.x, intensity, tint, glow, embers, animation.y, taps), 1.0);
+      pixel = livingFlame(uv, animation.x, intensity, tint, glow, embers, animation.y, taps);
     }
   `);
   gl.linkProgram(program);
