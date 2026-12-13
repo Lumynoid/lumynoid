@@ -208,19 +208,19 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
         }.execute { response ->
             if (onRateLimits != null) response.headers.rateLimits(kind)?.let { onRateLimits(it) }
             if (!response.status.isSuccess()) {
+                val status = response.status.value
                 val rejection = response.readRejectionBody(includeUnsupportedMedia = imagesSent)
                 // An error of another status is read only for a request with images, which any error whose text names images may refuse.
-                val status = response.status.value
                 val elsewhere = if (imagesSent && status !in REJECTION_STATUSES && status !in AUTH_STATUSES) response.readBoundedBody() else null
                 // A refusal for length wins over the other readings of the body, which only look for a word: the request is not
                 // sent again in another form, and the tools and the provider are not blamed.
-                val overflow = rejection?.takeIf { response.status.value in OVERFLOW_STATUSES }
-                    ?.let { ContextOverflowClassifier.classify(response.status.value, it) }
-                if (overflow == null && rejection != null && resend?.invoke(response.status.value, rejection) == true) {
+                val overflow = rejection?.takeIf { status in OVERFLOW_STATUSES }
+                    ?.let { ContextOverflowClassifier.classify(status, it) }
+                if (overflow == null && rejection != null && resend?.invoke(status, rejection) == true) {
                     resendRequested = true
                 } else {
                     val refusedChoice = toolChoiceSent && rejection?.mentionsToolChoice() == true &&
-                        (response.status.value == 400 || response.status.value == 422)
+                        (status == 400 || status == 422)
                     val error = when {
                         overflow != null -> overflow
                         refusedChoice -> LlmError.ToolChoiceUnsupported
@@ -244,10 +244,10 @@ internal suspend fun FlowCollector<LlmChunk>.streamPost(
 }
 
 /** The statuses whose bodies are read as a refusal. */
-private val REJECTION_STATUSES = setOf(400, 404, 413, 415, 422)
+internal val REJECTION_STATUSES = setOf(400, 404, 413, 415, 422)
 
 /** The statuses that are sign-in, quota and rate-limit errors, never read as another kind of refusal. */
-private val AUTH_STATUSES = setOf(401, 402, 403, 429)
+internal val AUTH_STATUSES = setOf(401, 402, 403, 429)
 
 /** The statuses providers refuse a request that is too long with. */
 private val OVERFLOW_STATUSES = setOf(400, 413, 422)

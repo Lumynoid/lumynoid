@@ -286,3 +286,8 @@ internal fun rememberArtifactExport(indexOf: (ArtifactIdentity) -> Int?): Artifa
         )
     }
 }
+
+/** Deletes what earlier runs left in `cache/export/`: a share folder or a crash report copy, but never what this run made. */
+internal fun sweepExports(exportDir: File, runStartedAtMillis: Long) {
+    exportDir.listFiles()?.forEach { if (it.lastModified() < runStartedAtMillis) it.deleteRecursively() }
+}

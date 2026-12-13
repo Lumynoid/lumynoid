@@ -13,7 +13,7 @@ import java.io.IOException
  * The copies of attached pictures that models get (AD-33), kept as binary blobs in the folder of their conversation. They are written
  * as durably as an event blob and deleted with the conversation (AD-19).
  */
-internal class RoomAttachmentBlobs(private val blobs: EventBlobStore) : AttachmentBlobPort {
+internal class AttachmentBlobStore(private val blobs: EventBlobStore) : AttachmentBlobPort {
 
     override suspend fun put(conversationId: String, image: StagedImage): AttachmentImage = withContext(Dispatchers.IO) {
         val file = File(image.location)

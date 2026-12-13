@@ -34,7 +34,7 @@ internal fun JsonElement?.hasToolRejectionMessage(): Boolean =
  */
 internal suspend fun HttpResponse.readRejectionBody(includeUnsupportedMedia: Boolean = false): String? {
     val value = status.value
-    if (value != 400 && value != 404 && value != 413 && value != 422 && !(includeUnsupportedMedia && value == 415)) return null
+    if (value !in REJECTION_STATUSES || (value == 415 && !includeUnsupportedMedia)) return null
     return readBoundedBody()
 }
 

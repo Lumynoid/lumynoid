@@ -271,6 +271,11 @@ private fun LlmMessage.withDecided(kept: Set<ImageSlot>): LlmMessage {
     return copy(images = slots.filter { it in kept }.mapNotNull { it.part }, slots = emptyList(), tail = "", content = told)
 }
 
+private val controlCharacters = Regex("[\\p{Cntrl}\\u2028\\u2029]")
+
+/** The name or type of a file as data inside a line: without control characters it cannot start a line of its own. */
+private fun String.onOneLine(): String = replace(controlCharacters, " ")
+
 /**
  * The line that tells the model which pictures of a message it was not shown (AD-33): they stay in the workspace, so the model can say
  * so instead of guessing. Names are data and have their control characters replaced.
@@ -278,13 +283,12 @@ private fun LlmMessage.withDecided(kept: Set<ImageSlot>): LlmMessage {
 internal object LeftOutLine {
     private const val HEADER = "\n[Images not shown to you: "
     private const val FOOTER = ". The files are in the workspace.]"
-    private val control = Regex("[\\p{Cntrl}\\u2028\\u2029]")
 
     /** What the line costs besides the paths, so a request sized before the choice never comes out larger than it was told. */
     const val OVERHEAD = 80L
 
     fun of(paths: List<String>): String =
-        paths.joinToString(", ", HEADER, FOOTER) { it.replace(control, " ") }
+        paths.joinToString(", ", HEADER, FOOTER) { it.onOneLine() }
 }
 
 /** Marks every message the app writes to the model, so none can pass for the user's own words (AD-8, AD-13). */
@@ -344,8 +348,6 @@ internal object AttachmentLine {
     const val HEADER = "[Attached by the user, saved by the app in the workspace]"
     const val FOOTER = "[shell_read_file reads text files up to 256 KiB; commands see them under /workspace/]"
 
-    private val control = Regex("[\\p{Cntrl}\\u2028\\u2029]")
-
     fun of(message: TaskEvent.UserMessage): String {
         if (message.attachments.isEmpty()) return ""
         return buildString {
@@ -353,8 +355,8 @@ internal object AttachmentLine {
             if (message.text.isNotEmpty()) append('\n')
             append(HEADER)
             for (file in message.attachments) {
-                append("\n- ").append(file.path.replace(control, " ")).append(" (")
-                    .append(file.mediaType.replace(control, " ")).append(", ").append(file.size).append(" bytes)")
+                append("\n- ").append(file.path.onOneLine()).append(" (")
+                    .append(file.mediaType.onOneLine()).append(", ").append(file.size).append(" bytes)")
             }
             append('\n').append(FOOTER)
         }

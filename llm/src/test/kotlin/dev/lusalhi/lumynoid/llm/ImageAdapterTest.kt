@@ -1,6 +1,5 @@
 package dev.lusalhi.lumynoid.llm
 
-import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.ImagePart
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
@@ -19,7 +18,6 @@ import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -29,9 +27,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /** How both wire formats carry the pictures of a message, and how they read a refusal of them (AD-11, AD-33). */
 class ImageAdapterTest {

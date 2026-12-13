@@ -1150,9 +1150,7 @@ class TaskRunner(
                     }
                     is LlmChunk.ImagesLimited -> {
                         // The most limited of what was shown stays for the rest of the task, for that model only.
-                        task.modelImages.merge(ModelRef(chunk.providerId, chunk.modelId), chunk.mode) { known, shown ->
-                            if (known.ordinal >= shown.ordinal) known else shown
-                        }
+                        task.modelImages.merge(ModelRef(chunk.providerId, chunk.modelId), chunk.mode, ImageMode::limitedBy)
                     }
                     is LlmChunk.Usage -> attempt?.let { it.usage = chunk } ?: run { unroutedUsage = chunk }
                     is LlmChunk.ReasoningRecord -> reasoning = chunk.reasoning
@@ -1221,17 +1219,18 @@ class TaskRunner(
             if (index < 0) return null
             val name = fragmentsAtIndex.name.toString()
             if (name.isBlank()) return null
-            val argsJson = fragmentsAtIndex.arguments.toString()
-            val call = ToolCall(ids.next(), name, argsJson)
-            val tool = registry[name]?.tool
-            val args = parseToolArguments(argsJson)
-            add(
-                when {
-                    tool == null -> PreparedCall(call, error = unknownToolText(name, registry.keys))
-                    args == null -> PreparedCall(call, error = if (truncated) CUT_OFF_TEXT else badArgumentsText(name))
-                    else -> PreparedCall(call, tool, args)
-                },
-            )
+            add(prepareCall(ToolCall(ids.next(), name, fragmentsAtIndex.arguments.toString()), registry, truncated))
+        }
+    }
+
+    /** One named call against the tools the task has, or a stored one against the tools of today; [truncated] as in [prepareCalls]. */
+    private fun prepareCall(call: ToolCall, registry: Map<String, ToolRegistry.Entry>, truncated: Boolean = false): PreparedCall {
+        val tool = registry[call.name]?.tool
+        val args = parseToolArguments(call.argsJson)
+        return when {
+            tool == null -> PreparedCall(call, error = unknownToolText(call.name, registry.keys))
+            args == null -> PreparedCall(call, error = if (truncated) CUT_OFF_TEXT else badArgumentsText(call.name))
+            else -> PreparedCall(call, tool, args)
         }
     }
 
@@ -1423,7 +1422,7 @@ class TaskRunner(
         val model = modelTurnFor(task) ?: return null
         model.prompt.append(restored.request)
         for (result in restored.results) model.prompt.append(result)
-        val calls = restored.request.calls.map { prepareStored(it.call, model.registry) }
+        val calls = restored.request.calls.map { prepareCall(it.call, model.registry) }
         val round = ToolRound(calls)
         round.nextCall = restored.nextCall
         round.backupsLost = true
@@ -1431,17 +1430,6 @@ class TaskRunner(
             round.fallback = backupOf(calls[restored.nextCall], stored)
         }
         return Continuation(model, round)
-    }
-
-    /** A stored call of a reply, with its stored ID and arguments, against the tools of today. */
-    private fun prepareStored(call: ToolCall, registry: Map<String, ToolRegistry.Entry>): PreparedCall {
-        val tool = registry[call.name]?.tool
-        val args = parseToolArguments(call.argsJson)
-        return when {
-            tool == null -> PreparedCall(call, error = unknownToolText(call.name, registry.keys))
-            args == null -> PreparedCall(call, error = badArgumentsText(call.name))
-            else -> PreparedCall(call, tool, args)
-        }
     }
 
     /**

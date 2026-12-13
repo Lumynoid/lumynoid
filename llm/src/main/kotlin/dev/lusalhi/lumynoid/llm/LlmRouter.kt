@@ -307,7 +307,7 @@ class LlmRouter(
                         }
                         // Only a text with a known source says that a model takes no images, and only that is saved.
                         if (imagesRefused == LlmError.ImagesUnsupported) rejectImages(candidate)
-                        shownImages.merge(ref, next) { known, shown -> known.limitedBy(shown) }
+                        shownImages.merge(ref, next, ImageMode::limitedBy)
                         imageMode = imageMode.limitedBy(next)
                         emit(LlmChunk.ImagesLimited(provider.id, candidate.modelId, next))
                         continue
@@ -383,11 +383,13 @@ class LlmRouter(
     }
 
     /** Saves that a model takes no images, unless the connection changed while the request was out (AD-33). */
-    private suspend fun rejectImages(candidate: Candidate) {
+    private suspend fun rejectImages(candidate: Candidate) =
+        ifConnectionUnchanged(candidate) { configs.rejectImages(candidate.provider.id, candidate.modelId) }
+
+    /** Runs [save] unless the candidate's connection changed while its request was out. */
+    private suspend fun ifConnectionUnchanged(candidate: Candidate, save: suspend () -> Unit) {
         configurationLock.withLock {
-            if (connectionRevision(candidate.provider.id) === candidate.connectionRevision) {
-                configs.rejectImages(candidate.provider.id, candidate.modelId)
-            }
+            if (connectionRevision(candidate.provider.id) === candidate.connectionRevision) save()
         }
     }
 
@@ -434,11 +436,7 @@ class LlmRouter(
     ): ProviderSwitchReason? {
         val providerId = candidate.provider.id
         if (offersTools && error == LlmError.ToolsUnsupported) {
-            configurationLock.withLock {
-                if (connectionRevision(providerId) === candidate.connectionRevision) {
-                    configs.rejectTools(providerId, candidate.modelId)
-                }
-            }
+            ifConnectionUnchanged(candidate) { configs.rejectTools(providerId, candidate.modelId) }
             return if (sawDelta) null else ProviderSwitchReason.TOOLS_UNSUPPORTED
         }
         if (sawDelta) return null
@@ -492,9 +490,6 @@ class LlmRouter(
 }
 
 private fun LlmError.isImageRefusal() = this == LlmError.ImagesUnsupported || this is LlmError.ImagesRejected
-
-/** The more limited of two ways to send images. */
-private fun ImageMode.limitedBy(other: ImageMode) = if (ordinal >= other.ordinal) this else other
 
 /** A request that was not assembled has its images cut the same way: the newest only, or none. */
 private fun LlmRequest.withImages(mode: ImageMode): LlmRequest {

@@ -2,7 +2,6 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ContextLimit
 import dev.lusalhi.lumynoid.core.LlmError
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -50,8 +49,6 @@ internal object ContextOverflowClassifier {
 
     private val notAnOverflow = Regex("""rate[\s_-]*limit|too many requests|per minute|\btpm\b""", RegexOption.IGNORE_CASE)
 
-    private val spaces = Regex("""\s+""")
-
     /** The fields providers put an HTTP status in, inside an error body or frame. */
     private val statusFields = setOf("code", "status", "status_code")
 
@@ -61,10 +58,9 @@ internal object ContextOverflowClassifier {
      */
     fun classify(status: Int?, body: String): LlmError.ContextOverflow? {
         if (status == 429) return null
-        val parsed = parseJson(body.trim())
-        // The text of every string in a JSON body, so escapes cannot split a phrase; any other body is used as it is.
-        val text = (if (parsed == null) body.trim() else buildString { parsed.collectStrings(this) }).replace(spaces, " ")
-        if (notAnOverflow.containsMatchIn(text) || parsed?.has429() == true) return null
+        val error = ErrorBody(body)
+        val text = error.text
+        if (notAnOverflow.containsMatchIn(text) || error.json?.has429() == true) return null
         for (phrase in phrases) {
             val match = phrase.pattern.find(text) ?: continue
             return LlmError.ContextOverflow(phrase.limitGroup?.let { match.groupValues[it].toLimit() })
@@ -76,16 +72,6 @@ internal object ContextOverflowClassifier {
     private fun String.toLimit(): Int? =
         replace(",", "").toIntOrNull()?.takeIf { it >= ContextLimit.MIN_MANUAL }
 
-    /** The body as JSON, or null when it is not a JSON object or array. */
-    private fun parseJson(body: String): JsonElement? {
-        if (!body.startsWith('{') && !body.startsWith('[')) return null
-        return try {
-            wireJson.parseToJsonElement(body)
-        } catch (_: SerializationException) {
-            null
-        }
-    }
-
     /** A status field equal to 429, as a number or a string; a 429 anywhere else, such as in a token count, does not count. */
     private fun JsonElement.has429(): Boolean = when (this) {
         is JsonObject -> any { (key, value) ->
@@ -93,13 +79,5 @@ internal object ContextOverflowClassifier {
         }
         is JsonArray -> any { it.has429() }
         is JsonPrimitive -> false
-    }
-
-    private fun JsonElement.collectStrings(into: StringBuilder) {
-        when (this) {
-            is JsonObject -> values.forEach { it.collectStrings(into) }
-            is JsonArray -> forEach { it.collectStrings(into) }
-            is JsonPrimitive -> if (isString) into.append(content).append('\n')
-        }
     }
 }

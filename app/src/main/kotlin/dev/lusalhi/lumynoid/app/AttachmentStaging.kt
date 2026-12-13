@@ -97,10 +97,7 @@ internal class AttachmentStaging(
     }
 }
 
-/**
- * The files of a chip list after [picked] files were offered, keeping the first ones up to the limit of a message (AD-33): the
- * chips already waiting count, and files over the limit are left out. Returns how many of [picked] fit.
- */
+/** How many of [picked] files still fit in a message that has [waiting] ones, up to the limit of a message (AD-33). */
 internal fun attachmentRoom(waiting: Int, picked: Int): Int =
     (AttachmentLimits.MAX_FILES - waiting).coerceAtLeast(0).coerceAtMost(picked)
 
@@ -113,9 +110,4 @@ internal fun ComposerFiles.with(key: String, file: StagedAttachment): ComposerFi
 internal fun ComposerFiles.without(key: String, files: List<StagedAttachment>): ComposerFiles {
     val waiting = this[key].orEmpty().filter { it !in files }
     return if (waiting.isEmpty()) this - key else this + (key to waiting)
-}
-
-/** Deletes what earlier runs left in `cache/export/`: a share folder or a crash report copy, but never what this run made. */
-internal fun sweepExports(exportDir: File, runStartedAtMillis: Long) {
-    exportDir.listFiles()?.forEach { if (it.lastModified() < runStartedAtMillis) it.deleteRecursively() }
 }

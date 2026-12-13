@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
 class AttachmentBlobStoreTest {
     private val root = Files.createTempDirectory("blobs").toFile()
     private val staging = Files.createTempDirectory("staging").toFile()
-    private val blobs = RoomAttachmentBlobs(EventBlobStore(root))
+    private val blobs = AttachmentBlobStore(EventBlobStore(root))
 
     private fun staged(bytes: ByteArray, width: Int = 8, height: Int = 6): StagedImage {
         val file = File(staging, "copy-${System.nanoTime()}")

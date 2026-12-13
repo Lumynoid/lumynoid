@@ -393,7 +393,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
                     val overflow = error?.let { ContextOverflowClassifier.classify(null, "${it.type.orEmpty()}: ${it.message.orEmpty()}") }
                     // An error that is not a server fault, for a request with images, may be their refusal (AD-33).
                     val imageRefusal = if (request.carriesImages && error != null) {
-                        ImageRefusalClassifier.classify(ImageRefusalClassifier.statusOfAnthropicType(error.type), error.message)
+                        ImageRefusalClassifier.classify(ImageRefusalClassifier.statusOfErrorName(error.type), error.message)
                     } else {
                         null
                     }

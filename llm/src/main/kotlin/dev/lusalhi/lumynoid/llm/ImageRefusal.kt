@@ -1,8 +1,6 @@
 package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.LlmError
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,22 +29,16 @@ internal object ImageRefusalClassifier {
 
     private val namesImages = Regex("""\bimages?\b|image_url|image input|input_image|multimodal|\bvision\b""", RegexOption.IGNORE_CASE)
 
-    private val refusalStatuses = setOf(400, 404, 413, 415, 422)
-
-    /** Errors that have their own handling and never mean an image was refused. */
-    private val otherStatuses = setOf(401, 402, 403, 429)
-
-    private val spaces = Regex("""\s+""")
-
     /**
      * [status] is the HTTP status, or the status an error frame names, or null when the frame names none; [body] is the response body,
      * or the frame, or null when it was not read. Null means this is not a refusal of images.
      */
     fun classify(status: Int?, body: String?): LlmError? {
-        if (status != null && status in otherStatuses) return null
-        val text = body?.let(::textOf)
+        // These have their own handling and never mean an image was refused.
+        if (status != null && status in AUTH_STATUSES) return null
+        val text = body?.let { ErrorBody(it).text }
         val named = text != null && namesImages.containsMatchIn(text)
-        if (status != null && status !in refusalStatuses && !named) return null
+        if (status != null && status !in REJECTION_STATUSES && !named) return null
         if (text != null) {
             count.find(text)?.let { match ->
                 // "At most 0" is not a limit to retry under: the model takes no images, as far as this task goes.
@@ -84,8 +76,8 @@ internal object ImageRefusalClassifier {
         "overloaded_error" to 529,
     )
 
-    /** The status of an Anthropic error frame, from the type it names; null for a type this does not know. */
-    fun statusOfAnthropicType(type: String?): Int? = type?.let { statusOfName[it.trim().lowercase()] }
+    /** The status that the type or code an error frame names stands for; null for a name this does not know. */
+    fun statusOfErrorName(name: String?): Int? = name?.let { statusOfName[it.trim().lowercase()] }
 
     /**
      * The status an OpenAI-compatible error frame names in `code`, `status` or `status_code`, as a number or a string of digits; when it
@@ -99,32 +91,8 @@ internal object ImageRefusalClassifier {
         }
         for (key in arrayOf("code", "type", "status")) {
             val value = fields[key] as? JsonPrimitive ?: continue
-            if (value.isString) statusOfAnthropicType(value.content)?.let { return it }
+            if (value.isString) statusOfErrorName(value.content)?.let { return it }
         }
         return null
-    }
-
-    /** The text of every string in a JSON body, so escapes cannot split a phrase; any other body is used as it is. */
-    private fun textOf(body: String): String {
-        val trimmed = body.trim()
-        val parsed = if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-            try {
-                wireJson.parseToJsonElement(trimmed)
-            } catch (_: SerializationException) {
-                null
-            }
-        } else {
-            null
-        }
-        val text = if (parsed == null) trimmed else buildString { parsed.collectStrings(this) }
-        return text.replace(spaces, " ")
-    }
-
-    private fun JsonElement.collectStrings(into: StringBuilder) {
-        when (this) {
-            is JsonObject -> values.forEach { it.collectStrings(into) }
-            is JsonArray -> forEach { it.collectStrings(into) }
-            is JsonPrimitive -> if (isString) into.append(content).append('\n')
-        }
     }
 }

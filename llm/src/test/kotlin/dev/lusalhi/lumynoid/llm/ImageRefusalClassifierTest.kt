@@ -82,10 +82,10 @@ class ImageRefusalClassifierTest {
         assertEquals(400, ImageRefusalClassifier.statusOfFrame(frame("""{"code":"invalid_request_error"}""")))
         assertNull(ImageRefusalClassifier.statusOfFrame(frame("""{"code":"something_new","type":"also_new"}""")))
         assertNull(ImageRefusalClassifier.statusOfFrame(null))
-        assertEquals(400, ImageRefusalClassifier.statusOfAnthropicType("invalid_request_error"))
-        assertEquals(413, ImageRefusalClassifier.statusOfAnthropicType("request_too_large"))
-        assertEquals(529, ImageRefusalClassifier.statusOfAnthropicType("overloaded_error"))
-        assertNull(ImageRefusalClassifier.statusOfAnthropicType("something_new"))
+        assertEquals(400, ImageRefusalClassifier.statusOfErrorName("invalid_request_error"))
+        assertEquals(413, ImageRefusalClassifier.statusOfErrorName("request_too_large"))
+        assertEquals(529, ImageRefusalClassifier.statusOfErrorName("overloaded_error"))
+        assertNull(ImageRefusalClassifier.statusOfErrorName("something_new"))
     }
 
     @Test
@@ -111,7 +111,7 @@ class ImageRefusalClassifierTest {
             "authentication_error" to 401, "invalid_api_key" to 401, "permission_error" to 403,
         )
         for ((name, status) in names) {
-            assertEquals(status, ImageRefusalClassifier.statusOfAnthropicType(name), name)
+            assertEquals(status, ImageRefusalClassifier.statusOfErrorName(name), name)
             for (key in listOf("code", "type")) {
                 val read = ImageRefusalClassifier.statusOfFrame(frame("""{"$key":"$name","message":"m"}"""))
                 assertEquals(status, read, "$key $name")
@@ -119,8 +119,8 @@ class ImageRefusalClassifierTest {
                 assertNull(classify(read, "m"), "$key $name")
             }
         }
-        assertNull(ImageRefusalClassifier.statusOfAnthropicType("a_new_error"))
-        assertEquals(LlmError.ImagesRejected(false), classify(ImageRefusalClassifier.statusOfAnthropicType("a_new_error"), "m"))
+        assertNull(ImageRefusalClassifier.statusOfErrorName("a_new_error"))
+        assertEquals(LlmError.ImagesRejected(false), classify(ImageRefusalClassifier.statusOfErrorName("a_new_error"), "m"))
     }
 
     private fun frame(json: String) = wireJson.parseToJsonElement(json)

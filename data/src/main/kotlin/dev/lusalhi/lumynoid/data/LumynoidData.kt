@@ -63,7 +63,7 @@ class LumynoidData(
     val events: EventRepository = eventRepository
 
     /** The copies of attached pictures that models get, stored with the chat's blobs and deleted with it (AD-19, AD-33). */
-    val attachmentBlobs: AttachmentBlobPort = RoomAttachmentBlobs(blobs)
+    val attachmentBlobs: AttachmentBlobPort = AttachmentBlobStore(blobs)
     private val skillStore = InstalledSkillStore(
         File(appContext.filesDir, "installed-skills"), File(appContext.filesDir, "skills"),
         plans = File(appContext.filesDir, "skill-plans"),

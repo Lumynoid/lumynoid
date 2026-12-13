@@ -33,8 +33,16 @@ class ImagePart(
     override fun toString() = "ImagePart(${width}x$height)"
 }
 
-/** How many of the pictures of a request a model gets: all that fit the limits, only the newest one, or none (AD-33). */
-enum class ImageMode { ALL, NEWEST, NONE }
+/**
+ * How many of the pictures of a request a model gets: all that fit the limits, only the newest one, or none (AD-33), in
+ * the order from the least to the most limited.
+ */
+enum class ImageMode {
+    ALL, NEWEST, NONE;
+
+    /** The more limited of the two. */
+    fun limitedBy(other: ImageMode): ImageMode = maxOf(this, other)
+}
 
 /**
  * A picture the user attached to a message: its [path] in the workspace, and [part] when its copy could be read. Only `:core` sees it;

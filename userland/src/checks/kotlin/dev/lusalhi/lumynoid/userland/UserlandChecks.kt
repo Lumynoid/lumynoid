@@ -21,7 +21,6 @@ import dev.lusalhi.lumynoid.core.SkillFolder
 import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.SkillFolderSnapshot
 import dev.lusalhi.lumynoid.core.TaskEvent
-import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskKind
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner

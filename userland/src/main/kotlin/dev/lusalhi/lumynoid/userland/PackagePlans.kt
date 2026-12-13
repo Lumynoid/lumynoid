@@ -62,9 +62,6 @@ internal object GlibcGuest {
 /** The glibc rootfs installer and the release URL its archive is downloaded from after the owner approves. */
 internal class GlibcEnvironment(val installer: RootfsInstaller, val releaseUrl: String) {
     val spec: RootfsSpec get() = installer.spec
-
-    /** The pinned rootfs digest when that exact rootfs is installed, otherwise null. */
-    fun installedDigest(): String? = if (installer.locate() != null) spec.sha256 else null
 }
 
 /**
