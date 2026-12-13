@@ -10,6 +10,7 @@ import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -57,9 +58,10 @@ internal object BackgroundProcessTools {
         directories: WorkspaceDirectories,
         support: BackgroundProcessSupport,
         redact: (String) -> String,
+        io: CoroutineDispatcher = Dispatchers.IO,
     ): List<Tool> = listOf(
-        ProcessStartTool(scope, plans, directories, support, redact),
-        ProcessLogsTool(support.registry, redact),
+        ProcessStartTool(scope, plans, directories, support, redact, io),
+        ProcessLogsTool(support.registry, redact, io),
         ProcessListTool(support.registry),
         ProcessStopTool(support.registry),
     )
@@ -93,6 +95,7 @@ internal class ProcessStartTool(
     private val directories: WorkspaceDirectories,
     private val support: BackgroundProcessSupport,
     private val redact: (String) -> String,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : Tool {
     override val name = SHELL_PROCESS_START_CARD
     override val workspaceNeed = WorkspaceNeed.ANY
@@ -170,13 +173,13 @@ internal class ProcessStartTool(
         var entry: BackgroundProcesses.Entry? = null
         var kept = false
         try {
-            val binds = withContext(Dispatchers.IO) { prepareBinds(processId) }
+            val binds = withContext(io) { prepareBinds(processId) }
             // The lock covers resolving the root and launching, nothing else: the wait for output happens after it.
             val launch = plans.withShellRoot { shell ->
                 when (shell) {
                     ShellRoot.SetupRequired -> Launch.Refused(ShellExecTool.SETUP_REQUIRED)
                     ShellRoot.Damaged -> Launch.Refused(ShellExecTool.DAMAGED)
-                    is ShellRoot.Ready -> withContext(Dispatchers.IO) {
+                    is ShellRoot.Ready -> withContext(io) {
                         // Assigned here, so a cancellation that arrives as this block returns still finds the process to kill.
                         entry = launch(request, reservation, shell.root, binds)
                         Launch.Started
@@ -283,6 +286,7 @@ internal class ProcessStartTool(
 internal class ProcessLogsTool(
     private val registry: BackgroundProcesses,
     private val redact: (String) -> String,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : Tool {
     override val name = SHELL_PROCESS_LOGS_CARD
     override val workspaceNeed = WorkspaceNeed.ANY
@@ -328,7 +332,7 @@ internal class ProcessLogsTool(
     override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
         val request = parse(args) ?: return processFailure("Invalid process request.")
         val entry = registry.find(context.conversationId, request.processId) ?: return processFailure(NO_SUCH_PROCESS, request.processId)
-        val chunk = withContext(Dispatchers.IO) { entry.log.read(request.offset, ProcessLog.READ_LIMIT) }
+        val chunk = withContext(io) { entry.log.read(request.offset, ProcessLog.READ_LIMIT) }
         val text = redact(chunk.bytes.decodeToString())
         val header = "[process ${entry.processId} ${statusText(entry.status)}] " +
             "nextOffset=${chunk.next} droppedBefore=${chunk.droppedBefore}"

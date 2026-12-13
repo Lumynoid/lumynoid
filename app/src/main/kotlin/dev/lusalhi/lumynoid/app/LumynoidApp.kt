@@ -42,6 +42,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,17 +59,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Composition root (AD-1): the only place adapters are assembled, by hand and without a DI framework. */
 class AppGraph(private val application: Application) {
+    /** The one dispatcher for file, secret and preference work; every component below gets it from here. */
+    internal val io: CoroutineDispatcher = Dispatchers.IO
+
     /** Plain chats' scratch workspaces (AD-27): deleted with their chat and swept at start. */
-    private val chatWorkspaces = UserlandRuntime.chatWorkspaces(application)
+    private val chatWorkspaces = UserlandRuntime.chatWorkspaces(application, io)
 
     /** Moves the files of a message into its workspace (AD-33). It needs no Linux runtime; the chat only offers files when the runtime exists. */
-    private val attachmentPort = UserlandRuntime.attachments(application)
+    private val attachmentPort = UserlandRuntime.attachments(application, io)
 
     /** Where picked files wait until the message is accepted; this run's own folder (AD-33). */
     internal val attachmentStaging = AttachmentStaging(application.cacheDir)
 
     /** Runs a Save that must outlive the screen that started it, so a recreated activity cannot cut the file short (AD-33). */
-    internal val exportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val exportScope = CoroutineScope(SupervisorJob() + io)
 
     private val startedAtMillis = System.currentTimeMillis()
     private val sweptTransientFiles = AtomicBoolean(false)
@@ -90,12 +94,13 @@ class AppGraph(private val application: Application) {
         application,
         deleteWhenIdle = { id, delete -> runner.deleteWhenIdle(id, delete) },
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
-        deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(application, id) },
+        deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(application, id, io) },
         chatWorkspaces = chatWorkspaces,
         deleteProjectSchedules = { id -> scheduleManager.cancelAndDeleteForProject(id) },
         processes = { backgroundProcesses },
         // Only an existing runner can hold a grant; building one here would just give a fresh runner with none.
         revokeConversationGrant = { id -> if (runnerHandle.isInitialized()) runnerHandle.value.revokeConversationGrant(id) },
+        io = io,
     )
 
     private val httpClient = HttpClient(OkHttp) {
@@ -113,6 +118,7 @@ class AppGraph(private val application: Application) {
     internal val webSearchSettings = WebSearchSettings(
         application.getSharedPreferences("web_search", Context.MODE_PRIVATE),
         data.secrets,
+        io,
     )
     private val webTools by lazy {
         val transport = PublicWebTransport()
@@ -126,7 +132,7 @@ class AppGraph(private val application: Application) {
     internal val themeMode = ThemeModeSetting(application)
     // Kept as a handle so the preview provider can read the registry only if the runtime already exists (it never builds it).
     private val userlandHandle: Lazy<UserlandRuntime?> = lazy {
-        UserlandRuntime.create(application, httpClient, data.skillFolders)?.also {
+        UserlandRuntime.create(application, httpClient, data.skillFolders, io)?.also {
             syncProcessStateSummary(it.backgroundProcesses)
             announceEndedProcesses(it.backgroundProcesses)
         }
@@ -316,7 +322,7 @@ class AppGraph(private val application: Application) {
         agentScope.launch {
             try {
                 data.adoptLegacyWorkspaces(application.getString(R.string.project_untitled)) { id ->
-                    UserlandRuntime.legacyWorkspaceHasData(application, id)
+                    UserlandRuntime.legacyWorkspaceHasData(application, id, io)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -337,10 +343,10 @@ class AppGraph(private val application: Application) {
         agentScope.launch {
             runLegacyCleanups(
                 listOf(
-                    "LegacyRootfsCleanup" to { UserlandRuntime.removeLegacyRootfs(application) },
-                    "LegacyPackageRootCleanup" to { UserlandRuntime.removeLegacyPackageRoots(application) },
-                    "LegacyNodeCleanup" to { UserlandRuntime.removeLegacyNodeAndInstalls(application) },
-                    legacySkillRuntimeCleanup(application.filesDir, application.cacheDir),
+                    "LegacyRootfsCleanup" to { UserlandRuntime.removeLegacyRootfs(application, io) },
+                    "LegacyPackageRootCleanup" to { UserlandRuntime.removeLegacyPackageRoots(application, io) },
+                    "LegacyNodeCleanup" to { UserlandRuntime.removeLegacyNodeAndInstalls(application, io) },
+                    legacySkillRuntimeCleanup(application.filesDir, application.cacheDir, io),
                 ),
             ) { tag, e -> Log.w(tag, "Cleanup paused; will retry when the app starts again", e) }
         }
@@ -372,7 +378,7 @@ class AppGraph(private val application: Application) {
         updateSystemZone: Boolean = false,
         overrideZoneId: String? = null,
     ): RearmResult {
-        val result = withContext(Dispatchers.IO) {
+        val result = withContext(io) {
             scheduleManager.rearmAll(updateSystemZone = updateSystemZone, overrideZoneId = overrideZoneId)
         }
         for (catchUp in result.catchUps) {
@@ -455,8 +461,12 @@ internal suspend fun resolvePublishedArtifact(
  * The step that deletes what the isolated skill runtime of a version before 6.12 left: `files/skill-runtime` and
  * `cache/skill-*.snapshot`. The installed-skill catalog stays.
  */
-internal fun legacySkillRuntimeCleanup(files: File, cache: File): Pair<String, suspend () -> Unit> =
-    "LegacySkillRuntimeCleanup" to { UserlandRuntime.removeLegacySkillRuntime(files, cache) }
+internal fun legacySkillRuntimeCleanup(
+    files: File,
+    cache: File,
+    io: CoroutineDispatcher = Dispatchers.IO,
+): Pair<String, suspend () -> Unit> =
+    "LegacySkillRuntimeCleanup" to { UserlandRuntime.removeLegacySkillRuntime(files, cache, io) }
 
 /**
  * Runs each `(tag, step)` in order. A failing step is passed to [warn] with its tag and does not stop the next one;

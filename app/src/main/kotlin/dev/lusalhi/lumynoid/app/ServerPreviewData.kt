@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
 import androidx.core.content.edit
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +38,7 @@ internal class ServerPreviewData(
     context: Context,
     private val stop: (Context) -> Unit = ::stopServerPreviewProcess,
     private val lockWaitMillis: Long = LOCK_WAIT_MILLIS,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val context = context.applicationContext
     private val prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -46,7 +48,7 @@ internal class ServerPreviewData(
      * Returns true when the page must clear its web data itself, because the wipe could not run; the open then goes on
      * with that in-process clear. Reopening the same server changes nothing.
      */
-    suspend fun prepareOpen(processId: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun prepareOpen(processId: String): Boolean = withContext(io) {
         mutex.withLock {
             if (!previewNeedsWipe(prefs.getString(LAST_PROCESS_ID, null), processId)) return@withLock false
             val wiped = wipeLocked()
@@ -56,7 +58,7 @@ internal class ServerPreviewData(
     }
 
     /** After a chat or project is deleted: wipes and forgets the last id. A failed wipe is not an error; the next open wipes again. */
-    suspend fun afterDelete(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun afterDelete(): Boolean = withContext(io) {
         mutex.withLock {
             val wiped = wipeLocked()
             prefs.edit(commit = true) { remove(LAST_PROCESS_ID) }
@@ -65,7 +67,7 @@ internal class ServerPreviewData(
     }
 
     /** Stops `:serverpreview`, then removes its two WebView folders once its data lock is ours. Returns whether it wiped. */
-    suspend fun wipe(): Boolean = withContext(Dispatchers.IO) { mutex.withLock { wipeLocked() } }
+    suspend fun wipe(): Boolean = withContext(io) { mutex.withLock { wipeLocked() } }
 
     // Never throws but a cancellation: a failed wipe is a false, and the callers go on.
     private suspend fun wipeLocked(): Boolean = try {

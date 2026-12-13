@@ -8,6 +8,7 @@ import dev.lusalhi.lumynoid.core.SkillArchiveRejected
 import dev.lusalhi.lumynoid.core.SkillArchiveRejection
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -15,8 +16,9 @@ import kotlinx.coroutines.withContext
 internal suspend fun <T> ContentResolver.withSkillDocument(
     uri: Uri,
     maxBytes: Int,
+    io: CoroutineDispatcher = Dispatchers.IO,
     decode: (ByteArray, String?) -> T,
-): T = withContext(Dispatchers.IO) {
+): T = withContext(io) {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
     val data = openInputStream(uri)?.use { input ->
         val buffer = ByteArray(8 * 1024)

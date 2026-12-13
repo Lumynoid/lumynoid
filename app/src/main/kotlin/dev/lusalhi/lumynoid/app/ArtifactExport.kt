@@ -179,7 +179,7 @@ private suspend fun share(context: Context, graph: AppGraph, artifact: ArtifactI
     if (file == null) return toast(context, R.string.export_unavailable)
     val source = ExportSource { path, limit, out -> file.workspace.copyTo(path, limit, out) }
     val copy = try {
-        withContext(Dispatchers.IO) { copyForShare(source, artifact.path, File(context.cacheDir, EXPORT_FOLDER), UUID.randomUUID().toString()) }
+        withContext(graph.io) { copyForShare(source, artifact.path, File(context.cacheDir, EXPORT_FOLDER), UUID.randomUUID().toString()) }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -189,7 +189,7 @@ private suspend fun share(context: Context, graph: AppGraph, artifact: ArtifactI
     try {
         context.startActivity(shareIntent(context, copy))
     } catch (_: ActivityNotFoundException) {
-        withContext(NonCancellable + Dispatchers.IO) { copy.parentFile?.deleteRecursively() }
+        withContext(NonCancellable + graph.io) { copy.parentFile?.deleteRecursively() }
         toast(context, R.string.export_share_failed)
     }
 }
@@ -210,7 +210,7 @@ private class PendingSave(val artifact: ArtifactIdentity, val index: Int) {
 private suspend fun save(context: Context, graph: AppGraph, pending: PendingSave, uri: Uri) {
     val file = published(graph, pending.artifact, pending.index)
     val resolver = context.contentResolver
-    val outcome = withContext(Dispatchers.IO) {
+    val outcome = withContext(graph.io) {
         val isNew = isNewDocument(resolver, uri)
         saveToDocument(
             source = { path, limit, out ->
@@ -265,7 +265,7 @@ internal fun rememberArtifactExport(indexOf: (ArtifactIdentity) -> Int?): Artifa
                     scope.launch {
                         try {
                             // Nothing is asked of the user for a file that is already gone, so no empty document is left behind.
-                            val size = published(graph, artifact, index)?.let { withContext(Dispatchers.IO) { it.workspace.size(artifact.path) } }
+                            val size = published(graph, artifact, index)?.let { withContext(graph.io) { it.workspace.size(artifact.path) } }
                             if (size == null || index == null) {
                                 toast(context, R.string.export_unavailable)
                             } else {

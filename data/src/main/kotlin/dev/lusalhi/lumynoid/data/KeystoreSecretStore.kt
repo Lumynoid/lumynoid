@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SecretRef
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -22,11 +23,11 @@ import javax.crypto.spec.GCMParameterSpec
  * Secrets encrypted with AES-GCM under a non-exportable Android Keystore key and kept in files
  * apart from Room (AD-15). The alias is fixed and never derived from the package name (AD-25).
  */
-internal class KeystoreSecretStore(context: Context) : SecretPort {
+internal class KeystoreSecretStore(context: Context, private val io: CoroutineDispatcher = Dispatchers.IO) : SecretPort {
 
     private val dir = File(context.filesDir, "secrets").apply { mkdirs() }
 
-    override suspend fun put(ref: SecretRef, secret: String) = withContext(Dispatchers.IO) {
+    override suspend fun put(ref: SecretRef, secret: String) = withContext(io) {
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
         val iv = cipher.iv
         val sealed = cipher.doFinal(secret.toByteArray(Charsets.UTF_8))
@@ -43,7 +44,7 @@ internal class KeystoreSecretStore(context: Context) : SecretPort {
     }
 
     /** Returns null for a missing, truncated or undecryptable secret; errors never cross the port. */
-    override suspend fun get(ref: SecretRef): String? = withContext(Dispatchers.IO) {
+    override suspend fun get(ref: SecretRef): String? = withContext(io) {
         val bytes = try {
             AtomicFile(fileFor(ref)).readFully()
         } catch (e: IOException) {

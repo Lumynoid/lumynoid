@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import dev.lusalhi.lumynoid.userland.WorkspacePreview
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -91,7 +90,7 @@ class ArtifactHtmlActivity : ComponentActivity() {
         lifecycleScope.launch {
             published = lookupArtifact()
             networkDenied = published != null &&
-                withContext(Dispatchers.IO) { networkSocketsDenied() } && WebView.getCurrentWebViewPackage() != null
+                withContext((application as LumynoidApp).graph.io) { networkSocketsDenied() } && WebView.getCurrentWebViewPackage() != null
             loading = false
         }
     }

@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.userland
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -102,7 +103,10 @@ internal interface DetachedProcess {
     fun kill()
 }
 
-internal class UserlandProcesses(private val supervisor: Path) {
+internal class UserlandProcesses(
+    private val supervisor: Path,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) {
     private val active = mutableMapOf<String, MutableSet<Session>>()
 
     inner class Session internal constructor(
@@ -114,7 +118,7 @@ internal class UserlandProcesses(private val supervisor: Path) {
 
         /** [outputLimit] null keeps all output; otherwise only its head and tail, with the rest still read until EOF. */
         suspend fun await(timeoutMillis: Long, outputLimit: OutputLimit? = null): ProcessResult = coroutineScope {
-            val output = async(Dispatchers.IO) {
+            val output = async(io) {
                 process.inputStream.use { stream ->
                     if (outputLimit == null) stream.bufferedReader().readText() else readLimited(stream, outputLimit)
                 }
@@ -131,7 +135,7 @@ internal class UserlandProcesses(private val supervisor: Path) {
             }
         }
 
-        suspend fun close() = withContext(NonCancellable + Dispatchers.IO) {
+        suspend fun close() = withContext(NonCancellable + io) {
             synchronized(this@Session) {
                 if (closed) return@synchronized
                 runCatching { process.outputStream.close() }

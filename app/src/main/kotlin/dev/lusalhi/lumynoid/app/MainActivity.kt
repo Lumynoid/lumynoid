@@ -294,7 +294,8 @@ internal fun Screens(
                                 onPreviewProcess = { id ->
                                     if (viewModel.canPreviewProcess(id)) {
                                         scope.launch {
-                                            val clearInProcess = ServerPreviewData(context).prepareOpen(id)
+                                            val graph = (context.applicationContext as LumynoidApp).graph
+                                            val clearInProcess = ServerPreviewData(context, io = graph.io).prepareOpen(id)
                                             context.startActivity(ServerPreviewActivity.intent(context, id, clearInProcess))
                                         }
                                     }

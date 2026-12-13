@@ -7,6 +7,7 @@ import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -143,6 +144,7 @@ internal class ShellExecTool(
     private val skillCopies: SkillWorkingCopies? = null,
     /** The task's `/tmp`; null leaves the root's own `/tmp` in place (only tests that do not look at it). */
     private val temp: ShellTempFolders? = null,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : Tool {
     override val name = SHELL_EXEC_CARD
     override val workspaceNeed = WorkspaceNeed.ANY
@@ -210,7 +212,7 @@ internal class ShellExecTool(
                 when (shell) {
                     ShellRoot.SetupRequired -> failure(SETUP_REQUIRED, request)
                     ShellRoot.Damaged -> failure(DAMAGED, request)
-                    is ShellRoot.Ready -> withContext(Dispatchers.IO) { run(request, shell.root, context) }
+                    is ShellRoot.Ready -> withContext(io) { run(request, shell.root, context) }
                 }
             }
         } catch (_: IOException) {

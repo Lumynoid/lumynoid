@@ -43,7 +43,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.lusalhi.lumynoid.core.MediaTypes
 import java.nio.charset.CharacterCodingException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The bordered row that opens a published file's offline preview: eye, "Offline preview · file name", then "Open". */
@@ -115,7 +114,7 @@ internal fun ArtifactTextDialog(artifact: ArtifactIdentity, index: Int, onClose:
     val context = LocalContext.current
     val graph = (context.applicationContext as LumynoidApp).graph
     val found by produceState<TextPreview>(TextPreview.Loading, graph, artifact, index) {
-        value = withContext(Dispatchers.IO) {
+        value = withContext(graph.io) {
             val published = graph.previewArtifact(artifact.conversationId, artifact.resultEventId, index)?.takeIf { it.artifact == artifact }
             val size = published?.workspace?.size(artifact.path)
             when {

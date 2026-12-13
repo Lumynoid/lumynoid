@@ -5,6 +5,7 @@ import dev.lusalhi.lumynoid.core.AttachmentFailure
 import dev.lusalhi.lumynoid.core.AttachmentLimits
 import dev.lusalhi.lumynoid.core.StagedAttachment
 import dev.lusalhi.lumynoid.core.WorkspaceScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -17,6 +18,8 @@ import org.junit.rules.TemporaryFolder
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 /** Attachments enter a workspace by moving a staged file, never replacing or following anything (AD-33). */
 class AttachmentsTest {
@@ -52,6 +55,23 @@ class AttachmentsTest {
         assertEquals(8L, attachment.size)
         assertEquals("a,b\n1,2\n", Files.readString(attachments().resolve("data.csv")))
         assertFalse(Files.exists(Path.of(csv.location)))
+    }
+
+    @Test
+    fun theWorkRunsOnTheDispatcherThatWasPassedIn() {
+        val dispatcher = object : CoroutineDispatcher() {
+            val dispatched = AtomicInteger()
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                dispatched.incrementAndGet()
+                block.run()
+            }
+        }
+        val own = UserlandRuntime.attachments(workspaces, dispatcher)
+
+        val placed = runBlocking { own.place(project, listOf(stage("a.txt"))) }
+        assertEquals(1, dispatcher.dispatched.get())
+        runBlocking { own.giveBack(project, placed) }
+        assertEquals(2, dispatcher.dispatched.get())
     }
 
     @Test

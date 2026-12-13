@@ -3,10 +3,13 @@ package dev.lusalhi.lumynoid.data
 import dev.lusalhi.lumynoid.core.AttachmentImage
 import dev.lusalhi.lumynoid.core.ImageLimits
 import dev.lusalhi.lumynoid.core.StagedImage
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.test.runTest
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 import org.junit.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -41,6 +44,25 @@ class AttachmentBlobStoreTest {
         assertContentEquals(bytes, blobs.read("c1", stored))
         // The copy is kept apart for each conversation.
         assertNull(blobs.read("c2", stored))
+    }
+
+    @Test
+    fun theWorkRunsOnTheDispatcherThatWasPassedIn() = runTest {
+        val dispatcher = object : CoroutineDispatcher() {
+            val dispatched = AtomicInteger()
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                dispatched.incrementAndGet()
+                block.run()
+            }
+        }
+        val own = AttachmentBlobStore(EventBlobStore(root), dispatcher)
+
+        val stored = own.put("c1", staged(bytes))
+        assertEquals(1, dispatcher.dispatched.get())
+        assertContentEquals(bytes, own.read("c1", stored))
+        assertEquals(2, dispatcher.dispatched.get())
+        own.discard("c1", stored)
+        assertEquals(3, dispatcher.dispatched.get())
     }
 
     @Test

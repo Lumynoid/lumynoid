@@ -43,7 +43,6 @@ import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -270,7 +269,7 @@ class ChatViewModel internal constructor(
     }
 
     /** The registry port, read off the main thread: the first read may build the Linux runtime. Null when that fails. */
-    private val processPort: Deferred<BackgroundProcessPort?> = viewModelScope.async(Dispatchers.IO) {
+    private val processPort: Deferred<BackgroundProcessPort?> = viewModelScope.async(graph.io) {
         try {
             graph.backgroundProcesses
         } catch (e: CancellationException) {
@@ -309,7 +308,7 @@ class ChatViewModel internal constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), null)
 
     /** Whether the Linux runtime exists, read off the main thread because the first read may build it. */
-    private val runtimeAvailable: Deferred<Boolean> = viewModelScope.async(Dispatchers.IO) {
+    private val runtimeAvailable: Deferred<Boolean> = viewModelScope.async(graph.io) {
         try {
             graph.userland != null
         } catch (e: CancellationException) {
@@ -847,7 +846,7 @@ class ChatViewModel internal constructor(
 
     /** A deleted chat or project leaves no web data of a local server preview. Off the caller's path; its result is ignored. */
     private fun forgetServerPreviewData() {
-        viewModelScope.launch { ServerPreviewData(getApplication()).afterDelete() }
+        viewModelScope.launch { ServerPreviewData(getApplication(), io = graph.io).afterDelete() }
     }
 
     fun deleteConversation(id: String) {
@@ -916,7 +915,7 @@ class ChatViewModel internal constructor(
     internal fun installSkillPackage(uri: Uri) {
         if (screen.value != Screen.SKILLS) return
         readSkillSelection(R.string.chat_skill_package_invalid, { screen.value == Screen.SKILLS }, read = {
-            getApplication<Application>().contentResolver.withSkillDocument(uri, SkillFolder.MAX_ARCHIVE_BYTES) { bytes, name ->
+            getApplication<Application>().contentResolver.withSkillDocument(uri, SkillFolder.MAX_ARCHIVE_BYTES, graph.io) { bytes, name ->
                 SkillArtifact.fromArchive(bytes, name)
             }
         }) { artifact ->
@@ -974,7 +973,7 @@ class ChatViewModel internal constructor(
             if (accepted) {
                 forgetStaged(key, files)
                 // The runner stored the copies of pictures that models get; the staged ones are no use any more.
-                viewModelScope.launch(Dispatchers.IO) { runCatching { files.forEach(graph.attachmentStaging::deleteImage) } }
+                viewModelScope.launch(graph.io) { runCatching { files.forEach(graph.attachmentStaging::deleteImage) } }
             }
             onComplete(accepted)
         }
@@ -1026,9 +1025,9 @@ class ChatViewModel internal constructor(
                 ).show()
             }
             for (uri in uris.take(room)) {
-                val name = withContext(Dispatchers.IO) { pickedName(resolver, uri) }
+                val name = withContext(graph.io) { pickedName(resolver, uri) }
                 try {
-                    val staged = withContext(Dispatchers.IO) {
+                    val staged = withContext(graph.io) {
                         resolver.openInputStream(uri)?.use { graph.attachmentStaging.copy(it, name, resolver.getType(uri)) }
                             ?: throw IOException("The provider gave no stream")
                     }
@@ -1063,7 +1062,7 @@ class ChatViewModel internal constructor(
     internal fun removeAttachment(file: StagedAttachment) {
         val key = conversation.value.composerKey
         forgetStaged(key, listOf(file))
-        viewModelScope.launch(Dispatchers.IO) { runCatching { graph.attachmentStaging.delete(file) } }
+        viewModelScope.launch(graph.io) { runCatching { graph.attachmentStaging.delete(file) } }
     }
 
     /** The Continue button: a new task that starts from the one that stopped at its limit. A double tap finds the run key taken. */

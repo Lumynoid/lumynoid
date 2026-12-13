@@ -15,6 +15,7 @@ import dev.lusalhi.lumynoid.core.SkillPlanInstall
 import dev.lusalhi.lumynoid.core.SkillPlanPort
 import dev.lusalhi.lumynoid.core.SkillPluginOrigin
 import dev.lusalhi.lumynoid.core.SkillPluginPart
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -69,25 +70,26 @@ internal class InstalledSkillStore(
     private val beforeSyncDirectory: (Path) -> Unit = {},
     private val beforePublish: (Path) -> Unit = {},
     private val plans: File = records.resolveSibling("skill-plans"),
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : SkillCatalog, SkillFolderPort, SkillPlanPort {
     private var ready = false
 
-    override suspend fun install(artifact: SkillArtifact): Unit = io { publishRevision(artifact) }
+    override suspend fun install(artifact: SkillArtifact): Unit = onIo { publishRevision(artifact) }
 
-    override suspend fun active(): List<InstalledSkill> = io { readActive().map { it.skill } }
+    override suspend fun active(): List<InstalledSkill> = onIo { readActive().map { it.skill } }
 
-    override suspend fun remove(id: String): Unit = io {
-        if (!SkillFrontMatter.isValidName(id)) return@io
+    override suspend fun remove(id: String): Unit = onIo {
+        if (!SkillFrontMatter.isValidName(id)) return@onIo
         val directory = records.toPath().toAbsolutePath()
         if (Files.deleteIfExists(directory.resolve("$id.json"))) syncDirectory(directory)
         // The skill is removed once its record is gone; a folder left behind is unreferenced and swept at the next start.
         runCatching { deleteTree(folders.toPath().resolve(id)) }
     }
 
-    override suspend fun read(id: String, path: String): SkillFileRead = io {
-        if (!SkillFrontMatter.isValidName(id)) return@io SkillFileRead.SkillNotInstalled
-        val active = readRecord(records.toPath().resolve("$id.json")) ?: return@io SkillFileRead.SkillNotInstalled
-        val entry = active.skill.manifest.entry(path) ?: return@io SkillFileRead.NotListed
+    override suspend fun read(id: String, path: String): SkillFileRead = onIo {
+        if (!SkillFrontMatter.isValidName(id)) return@onIo SkillFileRead.SkillNotInstalled
+        val active = readRecord(records.toPath().resolve("$id.json")) ?: return@onIo SkillFileRead.SkillNotInstalled
+        val entry = active.skill.manifest.entry(path) ?: return@onIo SkillFileRead.NotListed
         val bytes = try {
             readVerified(active.files.resolve(path), entry.size, entry.sha256)
         } catch (_: IOException) {
@@ -96,7 +98,7 @@ internal class InstalledSkillStore(
         if (bytes == null) SkillFileRead.Corrupt else SkillFileRead.Found(bytes)
     }
 
-    override suspend fun installed(): List<SkillFolderSnapshot> = io {
+    override suspend fun installed(): List<SkillFolderSnapshot> = onIo {
         readActive().map { active ->
             SkillFolderSnapshot(active.skill.id, active.skill.manifest) { path ->
                 require(active.skill.manifest.entry(path) != null) { "Not in the manifest" }
@@ -117,7 +119,7 @@ internal class InstalledSkillStore(
         require(isValidConversationId(conversationId)) { "Invalid conversation ID" }
         require(commit == null || SkillInstallPlan.isCommit(commit)) { "Invalid commit" }
         val bound = artifact.withInstallApproval(source, artifact.localDocumentName.takeIf { source == SkillArtifact.LOCAL_SOURCE })
-        return withContext(Dispatchers.IO) {
+        return withContext(io) {
             synchronized(planLock) {
                 writePlan(conversationId, bound, commit, plugin)
                 checkNotNull(readPlan(conversationId)?.takeIf { it.digest == bound.digest }) { "The staged plan did not read back" }
@@ -133,11 +135,11 @@ internal class InstalledSkillStore(
     override suspend fun installPlan(conversationId: String, digest: String): SkillPlanInstall {
         if (!isValidConversationId(conversationId)) return SkillPlanInstall.PLAN_CHANGED
         // Verify under the plan lock, publish under the catalog's: the two locks are never held together.
-        val artifact = withContext(Dispatchers.IO) {
+        val artifact = withContext(io) {
             synchronized(planLock) { verifiedPlanArtifact(conversationId, digest) }
         } ?: return SkillPlanInstall.PLAN_CHANGED
         install(artifact)
-        withContext(Dispatchers.IO) {
+        withContext(io) {
             synchronized(planLock) {
                 // Drop the plan once installed, unless a newer one replaced it meanwhile.
                 if (readPointer(conversationId)?.string("digest") == digest) runCatching { deleteTree(planDirectory(conversationId)) }
@@ -146,13 +148,13 @@ internal class InstalledSkillStore(
         return SkillPlanInstall.INSTALLED
     }
 
-    override suspend fun deletePlan(conversationId: String): Unit = withContext(Dispatchers.IO) {
+    override suspend fun deletePlan(conversationId: String): Unit = withContext(io) {
         if (!isValidConversationId(conversationId)) return@withContext
         synchronized(planLock) { deleteTree(planDirectory(conversationId)) }
     }
 
     override suspend fun sweepPlans(liveConversationIds: suspend () -> Set<String>) {
-        val listed = withContext(Dispatchers.IO) {
+        val listed = withContext(io) {
             synchronized(planLock) {
                 val root = plans.toPath()
                 if (!Files.isDirectory(root, NOFOLLOW_LINKS)) emptyList()
@@ -161,7 +163,7 @@ internal class InstalledSkillStore(
         }
         if (listed.isEmpty()) return
         val live = liveConversationIds()
-        withContext(Dispatchers.IO) {
+        withContext(io) {
             synchronized(planLock) {
                 for (name in listed) if (name !in live) runCatching { deleteTree(plans.toPath().resolve(name)) }
             }
@@ -271,7 +273,7 @@ internal class InstalledSkillStore(
     }
 
     /** Every entry point migrates and sweeps first, under the one lock that also guards every write. */
-    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) {
+    private suspend fun <T> onIo(block: () -> T): T = withContext(io) {
         synchronized(publishLock) {
             if (!ready) {
                 migrateLegacyRecords()

@@ -10,6 +10,7 @@ import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -77,6 +78,7 @@ internal class BackgroundProcesses(
     private val maxRunning: Int = MAX_RUNNING,
     /** Applied to a log tail before the UI sees it, so host paths never reach the screen. */
     private val redact: (String) -> String = { it },
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : BackgroundProcessPort {
     /** One process the registry knows. [status] changes only under the registry lock. */
     internal class Entry(
@@ -179,8 +181,8 @@ internal class BackgroundProcesses(
             publish()
             reservation.stopReason
         }
-        val drain = this.scope.launch(Dispatchers.IO) { drain(entry) }
-        this.scope.launch(Dispatchers.IO) { watch(entry, drain) }
+        val drain = this.scope.launch(io) { drain(entry) }
+        this.scope.launch(io) { watch(entry, drain) }
         // A stop that came while this process was still being started applies to it: same SIGTERM, then SIGKILL, cycle.
         if (stopRequested != null) this.scope.launch { stopEntry(entry, stopRequested) }
         return entry
@@ -228,7 +230,7 @@ internal class BackgroundProcesses(
      * Throws away a process whose start the caller gives up (the task was cancelled before it got the result): kills it, and
      * leaves no entry and no log. It never shows up in [processes] again.
      */
-    suspend fun discard(entry: Entry) = withContext(NonCancellable + Dispatchers.IO) {
+    suspend fun discard(entry: Entry) = withContext(NonCancellable + io) {
         synchronized(lock) {
             entry.dropped = true
             entries.remove(entry.processId)
@@ -263,12 +265,12 @@ internal class BackgroundProcesses(
             ended
         }
         if (gone.isEmpty()) return
-        withContext(NonCancellable + Dispatchers.IO) { gone.forEach { it.log.delete() } }
+        withContext(NonCancellable + io) { gone.forEach { it.log.delete() } }
     }
 
     override suspend fun logTail(conversationId: String, processId: String): String? {
         val entry = find(conversationId, processId) ?: return null
-        return withContext(Dispatchers.IO) {
+        return withContext(io) {
             try {
                 redact(entry.log.read(null, LOG_TAIL_BYTES).bytes.decodeToString())
             } catch (_: IOException) {
@@ -309,7 +311,7 @@ internal class BackgroundProcesses(
         val cycle = synchronized(lock) {
             if (entry.status !is ProcessStatus.Running) return@synchronized null
             entry.stopReason.compareAndSet(null, reason)
-            entry.stopping ?: scope.async(Dispatchers.IO) { terminateThenKill(entry) }.also { entry.stopping = it }
+            entry.stopping ?: scope.async(io) { terminateThenKill(entry) }.also { entry.stopping = it }
         }
         cycle?.await()
         Unit

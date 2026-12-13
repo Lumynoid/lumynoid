@@ -9,6 +9,7 @@ import dev.lusalhi.lumynoid.core.MediaTypes
 import dev.lusalhi.lumynoid.core.PlacedAttachment
 import dev.lusalhi.lumynoid.core.StagedAttachment
 import dev.lusalhi.lumynoid.core.WorkspaceScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.withLock
@@ -83,14 +84,17 @@ internal class AttachmentName private constructor(private val stem: String, priv
  * with an exclusive create that never follows a link, and the staged file is renamed over that empty file, so nothing that
  * exists is replaced even while a program writes in the same workspace; `attachments` itself must be a real folder.
  */
-internal class Attachments(private val directories: WorkspaceDirectories) : AttachmentPort {
+internal class Attachments(
+    private val directories: WorkspaceDirectories,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : AttachmentPort {
     override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment> =
-        withContext(NonCancellable + Dispatchers.IO) {
+        withContext(NonCancellable + io) {
             WorkspaceWriteLock.mutex.withLock { placeLocked(scope, files) }
         }
 
     override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) {
-        withContext(NonCancellable + Dispatchers.IO) {
+        withContext(NonCancellable + io) {
             WorkspaceWriteLock.mutex.withLock { giveBackLocked(scope, placed) }
         }
     }

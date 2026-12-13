@@ -34,6 +34,7 @@ import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.TaskScheduleJson
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -46,6 +47,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class RoomEventRepository(
     private val dao: LumynoidDao,
     private val blobs: EventBlobStore,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : EventRepository {
 
     override suspend fun createTask(
@@ -83,7 +85,7 @@ internal class RoomEventRepository(
         var blob: EventBlobRef? = null
         val payload = try {
             if (bytes != null && bytes.size > StoredEventBlob.MAX_INLINE_BYTES) {
-                withContext(Dispatchers.IO) {
+                withContext(io) {
                     val ref = blobs.write(conversationId, bytes)
                     blob = ref
                     StoredEventBlob.encode(ref, event, encoded)
@@ -123,7 +125,7 @@ internal class RoomEventRepository(
     /** Best-effort removal of a blob whose row never committed; the original outcome stays authoritative. */
     private suspend fun discardUnpublished(conversationId: String, ref: EventBlobRef?) {
         if (ref == null) return
-        runCatching { withContext(NonCancellable + Dispatchers.IO) { blobs.discard(conversationId, ref) } }
+        runCatching { withContext(NonCancellable + io) { blobs.discard(conversationId, ref) } }
     }
 
     override fun observe(conversationId: String): Flow<List<TaskEvent>> =
@@ -157,7 +159,7 @@ internal class RoomEventRepository(
 
     private suspend fun TaskEventEntity.toEvent(): TaskEvent = try {
         if (StoredEventBlob.isEnvelope(payload)) {
-            withContext(Dispatchers.IO) {
+            withContext(io) {
                 val blob = StoredEventBlob.decode(payload)
                 val encoded = blobs.read(conversationId, blob.ref)
                 check(StoredEventBlob.eventType(encoded) == blob.eventType)
@@ -180,8 +182,8 @@ internal class RoomEventRepository(
  * read when used and never captured: the app builds the data ports before the Linux runtime exists, and the first read may
  * build it (AD-29).
  */
-private suspend fun processPort(processes: () -> BackgroundProcessPort): BackgroundProcessPort =
-    withContext(Dispatchers.IO) { processes() }
+private suspend fun processPort(processes: () -> BackgroundProcessPort, io: CoroutineDispatcher): BackgroundProcessPort =
+    withContext(io) { processes() }
 
 internal class RoomProjectPort(
     private val dao: LumynoidDao,
@@ -193,6 +195,7 @@ internal class RoomProjectPort(
     /** See [processPort]. */
     private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
     private val clock: Clock = SystemClock,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ProjectPort {
     private val cleaning = ConcurrentHashMap.newKeySet<String>()
 
@@ -231,7 +234,7 @@ internal class RoomProjectPort(
             var target: ProjectEntity? = null
             var busy = false
             var members = emptyList<String>()
-            val port = processPort(processes)
+            val port = processPort(processes, io)
             withLifecycle { pending ->
                 val project = dao.project(id) ?: return@withLifecycle
                 if (deleteProjectSchedules == null && dao.hasScheduledTaskForProject(id)) {
@@ -297,6 +300,7 @@ internal class RoomConversationPort(
     private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
     /** Ends the chat's shell grant (AD-29). Must not build the runner: a fresh runner has no grants to end. */
     private val revokeConversationGrant: (String) -> Unit = {},
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ConversationPort {
 
     private val legacyAdoption = Mutex()
@@ -350,7 +354,7 @@ internal class RoomConversationPort(
      * submissions out through the data deletion. A busy gate or a failure lifts the refusal again.
      */
     override suspend fun delete(id: String): Boolean {
-        val port = processPort(processes)
+        val port = processPort(processes, io)
         var deletable = true
         var blocked = false
         var idle = true
@@ -400,7 +404,7 @@ internal class RoomConversationPort(
      * tree, so that step is a no-op for it; the shared package environment is never touched (AD-28).
      */
     suspend fun deleteOwnedData(id: String) {
-        withContext(Dispatchers.IO) { blobs.deleteConversation(id) }
+        withContext(io) { blobs.deleteConversation(id) }
         deleteSkillPlan(id)
         chatWorkspaces.delete(id)
         dao.deleteConversation(id)

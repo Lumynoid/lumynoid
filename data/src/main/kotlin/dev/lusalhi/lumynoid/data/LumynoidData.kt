@@ -24,6 +24,7 @@ import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSettings
 import dev.lusalhi.lumynoid.core.UuidV7
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +50,8 @@ class LumynoidData(
     processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
     /** A deleted chat loses its shell grant (AD-29). Must only reach a runner that already exists. */
     revokeConversationGrant: (String) -> Unit = {},
+    /** Where file, secret and preference work runs; the app passes its one value down. */
+    io: CoroutineDispatcher = Dispatchers.IO,
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val database: LumynoidDatabase =
@@ -59,26 +62,26 @@ class LumynoidData(
             .build()
     private val blobs = EventBlobStore(File(appContext.filesDir, "event-blobs"))
 
-    private val eventRepository = RoomEventRepository(database.dao(), blobs)
+    private val eventRepository = RoomEventRepository(database.dao(), blobs, io)
     val events: EventRepository = eventRepository
 
     /** The copies of attached pictures that models get, stored with the chat's blobs and deleted with it (AD-19, AD-33). */
-    val attachmentBlobs: AttachmentBlobPort = AttachmentBlobStore(blobs)
+    val attachmentBlobs: AttachmentBlobPort = AttachmentBlobStore(blobs, io)
     private val skillStore = InstalledSkillStore(
         File(appContext.filesDir, "installed-skills"), File(appContext.filesDir, "skills"),
-        plans = File(appContext.filesDir, "skill-plans"),
+        plans = File(appContext.filesDir, "skill-plans"), io = io,
     )
     private val conversationRepository = RoomConversationPort(
         database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces, skillStore::deletePlan, processes,
-        revokeConversationGrant,
+        revokeConversationGrant, io,
     )
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(
-        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes, clock,
+        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes, clock, io,
     )
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())
-    val secrets: SecretPort = KeystoreSecretStore(appContext)
+    val secrets: SecretPort = KeystoreSecretStore(appContext, io)
     val skills: SkillCatalog = skillStore
 
     /** One pending skill install plan per conversation (AD-21), deleted with its conversation. */
@@ -86,7 +89,7 @@ class LumynoidData(
 
     /** The installed skills' immutable copies, for `:userland` working copies (AD-21). */
     val skillFolders: SkillFolderPort = skillStore
-    val taskSettings: TaskSettings = PreferenceTaskSettings(appContext.getSharedPreferences("task_settings", Context.MODE_PRIVATE))
+    val taskSettings: TaskSettings = PreferenceTaskSettings(appContext.getSharedPreferences("task_settings", Context.MODE_PRIVATE), io)
 
     /** Only the main process supplies the read-only probe. Null leaves that chat pending. */
     suspend fun adoptLegacyWorkspaces(untitledProject: String, hasData: suspend (String) -> Boolean?) =
@@ -104,18 +107,21 @@ class LumynoidData(
     override fun close() = database.close()
 }
 
-private class PreferenceTaskSettings(private val preferences: SharedPreferences) : TaskSettings {
+private class PreferenceTaskSettings(
+    private val preferences: SharedPreferences,
+    private val io: CoroutineDispatcher,
+) : TaskSettings {
     private val lock = Mutex()
     @Volatile
     private var savedLimit: Int? = null
 
-    override suspend fun maxLlmCalls(): Int = savedLimit ?: withContext(Dispatchers.IO) {
+    override suspend fun maxLlmCalls(): Int = savedLimit ?: withContext(io) {
         lock.withLock { savedLimit ?: readLimit().also { savedLimit = it } }
     }
 
     override suspend fun saveMaxLlmCalls(limit: Int): Boolean {
         require(limit > 0) { "The LLM call limit must be positive" }
-        return withContext(Dispatchers.IO) {
+        return withContext(io) {
             lock.withLock {
                 // SharedPreferences changes its in-memory value even if commit fails to write to disk.
                 if (savedLimit == null) savedLimit = readLimit()

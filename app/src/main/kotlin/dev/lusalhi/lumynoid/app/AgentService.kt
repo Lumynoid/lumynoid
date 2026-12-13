@@ -92,7 +92,7 @@ class AgentService : Service() {
             mainScope.launch {
                 try {
                     if (!scheduleId.isNullOrBlank() && fireAtMillis > 0L) {
-                        withContext(Dispatchers.IO) {
+                        withContext(graph.io) {
                             graph.scheduleManager.onAlarmFired(scheduleId, fireAtMillis)
                         }
                     }

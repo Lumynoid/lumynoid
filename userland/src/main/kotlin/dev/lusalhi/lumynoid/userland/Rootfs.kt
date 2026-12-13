@@ -8,6 +8,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -100,6 +101,7 @@ internal class RootfsInstaller(
         )
         if (result !is ProcessResult.Exited || result.code != 0) throw IOException("Rootfs extraction failed: $result")
     },
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val mutex = Mutex()
     private val installed = directory.resolve(spec.version)
@@ -113,7 +115,7 @@ internal class RootfsInstaller(
     suspend fun install(taskId: String): Path = mutex.withLock {
         var published = false
         try {
-            withContext(Dispatchers.IO) {
+            withContext(io) {
                 locate()?.let { return@withContext it }
                 Files.createDirectories(directory)
                 Files.newDirectoryStream(directory, ".install-*").use { abandoned -> abandoned.forEach(::deleteTree) }
@@ -142,7 +144,7 @@ internal class RootfsInstaller(
             }
         } catch (e: CancellationException) {
             // withContext can observe cancellation while dispatching a successful commit back to the caller.
-            if (published) withContext(NonCancellable + Dispatchers.IO) { deleteTree(installed) }
+            if (published) withContext(NonCancellable + io) { deleteTree(installed) }
             throw e
         }
     }

@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.userland
 
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.WorkspaceScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -300,22 +301,25 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
  * The plain chats' scratch trees under [root] (`files/chat-workspaces`, never the cache). Deleting a tree never touches the
  * shared package environment (AD-28).
  */
-internal class ChatWorkspaces(private val root: Path) : ChatWorkspacePort {
-    override suspend fun delete(conversationId: String) = withContext(Dispatchers.IO) {
+internal class ChatWorkspaces(
+    private val root: Path,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : ChatWorkspacePort {
+    override suspend fun delete(conversationId: String) = withContext(io) {
         // No tool ever made a tree for an ID that cannot name a folder.
         if (CodingWorkspace.isValidId(conversationId)) deleteWorkspaceTree(root, conversationId)
     }
 
     override suspend fun sweep(liveConversationIds: suspend () -> Set<String>) {
         // List first: a chat created after this listing is not in it, so its new tree is never swept.
-        val listed = withContext(Dispatchers.IO) {
+        val listed = withContext(io) {
             if (!Files.isDirectory(root, NOFOLLOW_LINKS)) return@withContext emptyList()
             Files.newDirectoryStream(root).use { entries -> entries.map { it.fileName.toString() } }
                 .filter(CodingWorkspace::isValidId)
         }
         if (listed.isEmpty()) return
         val live = liveConversationIds()
-        withContext(Dispatchers.IO) {
+        withContext(io) {
             for (id in listed) {
                 if (id !in live) runCatching { deleteWorkspaceTree(root, id) }
             }

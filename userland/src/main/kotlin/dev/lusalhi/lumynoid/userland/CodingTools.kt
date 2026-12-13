@@ -9,6 +9,7 @@ import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -28,7 +29,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /** The file tools, in a project's workspace or a plain chat's own scratch workspace (AD-27). */
-internal class CodingTools(private val directories: WorkspaceDirectories) {
+internal class CodingTools(
+    private val directories: WorkspaceDirectories,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) {
     private val workspace = directories.operations
     private val lock = WorkspaceWriteLock.mutex
     private val registered = Operation.entries.map(::CodingTool)
@@ -89,7 +93,7 @@ internal class CodingTools(private val directories: WorkspaceDirectories) {
             if (assess(args) == RiskAssessment.DENIED) return ToolOutcome("Invalid coding arguments.", succeeded = false)
             // Results and artifacts keep the relative form: the preview and the export read it later.
             val path = CodingWorkspace.relativePath(args.text("path"))
-            return withContext(Dispatchers.IO) {
+            return withContext(io) {
                 try {
                     when (operation) {
                         Operation.READ -> read(context, path)

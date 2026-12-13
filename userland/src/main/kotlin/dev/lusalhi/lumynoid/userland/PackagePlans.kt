@@ -8,6 +8,7 @@ import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -462,6 +463,7 @@ internal class PackagePlans(
     private val shellTemp: ShellTempFolders? = null,
     /** The background process registry and its guest for the `shell_process_*` tools; null leaves them out. */
     private val background: BackgroundProcessSupport? = null,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     /**
      * Guards everything that reads or changes the shared environment: plans, install, removal, shell commands, background process
@@ -483,8 +485,8 @@ internal class PackagePlans(
         val tools = listOf(PlanTool(scope), InstallTool(scope))
         if (!interactive) return tools
         val removal = listOf(RemovePlanTool(scope), RemoveTool(scope))
-        val shell = shellGuest?.let { ShellExecTool(scope, this, directories, it, redact, skillCopies, shellTemp) }
-        val processes = background?.let { BackgroundProcessTools.create(scope, this, directories, it, redact) }.orEmpty()
+        val shell = shellGuest?.let { ShellExecTool(scope, this, directories, it, redact, skillCopies, shellTemp, io) }
+        val processes = background?.let { BackgroundProcessTools.create(scope, this, directories, it, redact, io) }.orEmpty()
         return tools + removal + listOfNotNull(shell) + processes
     }
 
@@ -501,7 +503,7 @@ internal class PackagePlans(
      * Production code runs programs through [withShellRoot]. An interrupted swap is repaired first.
      */
     internal suspend fun <T> withInstalledRoot(block: suspend (Path?) -> T): T = lock.withLock {
-        val root = withContext(Dispatchers.IO) {
+        val root = withContext(io) {
             val directory = existingEnvironmentDirectory() ?: return@withContext null
             recover(directory)
             directory.resolve(ROOT_DIR).takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) && readMarker(it) != null }
@@ -518,7 +520,7 @@ internal class PackagePlans(
      * with the lock released and [block] not run.
      */
     suspend fun <T> withShellRoot(block: suspend (ShellRoot) -> T): T = lock.withLock {
-        block(withContext(Dispatchers.IO) { shellRoot() })
+        block(withContext(io) { shellRoot() })
     }
 
     private suspend fun shellRoot(): ShellRoot {
@@ -542,7 +544,7 @@ internal class PackagePlans(
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) { commit(directory, stage) }
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { runCatching { forceDeleteTree(stage) } }
+            withContext(NonCancellable + io) { runCatching { forceDeleteTree(stage) } }
         }
         val created = sharedTargetOf(directory) ?: throw IOException("The new package environment is unreadable.")
         return ShellRoot.Ready(created.rootfs)
@@ -728,7 +730,7 @@ internal class PackagePlans(
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
             val request = planRequest(args) ?: return failure("Invalid package request.")
             return lock.withLock {
-                withContext(Dispatchers.IO) {
+                withContext(io) {
                     try {
                         if (request.ecosystem == Ecosystem.DEB) plan(context, request.names) else planLanguage(context, request)
                     } catch (_: UserlandSetupRequired) {
@@ -850,7 +852,7 @@ internal class PackagePlans(
                     }
                 }
             } finally {
-                withContext(NonCancellable + Dispatchers.IO) { runCatching { forceDeleteTree(scratch) } }
+                withContext(NonCancellable + io) { runCatching { forceDeleteTree(scratch) } }
             }
         }
 
@@ -945,7 +947,7 @@ internal class PackagePlans(
         }
 
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome = lock.withLock {
-            withContext(Dispatchers.IO) {
+            withContext(io) {
                 currentPlan(args) ?: return@withContext failure(STALE_PLAN)
                 try {
                     val directory = environmentDirectory()
@@ -1055,7 +1057,7 @@ internal class PackagePlans(
             } finally {
                 // Best effort: a failure here must not hide the real result (a committed install is not "unchanged").
                 // Leftovers are removed by `recover` and `prepareApt`. The lists owner goes with the lists under APT_DIR.
-                withContext(NonCancellable + Dispatchers.IO) {
+                withContext(NonCancellable + io) {
                     runCatching { forceDeleteTree(stage) }
                     runCatching { forceDeleteTree(directory.resolve(APT_DIR)) }
                 }
@@ -1113,7 +1115,7 @@ internal class PackagePlans(
             } catch (e: MutationFailure) {
                 return failure("${e.message} The installed packages are unchanged.")
             } finally {
-                withContext(NonCancellable + Dispatchers.IO) {
+                withContext(NonCancellable + io) {
                     runCatching { forceDeleteTree(stage) }
                     runCatching { forceDeleteTree(scratch) }
                 }
@@ -1168,7 +1170,7 @@ internal class PackagePlans(
                     target = plan.digest, succeeded = true,
                 )
             } finally {
-                withContext(NonCancellable + Dispatchers.IO) { runCatching { forceDeleteTree(scratch) } }
+                withContext(NonCancellable + io) { runCatching { forceDeleteTree(scratch) } }
             }
         }
 
@@ -1249,7 +1251,7 @@ internal class PackagePlans(
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
             val request = removalRequest(args) ?: return failure("Invalid package request.")
             return lock.withLock {
-                withContext(Dispatchers.IO) {
+                withContext(io) {
                     try {
                         plan(request)
                     } catch (_: IOException) {
@@ -1379,7 +1381,7 @@ internal class PackagePlans(
         }
 
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome = lock.withLock {
-            withContext(Dispatchers.IO) {
+            withContext(io) {
                 try {
                     val directory = existingEnvironmentDirectory() ?: return@withContext failure(STALE_PLAN)
                     recover(directory)
@@ -1454,7 +1456,7 @@ internal class PackagePlans(
                 return failure("${e.message} The installed packages are unchanged.")
             } finally {
                 // Best effort, as for an install: a leftover stage is removed by the next `recover`.
-                withContext(NonCancellable + Dispatchers.IO) {
+                withContext(NonCancellable + io) {
                     runCatching { forceDeleteTree(stage) }
                     scratch?.let { runCatching { forceDeleteTree(it) } }
                 }

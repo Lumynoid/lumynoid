@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.userland
 
 import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.SkillFolderSnapshot
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -19,14 +20,18 @@ import java.security.MessageDigest
  * `skill_read` see the original. A copy lives at `<root>/<id>/<skill id>/`, where the id is the task's or the process's, until
  * the task's userland is released or the process has ended; leftovers are swept when the runtime is created.
  */
-internal class SkillWorkingCopies(private val root: Path, private val skills: SkillFolderPort) {
+internal class SkillWorkingCopies(
+    private val root: Path,
+    private val skills: SkillFolderPort,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) {
     /**
      * Rebuilds the copy of [taskId] (a task id, or a background process id) from the immutable folders and returns the directory to bind at `/skills`. A skill whose file
      * no longer matches its manifest is left out rather than copied.
      */
     suspend fun prepare(taskId: String): Path {
         val snapshots = skills.installed()
-        return withContext(Dispatchers.IO) {
+        return withContext(io) {
             val directory = taskDirectory(taskId)
             forceDeleteTree(directory)
             Files.createDirectories(directory)

@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app.web
 
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.TruncationHint
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -22,14 +23,24 @@ import java.net.URISyntaxException
 private const val READ_TIMEOUT_MILLIS = 30_000L
 private const val MAX_REQUESTS = 6
 
-internal suspend fun readWebPage(transport: WebTransport, start: String, scope: Set<String>): ToolOutcome =
+internal suspend fun readWebPage(
+    transport: WebTransport,
+    start: String,
+    scope: Set<String>,
+    parsing: CoroutineDispatcher = Dispatchers.Default,
+): ToolOutcome =
     withTimeoutOrNull(READ_TIMEOUT_MILLIS) {
-        val outcome = readWithinBudget(transport, start, scope)
+        val outcome = readWithinBudget(transport, start, scope, parsing)
         currentCoroutineContext().ensureActive()
         outcome
     } ?: readerFailure("Web read timed out.", start)
 
-private suspend fun readWithinBudget(transport: WebTransport, start: String, scope: Set<String>): ToolOutcome {
+private suspend fun readWithinBudget(
+    transport: WebTransport,
+    start: String,
+    scope: Set<String>,
+    parsing: CoroutineDispatcher,
+): ToolOutcome {
     var url = start
     val visited = HashSet<String>()
     repeat(MAX_REQUESTS) {
@@ -37,7 +48,7 @@ private suspend fun readWithinBudget(transport: WebTransport, start: String, sco
         visited.add(url)
         val response = transport.get(url)
         currentCoroutineContext().ensureActive()
-        if (!response.redirects) return readDocument(response, url)
+        if (!response.redirects) return readDocument(response, url, parsing)
 
         val next = response.location?.let { resolveRedirect(url, it) }
             ?: return readerFailure("Redirect has no valid Location.", url)
@@ -51,7 +62,7 @@ private suspend fun readWithinBudget(transport: WebTransport, start: String, sco
     return readerFailure("Too many redirects.", url)
 }
 
-private suspend fun readDocument(response: WebResponse, url: String): ToolOutcome {
+private suspend fun readDocument(response: WebResponse, url: String, parsing: CoroutineDispatcher): ToolOutcome {
     if (response.status == 206) return readerFailure("HTTP 206 returned only a partial document.", url)
     if (response.status !in 200..299) return readerFailure("HTTP ${response.status}.", url)
     if (!isHtml(response.contentType)) return readerFailure("The response is not HTML.", url)
@@ -61,7 +72,7 @@ private suspend fun readDocument(response: WebResponse, url: String): ToolOutcom
     }
 
     // Local parsing runs off the caller's dispatcher, so it does not block timeout or task cancellation.
-    return withContext(Dispatchers.Default) {
+    return withContext(parsing) {
         val job = currentCoroutineContext().job
         val document = response.parseHtml(CancellableHtmlInput(response.body, job))
         val text = document.body().readableText(job)

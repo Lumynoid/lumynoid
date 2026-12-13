@@ -19,6 +19,7 @@ import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -57,17 +58,18 @@ class UserlandRuntime internal constructor(
     skills: SkillFolderPort? = null,
     /** Runs the output drain and exit watcher of every background process. */
     backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ToolProvider, ToolSessionRelease {
     private val directories = workspaceDirectories(workspaceRoot)
-    private val codingTools = CodingTools(directories)
-    private val skillCopies = skills?.let { SkillWorkingCopies(skillCopyRoot(scratchRoot), it) }
+    private val codingTools = CodingTools(directories, io)
+    private val skillCopies = skills?.let { SkillWorkingCopies(skillCopyRoot(scratchRoot), it, io) }
     private val shellTemp = ShellTempFolders(shellTempRoot(scratchRoot))
 
     // Background processes keep their own /skills and /tmp under roots of their own, keyed by process id and never by task, so
     // releasing a task cannot reach them (AD-29).
-    private val processSkillCopies = skills?.let { SkillWorkingCopies(processSkillRoot(scratchRoot), it) }
+    private val processSkillCopies = skills?.let { SkillWorkingCopies(processSkillRoot(scratchRoot), it, io) }
     private val processTemp = ShellTempFolders(processTempRoot(scratchRoot))
-    private val registry = BackgroundProcesses(processLogRoot(scratchRoot), backgroundScope, redact = ::redactHostPaths)
+    private val registry = BackgroundProcesses(processLogRoot(scratchRoot), backgroundScope, redact = ::redactHostPaths, io = io)
 
     /** The registry of background processes the agent started; the app's UI and service read and stop them here (AD-29). */
     val backgroundProcesses: BackgroundProcessPort get() = registry
@@ -91,6 +93,7 @@ class UserlandRuntime internal constructor(
             processTemp,
             processSkillCopies,
         ),
+        io = io,
     )
 
     override fun tools(task: ToolTask): List<Tool> =
@@ -102,7 +105,7 @@ class UserlandRuntime internal constructor(
             processes.release(context.taskId)
         } finally {
             // The processes that could write the copy or the /tmp folder are gone; nothing they changed survives the task (AD-14, AD-21).
-            withContext(NonCancellable + Dispatchers.IO) {
+            withContext(NonCancellable + io) {
                 skillCopies?.let { copies -> runCatching { copies.release(context.taskId) } }
                 runCatching { shellTemp.release(context.taskId) }
             }
@@ -121,9 +124,9 @@ class UserlandRuntime internal constructor(
         runCatching { forceDeleteTree(processLogRoot(scratchRoot)) }
     }
 
-    internal suspend fun deleteWorkspace(id: String) = deleteWorkspace(workspaceRoot, id)
+    internal suspend fun deleteWorkspace(id: String) = deleteWorkspace(workspaceRoot, id, io)
 
-    suspend fun operate(operation: RuntimeOperation, context: ToolContext): ToolOutcome = withContext(Dispatchers.IO) {
+    suspend fun operate(operation: RuntimeOperation, context: ToolContext): ToolOutcome = withContext(io) {
         currentCoroutineContext().ensureActive()
         val session = try {
             startGlibcGuest(context, operation.argv, mapOf(workspaceBind(context)), cwd = operation.cwd)
@@ -331,7 +334,12 @@ class UserlandRuntime internal constructor(
         private const val CHAT_WORKSPACES_DIRECTORY = "chat-workspaces"
         private val RELEASE_TAG = Regex("v[0-9]+\\.[0-9]+\\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?")
 
-        fun create(context: Context, http: HttpClient, skills: SkillFolderPort? = null): UserlandRuntime? {
+        fun create(
+            context: Context,
+            http: HttpClient,
+            skills: SkillFolderPort? = null,
+            io: CoroutineDispatcher = Dispatchers.IO,
+        ): UserlandRuntime? {
             if ("arm64-v8a" !in Build.SUPPORTED_64_BIT_ABIS) return null
             val nativeLibraries = Paths.get(context.applicationInfo.nativeLibraryDir)
             val supervisor = nativeLibraries.resolve("libuserland_supervisor.so")
@@ -341,10 +349,10 @@ class UserlandRuntime internal constructor(
             check(RELEASE_TAG.matches(releaseTag)) { "Invalid runtime release tag" }
             val glibcSpec = RootfsSpec.load(context.assets, RootfsSpec.GLIBC_PROPERTIES)
             val glibcUrl = "https://github.com/Lumynoid/lumynoid/releases/download/$releaseTag/${glibcSpec.asset}"
-            val processes = UserlandProcesses(supervisor)
+            val processes = UserlandProcesses(supervisor, io)
             val files = context.filesDir.toPath()
             // The installer clears abandoned `.install-*` stages in the directory it owns.
-            val glibcInstaller = RootfsInstaller(files.resolve("userland-glibc"), glibcSpec, ReleaseRootfsSource(http, glibcUrl), processes)
+            val glibcInstaller = RootfsInstaller(files.resolve("userland-glibc"), glibcSpec, ReleaseRootfsSource(http, glibcUrl), processes, io = io)
             return UserlandRuntime(
                 nativeLibraries,
                 workspaceRoot(context),
@@ -352,6 +360,7 @@ class UserlandRuntime internal constructor(
                 GlibcEnvironment(glibcInstaller, glibcUrl),
                 processes,
                 skills,
+                io = io,
             ).also {
                 // Only the main process runs tasks; another process must never delete a live task's copy.
                 if (Application.getProcessName() == context.packageName) it.sweepScratch()
@@ -390,14 +399,18 @@ class UserlandRuntime internal constructor(
          * The plain chats' scratch trees, for deleting a chat and the start sweep. Works without the runtime (any ABI, any
          * process) and never touches the shared package environment.
          */
-        fun chatWorkspaces(context: Context): ChatWorkspacePort = chatWorkspaces(workspaceRoot(context))
+        fun chatWorkspaces(context: Context, io: CoroutineDispatcher = Dispatchers.IO): ChatWorkspacePort =
+            chatWorkspaces(workspaceRoot(context), io)
 
-        internal fun chatWorkspaces(workspaceRoot: Path): ChatWorkspacePort = ChatWorkspaces(chatWorkspaceRoot(workspaceRoot))
+        internal fun chatWorkspaces(workspaceRoot: Path, io: CoroutineDispatcher = Dispatchers.IO): ChatWorkspacePort =
+            ChatWorkspaces(chatWorkspaceRoot(workspaceRoot), io)
 
         /** Moves staged files into a task's workspace (AD-33). Works without the runtime (any ABI) and never touches packages. */
-        fun attachments(context: Context): AttachmentPort = attachments(workspaceRoot(context))
+        fun attachments(context: Context, io: CoroutineDispatcher = Dispatchers.IO): AttachmentPort =
+            attachments(workspaceRoot(context), io)
 
-        internal fun attachments(workspaceRoot: Path): AttachmentPort = Attachments(workspaceDirectories(workspaceRoot))
+        internal fun attachments(workspaceRoot: Path, io: CoroutineDispatcher = Dispatchers.IO): AttachmentPort =
+            Attachments(workspaceDirectories(workspaceRoot), io)
 
         /** Per-workspace package plans, keyed by workspace ID like the other roots. Never holds a package root since 9.9. */
         private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(LEGACY_PACKAGE_PLANS_DIRECTORY)
@@ -406,36 +419,36 @@ class UserlandRuntime internal constructor(
         private fun packageEnvironment(workspaceRoot: Path): Path = workspaceRoot.resolveSibling("package-env")
 
         /** Deletes the retired pre-Debian rootfs folder left by an older version; a failure is retried at the next start. */
-        suspend fun removeLegacyRootfs(context: Context) =
-            withContext(Dispatchers.IO) { removeLegacyRootfs(context.filesDir.toPath()) }
+        suspend fun removeLegacyRootfs(context: Context, io: CoroutineDispatcher = Dispatchers.IO) =
+            withContext(io) { removeLegacyRootfs(context.filesDir.toPath()) }
 
         /**
          * Deletes the per-project package roots and apt state an older version kept under `package-plans/<id>/`; plans stay.
          * Nothing is moved into the shared environment. A failure is retried at the next start.
          */
-        suspend fun removeLegacyPackageRoots(context: Context) =
-            withContext(Dispatchers.IO) { removeLegacyPackageRoots(context.filesDir.toPath()) }
+        suspend fun removeLegacyPackageRoots(context: Context, io: CoroutineDispatcher = Dispatchers.IO) =
+            withContext(io) { removeLegacyPackageRoots(context.filesDir.toPath()) }
 
         /**
          * Deletes the pinned Node download and the per-project npm installs an older version kept; workspaces stay. A failure
          * is retried at the next start.
          */
-        suspend fun removeLegacyNodeAndInstalls(context: Context) =
-            withContext(Dispatchers.IO) { removeLegacyNodeAndInstalls(context.filesDir.toPath()) }
+        suspend fun removeLegacyNodeAndInstalls(context: Context, io: CoroutineDispatcher = Dispatchers.IO) =
+            withContext(io) { removeLegacyNodeAndInstalls(context.filesDir.toPath()) }
 
         /**
          * Deletes the isolated skill runtime's files an older version left (`files/skill-runtime`, `cache/skill-*.snapshot`);
          * installed skills stay. A failure is retried at the next start.
          */
-        suspend fun removeLegacySkillRuntime(files: File, cache: File) =
-            withContext(Dispatchers.IO) { removeLegacySkillRuntime(files.toPath(), cache.toPath()) }
+        suspend fun removeLegacySkillRuntime(files: File, cache: File, io: CoroutineDispatcher = Dispatchers.IO) =
+            withContext(io) { removeLegacySkillRuntime(files.toPath(), cache.toPath()) }
 
         /**
          * Read-only upgrade probe: only `workspaces/<id>` decides whether a legacy chat becomes a project. Null means the chat
          * cannot safely be classified yet.
          */
-        suspend fun legacyWorkspaceHasData(context: Context, id: String): Boolean? =
-            withContext(Dispatchers.IO) { legacyWorkspaceHasData(workspaceRoot(context), id) }
+        suspend fun legacyWorkspaceHasData(context: Context, id: String, io: CoroutineDispatcher = Dispatchers.IO): Boolean? =
+            withContext(io) { legacyWorkspaceHasData(workspaceRoot(context), id) }
 
         internal fun legacyWorkspaceHasData(workspaces: Path, id: String): Boolean? {
             if (!CodingWorkspace.isValidId(id)) return null
@@ -450,9 +463,10 @@ class UserlandRuntime internal constructor(
          * Removes one idle workspace and its package plan without starting the runtime. The shared package environment is
          * kept: other projects use it.
          */
-        suspend fun deleteWorkspace(context: Context, id: String) = deleteWorkspace(workspaceRoot(context), id)
+        suspend fun deleteWorkspace(context: Context, id: String, io: CoroutineDispatcher = Dispatchers.IO) =
+            deleteWorkspace(workspaceRoot(context), id, io)
 
-        internal suspend fun deleteWorkspace(workspaces: Path, id: String) = withContext(Dispatchers.IO) {
+        internal suspend fun deleteWorkspace(workspaces: Path, id: String, io: CoroutineDispatcher = Dispatchers.IO) = withContext(io) {
             deleteWorkspaceTree(workspaces, id)
             deleteWorkspaceTree(packageRoot(workspaces), id)
         }

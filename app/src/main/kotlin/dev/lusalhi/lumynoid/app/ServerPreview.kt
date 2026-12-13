@@ -253,6 +253,7 @@ class ServerPreviewActivity : ComponentActivity() {
 
     private suspend fun askPort(): Int? {
         val id = processId ?: return null
+        // This activity runs in the `:serverpreview` process, which never builds the app graph, so it names the dispatcher itself.
         return withContext(Dispatchers.IO) { askServerPreviewPort(applicationContext, id) }
     }
 

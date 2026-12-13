@@ -43,13 +43,18 @@ import dev.lusalhi.lumynoid.app.web.searxEndpointOrNull
 import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SecretRef
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal class WebSearchSettings(private val preferences: SharedPreferences, private val secrets: SecretPort) {
+internal class WebSearchSettings(
+    private val preferences: SharedPreferences,
+    private val secrets: SecretPort,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) {
     private val lock = Mutex()
     @Volatile
     private var saved = WebSearchSettingsSnapshot(WebSearchConfig(
@@ -77,7 +82,7 @@ internal class WebSearchSettings(private val preferences: SharedPreferences, pri
         val key = newBraveKey.trim()
         if (key.isNotEmpty() && !isSendableBraveKey(key)) return SaveResult.INVALID_KEY
         val updated = config.copy(searxEndpoint = canonical)
-        return withContext(Dispatchers.IO) {
+        return withContext(io) {
             lock.withLock {
                 try {
                     val nextSlot = if (key.isEmpty()) secondKeySlot else !secondKeySlot
