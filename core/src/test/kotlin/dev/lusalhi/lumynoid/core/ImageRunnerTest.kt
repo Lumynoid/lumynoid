@@ -44,11 +44,11 @@ private class Journal {
     val steps = mutableListOf<String>()
 }
 
-private class PicturePort(private val journal: Journal, var failWith: AttachmentException? = null) : AttachmentPort {
-    override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment> {
+private class PicturePort(private val journal: Journal, var failWith: AttachmentFailure? = null) : AttachmentPort {
+    override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): AttachmentPlacement {
         journal.steps += "place"
-        failWith?.let { throw it }
-        return files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) }
+        failWith?.let { return AttachmentPlacement.Refused(it) }
+        return AttachmentPlacement.Placed(files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) })
     }
 
     override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) {
@@ -214,7 +214,7 @@ class ImageRunnerTest {
     @Test
     fun everyFailureAfterStoringTheCopyDiscardsItAndGivesTheFileBack() = runnerTest { scope ->
         val cases = listOf<(Fixture) -> Unit>(
-            { it.port.failWith = AttachmentException(AttachmentFailure.FAILED, "move") },
+            { it.port.failWith = AttachmentFailure.FAILED },
             { it.log.createResult = false },
             { it.log.failMessage = true },
         )

@@ -420,7 +420,15 @@ interface AttachmentBlobPort {
 /** Why files could not enter a workspace. */
 enum class AttachmentFailure { NOT_A_FOLDER, TOO_BIG, TOO_MANY, UNREADABLE, FAILED }
 
-/** Nothing was left in the workspace and the staged files are where they were. The message never carries a host path. */
+/** What [AttachmentPort.place] did: all of the files moved, or nothing moved and the reason. */
+sealed interface AttachmentPlacement {
+    class Placed(val files: List<PlacedAttachment>) : AttachmentPlacement
+
+    /** Nothing was left in the workspace and the staged files are where they were. */
+    class Refused(val failure: AttachmentFailure) : AttachmentPlacement
+}
+
+/** What [TaskRunner.submit] throws for a refused placement. The message never carries a host path. */
 class AttachmentException(val failure: AttachmentFailure, message: String) : Exception(message)
 
 /**
@@ -429,10 +437,10 @@ class AttachmentException(val failure: AttachmentFailure, message: String) : Exc
  */
 interface AttachmentPort {
     /**
-     * Places all of [files] in [scope] or none: on any failure everything moved is back where it was and an
-     * [AttachmentException] is thrown. The returned list is in the order of [files].
+     * Places all of [files] in [scope] or none: a refusal leaves everything moved back where it was. The placed list is in the
+     * order of [files]. A workspace that breaks unexpectedly still throws.
      */
-    suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment>
+    suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): AttachmentPlacement
 
     /** Moves placed files back to their staged locations; a file that cannot go back is deleted. Never throws for one file's failure. */
     suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>)

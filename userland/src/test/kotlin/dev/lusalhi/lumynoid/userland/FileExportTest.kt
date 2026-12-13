@@ -131,7 +131,7 @@ class FileExportTest {
         Files.write(root.resolve("big.zip"), bytes)
         val out = ByteArrayOutputStream()
 
-        assertEquals(bytes.size.toLong(), preview.copyTo("big.zip", bytes.size.toLong(), out))
+        assertEquals(bytes.size.toLong(), (preview.copyTo("big.zip", bytes.size.toLong(), out) as ExportCopy.Copied).bytes)
         assertTrue(bytes.contentEquals(out.toByteArray()))
         assertEquals(bytes.size.toLong(), preview.size("big.zip"))
     }
@@ -140,7 +140,7 @@ class FileExportTest {
     fun aFileOverTheLimitIsRefusedBeforeTheFirstByte() {
         Files.write(root.resolve("big.zip"), ByteArray(100))
         val out = ByteArrayOutputStream()
-        val failure = assertThrows(ExportRejectedException::class.java) { preview.copyTo("big.zip", 99, out) }
+        val failure = preview.copyTo("big.zip", 99, out) as ExportCopy.Refused
         assertEquals(ExportRejection.TOO_BIG, failure.reason)
         assertEquals(0, out.size())
     }
@@ -156,7 +156,7 @@ class FileExportTest {
 
         for (path in listOf("link.txt", "dir-link/outside.txt", "dir", "b.txt", "missing", "../outside.txt", "/etc/passwd")) {
             val out = ByteArrayOutputStream()
-            val failure = assertThrows(path, ExportRejectedException::class.java) { preview.copyTo(path, Long.MAX_VALUE, out) }
+            val failure = preview.copyTo(path, Long.MAX_VALUE, out) as ExportCopy.Refused
             assertEquals(path, ExportRejection.UNAVAILABLE, failure.reason)
             assertEquals(path, 0, out.size())
             assertNull(path, preview.size(path))
@@ -166,7 +166,7 @@ class FileExportTest {
     @Test
     fun aMissingWorkspaceIsUnavailableAndNothingIsCreated() {
         val other = WorkspacePreview(directories, WorkspaceScope.ChatScratch("never-used"))
-        assertThrows(ExportRejectedException::class.java) { other.copyTo("a.txt", 10, ByteArrayOutputStream()) }
+        assertTrue(other.copyTo("a.txt", 10, ByteArrayOutputStream()) is ExportCopy.Refused)
         assertFalse(Files.exists(base.resolve("chat-workspaces")))
     }
 
@@ -184,7 +184,7 @@ class FileExportTest {
                 }
             }
         }
-        assertThrows(ExportInterruptedException::class.java) { preview.copyTo("log.txt", Long.MAX_VALUE, growing) }
+        assertEquals(ExportCopy.Interrupted, preview.copyTo("log.txt", Long.MAX_VALUE, growing))
     }
 
     @Test

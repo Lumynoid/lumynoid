@@ -17,11 +17,17 @@ enum class ExportRejection {
     TOO_BIG,
 }
 
-/** The file was refused before the first byte went out. */
-class ExportRejectedException(val reason: ExportRejection) : Exception("The file cannot be exported: $reason")
+/** How [WorkspacePreview.copyTo] ended, when the destination did not fail. */
+sealed interface ExportCopy {
+    /** The whole file went out; [bytes] is its size. */
+    class Copied(val bytes: Long) : ExportCopy
 
-/** The copy started and did not end: the file changed or could not be read, so what was written is incomplete. */
-class ExportInterruptedException(message: String) : IOException(message)
+    /** The file was refused before the first byte went out. */
+    class Refused(val reason: ExportRejection) : ExportCopy
+
+    /** The copy started and did not end: the file changed, so what was written is incomplete. */
+    data object Interrupted : ExportCopy
+}
 
 /**
  * Read-only access to one existing workspace for the offline artifact preview: a project's, or a plain chat's own scratch
@@ -51,21 +57,21 @@ class WorkspacePreview internal constructor(
     }
 
     /**
-     * Streams one workspace-relative file to [out], at most [limit] bytes, and returns the byte count. Only a regular file
-     * without other hard links leaves the workspace, and no link is followed (AD-18, AD-33). Throws [ExportRejectedException]
-     * before the first byte, [ExportInterruptedException] when the file changes during the copy, and the [IOException] of [out]
-     * when writing fails. Blocking: never call it on the main thread.
+     * Streams one workspace-relative file to [out], at most [limit] bytes. Only a regular file without other hard links leaves
+     * the workspace, and no link is followed (AD-18, AD-33). Returns [ExportCopy.Refused] before the first byte,
+     * [ExportCopy.Interrupted] when the file changes during the copy, and throws the [IOException] of [out] when writing fails.
+     * Blocking: never call it on the main thread.
      */
-    fun copyTo(relativePath: String, limit: Long, out: OutputStream): Long {
-        val path = regularFile(relativePath) ?: throw ExportRejectedException(ExportRejection.UNAVAILABLE)
+    fun copyTo(relativePath: String, limit: Long, out: OutputStream): ExportCopy {
+        val path = regularFile(relativePath) ?: return ExportCopy.Refused(ExportRejection.UNAVAILABLE)
         val channel = try {
             Files.newByteChannel(path, READ, NOFOLLOW_LINKS)
         } catch (_: IOException) {
-            throw ExportRejectedException(ExportRejection.UNAVAILABLE)
+            return ExportCopy.Refused(ExportRejection.UNAVAILABLE)
         }
         channel.use {
             val size = it.size()
-            if (size > limit) throw ExportRejectedException(ExportRejection.TOO_BIG)
+            if (size > limit) return ExportCopy.Refused(ExportRejection.TOO_BIG)
             val buffer = ByteBuffer.allocate(COPY_BUFFER)
             var copied = 0L
             while (true) {
@@ -73,11 +79,11 @@ class WorkspacePreview internal constructor(
                 val read = it.read(buffer)
                 if (read < 0) break
                 copied += read
-                if (copied > size) throw ExportInterruptedException("The file changed while it was copied.")
+                if (copied > size) return ExportCopy.Interrupted
                 out.write(buffer.array(), 0, read)
             }
-            if (copied != size || it.size() != size) throw ExportInterruptedException("The file changed while it was copied.")
-            return copied
+            if (copied != size || it.size() != size) return ExportCopy.Interrupted
+            return ExportCopy.Copied(copied)
         }
     }
 

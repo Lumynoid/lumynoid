@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.llm
 import dev.lusalhi.lumynoid.core.Attachment
 import dev.lusalhi.lumynoid.core.AttachmentBlobPort
 import dev.lusalhi.lumynoid.core.AttachmentImage
+import dev.lusalhi.lumynoid.core.AttachmentPlacement
 import dev.lusalhi.lumynoid.core.AttachmentPort
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ContextAssembler
@@ -356,8 +357,9 @@ class ImageRouterTest {
             override suspend fun discard(conversationId: String, image: AttachmentImage) = Unit
         }
         val files = object : AttachmentPort {
-            override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>) =
-                files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) }
+            override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>) = AttachmentPlacement.Placed(
+                files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) },
+            )
             override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) = Unit
         }
         val runner = TaskRunner(

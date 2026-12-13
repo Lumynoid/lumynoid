@@ -2,8 +2,8 @@ package dev.lusalhi.lumynoid.userland
 
 import dev.lusalhi.lumynoid.core.Attachment
 import dev.lusalhi.lumynoid.core.AttachmentFailure
-import dev.lusalhi.lumynoid.core.AttachmentException
 import dev.lusalhi.lumynoid.core.AttachmentLimits
+import dev.lusalhi.lumynoid.core.AttachmentPlacement
 import dev.lusalhi.lumynoid.core.AttachmentPort
 import dev.lusalhi.lumynoid.core.MediaTypes
 import dev.lusalhi.lumynoid.core.PlacedAttachment
@@ -88,9 +88,15 @@ internal class Attachments(
     private val directories: WorkspaceDirectories,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : AttachmentPort {
-    override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment> =
+    override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): AttachmentPlacement =
         withContext(NonCancellable + io) {
-            WorkspaceWriteLock.mutex.withLock { placeLocked(scope, files) }
+            WorkspaceWriteLock.mutex.withLock {
+                try {
+                    AttachmentPlacement.Placed(placeLocked(scope, files))
+                } catch (e: Refusal) {
+                    AttachmentPlacement.Refused(e.failure)
+                }
+            }
         }
 
     override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) {
@@ -100,7 +106,7 @@ internal class Attachments(
     }
 
     private fun placeLocked(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment> {
-        if (files.size > AttachmentLimits.MAX_FILES) throw AttachmentException(AttachmentFailure.TOO_MANY, "Too many files.")
+        if (files.size > AttachmentLimits.MAX_FILES) throw Refusal(AttachmentFailure.TOO_MANY)
         val sizes = files.map(::stagedSize)
         val folder = attachmentsFolder(scope)
         val done = ArrayList<Pair<PlacedAttachment, Path>>()
@@ -119,8 +125,8 @@ internal class Attachments(
             }
         } catch (e: Exception) {
             for ((placed, target) in done.asReversed()) putBack(target, placed.staged)
-            if (e is AttachmentException) throw e
-            throw AttachmentException(AttachmentFailure.FAILED, "The files could not be attached.")
+            if (e is Refusal) throw e
+            throw Refusal(AttachmentFailure.FAILED)
         }
         return done.map { it.first }
     }
@@ -130,10 +136,10 @@ internal class Attachments(
         val attributes = try {
             Files.readAttributes(Paths.get(staged.location), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         } catch (_: IOException) {
-            throw AttachmentException(AttachmentFailure.UNREADABLE, "A picked file could not be read.")
+            throw Refusal(AttachmentFailure.UNREADABLE)
         }
-        if (!attributes.isRegularFile) throw AttachmentException(AttachmentFailure.UNREADABLE, "A picked file could not be read.")
-        if (attributes.size() > AttachmentLimits.MAX_FILE_BYTES) throw AttachmentException(AttachmentFailure.TOO_BIG, "A file is too big.")
+        if (!attributes.isRegularFile) throw Refusal(AttachmentFailure.UNREADABLE)
+        if (attributes.size() > AttachmentLimits.MAX_FILE_BYTES) throw Refusal(AttachmentFailure.TOO_BIG)
         return attributes.size()
     }
 
@@ -142,18 +148,18 @@ internal class Attachments(
         val folder = try {
             directories.files(scope).resolve(AttachmentLimits.FOLDER)
         } catch (_: IOException) {
-            throw AttachmentException(AttachmentFailure.FAILED, "The workspace is not available.")
+            throw Refusal(AttachmentFailure.FAILED)
         } catch (_: IllegalArgumentException) {
-            throw AttachmentException(AttachmentFailure.FAILED, "The workspace is not available.")
+            throw Refusal(AttachmentFailure.FAILED)
         }
         try {
             Files.createDirectory(folder)
         } catch (_: FileAlreadyExistsException) {
             if (!Files.isDirectory(folder, NOFOLLOW_LINKS)) {
-                throw AttachmentException(AttachmentFailure.NOT_A_FOLDER, "The attachments path is not a folder.")
+                throw Refusal(AttachmentFailure.NOT_A_FOLDER)
             }
         } catch (_: IOException) {
-            throw AttachmentException(AttachmentFailure.FAILED, "The attachments folder could not be made.")
+            throw Refusal(AttachmentFailure.FAILED)
         }
         return folder
     }
@@ -170,10 +176,10 @@ internal class Attachments(
             } catch (_: FileAlreadyExistsException) {
                 continue
             } catch (_: IOException) {
-                throw AttachmentException(AttachmentFailure.FAILED, "The files could not be attached.")
+                throw Refusal(AttachmentFailure.FAILED)
             }
         }
-        throw AttachmentException(AttachmentFailure.FAILED, "Too many files of the same name.")
+        throw Refusal(AttachmentFailure.FAILED)
     }
 
     /** Removes the empty file [reserve] made, but never anything else that took its place. */
@@ -215,3 +221,6 @@ internal class Attachments(
         const val MAX_ATTEMPTS = 1_000
     }
 }
+
+/** Why [Attachments.placeLocked] stopped; it never leaves the class, which reports it as a refusal. */
+private class Refusal(val failure: AttachmentFailure) : Exception()

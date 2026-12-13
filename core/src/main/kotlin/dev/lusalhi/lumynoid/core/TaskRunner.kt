@@ -531,7 +531,12 @@ class TaskRunner(
                 val port = checkNotNull(attachmentPort) { "Attachments unavailable" }
                 withContext(NonCancellable) { storePictures(task, request.attachments, pictures) }
                 // Assigned inside, so a cancelled caller still knows what was moved: leaving the port's dispatcher would drop the result.
-                withContext(NonCancellable) { placed = port.place(checkNotNull(task.context.scope), request.attachments) }
+                withContext(NonCancellable) {
+                    when (val result = port.place(checkNotNull(task.context.scope), request.attachments)) {
+                        is AttachmentPlacement.Placed -> { placed = result.files }
+                        is AttachmentPlacement.Refused -> throw AttachmentException(result.failure, "The files could not be attached.")
+                    }
+                }
                 currentCoroutineContext().ensureActive()
             }
             val kind = if (skill == null) TaskKind.CONVERSATION else TaskKind.SKILL_INSTALL

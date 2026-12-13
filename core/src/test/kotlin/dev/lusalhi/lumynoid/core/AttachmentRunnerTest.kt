@@ -54,14 +54,14 @@ private class FailingLog : EventRepository {
 private class RecordingPort : AttachmentPort {
     var places = 0
     val gaveBack = mutableListOf<PlacedAttachment>()
-    var failWith: AttachmentException? = null
+    var failWith: AttachmentFailure? = null
     var scope: WorkspaceScope? = null
 
-    override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment> {
+    override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): AttachmentPlacement {
         places++
         this.scope = scope
-        failWith?.let { throw it }
-        return files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) }
+        failWith?.let { return AttachmentPlacement.Refused(it) }
+        return AttachmentPlacement.Placed(files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) })
     }
 
     override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) {
@@ -145,7 +145,7 @@ class AttachmentRunnerTest {
     @Test
     fun aRefusedPlacementWritesNothingAndTheCallerSeesTheReason() = runnerTest { scope ->
         val log = FailingLog()
-        val port = RecordingPort().apply { failWith = AttachmentException(AttachmentFailure.NOT_A_FOLDER, "link") }
+        val port = RecordingPort().apply { failWith = AttachmentFailure.NOT_A_FOLDER }
         val runner = runner(log, scope, port)
         val failure = assertFailsWith<AttachmentException> {
             runner.submit(TaskRequest(Origin.User, "conv", "hi", attachments = listOf(csv)))
@@ -208,8 +208,9 @@ class AttachmentRunnerTest {
         val log = FailingLog()
         val port = object : AttachmentPort {
             val back = mutableListOf<PlacedAttachment>()
-            override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>) =
-                files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) }
+            override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>) = AttachmentPlacement.Placed(
+                files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) },
+            )
 
             override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) { back += placed }
         }
@@ -239,7 +240,7 @@ class AttachmentRunnerTest {
             override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>) =
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.Unconfined) {
                     gate.await()
-                    files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) }
+                    AttachmentPlacement.Placed(files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) })
                 }
             override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) { back += placed }
         }

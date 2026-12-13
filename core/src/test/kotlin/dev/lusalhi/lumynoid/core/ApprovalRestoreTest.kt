@@ -293,9 +293,9 @@ class ApprovalRestoreTest {
     fun aRestoredApprovalPlacesNothingAndLaterRequestsStillNameTheFiles() = runTest {
         val port = object : AttachmentPort {
             var calls = 0
-            override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): List<PlacedAttachment> {
+            override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): AttachmentPlacement {
                 calls++
-                return emptyList()
+                return AttachmentPlacement.Placed(emptyList())
             }
 
             override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) { calls++ }

@@ -1,8 +1,8 @@
 package dev.lusalhi.lumynoid.userland
 
-import dev.lusalhi.lumynoid.core.AttachmentException
 import dev.lusalhi.lumynoid.core.AttachmentFailure
 import dev.lusalhi.lumynoid.core.AttachmentLimits
+import dev.lusalhi.lumynoid.core.AttachmentPlacement
 import dev.lusalhi.lumynoid.core.StagedAttachment
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import kotlinx.coroutines.CoroutineDispatcher
@@ -10,7 +10,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -40,7 +39,11 @@ class AttachmentsTest {
         return StagedAttachment(name, type, content.length.toLong(), file.toString())
     }
 
-    private fun place(scope: WorkspaceScope, vararg staged: StagedAttachment) = runBlocking { port.place(scope, staged.toList()) }
+    private fun place(scope: WorkspaceScope, vararg staged: StagedAttachment) =
+        (runBlocking { port.place(scope, staged.toList()) } as AttachmentPlacement.Placed).files
+
+    private fun refusal(scope: WorkspaceScope, vararg staged: StagedAttachment) =
+        (runBlocking { port.place(scope, staged.toList()) } as AttachmentPlacement.Refused).failure
 
     private fun attachments(): Path = projectFiles.resolve("attachments")
 
@@ -68,7 +71,7 @@ class AttachmentsTest {
         }
         val own = UserlandRuntime.attachments(workspaces, dispatcher)
 
-        val placed = runBlocking { own.place(project, listOf(stage("a.txt"))) }
+        val placed = (runBlocking { own.place(project, listOf(stage("a.txt"))) } as AttachmentPlacement.Placed).files
         assertEquals(1, dispatcher.dispatched.get())
         runBlocking { own.giveBack(project, placed) }
         assertEquals(2, dispatcher.dispatched.get())
@@ -116,9 +119,9 @@ class AttachmentsTest {
             plant(attachments())
             val staged = stage("a.txt")
 
-            val failure = assertThrows(AttachmentException::class.java) { place(project, staged) }
+            val failure = refusal(project, staged)
 
-            assertEquals(AttachmentFailure.NOT_A_FOLDER, failure.failure)
+            assertEquals(AttachmentFailure.NOT_A_FOLDER, failure)
             assertTrue(Files.exists(Path.of(staged.location)))
             assertEquals(0, Files.list(base.resolve("elsewhere")).use { it.count() }.let { if (Files.isDirectory(base.resolve("elsewhere"))) it else 0 })
             Files.delete(attachments())
@@ -133,9 +136,9 @@ class AttachmentsTest {
         // The size the caller claims is false: the file itself is what counts.
         val claimed = StagedAttachment("huge.bin", "application/octet-stream", 5, huge.toString())
 
-        val failure = assertThrows(AttachmentException::class.java) { place(project, fine, claimed) }
+        val failure = refusal(project, fine, claimed)
 
-        assertEquals(AttachmentFailure.TOO_BIG, failure.failure)
+        assertEquals(AttachmentFailure.TOO_BIG, failure)
         assertTrue(Files.exists(Path.of(fine.location)))
         assertTrue(Files.exists(huge))
         assertFalse(Files.exists(attachments().resolve("fine.txt")))
@@ -154,7 +157,7 @@ class AttachmentsTest {
         val eleven = (1..11).map { stage("f$it.txt") }
         assertEquals(
             AttachmentFailure.TOO_MANY,
-            assertThrows(AttachmentException::class.java) { place(project, *eleven.toTypedArray()) }.failure,
+            refusal(project, *eleven.toTypedArray()),
         )
         assertTrue(eleven.all { Files.exists(Path.of(it.location)) })
         assertEquals(10, place(project, *eleven.take(10).toTypedArray()).size)
@@ -166,8 +169,8 @@ class AttachmentsTest {
         val gone = StagedAttachment("gone.txt", "text/plain", 1, staging.resolve("gone").toString())
         val folder = StagedAttachment("dir", "text/plain", 1, Files.createDirectory(staging.resolve("dir")).toString())
         for (bad in listOf(gone, folder)) {
-            val failure = assertThrows(AttachmentException::class.java) { place(project, fine, bad) }
-            assertEquals(AttachmentFailure.UNREADABLE, failure.failure)
+            val failure = refusal(project, fine, bad)
+            assertEquals(AttachmentFailure.UNREADABLE, failure)
             assertTrue(Files.exists(Path.of(fine.location)))
         }
         assertFalse(Files.exists(attachments().resolve("fine.txt")))

@@ -25,8 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import dev.lusalhi.lumynoid.core.MediaTypes
-import dev.lusalhi.lumynoid.userland.ExportInterruptedException
-import dev.lusalhi.lumynoid.userland.ExportRejectedException
+import dev.lusalhi.lumynoid.userland.ExportCopy
 import dev.lusalhi.lumynoid.userland.ExportRejection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +51,7 @@ internal val LocalArtifactExport = compositionLocalOf<ArtifactExport?> { null }
 
 /** Streams one workspace file out. `WorkspacePreview.copyTo` is the production source; the checks live there. */
 internal fun interface ExportSource {
-    fun copyTo(path: String, limit: Long, out: OutputStream): Long
+    fun copyTo(path: String, limit: Long, out: OutputStream): ExportCopy
 }
 
 /** What went wrong with a Share or a Save, in the words the user gets. */
@@ -62,25 +61,34 @@ internal enum class ExportProblem(@StringRes val message: Int) {
     FAILED(R.string.export_share_failed),
 }
 
-internal fun exportProblemOf(error: Exception): ExportProblem = when {
-    error is ExportRejectedException && error.reason == ExportRejection.TOO_BIG -> ExportProblem.TOO_BIG
-    error is ExportRejectedException || error is ExportInterruptedException -> ExportProblem.UNAVAILABLE
-    else -> ExportProblem.FAILED
+/** The problem a copy that did not complete shows; null for a complete one. */
+internal fun exportProblemOf(copy: ExportCopy): ExportProblem? = when (copy) {
+    is ExportCopy.Copied -> null
+    is ExportCopy.Refused -> if (copy.reason == ExportRejection.TOO_BIG) ExportProblem.TOO_BIG else ExportProblem.UNAVAILABLE
+    ExportCopy.Interrupted -> ExportProblem.UNAVAILABLE
+}
+
+/** How a Share ended: a copy for another app to read, or the problem to show. */
+internal sealed interface ShareCopy {
+    class Shared(val file: File) : ShareCopy
+    class Problem(val problem: ExportProblem) : ShareCopy
 }
 
 /**
  * Copies one workspace file to `export/<id>/<file name>` for another app to read, and returns the copy. One folder per share, so a
- * second share never deletes a file another app is still reading. A refusal or a failure leaves no folder behind.
+ * second share never deletes a file another app is still reading. A refusal or a failure leaves no folder behind; an [IOException]
+ * of the destination is thrown.
  */
-internal fun copyForShare(source: ExportSource, path: String, exportRoot: File, id: String): File {
+internal fun copyForShare(source: ExportSource, path: String, exportRoot: File, id: String): ShareCopy {
     val folder = File(exportRoot, id)
     var done = false
     try {
         if (!folder.mkdirs()) throw IOException("The share folder could not be made")
         val copy = File(folder, path.substringAfterLast('/'))
-        copy.outputStream().use { source.copyTo(path, SHARE_LIMIT_BYTES, it) }
+        val result = copy.outputStream().use { source.copyTo(path, SHARE_LIMIT_BYTES, it) }
+        exportProblemOf(result)?.let { return ShareCopy.Problem(it) }
         done = true
-        return copy
+        return ShareCopy.Shared(copy)
     } finally {
         if (!done) folder.deleteRecursively()
     }
@@ -114,13 +122,17 @@ internal fun saveToDocument(
         discard()
         return SaveOutcome.FAILED
     }
-    return try {
-        out.buffered().use { source.copyTo(path, Long.MAX_VALUE, it) }
-        SaveOutcome.SAVED
-    } catch (e: Exception) {
-        discard()
-        if (e is ExportRejectedException) SaveOutcome.UNAVAILABLE else SaveOutcome.INCOMPLETE
+    val outcome = try {
+        when (out.buffered().use { source.copyTo(path, Long.MAX_VALUE, it) }) {
+            is ExportCopy.Copied -> SaveOutcome.SAVED
+            is ExportCopy.Refused -> SaveOutcome.UNAVAILABLE
+            ExportCopy.Interrupted -> SaveOutcome.INCOMPLETE
+        }
+    } catch (_: Exception) {
+        SaveOutcome.INCOMPLETE
     }
+    if (outcome != SaveOutcome.SAVED) discard()
+    return outcome
 }
 
 /** Opens [uri] emptied. Plain `w` may keep the end of a longer file, so it is only the fallback for a document that [isNew]. */
@@ -178,13 +190,16 @@ private suspend fun share(context: Context, graph: AppGraph, artifact: ArtifactI
     val file = published(graph, artifact, index)
     if (file == null) return toast(context, R.string.export_unavailable)
     val source = ExportSource { path, limit, out -> file.workspace.copyTo(path, limit, out) }
-    val copy = try {
+    val shared = try {
         withContext(graph.io) { copyForShare(source, artifact.path, File(context.cacheDir, EXPORT_FOLDER), UUID.randomUUID().toString()) }
     } catch (e: CancellationException) {
         throw e
-    } catch (e: Exception) {
-        val problem = exportProblemOf(e)
-        return toast(context, problem.message, *problem.args())
+    } catch (_: Exception) {
+        return toast(context, ExportProblem.FAILED.message)
+    }
+    val copy = when (shared) {
+        is ShareCopy.Shared -> shared.file
+        is ShareCopy.Problem -> return toast(context, shared.problem.message, *shared.problem.args())
     }
     try {
         context.startActivity(shareIntent(context, copy))
@@ -214,7 +229,7 @@ private suspend fun save(context: Context, graph: AppGraph, pending: PendingSave
         val isNew = isNewDocument(resolver, uri)
         saveToDocument(
             source = { path, limit, out ->
-                (file ?: throw ExportRejectedException(ExportRejection.UNAVAILABLE)).workspace.copyTo(path, limit, out)
+                file?.workspace?.copyTo(path, limit, out) ?: ExportCopy.Refused(ExportRejection.UNAVAILABLE)
             },
             path = pending.artifact.path,
             isAvailable = { file?.workspace?.size(pending.artifact.path) != null },
