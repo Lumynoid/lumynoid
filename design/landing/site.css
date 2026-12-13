@@ -148,7 +148,7 @@ svg.arrow { width: 1em; height: 1em; }
 #shader { opacity: 0; }
 .stoke { position: absolute; inset: 0 17.5% 2.5%; border-radius: 50% / 60% 60% 40% 40%; appearance: none; -webkit-tap-highlight-color: transparent; }
 .stoke:enabled { pointer-events: auto; cursor: crosshair; touch-action: pan-y pinch-zoom; -webkit-user-select: none; user-select: none; }
-.unavailable .energy, .sunrise:empty { background: url(art/mark.svg) center / auto 60% no-repeat; filter: drop-shadow(0 0 3rem #ff327359); }
+.unavailable .energy, .sunrise:empty { background: url(art/lumy.svg) center / auto 60% no-repeat; filter: drop-shadow(0 0 3rem #ff327359); }
 .unavailable .visor, .origin:has(.unavailable) .handset, .hero:has(.unavailable) .playback, .closing:has(.unavailable) .playback { display: none; }
 .visor {
   position: absolute;
@@ -299,12 +299,6 @@ dd { color: #bcb7c9; margin-block-start: .45rem; font-size: clamp(.9rem, .78rem 
 #control, #install, footer { border-top: 1px solid var(--line); }
 #control, #install { padding-block: clamp(5rem, 10vw, 10rem); }
 #control { isolation: isolate; position: relative; }
-.route { display: flex; align-items: center; gap: .9rem; margin-block-start: 1.8rem; max-width: 24rem; }
-.route img { box-sizing: content-box; padding: .85rem 1.05rem; background: #ff639f0d; border: 1px solid #ff639f55; border-radius: 1.2rem; }
-.route svg { width: 0; flex: 1; height: 4.5rem; color: var(--accent); }
-.route path { vector-effect: non-scaling-stroke; stroke-width: 1; }
-.route circle { fill: currentColor; }
-.route div { display: grid; gap: 1.5rem; font: .78rem/1.5rem var(--mono); color: #e9dfea; }
 #control::before { opacity: .35; background-position: center; mask-image: radial-gradient(ellipse 50% 67% at 75% 50%, black, transparent); }
 .split { display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); gap: clamp(3rem, 8vw, 9rem); align-items: center; }
 .approval {
@@ -391,6 +385,11 @@ footer .brand { font-size: 1.12rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .scene:not(.paused) .eyes { transition: transform .18s ease-out, scale .12s ease-out; }
+  .brand img { transition: transform .35s cubic-bezier(.2,1.6,.4,1); }
+  .brand:is(:hover, :focus-visible) img { transform: rotate(-12deg) translateY(-2px) scale(1.1); }
+  .brand:active img { transform: scale(.85, .72); }
+  .approval:has(.result:not([hidden])) figcaption img { animation: respond .48s ease-out; }
+  .approval:has(.result:not([hidden])) .log output { animation: acknowledge .35s ease-out; }
   .stoke:enabled:active:not(.dragging) + .visor .eyes { scale: 1.08 .45; transition-delay: 0s, .075s; }
   .cta svg, .github .arrow { transition: transform .2s; }
   .github:hover .arrow, .cta a:hover .arrow { transform: translate(2px, -2px); }
