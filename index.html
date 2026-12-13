@@ -65,6 +65,7 @@
       <symbol id="magnify" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 10.5h6m-3-3v6"/></symbol>
       <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
       <symbol id="link" viewBox="0 0 24 24"><path d="M9 15l6-6m-4-3 2-2a5 5 0 0 1 7 7l-2 2m-5 5-2 2a5 5 0 0 1-7-7l2-2"/></symbol>
+      <symbol id="question" viewBox="0 0 24 24"><path d="M21 11.5a9 9 0 0 1-9 9 10 10 0 0 1-4-.9L3 21l1.4-5a9 9 0 1 1 16.6-4.5Z"/><path d="M9.5 9a2.5 2.5 0 1 1 4.1 1.9c-.9.7-1.6 1-1.6 2.1m0 3h.01"/></symbol>
       <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     </defs>
   </svg>
@@ -395,28 +396,56 @@
       </div>
     </section>
 
-    <section id="install">
-      <div class="wrap split">
-        <div>
-          <p class="chapter"><svg aria-hidden="true"><use href="#download"/></svg>06 / Install guide</p>
-          <h2>Your first <em>chat.</em></h2>
-          <ol class="steps" role="list">
-            <li>
-              <h3>Install the signed APK</h3>
-              <p><a href="https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/lumynoid-v0.6.0.apk">Download APK</a> from GitHub, <a href="#verify">verify the file</a>, then open it in Downloads. If Android asks, allow installs from this source and tap <strong>Install</strong>.</p>
-            </li>
-            <li>
-              <h3>Connect your AI provider</h3>
-              <p><a href="#providers">Choose a provider</a> and create an API key on its site. In Lumynoid, pick the same provider, paste your key, and select a model that supports tools.</p>
-            </li>
-            <li>
-              <h3>Try a web search</h3>
-              <p>“When is the next lunar eclipse visible from Jakarta? Show me your sources.”</p>
-            </li>
-          </ol>
+    <section id="install" aria-labelledby="install-title">
+      <div class="wrap">
+        <div class="install-intro">
+          <div>
+            <p class="chapter"><svg aria-hidden="true"><use href="#download"/></svg>06 / Install guide</p>
+            <h2 id="install-title">Your first <em>chat.</em></h2>
+            <p class="lede">Download and verify the APK, then open it from Downloads. Allow installs from this source if prompted, then tap <strong>Install</strong>.</p>
+          </div>
+          <div class="install-actions">
+            <div class="cta">
+              <a class="primary" href="https://github.com/lusalhi/lumynoid/releases/download/v0.6.0/lumynoid-v0.6.0.apk"><svg aria-hidden="true"><use href="#download"/></svg>Download APK</a>
+              <a href="#verify"><svg aria-hidden="true"><use href="#shield"/></svg>Verify APK</a>
+            </div>
+            <p class="release">v0.6.0 pre-release · Android 10+ · arm64</p>
+          </div>
         </div>
-        <section id="faq" aria-labelledby="faq-title">
-          <h2 id="faq-title">Common questions</h2>
+        <ol class="steps" role="list">
+          <li>
+            <h3>Choose a provider</h3>
+            <p>Get a key from <a href="#providers">your provider</a>. In Lumynoid, tap <strong>Add your AI key</strong> and choose the same service.</p>
+            <a class="setup-shot" href="art/screens/providers.webp">
+              <img loading="lazy" src="art/screens/providers.webp" width="780" height="1547" alt="Provider selection with OpenRouter selected.">
+              <svg aria-hidden="true"><use href="#magnify"/></svg>
+            </a>
+          </li>
+          <li>
+            <h3>Connect your key</h3>
+            <p>Paste your API key, select a model that supports tools, then tap <strong>Connect and start</strong>.</p>
+            <a class="setup-shot" href="art/screens/api-key.webp">
+              <img loading="lazy" src="art/screens/api-key.webp" width="780" height="1547" alt="The API key and model fields in Lumynoid’s connection settings.">
+              <svg aria-hidden="true"><use href="#magnify"/></svg>
+            </a>
+          </li>
+          <li>
+            <h3>Send a message</h3>
+            <p>Try asking: “Why do we always see the same side of the Moon? Use NASA and cite the source.”</p>
+            <a class="setup-shot" href="art/screens/first-message.webp">
+              <img loading="lazy" src="art/screens/first-message.webp" width="780" height="1547" alt="A new conversation with the Moon question ready to send.">
+              <svg aria-hidden="true"><use href="#magnify"/></svg>
+            </a>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="faq" aria-labelledby="faq-title">
+      <div class="wrap">
+        <p class="chapter"><svg aria-hidden="true"><use href="#question"/></svg>07 / FAQ</p>
+        <h2 id="faq-title">Common <em>questions.</em></h2>
+        <div class="questions">
           <details>
             <summary>Is Lumynoid free?</summary>
             <p>Yes. Lumynoid is free and open source under Apache 2.0. You don’t need a Lumynoid subscription. Your AI provider may charge for API requests.</p>
@@ -454,7 +483,7 @@
             <summary>How do I install updates?</summary>
             <p>Download the newer signed APK from <a href="https://github.com/lusalhi/lumynoid/releases">GitHub Releases</a> and install it over your current version. Lumynoid doesn’t auto-update.</p>
           </details>
-        </section>
+        </div>
       </div>
     </section>
 
