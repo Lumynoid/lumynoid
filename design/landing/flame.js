@@ -6,8 +6,8 @@ function tapProps(taps) {
   return props;
 }
 
-// The Shaders.com paint function works in linear light. The local shader
-// writes the same sRGB values directly into its default framebuffer.
+// Shaders.com expects straight linear color and premultiplies after encoding.
+// WebGL takes the field's premultiplied sRGB directly.
 async function createSurface(canvas, props, onReady, onError) {
   if (!await navigator.gpu.requestAdapter()) return;
   const { createShader, defineShader, wgsl } = await import(
@@ -32,8 +32,9 @@ async function createSurface(canvas, props, onReady, onError) {
     helpers: wgsl(flameShader),
     paint: wgsl`
       let hits = array<vec3f, ${flareCount}>(${vectors.join(', ')});
-      let rgb = livingFlame(uv, time + startTime, power, vec3f(red, green, blue), halo, flecks, tick, hits);
-      return vec4f(pow(rgb, vec3f(2.2)), 1.0);
+      let light = livingFlame(uv, time + startTime, power, vec3f(red, green, blue), halo, flecks, tick, hits);
+      let rgb = light.rgb / max(light.a, 0.00001);
+      return vec4f(pow(rgb, vec3f(2.2)), light.a);
     `,
   });
   return createShader(canvas, {
@@ -83,7 +84,7 @@ function localSurface(canvas) {
     out vec4 pixel;
     ${glslField(flameShader)}
     void main() {
-      pixel = vec4(livingFlame(uv, animation.x, intensity, tint, glow, embers, animation.y, taps), 1.0);
+      pixel = livingFlame(uv, animation.x, intensity, tint, glow, embers, animation.y, taps);
     }
   `);
   gl.linkProgram(program);
@@ -135,30 +136,35 @@ function hasFlame(canvas) {
 }
 
 class FlameScene {
-  root = document.querySelector('.scene');
-  eyes = this.root.querySelector('.eyes');
-  stoke = this.root.querySelector('.stoke');
   taps = new Float32Array(flareCount * 3);
   flareClock = { tick: 1 };
-  canvas = this.root.querySelector('#shader');
-  fallback = this.root.querySelector('#local-flame');
-  local = localSurface(this.fallback);
   visible = false;
   clock = 0;
   running = false;
 
-  constructor(settings) {
-    const hero = this.root.closest('.hero');
-    hero.addEventListener('pointermove', event => {
-      if (!this.settings.follow || !this.running || this.grip?.moved) return;
+  constructor(root, paused) {
+    this.root = root;
+    this.eyes = root.querySelector('.eyes');
+    this.stoke = root.querySelector('.stoke');
+    this.canvas = root.querySelector('#shader');
+    this.fallback = root.querySelector('#local-flame');
+    this.local = localSurface(this.fallback);
+    this.props = { red: 1, green: 92 / 255, blue: 154 / 255, power: .75, halo: 1, flecks: 1 };
+    this.local?.update(this.props);
+
+    const follow = event => {
+      if (!this.running || this.grip?.moved || !event.currentTarget.contains(root)) return;
       const bounds = this.root.getBoundingClientRect();
       const x = Math.tanh((event.clientX - bounds.left) / bounds.width * 2 - 1);
       const y = Math.tanh((event.clientY - bounds.top) / bounds.height * 2 - 1);
       this.eyes.style.transform = `translate(${x * 17}%, ${y * 23}%)`;
-    });
+    };
     const center = () => { this.eyes.style.transform = ''; };
-    hero.addEventListener('pointerleave', center);
-    hero.addEventListener('pointercancel', center);
+    for (const region of document.querySelectorAll('.hero, .closing')) {
+      region.addEventListener('pointermove', follow);
+      region.addEventListener('pointerleave', center);
+      region.addEventListener('pointercancel', center);
+    }
     this.bindGestures();
     this.fallback.addEventListener('webglcontextlost', event => {
       event.preventDefault();
@@ -171,7 +177,7 @@ class FlameScene {
       this.local?.setTaps(this.taps);
       this.resize();
     });
-    this.update(settings);
+    this.setPaused(paused);
     new ResizeObserver(() => this.resize()).observe(this.fallback.parentElement);
     new IntersectionObserver(([entry]) => {
       this.visible = entry.isIntersecting;
@@ -305,43 +311,20 @@ class FlameScene {
     this.syncPlayback();
   }
 
-  update(settings) {
-    const previous = this.settings;
-    this.clock = this.seconds();
-    this.started = performance.now();
-    this.settings = settings;
-    const { tint, intensity, glow, embers, follow, speed, paused } = settings;
-    const rgb = parseInt(tint.slice(1), 16);
-    const red = (rgb >> 16) / 255;
-    const green = ((rgb >> 8) & 255) / 255;
-    const blue = (rgb & 255) / 255;
-    if (previous?.tint !== tint) {
-      const brightness = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-      const lighten = brightness < 0.5 ? (0.5 - brightness) / (1 - brightness) : 0;
-      const root = document.documentElement.style;
-      root.setProperty('--tint', tint);
-      root.setProperty('--accent', `color-mix(in srgb, ${tint}, white ${lighten * 100}%)`);
-    }
+  setPaused(paused) {
     this.root.classList.toggle('paused', paused);
-    if (!follow) this.eyes.style.transform = '';
-    this.props = {
-      red, green, blue, power: intensity / 100, halo: Number(glow), flecks: Number(embers),
-      speed: paused || !intensity ? 0 : speed,
-    };
-    this.local?.update(this.props);
-    // Stop the engine loop before updating a still frame so Shaders.com
-    // schedules the uniform changes as a single redraw.
+    this.props.speed = paused ? 0 : 1;
     this.syncPlayback();
     this.gpu?.update('flame', this.props);
   }
 
   seconds() {
     if (!this.running) return this.clock;
-    return this.clock + (performance.now() - this.started) * this.settings.speed / 1000;
+    return this.clock + (performance.now() - this.started) / 1000;
   }
 
   syncPlayback() {
-    const visible = this.visible && !document.hidden;
+    const visible = this.visible && !this.folded && !document.hidden;
     const moving = visible && this.props.speed > 0;
     if (moving !== this.running) {
       this.clock = this.seconds();
