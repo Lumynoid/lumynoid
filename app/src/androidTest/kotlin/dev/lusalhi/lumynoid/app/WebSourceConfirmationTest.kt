@@ -131,7 +131,9 @@ class WebSourceConfirmationTest {
                         val read = log.filterIsInstance<TaskEvent.ToolResult>().single {
                             it.taskId == id && it.outcome.sourceUrls == listOf(WebFixture.SOURCE)
                         }
-                        assertTrue("Stored result lost the tail", WebFixture.PAGE_TAIL in read.outcome.output)
+                        val whole = data.event(conversation.id, read.id) as TaskEvent.ToolResult
+                        assertTrue("Stored result lost its middle", WebFixture.LONG_BODY in whole.outcome.output)
+                        assertTrue("Stored result lost the tail", WebFixture.PAGE_TAIL in whole.outcome.output)
                     }
                 } finally {
                     coroutineContext.cancelChildren()

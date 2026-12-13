@@ -225,21 +225,23 @@ class ContextAssemblerTest {
         val call = ToolCall("read", "web_fixture", "{}")
         val request = ContextAssembler.capture(listOf(user("now", "lookup")), "now")
         request.append(requested("now", call))
-        val prefix = "x".repeat(4_095)
+        val prefix = "x".repeat(3_999)
         val source = "https://fixture.example/page?q=" + "s".repeat(4_300)
         val outcome = ToolOutcome(
             prefix + "😀" + "x".repeat(20_000), sourceUrls = listOf(source), truncationHint = TruncationHint.TEXT,
         )
         request.append(TaskEvent.ToolResult("result", "now", 2L, call.id, outcome))
 
-        val fitted = assertNotNull(request.fit(contextLimit = 3_000) { message ->
+        val fitted = assertNotNull(request.fit(contextLimit = 5_000) { message ->
             if (message.role == Role.TOOL) a("result ${message.toolCallId}: ${message.content}") else message
         })
         val displayed = fitted.messages.last().content
-        val (sourceLine, excerpt, marker) = displayed.split('\n')
+        val (sourceLine, start, marker, end, note) = displayed.split('\n')
         assertEquals("result read: Source URL: $source", sourceLine)
-        assertEquals(prefix, excerpt)
-        assertTrue(marker.contains("truncated"))
+        assertEquals(prefix, start)
+        assertEquals("[... 16,002 of 24,001 characters left out ...]", marker)
+        assertEquals("x".repeat(4_000), end)
+        assertEquals("[The full output was not saved in a file.]", note)
     }
 
     @Test
@@ -248,9 +250,9 @@ class ContextAssemblerTest {
         val unchanged = listOf(
             ToolOutcome("x".repeat(5_000)),
             ToolOutcome("""{ "content": "small", "sha256": "digest" }""", truncationHint = TruncationHint.FILE_CONTENT),
-            ToolOutcome("x".repeat(4_096), truncationHint = TruncationHint.TEXT),
-            ToolOutcome("{" + " ".repeat(5_000), truncationHint = TruncationHint.FILE_CONTENT),
-            ToolOutcome("""{"content":${"1".repeat(5_000)}}""", truncationHint = TruncationHint.FILE_CONTENT),
+            ToolOutcome("x".repeat(16_000), truncationHint = TruncationHint.TEXT),
+            ToolOutcome("{" + " ".repeat(40_000), truncationHint = TruncationHint.FILE_CONTENT),
+            ToolOutcome("""{"content":${"1".repeat(40_000)}}""", truncationHint = TruncationHint.FILE_CONTENT),
         )
         for (outcome in unchanged) {
             val result = TaskEvent.ToolResult("result", "now", 2L, call.id, outcome)

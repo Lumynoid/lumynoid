@@ -8,6 +8,7 @@ import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import dev.lusalhi.lumynoid.core.parseToolArguments
@@ -138,7 +139,8 @@ class ShellExecTest {
         assertEquals(0, outcome.exitCode)
         assertEquals(true, outcome.succeeded)
         assertEquals(command, outcome.target)
-        assertNull(outcome.truncationHint)
+        // Large output is saved and shortened by the runner, so the result carries all of it (AD-31).
+        assertEquals(TruncationHint.TEXT, outcome.truncationHint)
         val call = calls.single()
         assertEquals(bash(command), call.argv)
         assertEquals("/workspace", call.cwd)
@@ -723,7 +725,9 @@ class ShellExecTest {
     @Test
     fun largeOutputKeepsTheHeadAndTheTailWithAMarker() {
         val limit = ShellExecTool.OUTPUT_LIMIT
-        val total = 1_000_000
+        // AD-29: 1 MiB, half of it from each end.
+        assertEquals(OutputLimit(512 * 1024, 512 * 1024), limit)
+        val total = 2_000_000
         val bytes = ByteArray(total) { ('a' + (it / 1000) % 26).code.toByte() }
         val text = readLimited(ByteArrayInputStream(bytes), limit)
 
@@ -762,7 +766,7 @@ class ShellExecTest {
         assertEquals(0, result.code)
         assertTrue(result.output.endsWith("xEND\n") || result.output.endsWith("END\n"))
         assertTrue(result.output, "bytes of output omitted" in result.output)
-        assertTrue(result.output.length < 50_000)
+        assertTrue(result.output.length < 1024 * 1024 + 100)
     }
 
     @Test

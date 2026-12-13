@@ -275,7 +275,7 @@ class AttachmentRunnerTest {
         assertEquals(firstRequest, secondRequest.take(firstRequest.size))
         assertEquals(
             "look\n[Attached by the user, saved by the app in the workspace]\n- attachments/data.csv (text/csv, 48213 bytes)\n" +
-                "[shell_read_file reads text files up to 256 KiB; commands see them under /workspace/]",
+                "[shell_read_file reads text files in parts of up to 32 KiB; commands see them under /workspace/]",
             firstRequest.last().content,
         )
         assertEquals(LlmMessage(Role.ASSISTANT, "ok"), secondRequest[firstRequest.size])

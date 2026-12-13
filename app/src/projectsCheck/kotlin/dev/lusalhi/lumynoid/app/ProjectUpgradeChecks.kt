@@ -77,6 +77,7 @@ private class FixtureGraph(private val context: Context) : AutoCloseable {
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
         deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(context, id) },
         chatWorkspaces = UserlandRuntime.chatWorkspaces(context),
+        spills = UserlandRuntime.spills(context),
     )
     val runner: TaskRunner by lazy {
         TaskRunner(

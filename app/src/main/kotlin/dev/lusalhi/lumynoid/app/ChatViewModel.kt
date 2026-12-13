@@ -809,6 +809,9 @@ class ChatViewModel internal constructor(
 
     fun closeActionLog() { screen.value = Screen.CHAT }
 
+    /** One event with its whole output, for the opened entry of the log (AD-31). */
+    internal suspend fun event(conversationId: String, eventId: String): TaskEvent? = graph.data.event(conversationId, eventId)
+
     fun openConversation(id: String) {
         approvalFocus.value = null
         if (conversation.value.id != id) selectChat(savedChat(id))

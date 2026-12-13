@@ -97,6 +97,8 @@ class TaskRunner(
     private val attachmentPort: AttachmentPort? = null,
     /** Keeps the copies of attached pictures that models get (AD-33). Without it a picture is told to the model by its path only. */
     private val attachmentBlobs: AttachmentBlobPort? = null,
+    /** Keeps large outputs in files the model can read (AD-31). Without it the model gets the excerpt and no path. */
+    private val spills: SpillPort? = null,
 ) : ApprovalPort {
     /** A Skills-screen install of the plan its conversation staged. */
     private class SkillInstall(val planDigest: String)
@@ -1549,14 +1551,19 @@ class TaskRunner(
                 null
             }
             val modelCallId = if (failedSearch == null && model != null) original.call.id else null
-            val result = TaskEvent.ToolResult(
-                ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
-                modelCallId = modelCallId,
-                viaConversationGrant = permission == PermissionSource.CONVERSATION,
-                permissionSource = permission,
-                reminder = if (modelCallId == null) null else repeatReminder(task, original.call),
-            )
+            val reminder = if (modelCallId == null) null else repeatReminder(task, original.call)
+            lateinit var result: TaskEvent.ToolResult
             val recorded = withContext(NonCancellable) {
+                // The action already ran: a Stop during the file write must not lose its record.
+                val spillPath = if (modelCallId == null) null else spill(task, call.call.id, outcome)
+                result = TaskEvent.ToolResult(
+                    ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
+                    modelCallId = modelCallId,
+                    viaConversationGrant = permission == PermissionSource.CONVERSATION,
+                    permissionSource = permission,
+                    reminder = reminder,
+                    spillPath = spillPath,
+                )
                 if (!tryAppendAudit(task, result)) {
                     // Retry the audit, not an action already dispatched, on the model path and the audit-only path alike.
                     parkActiveTask(task)
@@ -1578,6 +1585,18 @@ class TaskRunner(
             round.completeCall()
         }
         return null
+    }
+
+    /** The path of the file that now holds a large output, or null when it is small or could not be saved, which never fails the task (AD-31). */
+    private suspend fun spill(task: Task, callId: String, outcome: ToolOutcome): String? {
+        if (!outcome.isLargeText) return null
+        val port = spills ?: return null
+        val scope = task.context.scope ?: return null
+        return try {
+            port.write(scope, task.request.conversationId, callId, outcome.output)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**

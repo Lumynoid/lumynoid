@@ -68,6 +68,9 @@ class AppGraph(private val application: Application) {
     /** Moves the files of a message into its workspace (AD-33). It needs no Linux runtime; the chat only offers files when the runtime exists. */
     private val attachmentPort = UserlandRuntime.attachments(application, io)
 
+    /** Files of large tool outputs (AD-31): the runner writes them and deleting a chat removes them. */
+    private val spills = UserlandRuntime.spills(application, io)
+
     /** Where picked files wait until the message is accepted; this run's own folder (AD-33). */
     internal val attachmentStaging = AttachmentStaging(application.cacheDir)
 
@@ -96,6 +99,7 @@ class AppGraph(private val application: Application) {
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
         deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(application, id, io) },
         chatWorkspaces = chatWorkspaces,
+        spills = spills,
         deleteProjectSchedules = { id -> scheduleManager.cancelAndDeleteForProject(id) },
         processes = { backgroundProcesses },
         // Only an existing runner can hold a grant; building one here would just give a fresh runner with none.
@@ -293,6 +297,8 @@ class AppGraph(private val application: Application) {
             zoneId = { ZoneId.systemDefault().id },
             attachmentPort = attachmentPort,
             attachmentBlobs = data.attachmentBlobs,
+            // Without the Linux runtime the model has no shell_read_file, so it gets no path to read.
+            spills = spills.takeIf { userland != null },
         ).also { approvalNotifications.observe(it, agentScope) }
     }
     val runner: TaskRunner get() = runnerHandle.value

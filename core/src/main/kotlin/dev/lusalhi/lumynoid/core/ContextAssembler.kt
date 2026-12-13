@@ -346,7 +346,7 @@ private fun List<LlmMessage>.withReasoningThatFits(spare: Long, allowed: Boolean
  */
 internal object AttachmentLine {
     const val HEADER = "[Attached by the user, saved by the app in the workspace]"
-    const val FOOTER = "[shell_read_file reads text files up to 256 KiB; commands see them under /workspace/]"
+    const val FOOTER = "[shell_read_file reads text files in parts of up to 32 KiB; commands see them under /workspace/]"
 
     fun of(message: TaskEvent.UserMessage): String {
         if (message.attachments.isEmpty()) return ""
@@ -431,9 +431,9 @@ internal fun ToolCall.forProvider(): ToolCall {
     return if (cleanName == name && cleanArguments == argsJson) this else copy(name = cleanName, argsJson = cleanArguments)
 }
 
-/** The reminder comes after the truncated content, so clipping a long result never cuts it. */
+/** The only way a result becomes a message. The reminder comes after the excerpt of a long result, so clipping never cuts it. */
 internal fun TaskEvent.ToolResult.toLlmMessage(): LlmMessage {
-    val content = TruncationPolicy.forModel(outcome)
+    val content = TruncationPolicy.forModel(this)
     return LlmMessage(Role.TOOL, if (reminder == null) content else content + "\n\n" + reminder, toolCallId = checkNotNull(modelCallId))
 }
 

@@ -337,6 +337,7 @@ internal fun Screens(
                                 title = state.title,
                                 onBack = viewModel::closeActionLog,
                                 onOpenArtifact = openArtifact,
+                                loadEvent = { eventId -> viewModel.event(id, eventId) },
                             )
                         }
                     }

@@ -24,6 +24,7 @@ import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretRef
+import dev.lusalhi.lumynoid.core.SpillPort
 import dev.lusalhi.lumynoid.core.StopReason
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -33,6 +34,9 @@ import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.TaskScheduleJson
 import dev.lusalhi.lumynoid.core.UnfinishedTask
+import dev.lusalhi.lumynoid.core.WorkspaceScope
+import dev.lusalhi.lumynoid.core.scope
+import dev.lusalhi.lumynoid.core.withExcerpt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -80,15 +84,18 @@ internal class RoomEventRepository(
 
     override suspend fun append(conversationId: String, event: TaskEvent) {
         val encoded = TaskEventJson.encode(event)
+        // The excerpt of a large tool output (AD-31), when the event with it fits a row; a huge target or source list may not.
+        val excerpt = (event as? TaskEvent.ToolResult)?.withExcerpt()
+            ?.takeIf { it !== event && TaskEventJson.encode(it).encodeToByteArray().size <= StoredEventBlob.MAX_INLINE_BYTES }
         // A UTF-16 code unit occupies at most three UTF-8 bytes.
-        val bytes = if (encoded.length > StoredEventBlob.MAX_INLINE_BYTES / 3) encoded.encodeToByteArray() else null
+        val bytes = if (excerpt != null || encoded.length > StoredEventBlob.MAX_INLINE_BYTES / 3) encoded.encodeToByteArray() else null
         var blob: EventBlobRef? = null
         val payload = try {
-            if (bytes != null && bytes.size > StoredEventBlob.MAX_INLINE_BYTES) {
+            if (bytes != null && (excerpt != null || bytes.size > StoredEventBlob.MAX_INLINE_BYTES)) {
                 withContext(io) {
                     val ref = blobs.write(conversationId, bytes)
                     blob = ref
-                    StoredEventBlob.encode(ref, event, encoded)
+                    if (excerpt != null) ExcerptRow.encode(excerpt, ref) else StoredEventBlob.encode(ref, event, encoded)
                 }
             } else {
                 encoded
@@ -134,8 +141,24 @@ internal class RoomEventRepository(
     override suspend fun history(conversationId: String): List<TaskEvent> =
         dao.events(conversationId).map { it.toEvent() }
 
-    suspend fun event(conversationId: String, eventId: String): TaskEvent? =
-        dao.event(conversationId, eventId)?.toEvent()
+    /**
+     * One event with its whole output. A large result whose blob is missing or damaged comes back as the log has it: with the excerpt
+     * and [dev.lusalhi.lumynoid.core.ToolOutcome.fullOutputChars] set.
+     */
+    suspend fun event(conversationId: String, eventId: String): TaskEvent? {
+        val row = dao.event(conversationId, eventId) ?: return null
+        val event = row.toEvent()
+        if (event !is TaskEvent.ToolResult || event.outcome.fullOutputChars == null) return event
+        return row.wholeEvent() ?: event
+    }
+
+    private suspend fun TaskEventEntity.wholeEvent(): TaskEvent? = try {
+        withContext(io) { ExcerptRow.blobOf(payload)?.let { readBlob(it, TOOL_RESULT) } }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
     override suspend fun unfinishedTasks(): List<UnfinishedTask> =
         dao.taskLastEvents().filter { row ->
@@ -161,11 +184,7 @@ internal class RoomEventRepository(
         if (StoredEventBlob.isEnvelope(payload)) {
             withContext(io) {
                 val blob = StoredEventBlob.decode(payload)
-                val encoded = blobs.read(conversationId, blob.ref)
-                check(StoredEventBlob.eventType(encoded) == blob.eventType)
-                TaskEventJson.decode(encoded).also {
-                    check(it.id == id && it.taskId == taskId && it.at == at)
-                }
+                readBlob(blob.ref, blob.eventType)
             }
         } else {
             TaskEventJson.decode(payload)
@@ -174,6 +193,19 @@ internal class RoomEventRepository(
         throw e
     } catch (_: Exception) {
         TaskEvent.Unknown(id, taskId, at)
+    }
+
+    /** The event a blob of this row holds. Throws when the blob is missing, damaged or another event's. */
+    private fun TaskEventEntity.readBlob(ref: EventBlobRef, eventType: String): TaskEvent {
+        val encoded = blobs.read(conversationId, ref)
+        check(StoredEventBlob.eventType(encoded) == eventType)
+        return TaskEventJson.decode(encoded).also {
+            check(it.id == id && it.taskId == taskId && it.at == at)
+        }
+    }
+
+    private companion object {
+        const val TOOL_RESULT = "tool_result"
     }
 }
 
@@ -294,6 +326,8 @@ internal class RoomConversationPort(
     private val deleteWhenIdle: suspend (String, suspend () -> Unit) -> Boolean,
     /** A plain chat's scratch workspace goes with the chat (AD-27); owned by `:userland`. */
     private val chatWorkspaces: ChatWorkspacePort,
+    /** A project chat's files of large outputs go with the chat, the rest of the project's workspace stays (AD-31). */
+    private val spills: SpillPort? = null,
     /** The chat's pending skill install plan goes with it (AD-21). */
     private val deleteSkillPlan: suspend (String) -> Unit = {},
     /** See [processPort]. */
@@ -399,11 +433,15 @@ internal class RoomConversationPort(
     }
 
     /**
-     * Blobs, then the chat's skill install plan and scratch tree, then the row. Keep the row discoverable for retry until its
-     * on-disk blobs, plan and scratch tree are gone: a failed step throws and leaves the row. A project chat has no scratch
-     * tree, so that step is a no-op for it; the shared package environment is never touched (AD-28).
+     * A project chat's output files, then blobs, then the chat's skill install plan and scratch tree, then the row. Keep the row
+     * discoverable for retry until all of them are gone: a failed step throws and leaves the row. The output files come first
+     * because a program can make them undeletable; the chat is then still whole. A project chat has no scratch tree, so that step is
+     * a no-op for it; the shared package environment is never touched (AD-28).
      */
     suspend fun deleteOwnedData(id: String) {
+        // A plain chat's files go with its scratch tree, and those of a project being deleted (no scope here) with its workspace.
+        val scope = workspace(id)?.scope(id)
+        if (scope is WorkspaceScope.Project) spills?.delete(scope, id)
         withContext(io) { blobs.deleteConversation(id) }
         deleteSkillPlan(id)
         chatWorkspaces.delete(id)

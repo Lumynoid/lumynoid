@@ -276,15 +276,16 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             null
         }
         Files.write(fixture.workspace.resolve("invalid.txt"), byteArrayOf(0xff.toByte()))
-        Files.write(fixture.workspace.resolve("large.txt"), ByteArray(256 * 1024 + 1))
+        Files.write(fixture.workspace.resolve("large.txt"), ByteArray(256 * 1024 + 1) { 'x'.code.toByte() })
         Files.createDirectory(fixture.workspace.resolve("src"))
         val text = "Halo, 世界\n"
         val reads = listOfNotNull(
             "../peer/secret.txt", secret.toString(), "link.txt", "linked-dir/secret.txt",
-            hardLinkPath, "invalid.txt", "large.txt", "src",
+            hardLinkPath, "invalid.txt", "src",
         )
         val runner = fixture.runner(buildMap {
             put("write", listOf(create("src/hello.txt", text), read("src/hello.txt")))
+            put("large", listOf(read("large.txt")))
             put("collision", listOf(create("src/hello.txt", "must not replace")))
             put("escape", listOf(create("linked-dir/new.txt", "must not create")))
             put("dangling", listOf(create("dangling.txt", "must not replace the link")))
@@ -302,6 +303,17 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertEquals(text, reply.getValue("content").jsonPrimitive.content)
         assertEquals(sha256(text), reply.getValue("sha256").jsonPrimitive.content)
         assertEquals(text, fixture.workspace.resolve("src/hello.txt").toFile().readText())
+
+        // A file over 256 KiB is read in parts, without the hash that only shell_replace_file needs (AD-31).
+        val large = fixture.submit(runner, "large")
+        assertTrue(fixture.terminal(large) is TaskEvent.TaskFinished)
+        val part = fixture.results(large).single()
+        assertEquals(true, part.succeeded)
+        val partReply = requireNotNull(parseToolArguments(part.output))
+        assertEquals("x".repeat(32 * 1024), partReply.getValue("content").jsonPrimitive.content)
+        assertEquals((256 * 1024 + 1).toString(), partReply.getValue("size").jsonPrimitive.content)
+        assertEquals((32 * 1024).toString(), partReply.getValue("nextOffset").jsonPrimitive.content)
+        assertTrue("sha256" !in partReply)
 
         for (scenario in listOf("collision", "escape", "dangling", "unpaired") + reads.indices.map { "read-$it" }) {
             val task = fixture.submit(runner, scenario)

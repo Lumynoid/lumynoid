@@ -446,6 +446,25 @@ interface AttachmentPort {
     suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>)
 }
 
+/**
+ * Keeps large tool outputs in files of the task's workspace, so the model can read what its excerpt leaves out (AD-31). Implemented
+ * by `:userland` without the Linux runtime. The files are copies: the log has the whole output, and the agent may change or delete
+ * them. A link is never followed.
+ */
+interface SpillPort {
+    /**
+     * Writes all of [text] to the file of [callId] and returns its path as commands and the file tools name it, under `/workspace`.
+     * Null when it could not be written; nothing is left behind then.
+     */
+    suspend fun write(scope: WorkspaceScope, conversationId: String, callId: String, text: String): String?
+
+    /**
+     * Deletes the files of [conversationId] in [scope] and no other chat's. Nothing to delete is fine, also when a link or a file
+     * sits where the folder would be. Throws when the files exist and cannot be deleted, so the caller can try again.
+     */
+    suspend fun delete(scope: WorkspaceScope, conversationId: String)
+}
+
 /** Day of week for [TaskSchedule.Weekly], persisted as snake_case `@SerialName` (AD-16, AD-19). */
 @Serializable
 enum class ScheduleDayOfWeek(val wireName: String) {

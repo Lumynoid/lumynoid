@@ -103,13 +103,13 @@ fun interface ToolSessionRelease {
 @Serializable
 data class ToolArtifact(val path: String, val mediaType: String)
 
-/** How model context may shorten a tool result. Stored output is always unchanged. */
+/** How model context may shorten a tool result. The log always keeps the whole output. */
 @Serializable
 enum class TruncationHint {
-    /** Clip the `content` string in a JSON object, retaining the other fields. */
+    /** A JSON object with a file's `content`. The tool reads in parts itself; only an older version's whole-file read is clipped. */
     @SerialName("file_content") FILE_CONTENT,
 
-    /** Clip a plain-text result. */
+    /** Plain text. A large one is kept in a workspace file and the model gets its start and end (AD-31). */
     @SerialName("text") TEXT,
 }
 
@@ -125,6 +125,11 @@ data class ToolOutcome(
     val truncationHint: TruncationHint? = null,
     /** Null when the tool did not record whether its operation succeeded (including legacy results). */
     val succeeded: Boolean? = null,
+    /**
+     * Set by the app, never by a tool, when [output] is only the excerpt of a large output: the length of the whole output in
+     * UTF-16 units. The whole output is then stored apart from the log's row (AD-19, AD-31).
+     */
+    val fullOutputChars: Int? = null,
 )
 
 interface Tool {

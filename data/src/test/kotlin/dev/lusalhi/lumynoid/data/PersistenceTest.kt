@@ -213,7 +213,8 @@ class PersistenceTest {
         )
         val tail = "END OF FULL TOOL OUTPUT"
         val source = "https://fixture.example/full-page"
-        val outcome = ToolOutcome("界".repeat(90_000) + tail, sourceUrls = listOf(source), truncationHint = TruncationHint.TEXT)
+        // Without a hint the model gets all of it, so the row has no excerpt and reading the log reads the blob.
+        val outcome = ToolOutcome("界".repeat(90_000) + tail, sourceUrls = listOf(source))
         val result = TaskEvent.ToolResult("result", "t", 3L, call.id, outcome)
         events.append(c.id, requested)
         events.append(c.id, result)

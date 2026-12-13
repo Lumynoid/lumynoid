@@ -52,6 +52,7 @@ import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.SHELL_RULE_KEY
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
+import dev.lusalhi.lumynoid.core.ToolOutputLimits
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import dev.lusalhi.lumynoid.core.ruleKeyOf
@@ -511,7 +512,10 @@ internal fun ActivityCard(
                     if (preview.isNotEmpty()) add(FieldItem(stringResource(R.string.tool_field_output), preview, maxHeight = 240.dp))
                 }
                 FieldGroup(items)
-                if (outcome != null && preview.length < outcome.output.length) NoteText(stringResource(R.string.tool_output_preview))
+                if (outcome != null && preview.length < outcome.outputLength) {
+                    val length = Formatters.formatCount(outcome.outputLength.toLong(), Locale.getDefault())
+                    NoteText(stringResource(R.string.tool_output_preview, length))
+                }
             }
         }
     }
@@ -756,6 +760,7 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "skillMarketplace" -> R.string.tool_field_skill_marketplace
     "skillSkippedParts" -> R.string.tool_field_skill_skipped_parts
     "offset" -> R.string.tool_field_offset
+    "limit" -> R.string.tool_field_limit
     "skillAccountReads" -> R.string.tool_field_skill_account_reads
     "financialAsset" -> R.string.tool_field_financial_asset
     "financialAmount" -> R.string.tool_field_financial_amount
@@ -810,4 +815,5 @@ internal val SHELL_PROCESS_START_SUMMARY_FIELDS = setOf("command", "directory", 
 /** A removal shows on the card face every package it purges, the space it frees and the shared environment it changes. */
 internal val PACKAGE_REMOVE_SUMMARY_FIELDS =
     linkedSetOf("ecosystem", "location", "packages", "alsoRemoved", "interpreterOrphans", "freedBytes", "environment")
-private const val OUTPUT_PREVIEW_LENGTH = 4_096
+/** The beginning a card shows; a large output's excerpt starts with as much of it (AD-31). */
+private const val OUTPUT_PREVIEW_LENGTH = ToolOutputLimits.EXCERPT_PART_CHARS

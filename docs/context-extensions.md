@@ -2,17 +2,37 @@
 
 `ContextAssembler` builds each model request from pinned instructions and complete conversation turns. It projects tool results into messages before estimating prompt size or dropping older turns. The request may contain a shortened result; the event log and **Log** details always keep the full output.
 
-Live tool calls and results add only their model messages to the current turn. Truncation policies receive the full outcome at projection time; after that, the event log is the source for the original output.
+Live tool calls and results add only their model messages to the current turn. The text of a result is always made from its excerpt form and `ToolResult.spillPath`, so a running task, a restored one and every later task send the same text.
+
+## Large tool output (story 13.1)
+
+A `TEXT` output of more than 16,000 UTF-16 code units, which includes every `shell_exec` output of that size, is handled in three places (AD-31):
+
+1. `TaskRunner` saves all of it with `SpillPort` in `/workspace/.lumynoid/output/<conversationId>/<callId>.txt` before it records the result, and puts the path in `ToolResult.spillPath`. The path stays null when the file could not be written; that never fails the task.
+2. `ToolResult.withExcerpt()` is the only place that shortens: the first and last 4,000 code units, never half of a surrogate pair, with the number left out between them. `ToolOutcome.fullOutputChars` marks an output that is an excerpt. `TruncationPolicy` adds the line with the path:
+
+   ```
+   <first 4,000 characters>
+   [... 292,000 of 300,000 characters left out ...]
+   <last 4,000 characters>
+   [Full output: /workspace/.lumynoid/output/<conversationId>/<callId>.txt. Read it in parts with shell_read_file.]
+   ```
+
+3. `:data` stores the whole event as a blob, and the row has the event with the excerpt. `observe` and `history` never read that blob; only `LumynoidData.event()` does, for the one result the user opens in **Log**. When the blob is missing, `event()` returns the excerpt.
+
+The file is a copy for the model: the agent may change or delete it. It goes with its chat. The app never writes or deletes it through a link.
+
+`shell_read_file` takes optional `offset` and `limit` in bytes. One call returns at most 32 KiB of whole characters with the file's `size`, and `nextOffset` when more follows. A file of up to 256 KiB also gets the `sha256` that `shell_replace_file` needs.
 
 ## Epic 5: web tool output
 
-Return the complete captured result in `ToolOutcome.output` and use `ToolOutcome.truncationHint` to tell `TruncationPolicy` where it may shorten a copy for the model:
+Return the complete captured result in `ToolOutcome.output` and use `ToolOutcome.truncationHint` to say how a copy for the model may be shortened:
 
-- `TEXT` accepts plain text, such as extracted page text. Put exact source URLs in `ToolOutcome.sourceUrls`; the model gets them separately from the text excerpt, and the action log shows them alongside the full output.
-- `FILE_CONTENT` accepts a JSON object with a string `content` field, as returned by `shell_read_file`. The model gets valid JSON; `sha256` still describes the full file, not the excerpt.
+- `TEXT` accepts plain text, such as extracted page text or command output, and gets the excerpt described above. Put exact source URLs in `ToolOutcome.sourceUrls`; the model gets them separately from the text excerpt, and the action log shows them alongside the full output.
+- `FILE_CONTENT` accepts a JSON object with a string `content` field, as returned by `shell_read_file`, which reads in parts itself, so it is never saved or shortened. Only a result of an older version with more than 32 KiB of `content` is cut to its first 32 KiB, with `size` and `nextOffset` added. The model gets valid JSON; `sha256` describes the full file.
 - `null` means no result-level shortening. The enclosing turn still counts toward the budget and can be dropped if it is historical.
 
-Both policies keep up to 4,096 UTF-16 code units without splitting a surrogate pair and append a marker when they omit content. If the web tool needs another structured format, add a hint and matching policy in `:core`; don't shorten the stored outcome or apply `TEXT` to serialized JSON. Keep the tool call/result pair intact even when the projected result is shortened. If the required context is still too large, the existing context-limit failure applies.
+If the web tool needs another structured format, add a hint and matching policy in `:core`; don't shorten the stored outcome or apply `TEXT` to serialized JSON. Keep the tool call/result pair intact even when the projected result is shortened. If the required context is still too large, the existing context-limit failure applies.
 
 ## Epic 6: skill folders and the skill index
 
@@ -117,7 +137,7 @@ A user message may carry files (AD-33). `TaskRequest.attachments` holds the stag
 ```
 [Attached by the user, saved by the app in the workspace]
 - attachments/data.csv (text/csv, 48213 bytes)
-[shell_read_file reads text files up to 256 KiB; commands see them under /workspace/]
+[shell_read_file reads text files in parts of up to 32 KiB; commands see them under /workspace/]
 ```
 
 The last line is fixed text, so a later task with other tools does not change it. The file's content never enters the context unless the model reads it with a tool. A message of files only has no text before the block; its chat title is the first file name. `shell_show_file {path}` is read-only and needs no card: it checks that the path is a regular, single-linked workspace file and returns its path and size with one `ToolArtifact` of the type of its extension. The content does not go to the model.

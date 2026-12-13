@@ -16,6 +16,8 @@ import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.withExcerpt
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -91,7 +93,7 @@ class ActionLogTest {
             TaskEvent.UserMessage("u2", "current", 4L, Origin.User, "next question"),
         )
 
-        val fitted = requireNotNull(ContextAssembler.capture(events, "current", instructions).fit(contextLimit = 2_000))
+        val fitted = requireNotNull(ContextAssembler.capture(events, "current", instructions).fit(contextLimit = 12_000))
         // The app's base prompt comes first, then the project's instructions.
         assertTrue(fitted.messages.first().content.startsWith("You are Lumy"))
         val messages = fitted.messages.drop(1)
@@ -106,8 +108,8 @@ class ActionLogTest {
         val modelResult = Json.parseToJsonElement(reply.content).jsonObject
         val excerpt = modelResult.getValue("content").jsonPrimitive.content
         assertEquals(digest, modelResult.getValue("sha256").jsonPrimitive.content)
-        assertEquals(content.take(4_096), excerpt.substringBeforeLast('\n'))
-        assertTrue(excerpt.substringAfterLast('\n').contains("truncated"))
+        assertEquals(content.take(32 * 1024), excerpt)
+        assertEquals((32 * 1024).toString(), modelResult.getValue("nextOffset").jsonPrimitive.content)
 
         val storedOutput = requireNotNull(actions(events).single().outcome).output
         assertEquals(output, outputChunks(storedOutput).joinToString(""))
@@ -489,6 +491,50 @@ class ActionLogTest {
 
         val none = usageRows(listOf(usage("l1", 1), usage("l2", 2), TaskEvent.TaskFinished("end", "t", 5L))).single()
         assertEquals(ActionLogRow.Usage("usage-t", 2, null, null, null), none)
+    }
+
+    @Test
+    fun theChatShowsTheSameLineAfterTheAnswerOrTheErrorOnlyWhenTokensWereReported() {
+        val answered = listOf(
+            TaskEvent.UserMessage("u", "t", 1L, Origin.User, "hi"), usage("l1", 1, 20_000, 400, 19_000), usage("l2", 2, 100, 10),
+            TaskEvent.AssistantMessage("a", "t", 3L, "answer"), TaskEvent.TaskFinished("end", "t", 5L),
+        )
+        assertEquals(listOf("u", "a", "usage-t"), chatRows(answered).map { it.key })
+        assertEquals(usageRows(answered).single(), chatRows(answered).filterIsInstance<ChatRow.Usage>().single().usage)
+
+        val failed = listOf(usage("l1", 1, 5), TaskEvent.TaskFailed("end", "t", 3L, FailureReason.NETWORK))
+        assertEquals(listOf("end", "usage-t"), chatRows(failed).map { it.key })
+
+        val unreported = listOf(usage("l1", 1), TaskEvent.AssistantMessage("a", "t", 3L, "answer"), TaskEvent.TaskFinished("end", "t", 5L))
+        assertEquals(listOf("a"), chatRows(unreported).map { it.key })
+        // The text shows a cache count only beside the input count, so alone it would be a line without tokens.
+        val cachedOnly = listOf(usage("l1", 1, cached = 50), TaskEvent.TaskFailed("end", "t", 3L, FailureReason.NETWORK))
+        assertEquals(listOf("end"), chatRows(cachedOnly).map { it.key })
+        val outputOnly = listOf(usage("l1", 1, output = 5), TaskEvent.TaskFailed("end", "t", 3L, FailureReason.NETWORK))
+        assertEquals(listOf("end", "usage-t"), chatRows(outputOnly).map { it.key })
+        // A task that is still running has no line yet.
+        assertEquals(listOf("a"), chatRows(listOf(usage("l1", 1, 5, 1), TaskEvent.AssistantMessage("a", "t", 3L, "part"))).map { it.key })
+    }
+
+    @Test
+    fun onlyTheOpenedLargeResultReadsItsWholeOutputAndAMissingCopyLeavesTheExcerpt() = runBlocking {
+        val output = "x".repeat(300_000)
+        val stored = result("res", "t", "read", ToolOutcome(output, truncationHint = TruncationHint.TEXT))
+        val excerpt = stored.withExcerpt()
+        val row = actions(listOf(requested("r1", "t", call("read")), excerpt)).single()
+        assertEquals(300_000, row.outcome?.outputLength)
+        assertEquals(DetailOutput.Loading, row.outcome.detailOutput())
+
+        val asked = mutableListOf<String>()
+        assertEquals(DetailOutput.Loaded(output), row.loadDetailOutput { asked += it; stored })
+        assertEquals(listOf("res"), asked)
+        for (gone in listOf(null, excerpt, TaskEvent.Unknown("res", "t", 2L))) {
+            assertEquals(DetailOutput.Loaded(excerpt.outcome.output, missing = true), row.loadDetailOutput { gone })
+        }
+
+        val small = actions(listOf(requested("r1", "t", call("read")), result("res", "t", "read", ToolOutcome("small")))).single()
+        assertEquals(DetailOutput.Loaded("small"), small.outcome.detailOutput())
+        assertEquals(DetailOutput.Loaded("small"), small.loadDetailOutput { error("a small result is in its row") })
     }
 
     @Test

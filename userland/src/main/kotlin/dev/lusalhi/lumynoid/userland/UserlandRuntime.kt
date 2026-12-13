@@ -9,6 +9,7 @@ import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.SkillFolderPort
+import dev.lusalhi.lumynoid.core.SpillPort
 import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
@@ -411,6 +412,12 @@ class UserlandRuntime internal constructor(
 
         internal fun attachments(workspaceRoot: Path, io: CoroutineDispatcher = Dispatchers.IO): AttachmentPort =
             Attachments(workspaceDirectories(workspaceRoot), io)
+
+        /** Keeps large tool outputs in a task's workspace (AD-31). Works without the runtime (any ABI) and never touches packages. */
+        fun spills(context: Context, io: CoroutineDispatcher = Dispatchers.IO): SpillPort = spills(workspaceRoot(context), io)
+
+        internal fun spills(workspaceRoot: Path, io: CoroutineDispatcher = Dispatchers.IO): SpillPort =
+            Spill(workspaceDirectories(workspaceRoot), io)
 
         /** Per-workspace package plans, keyed by workspace ID like the other roots. Never holds a package root since 9.9. */
         private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(LEGACY_PACKAGE_PLANS_DIRECTORY)

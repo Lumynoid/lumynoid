@@ -451,7 +451,7 @@
     <string name="tool_no_artifact">No output file was published.</string>
     <string name="tool_show_details">Show details</string>
     <string name="tool_hide_details">Hide details</string>
-    <string name="tool_output_preview">Only the beginning of this output is shown.</string>
+    <string name="tool_output_preview">Only the beginning of this output is shown. It has %1$s characters.</string>
     <string name="tool_field_value">%1$s: %2$s</string>
     <string name="tool_field_path">File path</string>
     <!-- History only: an argument of shell_run_script (removed in 9.11). -->
@@ -537,6 +537,7 @@
     <string name="tool_skill_part_output_styles">output styles</string>
     <string name="tool_skill_total_bytes">%1$s (%2$d bytes)</string>
     <string name="tool_field_offset">Offset</string>
+    <string name="tool_field_limit">Limit</string>
     <string name="tool_field_financial_asset">Asset</string>
     <string name="tool_field_financial_amount">Amount</string>
     <string name="tool_field_financial_destination">Destination</string>
@@ -640,6 +641,8 @@
     <string name="server_preview_unavailable_title">Can’t open this server</string>
     <string name="server_preview_not_running">This server is not running.</string>
     <string name="action_output_size">%1$d characters stored</string>
+    <string name="action_output_loading">Loading the full output…</string>
+    <string name="action_output_missing">The full output could not be read. Only its start and end are shown.</string>
     <string name="action_jump_end">Jump to end</string>
     <string name="action_jump_top">Back to top</string>
 

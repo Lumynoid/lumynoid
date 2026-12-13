@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolArtifact
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.ToolOutputLimits
 import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
@@ -22,6 +23,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.nio.charset.CharacterCodingException
@@ -43,9 +45,15 @@ internal class CodingTools(
         val toolName: String,
         val description: String,
         val risk: RiskAssessment,
+        /** The required string arguments. */
         vararg val keys: String,
+        /** The optional integer arguments with their smallest value. */
+        val integers: Map<String, Long> = emptyMap(),
     ) {
-        READ("shell_read_file", "Read a workspace UTF-8 file; returns content and SHA-256.", RiskAssessment.READ_ONLY, "path"),
+        READ("shell_read_file", "Read a workspace UTF-8 file of any size, at most 32 KiB per call. Returns content and the file's size " +
+            "in bytes. When more follows it also returns nextOffset: call again with offset set to that value to read on. offset and " +
+            "limit are in bytes. A file of up to 256 KiB also gets the sha256 that shell_replace_file needs.",
+            RiskAssessment.READ_ONLY, "path", integers = mapOf(OFFSET to 0L, LIMIT to 1L)),
         CREATE("shell_create_file", "Create a new workspace UTF-8 file without replacing an existing path.",
             RiskAssessment.LOCAL_WRITE, "path", "content"),
         REPLACE("shell_replace_file", "Replace a workspace file with approval and its current SHA-256.",
@@ -66,16 +74,23 @@ internal class CodingTools(
                     put("type", "string")
                     if (key == "content") put("maxLength", CODING_FILE_LIMIT)
                 })
+                for ((key, minimum) in operation.integers) put(key, buildJsonObject {
+                    put("type", "integer")
+                    put("minimum", minimum)
+                })
             })
             put("additionalProperties", false)
             put("required", JsonArray(operation.keys.map(::JsonPrimitive)))
         }
 
         override fun assess(args: JsonObject): RiskAssessment {
-            if (args.size != operation.keys.size) return RiskAssessment.DENIED
+            if (args.keys.any { it !in operation.keys && it !in operation.integers }) return RiskAssessment.DENIED
             for (key in operation.keys) {
                 val value = args[key] as? JsonPrimitive ?: return RiskAssessment.DENIED
                 if (!value.isString || !valid(key, value.content)) return RiskAssessment.DENIED
+            }
+            for ((key, minimum) in operation.integers) {
+                if (key in args && integerIn(args[key], minimum..Long.MAX_VALUE) == null) return RiskAssessment.DENIED
             }
             return operation.risk
         }
@@ -84,6 +99,7 @@ internal class CodingTools(
             for (key in operation.keys) {
                 if (key != "content") (args[key] as? JsonPrimitive)?.let { put(key, it) }
             }
+            for (key in operation.integers.keys) (args[key] as? JsonPrimitive)?.let { put(key, JsonPrimitive(it.content)) }
             // A refused path stays as the model wrote it, so the log shows what was asked.
             val path = (args["path"] as? JsonPrimitive)?.takeIf { it.isString && valid("path", it.content) }
             if (path != null) put("path", JsonPrimitive(CodingWorkspace.relativePath(path.content)))
@@ -96,7 +112,10 @@ internal class CodingTools(
             return withContext(io) {
                 try {
                     when (operation) {
-                        Operation.READ -> read(context, path)
+                        Operation.READ -> {
+                            val limit = args[LIMIT]?.jsonPrimitive?.long ?: Long.MAX_VALUE
+                            read(context, path, args[OFFSET]?.jsonPrimitive?.long ?: 0L, limit.coerceAtMost(MAX_READ).toInt())
+                        }
                         Operation.CREATE -> write(context, path, args.text("content"), null)
                         Operation.REPLACE -> write(context, path, args.text("content"), args.text("expectedSha256"))
                         Operation.SHOW -> show(context, path)
@@ -110,14 +129,32 @@ internal class CodingTools(
         }
     }
 
-    private suspend fun read(context: ToolContext, path: String): ToolOutcome = inWorkspace(context) { directory, _ ->
-        val bytes = workspace.readBounded(workspace.regularFile(directory, components(path)))
-        val output = buildJsonObject {
-            put("content", decodeUtf8(bytes))
-            put("sha256", sha256Hex(bytes))
+    /**
+     * The part of a file from byte [offset], at most [limit] bytes but always whole characters: an offset inside a character means
+     * that character, and a limit smaller than one still returns it. So following `nextOffset` always ends and joins to the file.
+     */
+    private suspend fun read(context: ToolContext, path: String, offset: Long, limit: Int): ToolOutcome =
+        inWorkspace(context) { directory, _ ->
+            val part = workspace.readPart(workspace.regularFile(directory, components(path)), offset, limit, MAX_CONTINUATION)
+            val bytes = part.bytes
+            var from = (offset - part.start).toInt()
+            while (from in 1..bytes.lastIndex && bytes[from].isUtf8Continuation()) from--
+            val rest = bytes.copyOfRange(from, bytes.size)
+            var length = minOf(limit, rest.size)
+            if (part.start + from + length < part.size) {
+                length = (length..rest.size).map { completeUtf8Length(rest, it) }.firstOrNull { it > 0 } ?: rest.size
+            }
+            val next = part.start + from + length
+            // Only a stray byte at the offset, which belongs to no character, leaves the next offset where this one was.
+            if (next < part.size && next <= offset) throw CodingReject(NOT_UTF8)
+            val output = buildJsonObject {
+                put("content", decodeUtf8(rest.copyOf(length)))
+                put("size", part.size)
+                if (next < part.size) put("nextOffset", next)
+                part.sha256?.let { put("sha256", it) }
+            }
+            ToolOutcome(output.toString(), target = path, truncationHint = TruncationHint.FILE_CONTENT, succeeded = true)
         }
-        ToolOutcome(output.toString(), target = path, truncationHint = TruncationHint.FILE_CONTENT, succeeded = true)
-    }
 
     /** Names one existing regular file for the user's card. The content never reaches the model (AD-33). */
     private suspend fun show(context: ToolContext, path: String): ToolOutcome = inWorkspace(context) { directory, _ ->
@@ -168,6 +205,17 @@ internal class CodingTools(
         /** The read-only tool that gives a file the user should get a card (AD-33). */
         const val SHOW_FILE = "shell_show_file"
 
+        const val NOT_UTF8 = "File is not valid UTF-8."
+
+        /** The optional arguments of a read, in bytes. */
+        const val OFFSET = "offset"
+        const val LIMIT = "limit"
+
+        const val MAX_READ = ToolOutputLimits.FILE_READ_BYTES.toLong()
+
+        /** The most bytes of a UTF-8 character after its first. */
+        const val MAX_CONTINUATION = 3
+
         val SHA256 = Regex("[0-9a-fA-F]{64}")
 
         fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
@@ -187,7 +235,7 @@ internal class CodingTools(
         fun decodeUtf8(bytes: ByteArray): String = try {
             bytes.decodeToString(throwOnInvalidSequence = true)
         } catch (_: CharacterCodingException) {
-            throw CodingReject("File is not valid UTF-8.")
+            throw CodingReject(NOT_UTF8)
         }
     }
 }

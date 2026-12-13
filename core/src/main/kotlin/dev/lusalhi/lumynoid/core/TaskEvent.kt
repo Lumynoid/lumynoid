@@ -191,6 +191,11 @@ sealed class TaskEvent {
         val reminder: String? = null,
         /** Why the call ran without a card; null when it ran under its own card or needed none (AD-7). */
         val permissionSource: PermissionSource? = null,
+        /**
+         * The file that holds the whole of a large output, as commands and the file tools name it (`/workspace/...`). Null when the
+         * output is small or the file could not be written (AD-31). The file is a copy for the model and may be gone.
+         */
+        val spillPath: String? = null,
     ) : TaskEvent() {
         /** [permissionSource], or for a result written before it existed, the chat permission. */
         val source: PermissionSource?
