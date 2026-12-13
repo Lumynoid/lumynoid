@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="12.8 4.0 74.4 99.4" width="372" height="497" role="img" aria-label="Lumynoid">
+<!-- Lumynoid mark. Colors follow the landing page tokens: flame = dark/signal (#ff5c9a), visor = text (light) / on-signal (dark), eyes = on-signal. -->
+<path d="M50,6C37.2,25.2 14.8,34.8 14.8,60.4C14.8,76.6 25.4,83.5 37.1,87.7C46.2,91 50.5,94.8 50,101.4C54,94.8 58,93.2 65.4,89.4C77.4,83.2 85.2,75 85.2,60.4C85.2,44.4 75.6,38 69.2,25.2C66,38 56.4,41.2 56.4,31.6C56.4,23.6 56.4,15.6 50,6Z" fill="#ff5c9a"/><path d="M40,55H60A10,10 0 0 1 60,75H40A10,10 0 0 1 40,55Z" fill="#2a0012"/><path d="M43,58A3,3 0 0 1 46,61V69A3,3 0 0 1 40,69V61A3,3 0 0 1 43,58Z" fill="#ffffff"/><path d="M57,58A3,3 0 0 1 60,61V69A3,3 0 0 1 54,69V61A3,3 0 0 1 57,58Z" fill="#ffffff"/>
+</svg>

@@ -10,17 +10,19 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Lumynoid">
   <meta property="og:title" content="Lumynoid · Open-source AI agent for Android">
-  <meta property="og:description" content="Build apps, search the web, and run Linux tools from one chat. Try a working star map before you install.">
-  <meta property="og:image" content="https://raw.githubusercontent.com/lusalhi/lumynoid/v0.6.0/design/logo/api-bot/icon-dark-512.png">
-  <meta property="og:image:alt" content="Lumynoid’s pink flame on a black app icon">
-  <meta property="og:image:width" content="512">
-  <meta property="og:image:height" content="512">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:description" content="Explore Lumynoid for Android. Try a lunar calendar, follow a NASA citation, and plan a nightly sky report.">
+  <meta property="og:image" content="art/lumynoid-share.jpg">
+  <meta property="og:image:alt" content="Lumynoid’s pink flame rising from an Android phone. Your AI agent. In your pocket.">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="art/lumynoid-share.jpg">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "MobileApplication",
       "name": "Lumynoid",
+      "image": "art/lumynoid-share.jpg",
       "applicationCategory": "ProductivityApplication",
       "operatingSystem": "Android 10 or newer (arm64-v8a)",
       "softwareVersion": "v0.6.0",
@@ -29,15 +31,18 @@
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
     }
   </script>
-  <link rel="icon" href="art/mark.svg" type="image/svg+xml">
+  <link rel="icon" href="art/favicon.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="art/lumy.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="art/touch-icon.png">
   <link rel="preload" as="image" href="art/nebula.webp">
   <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="tour.css">
   <script defer src="flame-shader.js"></script>
   <script defer src="flame.js"></script>
   <script defer src="art/stars.js"></script>
   <script defer src="sky.js"></script>
   <script defer src="site.js"></script>
+  <script defer src="tour.js"></script>
 </head>
 <body>
   <svg class="definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
@@ -53,16 +58,29 @@
       <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
       <symbol id="location" viewBox="0 0 24 24"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></symbol>
       <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11c0 5 4 9.2 8.5 11 4.5-1.8 8.5-6 8.5-11V5.5Z"/><path d="m8.5 11.5 2.5 2.6 4.8-4.7"/></symbol>
+      <symbol id="device" viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="3"/><path d="M11 18.5h2"/></symbol>
+      <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+      <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a16 16 0 0 0 0 20 16 16 0 0 0 0-20Z"/></symbol>
+      <symbol id="clock-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+      <symbol id="magnify" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 10.5h6m-3-3v6"/></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="link" viewBox="0 0 24 24"><path d="M9 15l6-6m-4-3 2-2a5 5 0 0 1 7 7l-2 2m-5 5-2 2a5 5 0 0 1-7-7l2-2"/></symbol>
+      <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     </defs>
   </svg>
 
   <header class="bar" id="top">
-    <a class="brand" href="#top"><img src="art/mark.svg" alt="" width="26" height="35">Lumynoid</a>
+    <a class="brand" href="#top"><img src="art/lumy.svg" alt="" width="26" height="35">Lumynoid</a>
     <nav aria-label="Main">
       <a href="#demo">Demo</a>
-      <a href="#inside">Inside</a>
-      <a href="#control">Privacy</a>
-      <a href="#faq">FAQ</a>
+      <a href="#tour">App tour</a>
+      <button type="button" popovertarget="sections" aria-controls="sections">More <svg aria-hidden="true"><use href="#chevron"/></svg></button>
+      <div id="sections" popover="auto">
+        <a href="#inside">Inside</a>
+        <a href="#control">Privacy</a>
+        <a href="#providers">Models</a>
+        <a href="#faq">FAQ</a>
+      </div>
     </nav>
     <a class="github" href="https://github.com/lusalhi/lumynoid" target="_blank" rel="noopener">
             <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" stroke="none"><path d="M12 .7a11.6 11.6 0 0 0-3.66 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.35-1.29-1.7-1.29-1.7-1.06-.72.08-.71.08-.71 1.16.08 1.78 1.19 1.78 1.19 1.04 1.78 2.72 1.26 3.38.96.1-.75.41-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.46-2.31 1.2-3.12-.12-.3-.52-1.48.12-3.07 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.19-1.19 3.19-1.19.65 1.59.24 2.77.12 3.07.75.81 1.2 1.85 1.2 3.12 0 4.47-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.21c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
@@ -156,7 +174,7 @@
                 <svg viewBox="0 0 48 14" fill="currentColor"><path d="M0 4q7-6 14 0l-7 9ZM16 12l11-11v11Z"/><rect x="31" y="3" width="15" height="9" rx="2" stroke="currentColor" fill="none"/><path d="M33 5h10v5H33zm14 1h1v3h-1z"/></svg>
               </div>
               <div class="conversation">
-                <div class="chat-title"><img src="art/mark.svg" alt="" width="20" height="27">Lumy<span>Example chat</span></div>
+                <div class="chat-title"><img src="art/lumy.svg" alt="" width="20" height="27">Lumy<span>Example chat</span></div>
                 <p class="request">Build an offline planetarium. Let me switch cities and see the sky change through the night.</p>
                 <p class="reply">I’ll use the Hipparcos catalog and build a map that works without a connection.</p>
                 <ol class="activity">
@@ -211,24 +229,89 @@
         </section>
     </div>
 
+    <section id="tour" aria-label="Android app tour">
+      <div class="wrap walkthrough">
+        <div class="tour-menu">
+          <p class="chapter"><svg aria-hidden="true"><use href="#device"/></svg>03 / In the app</p>
+          <div class="modes" role="tablist" aria-label="Explore a task" hidden>
+            <button type="button" role="tab" id="code-tab" aria-selected="true"><svg aria-hidden="true"><use href="#code"/></svg>Code</button>
+            <button type="button" role="tab" id="browse-tab" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#globe"/></svg>Browse</button>
+            <button type="button" role="tab" id="schedule-tab" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#clock-icon"/></svg>Automate</button>
+          </div>
+        </div>
+
+        <div class="example" role="tabpanel" aria-labelledby="code-tab">
+          <div class="captures">
+            <a href="art/screens/code.webp" class="capture">
+              <img loading="lazy" src="art/screens/code.webp" width="780" height="1547" alt="Lumy creates moon.html in chat and offers an offline preview.">
+            </a>
+            <a href="art/screens/offline.webp" class="capture">
+              <img loading="lazy" src="art/screens/offline.webp" width="780" height="1547" alt="Moon Dial running in Lumynoid’s Android preview with a date slider.">
+            </a>
+          </div>
+          <div class="story">
+            <h2>Build a tool.<br><em>See it run.</em></h2>
+            <p class="lede">Ask Lumy for a lunar calendar in one HTML file. Try this example and watch the Moon change through December.</p>
+            <div class="cta"><a href="moon.html" class="primary" id="try-moon"><svg aria-hidden="true"><use href="#play"/></svg>Try Moon Dial</a></div>
+          </div>
+        </div>
+
+        <div class="example" role="tabpanel" aria-labelledby="browse-tab" hidden>
+          <div class="captures">
+            <a href="art/screens/read.webp" class="capture">
+              <img loading="lazy" src="art/screens/read.webp" width="780" height="1547" alt="Lumy asks permission to read NASA’s Moon Facts page.">
+            </a>
+            <a href="art/screens/browse.webp" class="capture">
+              <img loading="lazy" src="art/screens/browse.webp" width="780" height="1547" alt="The answer explains the Moon’s rotation and cites NASA Science.">
+            </a>
+          </div>
+          <div class="story">
+            <h2>Ask why.<br><em>Check the facts.</em></h2>
+            <p class="lede">Why do we see the same side of the Moon? Follow Lumy’s answer back to the exact page it read on NASA’s site.</p>
+            <details class="source-check">
+              <summary><svg aria-hidden="true"><use href="#link"/></svg>Inspect citation</summary>
+              <p>“The Moon is rotating at the same rate that it revolves around Earth…”</p>
+              <a href="https://science.nasa.gov/moon/facts/" target="_blank" rel="noopener noreferrer">science.nasa.gov/moon/facts/ <svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
+            </details>
+          </div>
+        </div>
+
+        <div class="example" role="tabpanel" aria-labelledby="schedule-tab" hidden>
+          <div class="captures">
+            <a href="art/screens/schedule.webp" class="capture">
+              <img loading="lazy" src="art/screens/schedule.webp" width="780" height="1547" alt="The approval card for a sky report at 7 PM in Jakarta.">
+            </a>
+            <a href="art/screens/everyday.webp" class="capture">
+              <img loading="lazy" src="art/screens/everyday.webp" width="780" height="1547" alt="Android schedule editor set to run every day at noon GMT.">
+            </a>
+          </div>
+          <div class="story">
+            <h2>Make it a<br><em>nightly ritual.</em></h2>
+            <p class="lede">Plan a sky report for 7 PM in Jakarta (noon GMT). Try different days here without setting an alarm.</p>
+            <fieldset class="cadence">
+              <legend class="visually-hidden">Repeat the sample report</legend>
+              <label><input type="radio" name="cadence" value="everyday" checked>Daily</label>
+              <label><input type="radio" name="cadence" value="weekdays">Weekdays</label>
+              <label><input type="radio" name="cadence" value="weekends">Weekends</label>
+            </fieldset>
+            <p class="upcoming"><svg aria-hidden="true"><use href="#clock-icon"/></svg><output id="next-report"></output></p>
+          </div>
+        </div>
+        <p class="tour-note"><svg aria-hidden="true"><use href="#magnify"/></svg>Android screenshots · Tap to enlarge</p>
+        <noscript><p>See the <a href="art/screens/browse.webp">research chat</a> and <a href="art/screens/weekdays.webp">schedule editor</a>.</p></noscript>
+      </div>
+    </section>
+
     <section id="control">
       <div class="wrap split">
         <div>
-          <p class="chapter"><svg aria-hidden="true"><use href="#shield"/></svg>03 / Permissions</p>
-          <h2>Your key.<br><em>Your call.</em></h2>
-          <p class="lede">Your phone sends requests directly to Anthropic or an OpenAI-compatible provider. No Lumynoid server sits in between.</p>
-          <div class="route" aria-hidden="true">
-            <img loading="lazy" src="art/mark.svg" alt="" width="23" height="31">
-            <svg viewBox="0 0 154 72" preserveAspectRatio="none" aria-hidden="true">
-              <path d="M0 36h39C81 36 69 12 114 12h40M39 36C81 36 69 60 114 60h40"/>
-              <circle cx="4" cy="36" r="3"/><circle cx="150" cy="12" r="3"/><circle cx="150" cy="60" r="3"/>
-            </svg>
-            <div><span>Anthropic</span><span>OpenAI-compatible</span></div>
-          </div>
-          <p class="lede">Lumy asks before replacing a file and records your decision in the chat’s log. Try it here: add Reykjavík to the map or keep the original.</p>
+          <p class="chapter"><svg aria-hidden="true"><use href="#shield"/></svg>04 / Permissions</p>
+          <h2>Your files.<br><em>Your call.</em></h2>
+          <p class="lede">Lumy asks before replacing a file. Approve or decline the request. Your decision stays in the chat’s log.</p>
+          <p class="lede">Try it on the star map: add Reykjavík or keep the original four cities.</p>
         </div>
         <figure class="approval" id="edit">
-          <figcaption><img loading="lazy" src="art/mark.svg" width="20" height="27" alt="">Night Atlas<span>Example edit</span></figcaption>
+          <figcaption><img loading="lazy" src="art/lumy.svg" width="20" height="27" alt="">Night Atlas<span>Example edit</span></figcaption>
           <p class="request">Add Reykjavík to my star map.</p>
           <div class="patch">
             <p><svg aria-hidden="true"><use href="#file"/></svg>night-atlas.html</p>
@@ -247,10 +330,75 @@
       </div>
     </section>
 
+    <section id="providers">
+      <div class="wrap">
+        <div class="model-intro">
+          <p class="chapter"><svg aria-hidden="true"><use href="#orbit"/></svg>05 / AI providers</p>
+          <h2>Your key.<br><em>Your model.</em></h2>
+          <p class="lede">Your phone talks directly to the provider you choose. No Lumynoid server in between. Pick one to explore the model options.</p>
+        </div>
+        <div class="constellation">
+          <svg class="orbits" viewBox="0 0 600 500" fill="none" aria-hidden="true">
+            <ellipse cx="300" cy="250" rx="243" ry="191"/>
+            <ellipse cx="300" cy="250" rx="172" ry="139" stroke-dasharray="1 7"/>
+            <ellipse cx="300" cy="250" rx="282" ry="78" transform="rotate(-28 300 250)"/>
+            <ellipse cx="300" cy="250" rx="282" ry="78" transform="rotate(28 300 250)"/>
+            <path id="signal-path" pathLength="1" d="M300 250L177 85"/>
+          </svg>
+          <a href="art/screens/providers.webp" class="hub">
+            <img loading="lazy" src="art/lumy.svg" width="52" height="69" alt="">
+            <span>View setup <svg aria-hidden="true"><use href="#magnify"/></svg></span>
+          </a>
+          <fieldset class="networks" hidden>
+            <legend class="visually-hidden">Choose a provider to explore</legend>
+            <label data-point="177 85"><input type="radio" name="provider" value="openai" checked><span><img src="art/providers.svg#openai" width="32" height="32" loading="lazy" alt=""></span>OpenAI</label>
+            <label data-point="423 85"><input type="radio" name="provider" value="anthropic"><span><img src="art/providers.svg#anthropic" width="32" height="32" loading="lazy" alt=""></span>Anthropic</label>
+            <label data-point="543 250"><input type="radio" name="provider" value="gemini"><span><img src="art/providers.svg#gemini" width="32" height="32" loading="lazy" alt=""></span>Gemini</label>
+            <label data-point="423 415"><input type="radio" name="provider" value="custom"><span><svg aria-hidden="true"><use href="#link"/></svg></span>Custom URL</label>
+            <label data-point="177 415"><input type="radio" name="provider" value="groq"><span><img src="art/providers.svg#groq" width="32" height="32" loading="lazy" alt=""></span>Groq</label>
+            <label data-point="57 250"><input type="radio" name="provider" value="openrouter"><span><img src="art/providers.svg#openrouter" width="32" height="32" loading="lazy" alt=""></span>OpenRouter</label>
+          </fieldset>
+        </div>
+        <div class="provider-info" aria-live="polite" aria-atomic="true">
+          <noscript>Other options: <a href="https://platform.claude.com/keys/api-keys">Anthropic</a>, <a href="https://aistudio.google.com/apikey">Gemini</a>, <a href="https://console.groq.com/keys">Groq</a>, <a href="https://openrouter.ai/settings/keys">OpenRouter</a>, or a custom OpenAI-compatible URL.</noscript>
+          <div id="openai-info">
+            <h3>OpenAI</h3>
+            <p>Pick a GPT model for chat and coding, such as GPT-5 or GPT-5 mini. API billing is separate from a ChatGPT subscription.</p>
+            <a href="https://platform.openai.com/api-keys">Get an OpenAI key <svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
+          </div>
+          <div id="anthropic-info" hidden>
+            <h3>Anthropic</h3>
+            <p>Connect directly to Claude with an API key. Pick a Sonnet, Opus, or Haiku model available to your account.</p>
+            <a href="https://platform.claude.com/keys/api-keys">Get an Anthropic key <svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
+          </div>
+          <div id="gemini-info" hidden>
+            <h3>Google Gemini</h3>
+            <p>Use Gemini through Google’s OpenAI-compatible endpoint. Choose a Flash or Pro model in your catalog.</p>
+            <a href="https://aistudio.google.com/apikey">Get a Gemini key <svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
+          </div>
+          <div id="custom-info" hidden>
+            <h3>Custom URL</h3>
+            <p>Bring an OpenAI-compatible service. Enter its base URL, API key, and exact model ID in the app, then test the connection.</p>
+            <a href="art/screens/providers.webp" class="setup-shot">Find Custom URL in the app <svg aria-hidden="true"><use href="#magnify"/></svg></a>
+          </div>
+          <div id="groq-info" hidden>
+            <h3>Groq</h3>
+            <p>Run open models such as Llama 3.3 70B and GPT-OSS 120B on Groq’s infrastructure. Choose a model with tool support for agent tasks.</p>
+            <a href="https://console.groq.com/keys">Get a Groq key <svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
+          </div>
+          <div id="openrouter-info" hidden>
+            <h3>OpenRouter</h3>
+            <p>One key gives you a catalog across providers, including models from DeepSeek and Qwen. Availability and prices vary.</p>
+            <a href="https://openrouter.ai/settings/keys">Get an OpenRouter key <svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="install">
       <div class="wrap split">
         <div>
-          <p class="chapter"><svg aria-hidden="true"><use href="#download"/></svg>04 / Install guide</p>
+          <p class="chapter"><svg aria-hidden="true"><use href="#download"/></svg>06 / Install guide</p>
           <h2>Your first <em>chat.</em></h2>
           <ol class="steps" role="list">
             <li>
@@ -259,7 +407,7 @@
             </li>
             <li>
               <h3>Connect your AI provider</h3>
-              <p>Create an API key with <a href="https://platform.openai.com/api-keys">OpenAI</a>, <a href="https://platform.claude.com/keys/api-keys">Anthropic</a>, or <a href="https://openrouter.ai/settings/keys">OpenRouter</a>. Pick that provider in Lumynoid, paste your key, and select a model that supports tools.</p>
+              <p><a href="#providers">Choose a provider</a> and create an API key on its site. In Lumynoid, pick the same provider, paste your key, and select a model that supports tools.</p>
             </li>
             <li>
               <h3>Try a web search</h3>
@@ -293,7 +441,8 @@
           </details>
           <details>
             <summary>How does the demo work?</summary>
-            <p>The chat is an example, not a live AI session. The map runs in your browser and plots 832 catalog stars for the night of 12–13 December 2026. In Lumynoid, offline HTML previews need Android 11+ and JavaScript is off until you enable it for that preview.</p>
+            <p>These examples run in your browser. They don’t contact an AI model or set alarms. The app tour shows actual Android v0.6.0 screens with sample conversations. In the app, offline HTML previews need Android 11+ and JavaScript starts off.</p>
+            <p>Night Atlas plots 832 catalog stars on 12–13 December 2026. Moon Dial estimates December’s phases using a mean lunar cycle. Lunar textures: <a href="https://svs.gsfc.nasa.gov/4720/">NASA’s Scientific Visualization Studio</a>.</p>
             <p>Star data: ESA Hipparcos via <a href="https://heasarc.gsfc.nasa.gov/w3browse/all/hipparcos.html">NASA HEASARC</a>. Names: <a href="https://iau.org/WG280/WG280/Home.aspx">IAU Working Group on Star Names</a> (CC BY).</p>
           </details>
           <details>
@@ -327,7 +476,7 @@
 
   <footer>
     <div class="wrap">
-      <a class="brand" href="#top"><img loading="lazy" src="art/mark.svg" alt="" width="22" height="29">Lumynoid</a>
+      <a class="brand" href="#top"><img loading="lazy" src="art/lumy.svg" alt="" width="22" height="29">Lumynoid</a>
       <nav aria-label="Footer">
         <a href="https://github.com/lusalhi/lumynoid">GitHub</a>
         <a href="https://github.com/lusalhi/lumynoid/releases">Releases</a>
@@ -336,6 +485,14 @@
       </nav>
     </div>
   </footer>
+
+  <dialog id="viewer" aria-labelledby="viewer-title" closedby="any">
+    <form method="dialog">
+      <h2 id="viewer-title">Lumynoid · Android v0.6.0</h2>
+      <button autofocus aria-label="Close viewer"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    </form>
+    <div class="viewer-content"></div>
+  </dialog>
 
 </body>
 </html>
