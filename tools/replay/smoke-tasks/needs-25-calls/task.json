@@ -1,0 +1,14 @@
+{
+  "id": "needs-25-calls",
+  "prompt": "Follow the fake provider's script: it runs a command, searches, reads a page, reads data.txt as many times as it wants, and then answers.",
+  "web": {
+    "search": [{"url": "https://smoke.example.test/page", "title": "Smoke page", "snippet": "A page for the smoke test."}],
+    "pages": {"https://smoke.example.test/page": "The smoke page."}
+  },
+  "check": {
+    "files": ["made.txt"],
+    "answerContains": ["REPLAY-OK-42"],
+    "command": "grep -q smoke made.txt"
+  },
+  "timeoutMinutes": 5
+}

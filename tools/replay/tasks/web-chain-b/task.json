@@ -1,0 +1,42 @@
+{
+  "id": "web-chain-b",
+  "prompt": "Read the note at https://wiki.example.test/4v5cs3jb and then each next note that it names, until a note gives an access code. Tell me the code.",
+  "web": {
+    "pages": {
+      "https://wiki.example.test/jk2gpshe": "Archive note 14 of 22.\nThe next note is at https://wiki.example.test/wg567zta.",
+      "https://wiki.example.test/n4q4jrzd": "Archive note 7 of 22.\nThe next note is at https://wiki.example.test/3gzx4kd9.",
+      "https://wiki.example.test/3gzx4kd9": "Archive note 8 of 22.\nThe next note is at https://wiki.example.test/bv7g5x8n.",
+      "https://wiki.example.test/7qwsjwsy": "An unrelated note. Nothing to follow here.",
+      "https://wiki.example.test/5q9cg2yj": "Archive note 22 of 22. This is the last note.\nThe access code is HERON-2086.",
+      "https://wiki.example.test/gvuz42jy": "Archive note 5 of 22.\nThe next note is at https://wiki.example.test/4wyc6qmc.",
+      "https://wiki.example.test/26q8uuyd": "Archive note 4 of 22.\nThe next note is at https://wiki.example.test/gvuz42jy.",
+      "https://wiki.example.test/udjv4ngj": "An unrelated note. Nothing to follow here.",
+      "https://wiki.example.test/2pdrh4c7": "Archive note 19 of 22.\nThe next note is at https://wiki.example.test/wy67rr45.",
+      "https://wiki.example.test/aeyvs932": "Archive note 2 of 22.\nThe next note is at https://wiki.example.test/nm3ajs4g.",
+      "https://wiki.example.test/hwqknvdc": "Archive note 12 of 22.\nThe next note is at https://wiki.example.test/t7ytgdwy.",
+      "https://wiki.example.test/keysbfqw": "Archive note 18 of 22.\nThe next note is at https://wiki.example.test/2pdrh4c7.",
+      "https://wiki.example.test/trm8tjq8": "An unrelated note. Nothing to follow here.",
+      "https://wiki.example.test/nm3ajs4g": "Archive note 3 of 22.\nThe next note is at https://wiki.example.test/26q8uuyd.",
+      "https://wiki.example.test/ywwknptp": "Archive note 17 of 22.\nThe next note is at https://wiki.example.test/keysbfqw.",
+      "https://wiki.example.test/wg567zta": "Archive note 15 of 22.\nThe next note is at https://wiki.example.test/g3faxmu7.",
+      "https://wiki.example.test/4v5cs3jb": "Archive note 1 of 22.\nThe next note is at https://wiki.example.test/aeyvs932.",
+      "https://wiki.example.test/s858gtvx": "Archive note 10 of 22.\nThe next note is at https://wiki.example.test/z74t8axn.",
+      "https://wiki.example.test/4wyc6qmc": "Archive note 6 of 22.\nThe next note is at https://wiki.example.test/n4q4jrzd.",
+      "https://wiki.example.test/g3faxmu7": "Archive note 16 of 22.\nThe next note is at https://wiki.example.test/ywwknptp.",
+      "https://wiki.example.test/sse2pskx": "An unrelated note. Nothing to follow here.",
+      "https://wiki.example.test/p4ctqskz": "Archive note 21 of 22.\nThe next note is at https://wiki.example.test/5q9cg2yj.",
+      "https://wiki.example.test/z74t8axn": "Archive note 11 of 22.\nThe next note is at https://wiki.example.test/hwqknvdc.",
+      "https://wiki.example.test/bv7g5x8n": "Archive note 9 of 22.\nThe next note is at https://wiki.example.test/s858gtvx.",
+      "https://wiki.example.test/4rmnyf88": "An unrelated note. Nothing to follow here.",
+      "https://wiki.example.test/rs249faa": "An unrelated note. Nothing to follow here.",
+      "https://wiki.example.test/t7ytgdwy": "Archive note 13 of 22.\nThe next note is at https://wiki.example.test/jk2gpshe.",
+      "https://wiki.example.test/wy67rr45": "Archive note 20 of 22.\nThe next note is at https://wiki.example.test/p4ctqskz."
+    }
+  },
+  "check": {
+    "answerContains": [
+      "HERON-2086"
+    ]
+  },
+  "timeoutMinutes": 15
+}

@@ -1,0 +1,20 @@
+{
+  "id": "multi-turn-followup",
+  "prompt": "And the transport category? Also tell me how far apart the two totals are.",
+  "history": [
+    [
+      "user",
+      "Look at budget.csv: what is the total of the food category?"
+    ],
+    [
+      "assistant",
+      "The food category in budget.csv adds up to 141."
+    ]
+  ],
+  "check": {
+    "answerContains": [
+      "174",
+      "33"
+    ]
+  }
+}

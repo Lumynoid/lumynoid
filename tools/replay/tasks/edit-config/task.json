@@ -1,0 +1,8 @@
+{
+  "id": "edit-config",
+  "scope": "project",
+  "prompt": "In config.json change the port to 9090 and turn debug on. Keep every other setting exactly as it is.",
+  "check": {
+    "command": "python3 -c \"import json; c = json.load(open('config.json')); assert c == {'name': 'demo', 'port': 9090, 'debug': True, 'retries': 3, 'paths': {'data': './data', 'logs': './logs'}}, c\""
+  }
+}

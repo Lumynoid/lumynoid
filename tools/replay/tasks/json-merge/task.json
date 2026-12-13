@@ -1,0 +1,11 @@
+{
+  "id": "json-merge",
+  "scope": "project",
+  "prompt": "Merge users-a.json and users-b.json into one file users.json: a single list sorted by id. When an id is in both files, use the entry from users-b.json.",
+  "check": {
+    "files": [
+      "users.json"
+    ],
+    "command": "python3 -c \"import json; u = json.load(open('users.json')); assert [x['id'] for x in u] == [1, 2, 3, 4, 5, 6], u; d = {x['id']: x for x in u}; assert d[3]['email'] == 'cy@new.example' and d[4]['email'] == 'di@new.example' and d[1]['email'] == 'ada@old.example'\""
+  }
+}

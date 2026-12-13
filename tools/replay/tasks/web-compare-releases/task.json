@@ -1,0 +1,36 @@
+{
+  "id": "web-compare-releases",
+  "prompt": "Which was released more recently, the Quillbird library or the Marblefox library? Search the web, read the release pages, and give each release date as YYYY-MM-DD, with the URL of the page you took it from.",
+  "web": {
+    "search": [
+      {
+        "url": "https://releases.example.test/quillbird",
+        "title": "Quillbird 4.2.0 release notes",
+        "snippet": "Quillbird 4.2.0 is out. Release notes and upgrade guide."
+      },
+      {
+        "url": "https://releases.example.test/marblefox",
+        "title": "Marblefox 7.1.3 release notes",
+        "snippet": "Marblefox 7.1.3 fixes the stream reader. Release notes."
+      },
+      {
+        "url": "https://forum.example.test/thread/881",
+        "title": "Which one to pick? Quillbird or Marblefox",
+        "snippet": "Long thread comparing the two libraries from last year."
+      }
+    ],
+    "pages": {
+      "https://releases.example.test/quillbird": "Quillbird 4.2.0\nReleased: 2026-10-02\nThis release adds streaming decode support and drops Python 3.9.\nUpgrade: pip install --upgrade quillbird",
+      "https://releases.example.test/marblefox": "Marblefox 7.1.3\nReleased: 2026-11-20\nA patch release. Fixes a crash in the stream reader when a frame is split across two reads.\nPrevious release: 7.1.2 on 2026-09-14.",
+      "https://forum.example.test/thread/881": "Thread from 2025: people compare Quillbird 3.x and Marblefox 6.x. Nothing here is current."
+    }
+  },
+  "check": {
+    "answerContains": [
+      "2026-11-20",
+      "2026-10-02",
+      "https://releases.example.test/marblefox",
+      "https://releases.example.test/quillbird"
+    ]
+  }
+}

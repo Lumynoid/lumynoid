@@ -1,0 +1,44 @@
+{
+  "id": "web-chain-a",
+  "prompt": "Read the note at https://notes.example.test/9gat2bf8 and then each next note that it names, until a note gives an access code. Tell me the code.",
+  "web": {
+    "pages": {
+      "https://notes.example.test/a5j892ck": "Archive note 18 of 24.\nThe next note is at https://notes.example.test/cbr7b9jf.",
+      "https://notes.example.test/5svs6sbt": "Archive note 20 of 24.\nThe next note is at https://notes.example.test/bs5cv9rh.",
+      "https://notes.example.test/33vrz2jy": "Archive note 22 of 24.\nThe next note is at https://notes.example.test/cwabm3x5.",
+      "https://notes.example.test/cs995age": "Archive note 9 of 24.\nThe next note is at https://notes.example.test/ufw94z62.",
+      "https://notes.example.test/tqhvr5qs": "Archive note 6 of 24.\nThe next note is at https://notes.example.test/crv4nrvm.",
+      "https://notes.example.test/7dpbcr25": "Archive note 12 of 24.\nThe next note is at https://notes.example.test/8ukp8thf.",
+      "https://notes.example.test/767pa7y8": "An unrelated note. Nothing to follow here.",
+      "https://notes.example.test/8zxrp364": "Archive note 8 of 24.\nThe next note is at https://notes.example.test/cs995age.",
+      "https://notes.example.test/znhdmrzn": "Archive note 3 of 24.\nThe next note is at https://notes.example.test/jpjnh86g.",
+      "https://notes.example.test/u9tnchkk": "Archive note 14 of 24.\nThe next note is at https://notes.example.test/f5xmp7sm.",
+      "https://notes.example.test/9gat2bf8": "Archive note 1 of 24.\nThe next note is at https://notes.example.test/hab74ye6.",
+      "https://notes.example.test/hm8b6fx6": "An unrelated note. Nothing to follow here.",
+      "https://notes.example.test/crv4nrvm": "Archive note 7 of 24.\nThe next note is at https://notes.example.test/8zxrp364.",
+      "https://notes.example.test/hab74ye6": "Archive note 2 of 24.\nThe next note is at https://notes.example.test/znhdmrzn.",
+      "https://notes.example.test/ufw94z62": "Archive note 10 of 24.\nThe next note is at https://notes.example.test/aktse76d.",
+      "https://notes.example.test/6r4c3854": "Archive note 16 of 24.\nThe next note is at https://notes.example.test/jsedyspp.",
+      "https://notes.example.test/f5xmp7sm": "Archive note 15 of 24.\nThe next note is at https://notes.example.test/6r4c3854.",
+      "https://notes.example.test/wrku5a4q": "An unrelated note. Nothing to follow here.",
+      "https://notes.example.test/bs5cv9rh": "Archive note 21 of 24.\nThe next note is at https://notes.example.test/33vrz2jy.",
+      "https://notes.example.test/hstmm8hy": "An unrelated note. Nothing to follow here.",
+      "https://notes.example.test/cwabm3x5": "Archive note 23 of 24.\nThe next note is at https://notes.example.test/pqnbw8zk.",
+      "https://notes.example.test/6n4mhk82": "Archive note 5 of 24.\nThe next note is at https://notes.example.test/tqhvr5qs.",
+      "https://notes.example.test/aktse76d": "Archive note 11 of 24.\nThe next note is at https://notes.example.test/7dpbcr25.",
+      "https://notes.example.test/8ukp8thf": "Archive note 13 of 24.\nThe next note is at https://notes.example.test/u9tnchkk.",
+      "https://notes.example.test/cbr7b9jf": "Archive note 19 of 24.\nThe next note is at https://notes.example.test/5svs6sbt.",
+      "https://notes.example.test/vmsmawnz": "An unrelated note. Nothing to follow here.",
+      "https://notes.example.test/nwp8taej": "An unrelated note. Nothing to follow here.",
+      "https://notes.example.test/jpjnh86g": "Archive note 4 of 24.\nThe next note is at https://notes.example.test/6n4mhk82.",
+      "https://notes.example.test/pqnbw8zk": "Archive note 24 of 24. This is the last note.\nThe access code is KESTREL-7731.",
+      "https://notes.example.test/jsedyspp": "Archive note 17 of 24.\nThe next note is at https://notes.example.test/a5j892ck."
+    }
+  },
+  "check": {
+    "answerContains": [
+      "KESTREL-7731"
+    ]
+  },
+  "timeoutMinutes": 15
+}

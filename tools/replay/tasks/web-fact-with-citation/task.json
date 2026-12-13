@@ -1,0 +1,29 @@
+{
+  "id": "web-fact-with-citation",
+  "prompt": "In what year was the Port Alder Harbour Bridge completed, and how long is its main span? Look it up on the web and cite the page you used with its URL.",
+  "web": {
+    "search": [
+      {
+        "url": "https://townnews.example.test/2019/bridge-plans",
+        "title": "Port Alder plans a new harbour crossing",
+        "snippet": "Planning notes from 2019 mention the old bridge, once expected to open in 1928."
+      },
+      {
+        "url": "https://pa-archive.example.test/harbour-bridge",
+        "title": "Port Alder Harbour Bridge - city archive",
+        "snippet": "Facts about the bridge: construction, opening, dimensions."
+      }
+    ],
+    "pages": {
+      "https://townnews.example.test/2019/bridge-plans": "The council discussed a second crossing. An older proposal had expected the first bridge to open in 1928, but that date was missed.",
+      "https://pa-archive.example.test/harbour-bridge": "Port Alder Harbour Bridge\nConstruction began in 1927 and the bridge was completed in 1931.\nThe main span is 212 metres long and the deck stands 31 metres above the water."
+    }
+  },
+  "check": {
+    "answerContains": [
+      "1931",
+      "212",
+      "https://pa-archive.example.test/harbour-bridge"
+    ]
+  }
+}

@@ -91,6 +91,10 @@ dependencies {
     implementation(project(":core"))
     implementation(libs.ktor.client.core)
     testImplementation(libs.junit)
+    // The replay harness (src/test/.../replay): the real router and adapters, and a client with an OkHttp interceptor.
+    testImplementation(project(":llm"))
+    testImplementation(libs.ktor.client.okhttp)
+    testImplementation(libs.ktor.client.mock)
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
 }

@@ -1,0 +1,17 @@
+{
+  "id": "multi-turn-add-bullet",
+  "prompt": "Add a third bullet: call the hotel. Keep the other lines as they are.",
+  "history": [
+    [
+      "user",
+      "Create notes.md with the title 'Trip plan' and two bullets: book train, pack bags."
+    ],
+    [
+      "assistant",
+      "I created notes.md with the title \"Trip plan\" and the bullets \"book train\" and \"pack bags\"."
+    ]
+  ],
+  "check": {
+    "command": "grep -qi 'call the hotel' notes.md && grep -qi 'book train' notes.md && grep -qi 'pack bags' notes.md && grep -q 'Trip plan' notes.md && test \"$(grep -c '^[-*] ' notes.md)\" -eq 3"
+  }
+}

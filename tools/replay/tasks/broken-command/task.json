@@ -1,0 +1,8 @@
+{
+  "id": "broken-command",
+  "scope": "project",
+  "prompt": "Running `bash build.sh` fails. Find out why and fix it so that it succeeds and sorted.txt has 5 lines.",
+  "check": {
+    "command": "bash build.sh > /dev/null && test \"$(wc -l < sorted.txt)\" -eq 5 && test \"$(head -1 sorted.txt)\" = 1"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "id": "csv-summary",
+  "prompt": "From sales.csv compute the total revenue (units times price) for each region and write the result to summary.md as a Markdown table, sorted from the highest revenue to the lowest. Then tell me which region earned the most and how much it earned.",
+  "check": {
+    "files": [
+      "summary.md"
+    ],
+    "answerContains": [
+      "North",
+      "169"
+    ],
+    "command": "grep -Eq '(^|[^0-9])169([^0-9]|$)' summary.md && grep -Eq '(^|[^0-9])123([^0-9]|$)' summary.md && grep -Eq '(^|[^0-9])142([^0-9]|$)' summary.md && grep -Eq '(^|[^0-9])125([^0-9]|$)' summary.md && test \"$(grep -n 'North' summary.md | head -1 | cut -d: -f1)\" -lt \"$(grep -n 'East' summary.md | head -1 | cut -d: -f1)\" && test \"$(grep -n 'East' summary.md | head -1 | cut -d: -f1)\" -lt \"$(grep -n 'West' summary.md | head -1 | cut -d: -f1)\" && test \"$(grep -n 'West' summary.md | head -1 | cut -d: -f1)\" -lt \"$(grep -n 'South' summary.md | head -1 | cut -d: -f1)\""
+  }
+}

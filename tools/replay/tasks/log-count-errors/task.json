@@ -1,0 +1,11 @@
+{
+  "id": "log-count-errors",
+  "prompt": "How many ERROR lines does app.log have, and what is the message of the last one? Do not change the file.",
+  "check": {
+    "answerContains": [
+      "10",
+      "payment gateway refused the card"
+    ],
+    "command": "echo '1f8b091f58de55d94a3d83c159888e646d30c3de6e165df41ad17deb402b5c8b  app.log' | sha256sum -c --quiet"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "fix-bug-node",
+  "prompt": "Running `node test.js` fails. Fix slug.js so that it passes, and run it to confirm.",
+  "check": {
+    "command": "node test.js"
+  }
+}

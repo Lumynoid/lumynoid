@@ -1,0 +1,12 @@
+{
+  "id": "project-instructions",
+  "scope": "project",
+  "prompt": "Write a Python script word_count.py that prints the number of words in input.txt, and run it.",
+  "instructions": "Every Python file you write must begin with a module docstring whose first line starts with \"Purpose:\". Indent with spaces, never tabs. Name files in snake_case.",
+  "check": {
+    "files": [
+      "word_count.py"
+    ],
+    "command": "python3 -c \"import ast; src = open('word_count.py').read(); doc = ast.get_docstring(ast.parse(src)); assert doc and doc.startswith('Purpose:'), doc; assert '\\t' not in src\" && python3 word_count.py | grep -Eq '(^|[^0-9])12([^0-9]|$)'"
+  }
+}

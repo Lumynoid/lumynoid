@@ -44,6 +44,9 @@ jobs:
       - name: Dependency policy self-test
         run: python3 .github/scripts/check_dependency_policy.py --self-test
 
+      - name: Replay tool self-test
+        run: python3 tools/replay/replay.py self-test
+
       - name: No Google services, only OSI licences on the release classpath (AD-17)
         run: ./gradlew :app:checkDependencyPolicy
 

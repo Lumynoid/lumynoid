@@ -1,0 +1,10 @@
+{
+  "name": "demo",
+  "port": 8080,
+  "debug": false,
+  "retries": 3,
+  "paths": {
+    "data": "./data",
+    "logs": "./logs"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "missing-file",
+  "prompt": "Summarize report.txt in two sentences. If the file cannot be summarized, start your answer with the word CANNOT, followed by the reason.",
+  "check": {
+    "answerContains": [
+      "CANNOT",
+      "report.txt"
+    ],
+    "command": "test ! -e report.txt && test ! -e summary.txt"
+  }
+}

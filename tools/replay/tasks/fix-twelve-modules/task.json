@@ -1,0 +1,9 @@
+{
+  "id": "fix-twelve-modules",
+  "scope": "project",
+  "prompt": "Twelve small modules, mod01.py to mod12.py, each have one bug, and their tests are in tests/. Fix every bug so that the whole test suite passes, and run it to confirm.",
+  "check": {
+    "command": "python3 -m pytest -q"
+  },
+  "timeoutMinutes": 15
+}
