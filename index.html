@@ -58,6 +58,7 @@
       <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
       <symbol id="location" viewBox="0 0 24 24"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></symbol>
       <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11c0 5 4 9.2 8.5 11 4.5-1.8 8.5-6 8.5-11V5.5Z"/><path d="m8.5 11.5 2.5 2.6 4.8-4.7"/></symbol>
+      <symbol id="warning" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4m0 4h.01"/></symbol>
       <symbol id="device" viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="3"/><path d="M11 18.5h2"/></symbol>
       <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
       <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a16 16 0 0 0 0 20 16 16 0 0 0 0-20Z"/></symbol>
@@ -110,6 +111,7 @@
               <a href="#demo">Try the demo <svg aria-hidden="true"><use href="#down"/></svg></a>
             </div>
             <p class="release">v0.6.0 pre-release · Android 10+ · arm64 <a href="#install">Install guide</a></p>
+            <a class="safety-link" href="#safety"><svg aria-hidden="true"><use href="#warning"/></svg>Shell commands can affect other projects</a>
           </div>
           <div class="origin">
           <svg class="handset" aria-hidden="true" viewBox="0 0 420 108" fill="none">
@@ -308,7 +310,7 @@
         <div>
           <p class="chapter"><svg aria-hidden="true"><use href="#shield"/></svg>04 / Permissions</p>
           <h2>Your files.<br><em>Your call.</em></h2>
-          <p class="lede">Lumy asks before replacing a file. Approve or decline the request. Your decision stays in the chat’s log.</p>
+          <p class="lede">By default, Lumy asks before replacing a file. Approve or decline the request. Your decision stays in the chat’s log.</p>
           <p class="lede">Try it on the star map: add Reykjavík or keep the original four cities.</p>
         </div>
         <figure class="approval" id="edit">
@@ -412,6 +414,10 @@
             <p class="release">v0.6.0 pre-release · Android 10+ · arm64</p>
           </div>
         </div>
+        <aside id="safety" aria-labelledby="safety-title">
+          <h3 id="safety-title"><svg aria-hidden="true"><use href="#warning"/></svg>Review each command</h3>
+          <p>Shell commands aren’t confined to one workspace. They can read or change files in other Lumynoid projects and send private app data online. Keep sensitive data out of chat and avoid <strong>Always allow</strong> when working with files, web pages, or skills you don’t trust.</p>
+        </aside>
         <ol class="steps" role="list">
           <li>
             <h3>Choose a provider</h3>
@@ -498,7 +504,7 @@
           </a>
           <a href="https://github.com/Lumynoid/lumynoid/releases/tag/v0.6.0">Release notes<svg class="arrow" aria-hidden="true"><use href="#external"/></svg></a>
         </div>
-        <p class="release">v0.6.0 pre-release · 31.8 MiB · arm64 <a href="#verify">Verify APK</a></p>
+        <p class="release">v0.6.0 pre-release · 31.8 MiB · arm64 <span><a href="#verify">Verify APK</a> <a href="#safety">Safety tips</a></span></p>
       </div>
     </section>
   </main>
