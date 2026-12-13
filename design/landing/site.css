@@ -296,9 +296,8 @@ dd { color: #bcb7c9; margin-block-start: .45rem; font-size: clamp(.9rem, .78rem 
 .layers div:nth-child(odd) dd { margin-inline-start: auto; }
 
 /* A decision here changes the actual set of cities in Night Atlas. */
-#control, #install, footer { border-top: 1px solid var(--line); }
-#control, #install { padding-block: clamp(5rem, 10vw, 10rem); }
-#control { isolation: isolate; position: relative; }
+#control, #install, #faq, footer { border-top: 1px solid var(--line); }
+#control { isolation: isolate; position: relative; padding-block: clamp(5rem, 10vw, 10rem); }
 #control::before { opacity: .35; background-position: center; mask-image: radial-gradient(ellipse 50% 67% at 75% 50%, black, transparent); }
 .split { display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); gap: clamp(3rem, 8vw, 9rem); align-items: center; }
 .approval {
@@ -326,19 +325,73 @@ figcaption { padding-block-end: 1.25rem; border-block-end: 1px solid var(--line)
 .choices button[value="decline"], .result button { background: #27262e; }
 .result a { color: var(--accent); gap: .5rem; }
 
-/* Keep the route from the APK to a first prompt beside the questions it raises. */
-#install { background: #0d0c12; }
-#install .split { align-items: start; }
-#install .chapter + h2 { font-size: clamp(2.5rem, 1rem + 3.35vw, 4.8rem); }
-.steps { padding: 0; margin-top: 2.6rem; list-style: none; max-width: 26rem; }
-.steps li { position: relative; padding-inline-start: 3.3rem; }
-.steps li::before { content: counter(list-item, decimal-leading-zero); position: absolute; left: 0; top: .2rem; font: .85rem/1.5 var(--mono); color: var(--accent); }
-.steps li:not(:last-child) { padding-block-end: 1.75rem; }
-.steps li:not(:last-child)::after { content: ''; position: absolute; inset: 2.1rem auto .5rem .5rem; border-left: 1px solid #ff639f55; }
-.steps h3 { font-size: 1.17rem; letter-spacing: -.025em; }
-.steps p { color: #c0bdca; margin-block-start: .35rem; line-height: 1.6; text-wrap: pretty; }
-#faq { scroll-margin-block-start: 3rem; }
-#faq h2 { font-size: clamp(1.6rem, 1.1rem + 1vw, 2.1rem); letter-spacing: -.045em; margin-block-end: .65rem; }
+/* The guide shows the relevant controls; opening a crop reveals the whole screen. */
+#install, #faq { padding-block: clamp(5rem, 7vw, 8rem); }
+#install { background: radial-gradient(ellipse at 80% 0, #30142566, transparent 55%), #0d0c12; }
+.install-intro { display: flex; align-items: center; justify-content: space-between; gap: 2rem; }
+.install-intro .lede { max-inline-size: 49ch; }
+.install-actions { flex: none; text-align: center; }
+.install-actions .cta { margin: 0; }
+.steps {
+  padding: 0;
+  margin-block-start: clamp(3rem, 5vw, 5rem);
+  list-style: none;
+  counter-reset: step;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: clamp(1.5rem, 3.5vw, 3.75rem);
+}
+.steps li {
+  counter-increment: step;
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: auto auto 1fr auto;
+  grid-template-rows: subgrid;
+}
+.steps li::before {
+  content: counter(step, decimal-leading-zero);
+  display: block;
+  font: .85rem/1.5 var(--mono);
+  color: var(--accent);
+  background: linear-gradient(90deg, #ff639f77, var(--line)) right center / calc(100% - 2rem) 1px no-repeat;
+}
+.steps h3 { margin-block-start: 1rem; font-size: clamp(1.2rem, 1rem + .55vw, 1.55rem); letter-spacing: -.035em; line-height: 1.2; }
+.steps p { color: #c0bdca; margin-block-start: .65rem; line-height: 1.6; text-wrap: pretty; }
+.steps strong, .install-intro strong { color: var(--ink); font-weight: 600; }
+.steps .setup-shot {
+  display: block;
+  position: relative;
+  margin-block-start: 1.6rem;
+  border: 1px solid #ffffff30;
+  border-radius: 1.2rem;
+  background: #0a0a0a;
+  cursor: zoom-in;
+}
+.steps img { inline-size: 100%; block-size: auto; aspect-ratio: 1.45; object-fit: cover; object-position: center 36%; border-radius: inherit; }
+.steps li:nth-child(2) img { object-position: center 64%; }
+.steps li:last-child img { object-position: bottom; }
+.steps .setup-shot svg {
+  position: absolute;
+  inset: -.65rem -.45rem auto auto;
+  inline-size: 1.1rem;
+  block-size: 1.1rem;
+  padding: .52rem;
+  border: 1px solid #ffffff38;
+  border-radius: 50%;
+  background: #24202c;
+  color: var(--ink);
+}
+.steps .setup-shot:is(:hover, :focus-visible) { border-color: var(--accent); }
+.steps .setup-shot:is(:hover, :focus-visible) svg { background: var(--accent); color: var(--backdrop); }
+
+#faq .wrap { max-inline-size: 49rem; margin-inline: auto; inline-size: calc(100% - 2 * var(--gutter)); }
+#faq .chapter { justify-content: center; }
+#faq-title { text-align: center; font-size: clamp(2.35rem, 1rem + 3.5vw, 4.5rem); }
+.questions { --indent: 2.25rem; margin-block-start: clamp(2.25rem, 4vw, 4rem); border-top: 1px solid var(--line); }
+.questions summary { justify-content: start; gap: calc(var(--indent) - 1rem); padding-block: clamp(1.3rem, 2vw, 1.8rem); }
+.questions summary::after { order: -1; }
+.questions details[open] summary { color: var(--accent); }
+.questions details > :not(summary) { margin-inline-start: var(--indent); }
 #verify { scroll-margin-block-start: 6rem; }
 #digest { display: block; overflow-wrap: anywhere; font: .83rem/1.7 var(--mono); color: #ebd3f5; background: #060609; border: 1px solid var(--line); border-radius: .7rem; padding: .85rem 1rem; margin-block-end: 1.3rem; user-select: all; }
 .checker { display: grid; gap: .8rem; padding-bottom: 1.25rem; font-size: .94rem; }
@@ -445,10 +498,16 @@ footer .brand { font-size: 1.12rem; }
   .layers div::before, .layers div::after { content: none; }
   dt { font-size: 1.05rem; }
   dd { font-size: .87rem; margin-block-start: .25rem; }
-  #install, #control { padding-block: 4.25rem; }
-  #install .split { gap: 4rem; }
-  .steps { margin-top: 2rem; }
-  .steps li { padding-inline-start: 2.5rem; }
+  #install, #control, #faq { padding-block: 4.25rem; }
+  #install .wrap { margin-inline: auto; width: min(29rem, 100% - 2 * var(--gutter)); }
+  .install-intro { flex-direction: column; align-items: start; gap: 1.6rem; }
+  .install-actions { text-align: start; }
+  .install-actions .cta { justify-content: start; }
+  .install-actions .release { margin-block-start: 1rem; }
+  .steps { grid-template-columns: minmax(0, 1fr); row-gap: 2.75rem; }
+  .steps li { display: block; grid-row: auto; }
+  .steps .setup-shot { margin-block-start: 1.3rem; }
+  .questions { --indent: 1.85rem; }
   .release a, .tip a { font-size: .76rem; }
   #control::before { mask-image: radial-gradient(ellipse at 50% 65%, black, transparent); }
   .closing h2 { font-size: clamp(2.4rem, 8vw, 3.8rem); }

@@ -98,7 +98,10 @@
   const heading = document.querySelector('#viewer-title');
   const screenshotTitle = heading.textContent;
   const contents = viewer.querySelector('.viewer-content');
-  viewer.addEventListener('close', () => contents.replaceChildren());
+  viewer.addEventListener('close', () => {
+    // A queued close event can arrive after another screenshot has opened.
+    if (!viewer.open) contents.replaceChildren();
+  });
   for (const link of document.querySelectorAll('.capture, .hub, .setup-shot, #try-moon')) {
     link.addEventListener('click', event => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !viewer.showModal) return;
@@ -111,7 +114,7 @@
         heading.textContent = 'Moon Dial · Live example';
       } else {
         media = new Image(780, 1547);
-        media.alt = link.classList.contains('capture') ? link.querySelector('img').alt : 'Available AI providers on Lumynoid’s setup screen.';
+        media.alt = link.querySelector('img')?.alt || 'Available AI providers on Lumynoid’s setup screen.';
         heading.textContent = screenshotTitle;
       }
       media.src = link.href;
