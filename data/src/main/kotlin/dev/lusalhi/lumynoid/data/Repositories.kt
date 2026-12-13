@@ -123,7 +123,7 @@ internal class RoomEventRepository(
             event is TaskEvent.ApprovalRequested || event is TaskEvent.ApprovalResolved ||
             event is TaskEvent.ToolCallRejected || event is TaskEvent.ToolExecutionDenied ||
             event is TaskEvent.LlmRetry || event is TaskEvent.LlmUsage || event is TaskEvent.BudgetReached ||
-            event is TaskEvent.ContextLimitAdjusted
+            event is TaskEvent.ContextLimitAdjusted || event is TaskEvent.ContextCompacted
         ) {
             check(rowId != -1L) { "Cannot append required event to missing conversation: $conversationId" }
         }
@@ -489,13 +489,15 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
         dao.saveModel(
             ModelProfileEntity(
                 model.providerId, model.modelId, model.toolSupport(), model.contextLimit,
-                model.learnedContextLimit, model.manualContextLimit, model.imageSupport(),
+                model.learnedContextLimit, model.manualContextLimit, model.imageSupport(), model.maxOutputTokens,
             ),
         )
     }
 
     override suspend fun updateModelMetadata(model: ModelProfile) =
-        dao.updateModelMetadata(model.providerId, model.modelId, model.toolSupport(), model.contextLimit, model.imageSupport())
+        dao.updateModelMetadata(
+            model.providerId, model.modelId, model.toolSupport(), model.contextLimit, model.imageSupport(), model.maxOutputTokens,
+        )
 
     override suspend fun rejectTools(providerId: String, modelId: String) = dao.rejectTools(providerId, modelId)
 
@@ -523,7 +525,7 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
 
     private fun ModelProfileEntity.toProfile() = ModelProfile(
         providerId, modelId, supportsTools?.let { it > 0 }, contextLimit, learnedContextLimit, manualContextLimit,
-        supportsImages?.let { it > 0 },
+        supportsImages?.let { it > 0 }, maxOutputTokens,
     )
 
     private fun ProviderConfigEntity.toConfig() = ProviderConfig(

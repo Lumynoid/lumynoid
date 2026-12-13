@@ -24,6 +24,17 @@ The file is a copy for the model: the agent may change or delete it. It goes wit
 
 `shell_read_file` takes optional `offset` and `limit` in bytes. One call returns at most 32 KiB of whole characters with the file's `size`, and `nextOffset` when more follows. A file of up to 256 KiB also gets the `sha256` that `shell_replace_file` needs.
 
+## Summaries of long conversations (story 13.1, part 2)
+
+`ContextBudget` holds the numbers (AD-30, AD-31). With `W` the window of the active model, the reply reserve is `O = min(8192, W / 4)`, a request holds at most `W - O` tokens, and a summary starts once the whole context is above `max(min(0.8 W, W - O - 65536), 0.5 W)`.
+
+1. Before each model request `TaskRunner` asks `ContextRequest.planCompaction` what to summarize. The plan covers whole ended turns, and the rounds of the running task before its last unanswered round, and keeps the newest units up to 16 % of `W - O`. An ended turn that alone is larger than `W - O` is cut between two rounds and summarized in parts.
+2. The summary is asked of the chat's own model through `LlmPort.stream(ContextRequest)` with the same tool list as the task and `tool_choice` none, so the cached prefix is the same and no call can be made. Its output is capped at `min(O, 10 % W)` through `ContextRequest.maxOutputTokens`, which the router combines with the model's own limit by taking the smaller. It counts as a call (AD-26), streams nothing to the chat, and stops with Stop. The reply is kept up to `min(O, 10 % W)` tokens; a blank reply, a failed one or one that is not smaller than what it covers is refused and nothing is recorded.
+3. `TaskEvent.ContextCompacted` records the summary, the tasks it covers whole, the last covered event of a task it covers in part, and the estimates before and after. `ContextAssembler` applies the last such event in the same way from the log and in place, so a restart builds the same request. It places the summary after the pinned messages as an app-labelled `user` message, never `system` (AD-8).
+4. A refusal as too long that the router could not fix triggers one forced summary and one more request.
+
+`LlmPort.limits()` gives the active model and its window. Implement it only if your port knows them; the default is the 400,000-token window with no model. A port that wraps another should delegate with `LlmPort by inner` so that new members pass through.
+
 ## Epic 5: web tool output
 
 Return the complete captured result in `ToolOutcome.output` and use `ToolOutcome.truncationHint` to say how a copy for the model may be shortened:

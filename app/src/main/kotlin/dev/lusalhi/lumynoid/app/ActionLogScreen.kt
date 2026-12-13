@@ -233,6 +233,11 @@ private fun NoticeRow(event: TaskEvent) {
             if (event.saved) R.string.action_notice_limit_saved else R.string.action_notice_limit_task_only,
             event.modelId, Formatters.formatCount(event.tokens.toLong(), Locale.getDefault()),
         )
+        is TaskEvent.ContextCompacted -> stringResource(
+            R.string.action_notice_compacted,
+            Formatters.formatCount(event.estimateBefore.toLong(), Locale.getDefault()),
+            Formatters.formatCount(event.estimateAfter.toLong(), Locale.getDefault()),
+        )
         is TaskEvent.Unknown -> stringResource(R.string.action_notice_unknown)
         else -> return
     }

@@ -194,7 +194,7 @@ class ContextAssemblerTest {
             user("oversized", "two") + round("oversized", oversizedCall, "x".repeat(400)) +
             answer("oversized", "done") + user("recent", "three") + round("recent", recentCall, "found") +
             answer("recent", "here it is") + user("active", "four")
-        val fitted = assertNotNull(ContextAssembler.capture(events, "active", "rules").fit(contextLimit = withPrompt(160)))
+        val fitted = assertNotNull(ContextAssembler.capture(events, "active", "rules").fit(contextLimit = withPrompt(128)))
         assertEquals(
             listOf(
                 LlmMessage(Role.SYSTEM, "rules"), u("three"),
@@ -210,14 +210,14 @@ class ContextAssemblerTest {
     fun includesToolSchemasAndTheOutputReserveInTheBudget() {
         val schema = JsonObject(mapOf("description" to JsonPrimitive("x".repeat(160))))
         val request = ContextAssembler.capture(listOf(user("now", "x".repeat(180))), "now")
-        assertNotNull(request.fit(contextLimit = withPrompt(100)))
-        assertNull(request.copy(tools = listOf(ToolDefinition("lookup", "look up", schema))).fit(contextLimit = withPrompt(100)))
+        assertNotNull(request.fit(contextLimit = withPrompt(80)))
+        assertNull(request.copy(tools = listOf(ToolDefinition("lookup", "look up", schema))).fit(contextLimit = withPrompt(80)))
 
-        // This input fits the full 100-token window, but not the 80-token prompt budget.
+        // This input is 76 tokens, within the room of 80, and the next one is 93 tokens, over it: the reserve is not room.
         val fitsWithReserve = ContextAssembler.capture(listOf(user("now", "x".repeat(270))), "now")
         val tooLong = ContextAssembler.capture(listOf(user("now", "x".repeat(340))), "now")
-        assertNotNull(fitsWithReserve.fit(contextLimit = withPrompt(100)))
-        assertNull(tooLong.fit(contextLimit = withPrompt(100)))
+        assertNotNull(fitsWithReserve.fit(contextLimit = withPrompt(80)))
+        assertNull(tooLong.fit(contextLimit = withPrompt(80)))
     }
 
     @Test
@@ -348,10 +348,10 @@ class ContextAssemblerTest {
         return drop(1)
     }
 
-    /** The context limit that leaves the room [limit] gave before the base prompt took its share. */
-    private fun withPrompt(limit: Int): Int {
+    /** The smallest context limit whose request budget (`W - O`) holds the base prompt and [room] tokens more. */
+    private fun withPrompt(room: Int): Int {
         val chars = 32 + BasePrompt.render(emptyList(), BasePrompt.Setting()).length
-        return limit + (chars * 5 + 15) / 16
+        return ContextBudget.smallestWindowFor(room + (chars + 3) / 4)
     }
 
     @Test

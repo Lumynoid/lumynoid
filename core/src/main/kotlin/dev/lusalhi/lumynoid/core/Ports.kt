@@ -55,6 +55,8 @@ data class ModelProfile(
     val manualContextLimit: Int? = null,
     /** Whether the model takes images: null is not known yet and is tried; false is the catalog's word or a refusal (AD-33). */
     val supportsImages: Boolean? = null,
+    /** The most output a reply of this model may have, as the provider's model list says; null is not known (AD-30). */
+    val maxOutputTokens: Int? = null,
 ) {
     /** The limit requests to this model are fitted to (AD-30). */
     val contextWindow: ContextLimit get() = ContextLimit.of(contextLimit, learnedContextLimit, manualContextLimit)
@@ -176,6 +178,7 @@ data class CatalogModel(
     val supportsTools: Boolean? = null,
     val contextLimit: Int? = null,
     val supportsImages: Boolean? = null,
+    val maxOutputTokens: Int? = null,
 )
 
 sealed interface ModelListResult {

@@ -85,6 +85,11 @@ data class LlmRequest(
     /** Remaining provider requests for this reply, including the first attempt. */
     val maxAttempts: Int = Int.MAX_VALUE,
     val toolChoice: ToolChoice = ToolChoice.AUTO,
+    /**
+     * The most output the reply may have, in tokens, or null when the sender sets none. The router sets it from the model's catalog,
+     * the window and the size of the request; an adapter that has to send a limit (the Anthropic one) falls back to a fixed one (AD-30).
+     */
+    val maxOutputTokens: Int? = null,
 ) {
     /**
      * What the context assembler estimates this request to hold, in tokens; 0 for a request it did not assemble (AD-30). It
@@ -123,12 +128,33 @@ data class ContextRequest(
      * only and is never saved.
      */
     val taskImages: Map<ModelRef, ImageMode> = emptyMap(),
+    /**
+     * False for a summary request (AD-31): it holds every turn it was made for, so what the summary covers is exactly what the
+     * model was sent. A request that cannot is not assembled, and the router skips a candidate whose window is too small for it.
+     */
+    val mayDropTurns: Boolean = true,
+    /** The most output tokens the reply may have, when the request wants fewer than the model allows: a summary asks for [ContextBudget.summaryTokens] (AD-31). */
+    val maxOutputTokens: Int? = null,
 ) {
-    internal fun append(event: TaskEvent.ToolCallRequested, reasoning: Reasoning? = null) =
-        assembler.appendToCurrent(event.toLlmMessage().copy(reasoning = reasoning))
+    internal fun append(event: TaskEvent.ToolCallRequested, reasoning: Reasoning? = null) = assembler.appendRound(event, reasoning)
     /** Keeps an app instruction in place for the rest of the task, so the prefix of later requests only grows. */
-    internal fun appendInstruction(message: LlmMessage) = assembler.appendToCurrent(message)
-    internal fun append(event: TaskEvent.ToolResult) = assembler.appendToCurrent(event.toLlmMessage())
+    internal fun appendInstruction(message: LlmMessage) = assembler.appendNote(message)
+    internal fun append(event: TaskEvent.ToolResult) = assembler.appendResult(event)
+
+    /** What the whole context of this request is in tokens, nothing left out (AD-31). */
+    internal fun estimate(): Int = assembler.estimate(this)
+
+    /** The size the context would have after [event]; the prompt itself is not changed. */
+    internal fun estimateAfter(event: TaskEvent.ContextCompacted): Int = assembler.estimateAfter(this, event)
+
+    /** Where the wait for the next compaction starts: the size the chat's last compaction left the context at. */
+    internal val estimateAfterLastCompaction: Int? get() = assembler.estimateAfterLastCompaction
+
+    internal fun planCompaction(window: Int, instruction: LlmMessage): CompactionPlan? =
+        assembler.planCompaction(this, window, instruction)
+
+    /** Appended to the log first, then applied here, so a card that waits keeps this very request and sees the change (AD-31). */
+    internal fun applyCompaction(event: TaskEvent.ContextCompacted) = assembler.apply(event)
 
     /**
      * Null when even the mandatory context does not fit. Convert to transcript before sizing if needed. Pictures are a separate input:
@@ -247,10 +273,19 @@ sealed interface LlmChunk {
     data class Failed(val error: LlmError) : LlmChunk
 }
 
+/** The model a chat's requests go to first, and the window `W` of it (AD-30); the model is null when the port does not know one. */
+data class ActiveLimits(val model: ModelRef?, val window: Int)
+
 /** The only door to a language model. UI and schedulers never call it (AD-2). */
 fun interface LlmPort {
     fun stream(request: LlmRequest): Flow<LlmChunk>
 
     fun stream(request: ContextRequest): Flow<LlmChunk> =
         request.fit()?.let(::stream) ?: flowOf(LlmChunk.Failed(LlmError.ContextLimitExceeded))
+
+    /**
+     * The model that is active now and its window, which compaction sizes itself by, not a backup's (AD-30, AD-31). A port without
+     * models says 400,000 and names none.
+     */
+    suspend fun limits(): ActiveLimits = ActiveLimits(null, ContextAssembler.DEFAULT_CONTEXT_LIMIT)
 }

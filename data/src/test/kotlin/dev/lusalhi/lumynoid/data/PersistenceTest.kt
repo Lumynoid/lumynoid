@@ -9,6 +9,7 @@ import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.Attachment
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
+import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.CompletedTask
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.FailureReason
@@ -142,6 +143,38 @@ class PersistenceTest {
         assertEquals("world", (reopened[1] as TaskEvent.AssistantMessage).text)
         assertEquals(conversation.id, conversationPort(second.dao(), Clock { 20L }).latest()?.id)
         second.close()
+    }
+
+    @Test
+    fun aSummaryRecordedBeforeAClosedDatabaseStillShapesTheContextAfterItReopens() = runTest {
+        val file = folder.newFile("compacted.db")
+        val first = open(file)
+        val conversation = conversationPort(first.dao(), Clock { 10L }).create("hello")
+        val events = repository(first.dao())
+        events.createTask("t1", TaskRequest(Origin.User, conversation.id, "first question"), 10L, workspaceId = null)
+        events.append(conversation.id, TaskEvent.UserMessage("e1", "t1", 10L, Origin.User, "first question"))
+        events.append(conversation.id, TaskEvent.AssistantMessage("e2", "t1", 11L, "first answer"))
+        events.append(conversation.id, TaskEvent.TaskFinished("e3", "t1", 12L))
+        events.createTask("t2", TaskRequest(Origin.User, conversation.id, "second question"), 13L, workspaceId = null)
+        events.append(conversation.id, TaskEvent.UserMessage("e4", "t2", 13L, Origin.User, "second question"))
+        val compacted = TaskEvent.ContextCompacted(
+            "e5", "t2", 14L, "The user asked a first question.", listOf("t1"), partialTaskId = null, partialLastEventId = null,
+            estimateBefore = 90_000, estimateAfter = 12_000,
+        )
+        events.append(conversation.id, compacted)
+        first.close()
+
+        val second = open(file)
+        val log = repository(second.dao()).history(conversation.id)
+        second.close()
+
+        assertEquals(compacted, log.last())
+        // Every original event is still in the log; the request leaves the covered task out and carries the summary.
+        assertEquals(listOf("e1", "e2", "e3", "e4", "e5"), log.map { it.id })
+        val messages = requireNotNull(ContextAssembler.capture(log, "t2").fit(400_000)).messages.map { it.content }
+        assertFalse(messages.any { it == "first question" || it == "first answer" })
+        assertTrue(messages.any { it.endsWith(compacted.summary) })
+        assertTrue("second question" in messages)
     }
 
     /**

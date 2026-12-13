@@ -107,7 +107,7 @@ sealed class TaskEvent {
         get() = when (this) {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
             is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
-            is ProviderSwitched, is LlmUsage, is BudgetReached, is ContextLimitAdjusted -> true
+            is ProviderSwitched, is LlmUsage, is BudgetReached, is ContextLimitAdjusted, is ContextCompacted -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -231,6 +231,28 @@ sealed class TaskEvent {
         val tokens: Int,
         val saved: Boolean,
         val userLimit: Int? = null,
+    ) : TaskEvent()
+
+    /**
+     * The older part of the conversation was summarized, so later requests carry [summary] in its place (AD-31). Only the last one of a
+     * chat counts: it covers the one before it, so [coveredTaskIds] holds every task that ended and is covered whole. A task covered in
+     * part (the running one, or an ended one too big to go in one piece) is named by [partialTaskId] and the last event of the last
+     * round the summary covers; its user message always stays. Coverage is never an event order, because a message that was still
+     * queued can be recorded before a task that started earlier. The estimates are the whole context, in tokens, before and after.
+     * Holds the summary text, so it is never written to a log line.
+     */
+    @Serializable
+    @SerialName("context_compacted")
+    data class ContextCompacted(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        val summary: String,
+        val coveredTaskIds: List<String>,
+        val partialTaskId: String? = null,
+        val partialLastEventId: String? = null,
+        val estimateBefore: Int,
+        val estimateAfter: Int,
     ) : TaskEvent()
 
     /** A previously requested call was denied when its risk was checked again. Older logs only; new denials are results. */

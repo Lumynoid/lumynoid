@@ -48,6 +48,11 @@ internal sealed interface ChatRow {
         override val key get() = event.id
     }
 
+    /** The older part of the conversation was summarized here (AD-31); a tap on the marker opens the summary. */
+    data class Summary(val event: TaskEvent.ContextCompacted) : ChatRow {
+        override val key get() = event.id
+    }
+
     /** What a finished task used, worded as in the action log. Only for a task with a token count, which not every provider reports. */
     data class Usage(val usage: ActionLogRow.Usage) : ChatRow {
         override val key get() = usage.key
@@ -110,6 +115,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
             }
             is TaskEvent.BudgetReached -> add(ChatRow.LimitNotice(event))
             is TaskEvent.ContextLimitAdjusted -> if (event.userLimit != null) add(ChatRow.UserLimitNote(event))
+            is TaskEvent.ContextCompacted -> add(ChatRow.Summary(event))
             is TaskEvent.ApprovalRequested -> {
                 approvalRows[event.taskId] = size
                 add(ChatRow.Approval(event))
@@ -365,7 +371,7 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                 add(ActionLogRow.Notice(event, event.id))
             }
             is TaskEvent.ToolCallRejected, is TaskEvent.LlmRetry, is TaskEvent.BudgetReached,
-            is TaskEvent.ContextLimitAdjusted -> add(ActionLogRow.Notice(event, event.id))
+            is TaskEvent.ContextLimitAdjusted, is TaskEvent.ContextCompacted -> add(ActionLogRow.Notice(event, event.id))
             is TaskEvent.Unknown -> add(ActionLogRow.Notice(event, "unknown-$size"))
             else -> Unit
         }

@@ -87,9 +87,13 @@ receives it, so the active model and each backup get a request fitted to their o
 default limit is 400,000 tokens, or the model's own limit when that is smaller. If a provider
 refuses a request as too long, Lumynoid lowers that model's limit and sends the request once
 more. You can set a limit per model in the provider's edit form, also above 400,000. Long tool
-results are already shortened (see **Log** below); the oldest whole turns are dropped if needed. It keeps
-project instructions and the current turn and leaves 20% of the window free. If the required inputs
-still do not fit, the request is not sent. The full output remains in **Log**.
+results are already shortened (see **Log** below). Every request leaves room for the answer: a quarter of
+the window, and at most 8,192 tokens. Before the window fills (about 80% of it for a large window), the
+model of the chat summarizes the older part of the conversation. Later requests carry that summary and
+the newest turns word for word, and the chat shows a marker you can tap to read the summary. Every
+message stays in the chat and in **Log**. If a summary cannot be made, the oldest whole turns are
+dropped as before. Project instructions and the current turn are always kept; if they still do not
+fit, the request is not sent. The full output remains in **Log**.
 See [Extending model context](context-extensions.md) for the tool-output and instruction hooks.
 
 Coding actions require a model that supports structured tool calls. Lumynoid skips models known not

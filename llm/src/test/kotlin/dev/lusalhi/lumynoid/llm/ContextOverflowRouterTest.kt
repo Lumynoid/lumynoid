@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ContextAssembler
+import dev.lusalhi.lumynoid.core.ContextBudget
 import dev.lusalhi.lumynoid.core.ContextRequest
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
@@ -92,7 +93,7 @@ class ContextOverflowRouterTest {
         // 20 turns of 75,000 characters are 1.5 million characters: more than 400,000 tokens leave room for.
         fixture.router.stream(chat(turns = 20, chars = 75_000)).toList()
 
-        val budgetChars = 400_000 / 5 * 4 * 4
+        val budgetChars = ContextBudget.requestChars(400_000).toInt()
         assertTrue(fixture.engine.size(0) <= budgetChars + 2_000, "the request is fitted to 400k, not 1M: ${fixture.engine.size(0)}")
         assertTrue(fixture.engine.size(0) > budgetChars / 2)
     }
@@ -124,7 +125,7 @@ class ContextOverflowRouterTest {
         assertEquals(20_000, fixture.primary().learnedContextLimit)
         assertEquals(20_000, fixture.primary().contextWindow.tokens)
         assertTrue(fixture.engine.size(1) < fixture.engine.size(0))
-        assertTrue(fixture.engine.size(1) <= 20_000 * 16 / 5 + 2_000)
+        assertTrue(fixture.engine.size(1) <= ContextBudget.requestChars(20_000) + 2_000)
         // The order a collector sees: the refused call, the news about the limit, then the retry.
         val kinds = chunks.map { it::class.simpleName }
         assertTrue(kinds.indexOf("Routed") < kinds.indexOf("LimitLearned") && kinds.indexOf("LimitLearned") < kinds.lastIndexOf("Routed"))
@@ -153,8 +154,8 @@ class ContextOverflowRouterTest {
 
         assertEquals(LlmChunk.Done(), chunks.last())
         val learned = chunks.limitLearned()
-        // A request of about 50k tokens fits at least 62k tokens, so half is about 31k, and never 200k.
-        assertTrue(learned.tokens in 30_000..33_000, "${learned.tokens}")
+        // A request of about 50k tokens fits at least 58k tokens, so half is about 29k, and never 200k.
+        assertTrue(learned.tokens in 28_000..31_000, "${learned.tokens}")
         assertTrue(learned.saved)
         assertNull(learned.userLimit)
         assertEquals(learned.tokens, fixture.primary().learnedContextLimit)
@@ -186,7 +187,7 @@ class ContextOverflowRouterTest {
         assertEquals(LlmChunk.Done(), chunks.last())
         val learned = chunks.limitLearned()
         assertFalse(learned.saved)
-        assertTrue(learned.tokens in 30_000..33_000, "${learned.tokens}")
+        assertTrue(learned.tokens in 28_000..31_000, "${learned.tokens}")
         assertNull(fixture.primary().learnedContextLimit)
         assertEquals(200_000, fixture.primary().contextWindow.tokens)
     }
@@ -199,14 +200,14 @@ class ContextOverflowRouterTest {
 
         val chunks = fixture.router.stream(fiftyThousandTokens).toList()
 
-        // About 62k tokens would fit the 150k the provider named, so the estimate was wrong, not the limit.
+        // About 58k tokens would fit the 150k the provider named, so the estimate was wrong, not the limit.
         assertEquals(LlmChunk.Done(), chunks.last())
         assertEquals(150_000, fixture.primary().learnedContextLimit)
         val learned = chunks.filterIsInstance<LlmChunk.LimitLearned>()
         assertEquals(2, learned.size)
         assertEquals(LlmChunk.LimitLearned("p1", "primary-model", 150_000, saved = true), learned[0])
         assertEquals(LlmChunk.LimitLearned("p1", "primary-model", learned[1].tokens, saved = false), learned[1])
-        assertTrue(learned[1].tokens in 30_000..33_000, "${learned[1].tokens}")
+        assertTrue(learned[1].tokens in 28_000..31_000, "${learned[1].tokens}")
     }
 
     @Test
@@ -222,7 +223,7 @@ class ContextOverflowRouterTest {
         assertEquals(2, learned.size)
         assertEquals(LlmChunk.LimitLearned("p1", "primary-model", 150_000, saved = false, userLimit = 500_000), learned[0])
         assertEquals(LlmChunk.LimitLearned("p1", "primary-model", learned[1].tokens, saved = false), learned[1])
-        assertTrue(learned[1].tokens in 30_000..33_000, "${learned[1].tokens}")
+        assertTrue(learned[1].tokens in 28_000..31_000, "${learned[1].tokens}")
         assertEquals(ModelProfile("p1", "primary-model", manualContextLimit = 500_000), fixture.primary())
     }
 
@@ -236,7 +237,7 @@ class ContextOverflowRouterTest {
         assertEquals(LlmChunk.Done(), chunks.last())
         val learned = chunks.limitLearned()
         assertFalse(learned.saved)
-        assertTrue(learned.tokens in 30_000..33_000, "${learned.tokens}")
+        assertTrue(learned.tokens in 28_000..31_000, "${learned.tokens}")
         assertNull(fixture.primary().learnedContextLimit)
     }
 
@@ -291,7 +292,7 @@ class ContextOverflowRouterTest {
 
         fixture.router.stream(fiftyThousandTokens.copy(taskLimits = sizes)).toList()
 
-        // 9,000 tokens leave about 28,800 characters of the 200,000 the chat holds.
+        // A window of 9,000 tokens leaves about 27,000 characters of the 200,000 the chat holds.
         assertTrue(fixture.engine.size(0) < 40_000, "${fixture.engine.size(0)}")
         // Another model of the same task is not shrunk by it.
         val other = fixture.router.stream(fiftyThousandTokens.copy(taskLimits = mapOf(ModelRef("p2", "second-model") to 9_000))).toList()

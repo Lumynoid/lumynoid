@@ -28,6 +28,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
 import java.util.TreeMap
+import java.util.concurrent.ConcurrentHashMap
 
 internal const val MAX_SEARCH_BACKUPS = 5 // Three remaining anonymous providers, SearXNG, and Brave.
 
@@ -195,6 +196,10 @@ class TaskRunner(
 
     // A channel, not a shared flow: an event waits for the next collector instead of being dropped.
     private val _ruleNotStored = Channel<RuleNotStored>(Channel.UNLIMITED)
+
+    // Where the context of a chat stood when its last summary failed, so the next try waits until it grew by 10 % of `W`. In memory
+    // only: a new process tries again (AD-31).
+    private val failedSummaryAt = ConcurrentHashMap<String, Int>()
 
     // Conversations in which the user allowed all shell commands. In memory only: a new process starts without any (AD-7, AD-29).
     private val _conversationGrants = MutableStateFlow<Set<String>>(emptySet())
@@ -1100,6 +1105,8 @@ class TaskRunner(
         request: ContextRequest,
         instruction: LlmMessage? = null,
         attempts: Int = task.maxLlmCalls - task.llmCalls,
+        /** False for a summary request, whose text goes to no one but the runner (AD-31). */
+        streams: Boolean = true,
     ): Reply {
         if (attempts <= 0) return Reply("", null, LlmChunk.Failed(LlmError.BudgetExhausted), null)
         var routed = false
@@ -1131,7 +1138,7 @@ class TaskRunner(
                 when (chunk) {
                     is LlmChunk.TextDelta -> {
                         text.append(chunk.text)
-                        if (!request.requireCompleteText) {
+                        if (streams && !request.requireCompleteText) {
                             _live.value = LiveAnswer(task.taskId, task.request.conversationId, text.toString())
                         }
                     }
@@ -1318,14 +1325,23 @@ class TaskRunner(
         var round = resumed?.round
         var resumedApproval = work.resumed
         var toolTurn = round != null
+        // A reply that was refused as too long gets one compaction and one more request (AD-30).
+        var compactedAfterRefusal = false
         while (true) {
             if (round == null) {
                 ensureRunnable(task)
                 if (task.llmCalls >= task.maxLlmCalls) return finalReply(task, prompt)
+                compact(task, prompt, forced = false)
                 val reply = readReply(task, prompt)
                 val failure = (reply.terminal as? LlmChunk.Failed)?.error
                 // The router ran out of calls during this reply: the task gets its last answer, not a failure (AD-26).
                 if (failure == LlmError.BudgetExhausted) return finalReply(task, prompt)
+                val refusedAsTooLong = failure is LlmError.ContextOverflow || failure == LlmError.ContextLimitExceeded
+                if (refusedAsTooLong && !compactedAfterRefusal && reply.text.isEmpty() && reply.fragments == null) {
+                    compactedAfterRefusal = true
+                    // Nothing was streamed. Whatever the router already tried, one summary may make the request fit (AD-30, AD-31).
+                    if (compact(task, prompt, forced = true)) continue
+                }
                 if (failure != null && failure != LlmError.MalformedToolCall) return SliceResult.Failed(failure.toReason())
                 if (reply.textOnlyFallback) {
                     if (reply.terminal !is LlmChunk.Done || reply.fragments != null || reply.text.isBlank()) {
@@ -1364,6 +1380,7 @@ class TaskRunner(
                 }
                 prompt.append(event, reply.reasoning)
                 round = ToolRound(calls)
+                compactedAfterRefusal = false
             }
 
             runToolRound(task, round, model, resumedApproval)?.let { return it }
@@ -1372,6 +1389,110 @@ class TaskRunner(
             toolTurn = true
             _live.value = null
         }
+    }
+
+    /** What came of one summary request (AD-31). */
+    private enum class Summarized {
+        APPLIED,
+
+        /** The model refused the request as too long and its window is lower now, so a second request sends fewer units. */
+        REFUSED_AS_TOO_LONG,
+        FAILED,
+        NOTHING_TO_COVER,
+    }
+
+    /** The window `W` compaction works with: the active model's, lowered by what a refusal of this task showed about it (AD-30). */
+    private suspend fun windowOf(task: Task): Int {
+        val limits = llm.limits()
+        val lowered = limits.model?.let { task.modelLimits[it] }
+        return if (lowered == null) limits.window else minOf(limits.window, lowered)
+    }
+
+    /**
+     * Summarizes the older part of the chat when the context has grown past the threshold (AD-31), before the next request; with
+     * [forced], after a provider refused a request as too long, whatever the size and the waits say. At most two summary requests
+     * run for one crossing, whether the second is for what the first left or after a refusal of the first. Never at the call limit:
+     * a summary needs a call, and the reply after it needs one more. A summary that fails never fails the task. Returns whether the
+     * prompt now carries a new summary.
+     */
+    private suspend fun compact(task: Task, prompt: ContextRequest, forced: Boolean): Boolean {
+        val conversationId = task.request.conversationId
+        var applied = false
+        var summaries = 0
+        var attempted: Int? = null
+        try {
+            while (summaries < MAX_SUMMARIES_PER_CROSSING) {
+                if (task.maxLlmCalls - task.llmCalls < MIN_CALLS_TO_COMPACT) break
+                ensureRunnable(task)
+                val window = windowOf(task)
+                val estimate = prompt.estimate()
+                if (!(forced && !applied)) {
+                    if (estimate <= ContextBudget.threshold(window)) break
+                    if (summaries == 0) {
+                        // Neither a summary just made nor one that just failed is made again before the context grew by 10 % of `W`.
+                        val growth = ContextBudget.growthBeforeNext(window)
+                        val waitsFrom = listOfNotNull(prompt.estimateAfterLastCompaction, failedSummaryAt[conversationId])
+                        if (waitsFrom.any { estimate < it.toLong() + growth }) break
+                    }
+                }
+                summaries++
+                attempted = estimate
+                when (summarize(task, prompt, window, estimate)) {
+                    Summarized.APPLIED -> {
+                        applied = true
+                        failedSummaryAt.remove(conversationId)
+                    }
+                    // Tried once more with the smaller window; when that fails too, the wait starts from here.
+                    Summarized.REFUSED_AS_TOO_LONG -> failedSummaryAt[conversationId] = estimate
+                    Summarized.FAILED -> {
+                        failedSummaryAt[conversationId] = estimate
+                        break
+                    }
+                    Summarized.NOTHING_TO_COVER -> break
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A broken port or store must not turn a long chat into a failed task; the oldest turns are dropped, as before. The
+            // failure starts the same wait as any other failed summary, so the next round does not ask again.
+            attempted?.let { failedSummaryAt[conversationId] = it }
+        }
+        return applied
+    }
+
+    /**
+     * One summary request and what follows it: the reply is accepted, cut to its limit, or refused; an accepted one is appended to
+     * the log first and then applied to the prompt in place, so a card that waits keeps this very request (AD-31). Its text goes
+     * to no one: not to the chat, not to a log line, and its tool calls and its provider switch are ignored.
+     */
+    private suspend fun summarize(task: Task, prompt: ContextRequest, window: Int, estimateBefore: Int): Summarized {
+        val limitTokens = ContextBudget.summaryTokens(window)
+        val instruction = Compaction.instruction(limitTokens, hasEarlierSummary = prompt.estimateAfterLastCompaction != null)
+        val plan = prompt.planCompaction(window, instruction) ?: return Summarized.NOTHING_TO_COVER
+        val reply = readReply(task, plan.request, instruction, attempts = task.maxLlmCalls - task.llmCalls - 1, streams = false)
+        val failure = (reply.terminal as? LlmChunk.Failed)?.error
+        if (failure != null) {
+            val refusedAsTooLong = failure is LlmError.ContextOverflow || failure == LlmError.ContextLimitExceeded
+            return if (refusedAsTooLong && windowOf(task) < window) Summarized.REFUSED_AS_TOO_LONG else Summarized.FAILED
+        }
+        val done = reply.terminal as? LlmChunk.Done ?: return Summarized.FAILED
+        if (reply.text.isBlank()) return Summarized.FAILED
+        val text = Compaction.clip(reply.text.trim(), limitTokens).let {
+            if (done.truncated && !it.endsWith(Compaction.CUT_NOTE)) it + Compaction.CUT_NOTE else it
+        }
+        val recorded = TaskEvent.ContextCompacted(
+            ids.next(), task.taskId, clock.nowMillis(), text, plan.coveredTaskIds, plan.partialTaskId, plan.partialLastEventId,
+            estimateBefore, estimateAfter = 0,
+        )
+        val event = recorded.copy(estimateAfter = prompt.estimateAfter(recorded))
+        // A summary that leaves the context no smaller would only make it grow; nothing is recorded (the user message of a turn cut
+        // between two rounds stays, so what the summary replaces is not simply what was sent).
+        if (event.estimateAfter >= estimateBefore) return Summarized.FAILED
+        ensureRunnable(task)
+        appendOrConfirm(task, event)
+        prompt.applyCompaction(event)
+        return Summarized.APPLIED
     }
 
     /** The tools and pinned content a fresh request starts from; null when the installed skills cannot be read. */
@@ -1821,6 +1942,12 @@ class TaskRunner(
         const val APPROVAL_LIFETIME_MS = 12 * 60 * 60 * 1_000L
         const val APPROVAL_WRITE_RETRY_MS = 1_000L
         const val UNKNOWN_TOOL_CARD = "card.tool.unknown"
+
+        /** At most this many summary requests for one crossing of the threshold (AD-31). */
+        const val MAX_SUMMARIES_PER_CROSSING = 2
+
+        /** A summary needs one call and the reply after it needs one more (AD-31). */
+        const val MIN_CALLS_TO_COMPACT = 2
 
         /** Provider requests the last reply may use beyond the limit: backups and a retry without `tool_choice` (AD-26). */
         const val LAST_REPLY_ATTEMPTS = 4

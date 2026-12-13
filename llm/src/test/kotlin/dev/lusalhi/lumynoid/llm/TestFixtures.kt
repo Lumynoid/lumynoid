@@ -113,6 +113,7 @@ internal class MemoryStore : ProviderConfigStore, SecretPort {
         supportsTools = if ((providerId to modelId) in rejectedTools) false else supportsTools ?: previous?.supportsTools,
         supportsImages = if ((providerId to modelId) in rejectedImages) false else supportsImages ?: previous?.supportsImages,
         contextLimit = contextLimit ?: previous?.contextLimit,
+        maxOutputTokens = maxOutputTokens ?: previous?.maxOutputTokens,
         learnedContextLimit = learnedContextLimit ?: previous?.learnedContextLimit,
         manualContextLimit = manualContextLimit ?: previous?.manualContextLimit,
     )

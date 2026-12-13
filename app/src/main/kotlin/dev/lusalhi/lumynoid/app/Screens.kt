@@ -304,6 +304,7 @@ internal fun ChatScreen(
                                         Formatters.formatCount(row.event.tokens.toLong(), Locale.getDefault()),
                                     ),
                                 )
+                                is ChatRow.Summary -> SummaryMarker(row.event)
                                 is ChatRow.Usage -> CenteredNote(R.drawable.ic_lucide_gauge, usageText(row.usage))
                                 is ChatRow.Continue -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     SmallPill(stringResource(R.string.chat_continue), onClick = { onContinue(row.taskId) })

@@ -37,7 +37,7 @@ class ContextLimitTest {
     }
 
     @Test
-    fun theSmallestLimitARequestFitsInvertsTheEightyPercentFit() {
+    fun theSmallestLimitARequestFitsInvertsTheFitOfTheWindowLessTheReserve() {
         val history = (0 until 10).flatMap {
             listOf(
                 TaskEvent.UserMessage("u$it", "t$it", it.toLong(), Origin.User, "x".repeat(20_000)),
@@ -53,8 +53,8 @@ class ContextLimitTest {
         val smallest = ContextAssembler.smallestLimitFor(fitted.estimatedTokens)
         assertEquals(fitted.messages, assertNotNull(request.fit(smallest)).messages)
         // One token less and something older no longer fits.
-        assertTrue(assertNotNull(request.fit(smallest - 2)).messages.size < fitted.messages.size)
-        assertEquals(62_500, ContextAssembler.smallestLimitFor(50_000))
+        assertTrue(assertNotNull(request.fit(smallest - 1)).messages.size < fitted.messages.size)
+        assertEquals(58_192, ContextAssembler.smallestLimitFor(50_000))
     }
 
     @Test

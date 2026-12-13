@@ -461,6 +461,49 @@ class MigrationTest {
     }
 
     @Test
+    fun v14AddsTheCatalogOutputLimitAndEveryOldModelIsNotKnownYet() = runTest {
+        helper.createDatabase(13).use { v13 ->
+            v13.execSQL("INSERT INTO model_profile (provider_id, model_id, supports_tools, context_limit) VALUES ('p', 'm', 1, 8192)")
+        }
+
+        helper.runMigrationsAndValidate(14, listOf(MIGRATION_13_14)).use { v14 ->
+            assertEquals(
+                listOf(listOf<String?>("m", "8192", null)),
+                v14.rows("SELECT model_id, context_limit, max_output_tokens FROM model_profile"),
+            )
+            v14.execSQL("UPDATE model_profile SET max_output_tokens = 64000 WHERE model_id = 'm'")
+            assertEquals(listOf(listOf<String?>("64000")), v14.rows("SELECT max_output_tokens FROM model_profile"))
+        }
+    }
+
+    @Test
+    fun theCatalogOutputLimitSurvivesASaveAndACatalogWithNoWordAndNotANewConnection() = runTest {
+        val db = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
+            .setDriver(BundledSQLiteDriver())
+            .build()
+        try {
+            val store = RoomProviderConfigStore(db.dao())
+            store.save(ProviderConfig("a", "One", null, "https://one.test/v1", SecretRef("k1")))
+            store.saveModel(ModelProfile("a", "m1"))
+            assertEquals(null, store.model("a", "m1")?.maxOutputTokens)
+
+            store.updateModelMetadata(ModelProfile("a", "m1", maxOutputTokens = 64_000))
+            assertEquals(64_000, store.model("a", "m1")?.maxOutputTokens)
+            store.updateModelMetadata(ModelProfile("a", "m1", contextLimit = 5_000))
+            store.saveModel(ModelProfile("a", "m1"))
+            assertEquals(64_000, store.model("a", "m1")?.maxOutputTokens)
+            // A later catalog replaces it.
+            store.updateModelMetadata(ModelProfile("a", "m1", maxOutputTokens = 32_000))
+            assertEquals(32_000, store.model("a", "m1")?.maxOutputTokens)
+
+            store.clearModelMetadata("a")
+            assertEquals(null, store.model("a", "m1")?.maxOutputTokens)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun aLearnedRefusalOfImagesSurvivesCatalogRefreshesAndSavesButNotANewConnection() = runTest {
         fun open() = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
             .setDriver(BundledSQLiteDriver())

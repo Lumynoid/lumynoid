@@ -150,6 +150,8 @@ internal data class ModelProfileEntity(
     @ColumnInfo(name = "manual_context_limit") val manualContextLimit: Int? = null,
     /** 1 the catalog says the model takes images, 0 it says it does not, [IMAGES_REJECTED] a refusal showed it; null is not known. */
     @ColumnInfo(name = "supports_images") val supportsImages: Int? = null,
+    /** What the provider's model list says a reply may have (AD-30); a catalog refresh replaces it, a new connection clears it. */
+    @ColumnInfo(name = "max_output_tokens") val maxOutputTokens: Int? = null,
 )
 
 /** At most one row (`id = 1`): the provider and model every message uses. */

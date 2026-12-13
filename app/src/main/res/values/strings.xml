@@ -196,6 +196,8 @@
     <string name="chat_switch_tools_unsupported">model does not support tools</string>
     <string name="chat_switch_context_limit">the task does not fit its context limit</string>
     <string name="chat_user_limit_note">The provider refused your context limit for %1$s (%2$s tokens). It allows at most %3$s.</string>
+    <string name="chat_summary_marker">Earlier messages were summarized to make room. Tap to read the summary.</string>
+    <string name="chat_summary_title">Summary of the conversation</string>
     <string name="chat_images_left_out">The model could not see every image you attached. The files are still saved in this chat.</string>
     <string name="chat_text_only_fallback">This reply is text only because none of the configured models support tools.</string>
     <string name="chat_failure_route_exhausted">No configured provider is available.</string>
@@ -588,6 +590,7 @@
     <string name="action_notice_budget_reached">The task reached its limit of %1$d AI calls.</string>
     <string name="action_notice_limit_saved">The context limit of %1$s was lowered to %2$s tokens and saved.</string>
     <string name="action_notice_limit_task_only">The context limit of %1$s was lowered to %2$s tokens for this task only.</string>
+    <string name="action_notice_compacted">The conversation was summarized: about %1$s tokens before, about %2$s after.</string>
     <string name="action_notice_rejected">The provider returned an invalid tool call; it was discarded. (AI call %1$d)</string>
     <string name="action_notice_retry">A corrected request was prepared for AI call %1$d.</string>
     <string name="action_notice_unknown">An event could not be read.</string>

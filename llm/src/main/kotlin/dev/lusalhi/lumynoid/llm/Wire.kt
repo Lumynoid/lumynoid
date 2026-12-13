@@ -315,6 +315,8 @@ private class ModelEntry(
     val architecture: JsonElement? = null,
     /** Anthropic's description of what a model can do. */
     val capabilities: JsonElement? = null,
+    /** Anthropic's name for the most output a reply may have. */
+    @SerialName("max_tokens") val maxTokens: JsonElement? = null,
 ) {
     /**
      * Every endpoint's limit is read; tool support and what a model takes in only from OpenRouter, whose list says it, and image support
@@ -332,7 +334,9 @@ private class ModelEntry(
             readAnthropicMetadata -> anthropicImages()
             else -> null
         }
-        return CatalogModel(id, supportsTools, contextLimit, supportsImages)
+        // Only Anthropic's list says it: other lists use the name for other things, and only its adapter has to send a limit (AD-30).
+        val maxOutputTokens = if (readAnthropicMetadata) maxTokens.wholeTokenCount() else null
+        return CatalogModel(id, supportsTools, contextLimit, supportsImages, maxOutputTokens)
     }
 
     /** `architecture.input_modalities`: a model takes images when it lists "image". An absent or empty list says nothing. */
