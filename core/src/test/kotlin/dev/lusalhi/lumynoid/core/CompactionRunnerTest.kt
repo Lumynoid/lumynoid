@@ -612,6 +612,53 @@ class CompactionRunnerTest {
     }
 
     @Test
+    fun aSwitchToAModelTheChatDoesNotFitIsSummarizedAtOnceAndNotAgainForASmallMessage() = runnerTest { scope ->
+        val log = CompactionLog().also { seedTurns(it, 110) }
+        val model = SummaryModel(window = 200_000)
+        val runner = runner(model, log, scope)
+        runner.submit(TaskRequest(Origin.User, CHAT, "go"))
+        advanceUntilIdle()
+        assertEquals(1, model.summaries.size)
+        val kept = log.all<TaskEvent.ContextCompacted>().single().estimateAfter
+        assertTrue(kept > ContextBudget.requestTokens(32_000), "$kept")
+
+        // The context grew by almost nothing since that summary, but it does not fit the model the user switched to.
+        model.window = 32_000
+        runner.submit(TaskRequest(Origin.User, CHAT, "after the switch"))
+        advanceUntilIdle()
+        val asked = model.summaries.size
+        assertTrue(asked in 2..3, "$asked")
+        // Every older turn is either covered by the summary or still there word for word: none was dropped.
+        val covered = log.all<TaskEvent.ContextCompacted>().last().coveredTaskIds.toSet()
+        val sent = users(model.real.last()).filter { it.startsWith("q") }.map { "old" + it.drop(1).substringBefore(' ') }
+        assertEquals((1..110).map { "old$it" }.toSet(), covered + sent)
+
+        runner.submit(TaskRequest(Origin.User, CHAT, "small"))
+        advanceUntilIdle()
+        assertEquals(asked, model.summaries.size)
+    }
+
+    @Test
+    fun aFailedSummaryAfterASwitchStillWaitsAlthoughTheChatDoesNotFit() = runnerTest { scope ->
+        val log = CompactionLog().also { seedTurns(it, 110) }
+        val model = SummaryModel(window = 200_000)
+        val runner = runner(model, log, scope)
+        runner.submit(TaskRequest(Origin.User, CHAT, "go"))
+        advanceUntilIdle()
+
+        model.window = 32_000
+        model.summary = { flowOf(LlmChunk.Failed(LlmError.Server)) }
+        runner.submit(TaskRequest(Origin.User, CHAT, "after the switch"))
+        advanceUntilIdle()
+        runner.submit(TaskRequest(Origin.User, CHAT, "small"))
+        advanceUntilIdle()
+
+        // One that worked, one that failed, and none for the small message.
+        assertEquals(2, model.summaries.size)
+        assertIs<TaskEvent.TaskFinished>(log.events().last())
+    }
+
+    @Test
     fun twoSummariesRefusedAsTooLongAreNotTriedAgainUntilTheContextGrew() = runnerTest { scope ->
         val log = CompactionLog().also { seedTurns(it, 30) }
         val model = SummaryModel()

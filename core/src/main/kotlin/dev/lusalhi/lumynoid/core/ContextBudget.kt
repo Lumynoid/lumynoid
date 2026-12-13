@@ -45,7 +45,10 @@ object ContextBudget {
     /** The most a summary may be: `min(O, 10 % of W)`. */
     fun summaryTokens(window: Int): Int = minOf(reserve(window), window / 10)
 
-    /** How much the context must grow after a compaction, or a failed one, before the next one starts: 10 % of `W`. */
+    /**
+     * How much the context must grow after a compaction, or a failed one, before the next one starts: 10 % of `W`. After one that
+     * worked this holds only while the context fits [requestTokens].
+     */
     fun growthBeforeNext(window: Int): Int = window / 10
 
     /**

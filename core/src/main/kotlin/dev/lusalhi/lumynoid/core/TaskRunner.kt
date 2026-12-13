@@ -1430,8 +1430,11 @@ class TaskRunner(
                     if (estimate <= ContextBudget.threshold(window)) break
                     if (summaries == 0) {
                         // Neither a summary just made nor one that just failed is made again before the context grew by 10 % of `W`.
+                        // A context that does not fit, as after a switch to a smaller model, waits only for a failed one: turns would
+                        // be dropped meanwhile.
                         val growth = ContextBudget.growthBeforeNext(window)
-                        val waitsFrom = listOfNotNull(prompt.estimateAfterLastCompaction, failedSummaryAt[conversationId])
+                        val lastSize = prompt.estimateAfterLastCompaction.takeIf { estimate <= ContextBudget.requestTokens(window) }
+                        val waitsFrom = listOfNotNull(lastSize, failedSummaryAt[conversationId])
                         if (waitsFrom.any { estimate < it.toLong() + growth }) break
                     }
                 }
