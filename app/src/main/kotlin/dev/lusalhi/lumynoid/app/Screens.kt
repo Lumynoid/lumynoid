@@ -540,6 +540,7 @@ private fun Composer(
             textStyle = bodyStyle.copy(color = colors.text),
             cursorBrush = SolidColor(colors.signal),
             maxLines = 5,
+            keyboardOptions = SentenceKeyboard,
             decorationBox = { inner ->
                 Row(
                     Modifier

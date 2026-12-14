@@ -252,6 +252,7 @@ internal fun MemoryEditor(
             value = draft,
             onValueChange = { draft = it; failure = null },
             mono = true,
+            keyboardOptions = SentenceKeyboard,
             errorText = when {
                 // A file the tab cannot edit is not offered as the new text: the draft stays and the reason is told.
                 conflict != null -> stringResource(conflict?.notEditableRes() ?: R.string.memory_editor_changed)

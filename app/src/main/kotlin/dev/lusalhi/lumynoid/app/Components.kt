@@ -76,6 +76,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.draw.clip
@@ -568,9 +569,13 @@ internal fun ConfirmSheet(
     }
 }
 
+/** For fields that take prose: the keyboard starts each sentence with a capital letter. */
+internal val SentenceKeyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
+
 /**
  * A text field with the label above it: 1 dp strong border, 1.5 dp signal border while focused, an error line below.
  * One line and 48 dp tall by default; [minLines] above 1 makes it a multi-line box that grows.
+ * The keyboard starts sentences with a capital, except in a [mono] field, which holds names and addresses.
  * [fill] makes the box take the height its parent gives the field (pass a `weight` in [modifier]). Use it with
  * [minLines] above 1.
  */
@@ -583,7 +588,7 @@ internal fun OnboardingField(
     mono: Boolean = false,
     errorText: String? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardOptions: KeyboardOptions = if (mono) KeyboardOptions.Default else SentenceKeyboard,
     enabled: Boolean = true,
     minLines: Int = 1,
     maxLines: Int = if (minLines > 1) Int.MAX_VALUE else 1,
