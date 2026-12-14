@@ -181,7 +181,7 @@ class ChatViewModel internal constructor(
         // Tagged with its conversation so a stale list is never shown under another conversation.
         if (id == null) flowOf(null to emptyList()) else graph.data.events.observe(id).map { id to it }
     }
-    private val live = agent.runner.flatMapLatest { it?.live ?: flowOf(null) }
+    private val live = agent.runner.flatMapLatest { it?.live ?: flowOf(null) }.keepingEnded()
     private val active = agent.runner.flatMapLatest { it?.active ?: flowOf(null) }
     // A notification can open the live approval before the activity binds to the service.
     private val approvals = agent.runner.flatMapLatest { it?.pendingApprovals ?: graph.runner.pendingApprovals }
@@ -271,13 +271,9 @@ class ChatViewModel internal constructor(
 
     private val chatState = combine(header, events, live, active, pending) { header, tagged, live, active, pending ->
         val events = if (tagged.first == header.conversationId) tagged.second else emptyList()
-        // The saved AssistantMessage can be observed a moment before the runner clears its live
-        // copy; hide the live bubble then so the answer never shows twice. A live answer of
+        // The live copy and the saved one overlap for a moment; only one of them shows. A live answer of
         // another conversation must never show here either.
-        val visibleLive = live?.takeIf { l ->
-            l.conversationId == header.conversationId &&
-                events.none { it is TaskEvent.AssistantMessage && it.taskId == l.taskId }
-        }
+        val visibleLive = live?.takeIf { it.answer.conversationId == header.conversationId && !it.isIn(events) }?.answer
         header.copy(
             events = events,
             live = visibleLive,
