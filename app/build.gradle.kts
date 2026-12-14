@@ -19,8 +19,8 @@ android {
         applicationId = "dev.lusalhi.lumynoid"
         minSdk = 29
         targetSdk = 37
-        versionCode = 9
-        versionName = "v0.6.0"
+        versionCode = 10
+        versionName = "v0.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
