@@ -243,6 +243,11 @@ internal fun ChatScreen(
     LaunchedEffect(state.conversationId, itemCount, liveText.length, focus) {
         if (focus == null && itemCount > 0) listState.scrollToItem(itemCount - 1)
     }
+    // A card is saved a moment before it can be answered, and only then shows its buttons: follow that growth too.
+    val openCard = rows.lastOrNull { it is ChatRow.Approval && it.canDecide(state.approvalDeadlines[it.event.id], now) }?.key
+    LaunchedEffect(openCard) {
+        if (openCard != null && focus == null) listState.scrollToItem(itemCount - 1)
+    }
 
     Column(
         Modifier
