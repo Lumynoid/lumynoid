@@ -65,6 +65,7 @@ internal fun WorkspaceSetupSheet(
     val size = setupDownloadBytes(row)?.let { Formatter.formatShortFileSize(context, it) }
     var showDetails by rememberSaveable { mutableStateOf(false) }
     LumynoidBottomSheet(onDismiss) {
+        val close = LocalCloseSheet.current
         Column(Modifier.padding(top = 10.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -100,12 +101,12 @@ internal fun WorkspaceSetupSheet(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 PrimaryButton(
                     text = if (size != null) stringResource(R.string.setup_sheet_download, size) else stringResource(R.string.setup_sheet_download_plain),
-                    onClick = { onDecision(ApprovalDecision.APPROVE) },
+                    onClick = { close { onDecision(ApprovalDecision.APPROVE) } },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 )
                 TextAction(
                     stringResource(R.string.setup_sheet_not_now),
-                    onClick = { onDecision(ApprovalDecision.DENY) },
+                    onClick = { close { onDecision(ApprovalDecision.DENY) } },
                     modifier = Modifier.fillMaxWidth(),
                     color = colors.text,
                 )

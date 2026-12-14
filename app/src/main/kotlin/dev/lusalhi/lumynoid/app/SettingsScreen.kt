@@ -139,6 +139,7 @@ internal fun SettingsScreen(
 private fun AppearanceSheet(selected: ThemeMode, onSelect: (ThemeMode) -> Unit, onDismiss: () -> Unit) {
     val colors = LumynoidTheme.colors
     LumynoidBottomSheet(onDismiss) {
+        val close = LocalCloseSheet.current
         Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 LucideIcon(R.drawable.ic_lucide_sun, contentDescription = null, size = 20.dp, tint = colors.text)
@@ -154,7 +155,7 @@ private fun AppearanceSheet(selected: ThemeMode, onSelect: (ThemeMode) -> Unit, 
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .selectable(selected = active, role = Role.RadioButton) { onSelect(mode) }
+                            .selectable(selected = active, role = Role.RadioButton) { close { onSelect(mode) } }
                             .padding(vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),

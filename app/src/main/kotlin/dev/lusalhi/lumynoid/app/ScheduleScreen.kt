@@ -120,69 +120,57 @@ internal fun ScheduleScreen(
 ) {
     val context = LocalContext.current
     var form by rememberSaveable { mutableStateOf<String?>(null) }
-    val openForm = form
-
-    if (openForm == NEW_TASK) {
-        ScheduleFormScreen(
-            task = null,
-            projects = projects,
-            onSave = { prompt, schedule, projectId, allowShell, onResult ->
-                onCreateSchedule(prompt, schedule, projectId, allowShell == true) { result ->
-                    if (result is ScheduleCreateResult.Created && result.pausedForPermission) {
-                        Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
-                    }
-                    onResult(result.toFormOutcome())
-                }
-            },
-            onClose = { form = null },
-        )
-        return
-    }
-    if (openForm != null) {
+    AnimatedPages(form, depth = { if (it == null) 0 else 1 }) { openForm ->
         val task = schedules.firstOrNull { it.id == openForm }
-        if (task == null) {
+        when {
+            openForm == null -> ScheduleList(
+                schedules = schedules,
+                lastRuns = lastRuns,
+                projects = projects,
+                canScheduleExactAlarms = canScheduleExactAlarms,
+                providerConfigured = providerConfigured,
+                setupStepsDone = setupStepsDone,
+                onOpenProvider = onOpenProvider,
+                onOpenReliabilityGuide = onOpenReliabilityGuide,
+                onNew = { form = NEW_TASK },
+                onEdit = { form = it },
+                onToggleSchedule = onToggleSchedule,
+                onSetAllowShell = onSetAllowShell,
+                onDeleteSchedule = onDeleteSchedule,
+                onOpenConversation = onOpenConversation,
+                onBack = onBack,
+            )
             // Deleted elsewhere while the form was open: nothing is left to edit.
-            LaunchedEffect(openForm) { form = null }
-            return
-        }
-        ScheduleFormScreen(
-            task = task,
-            projects = projects,
-            onSave = { prompt, schedule, _, allowShell, onResult ->
-                onUpdateSchedule(task.id, prompt, schedule, allowShell) { result ->
-                    when (result) {
-                        is ScheduleUpdateResult.Updated -> if (result.pausedForPermission) {
-                            Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
+            task == null && openForm != NEW_TASK -> LaunchedEffect(openForm) { form = null }
+            else -> ScheduleFormScreen(
+                task = task,
+                projects = projects,
+                onSave = { prompt, schedule, projectId, allowShell, onResult ->
+                    if (task == null) {
+                        onCreateSchedule(prompt, schedule, projectId, allowShell == true) { result ->
+                            if (result is ScheduleCreateResult.Created && result.pausedForPermission) {
+                                Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
+                            }
+                            onResult(result.toFormOutcome())
                         }
-                        ScheduleUpdateResult.NotFound ->
-                            Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
-                        else -> Unit
+                    } else {
+                        onUpdateSchedule(task.id, prompt, schedule, allowShell) { result ->
+                            when (result) {
+                                is ScheduleUpdateResult.Updated -> if (result.pausedForPermission) {
+                                    Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
+                                }
+                                ScheduleUpdateResult.NotFound ->
+                                    Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
+                                else -> Unit
+                            }
+                            onResult(result.toFormOutcome())
+                        }
                     }
-                    onResult(result.toFormOutcome())
-                }
-            },
-            onClose = { form = null },
-        )
-        return
+                },
+                onClose = { form = null },
+            )
+        }
     }
-
-    ScheduleList(
-        schedules = schedules,
-        lastRuns = lastRuns,
-        projects = projects,
-        canScheduleExactAlarms = canScheduleExactAlarms,
-        providerConfigured = providerConfigured,
-        setupStepsDone = setupStepsDone,
-        onOpenProvider = onOpenProvider,
-        onOpenReliabilityGuide = onOpenReliabilityGuide,
-        onNew = { form = NEW_TASK },
-        onEdit = { form = it },
-        onToggleSchedule = onToggleSchedule,
-        onSetAllowShell = onSetAllowShell,
-        onDeleteSchedule = onDeleteSchedule,
-        onOpenConversation = onOpenConversation,
-        onBack = onBack,
-    )
 }
 
 /** What the form does after a save: stay open with an error, or close. */
@@ -334,6 +322,7 @@ private fun ScheduleList(
             canConfirm = true,
             error = errorRes?.let { stringResource(it) },
             busy = deleting,
+            confirmCloses = false,
             onConfirm = {
                 if (deleting) return@ConfirmSheet
                 deleting = true
@@ -361,6 +350,7 @@ private fun ScheduleList(
             allow = change.allow,
             error = if (failed) stringResource(R.string.schedule_shell_failed) else null,
             busy = saving,
+            confirmCloses = false,
             onConfirm = {
                 if (saving) return@ShellPermissionSheet
                 saving = true
@@ -391,6 +381,7 @@ private fun ShellPermissionSheet(
     allow: Boolean,
     error: String? = null,
     busy: Boolean = false,
+    confirmCloses: Boolean = true,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) = ConfirmSheet(
@@ -400,6 +391,7 @@ private fun ShellPermissionSheet(
     canConfirm = true,
     error = error,
     busy = busy,
+    confirmCloses = confirmCloses,
     icon = R.drawable.ic_lucide_square_terminal,
     onConfirm = onConfirm,
     onDismiss = onDismiss,
@@ -945,8 +937,9 @@ private fun ProjectRow(name: String, enabled: Boolean, onClick: (() -> Unit)?) {
 @Composable
 private fun ProjectChoice(name: String, selected: Boolean, onClick: () -> Unit) {
     val colors = LumynoidTheme.colors
+    val close = LocalCloseSheet.current
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.RadioButton, onClick = onClick).padding(vertical = 14.dp),
+        Modifier.fillMaxWidth().clickable(role = Role.RadioButton) { close(onClick) }.padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {

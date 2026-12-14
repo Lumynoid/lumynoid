@@ -84,40 +84,48 @@ internal fun ProvidersRoute(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     } else if (form != null && state.isFirstRun) {
         firstRun(form)
-    } else if (form != null) {
-        ProviderFormScreen(
-            form = form,
-            saved = state.providers.firstOrNull { it.id == form.id },
-            limitEdit = state.limitEdit,
-            onOpenLimit = viewModel::openContextLimit,
-            onEditLimit = viewModel::editContextLimit,
-            onSaveLimit = viewModel::saveContextLimit,
-            onCloseLimit = viewModel::closeContextLimit,
-            canCancel = state.providers.isNotEmpty(),
-            onEdit = viewModel::edit,
-            onPreset = viewModel::choosePreset,
-            onLoadModels = viewModel::loadModels,
-            onTest = viewModel::testConnection,
-            onSave = { viewModel.save(onFirstProviderActive = onLeave) },
-            onCancel = viewModel::closeForm,
-        )
     } else {
-        val router by viewModel.routerState.collectAsStateWithLifecycle()
-        LaunchedEffect(state.providers) { viewModel.refreshQuotas(state.providers) }
-        ProviderListScreen(
-            state = state,
-            router = router,
-            canLeave = canLeave,
-            onAdd = viewModel::startAdd,
-            onEdit = viewModel::startEdit,
-            onUse = viewModel::use,
-            onChooseBackupModel = viewModel::chooseBackupModel,
-            onDisableBackup = viewModel::disableBackup,
-            onMoveBackup = viewModel::moveBackup,
-            onEditCallLimit = viewModel::editCallLimit,
-            onSaveCallLimit = viewModel::saveCallLimit,
-            onLeave = onLeave,
-        )
+        // The last form, so the page keeps its fields while it slides away.
+        var lastForm by remember { mutableStateOf(form) }
+        if (form != null && form != lastForm) lastForm = form
+        AnimatedPages(form != null, depth = { if (it) 1 else 0 }) { editing ->
+            val shown = lastForm
+            if (editing && shown != null) {
+                ProviderFormScreen(
+                    form = shown,
+                    saved = state.providers.firstOrNull { it.id == shown.id },
+                    limitEdit = state.limitEdit,
+                    onOpenLimit = viewModel::openContextLimit,
+                    onEditLimit = viewModel::editContextLimit,
+                    onSaveLimit = viewModel::saveContextLimit,
+                    onCloseLimit = viewModel::closeContextLimit,
+                    canCancel = state.providers.isNotEmpty(),
+                    onEdit = viewModel::edit,
+                    onPreset = viewModel::choosePreset,
+                    onLoadModels = viewModel::loadModels,
+                    onTest = viewModel::testConnection,
+                    onSave = { viewModel.save(onFirstProviderActive = onLeave) },
+                    onCancel = viewModel::closeForm,
+                )
+            } else {
+                val router by viewModel.routerState.collectAsStateWithLifecycle()
+                LaunchedEffect(state.providers) { viewModel.refreshQuotas(state.providers) }
+                ProviderListScreen(
+                    state = state,
+                    router = router,
+                    canLeave = canLeave,
+                    onAdd = viewModel::startAdd,
+                    onEdit = viewModel::startEdit,
+                    onUse = viewModel::use,
+                    onChooseBackupModel = viewModel::chooseBackupModel,
+                    onDisableBackup = viewModel::disableBackup,
+                    onMoveBackup = viewModel::moveBackup,
+                    onEditCallLimit = viewModel::editCallLimit,
+                    onSaveCallLimit = viewModel::saveCallLimit,
+                    onLeave = onLeave,
+                )
+            }
+        }
     }
 }
 
@@ -412,6 +420,7 @@ private fun BackupModelSheet(
 ) {
     val colors = LumynoidTheme.colors
     LumynoidBottomSheet(onDismiss) {
+        val close = LocalCloseSheet.current
         Column(Modifier.padding(bottom = 16.dp)) {
             GroupLabel(
                 stringResource(if (current == null) R.string.provider_backup_enable else R.string.provider_backup_change_model),
@@ -422,7 +431,7 @@ private fun BackupModelSheet(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = enabled && !selected, role = Role.Button) { onChoose(modelId) }
+                        .clickable(enabled = enabled && !selected, role = Role.Button) { close { onChoose(modelId) } }
                         .padding(vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),

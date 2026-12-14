@@ -1,7 +1,5 @@
 package dev.lusalhi.lumynoid.app
 
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,9 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,9 +29,7 @@ internal fun CanvasCard(row: ChatRow.Canvas, onOpen: (String) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .border(1.dp, colors.borderStrong, shape)
-            .clickable(role = Role.Button) { onOpen(row.event.id) }
+            .cardButton(shape, colors.borderStrong) { onOpen(row.event.id) }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

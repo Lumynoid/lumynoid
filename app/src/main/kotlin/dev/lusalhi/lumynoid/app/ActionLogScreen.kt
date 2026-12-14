@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -68,20 +69,30 @@ internal fun ActionLogScreen(
     /** Reads one event of the conversation with its whole output, which [events] leaves out when it is large (AD-31). */
     loadEvent: suspend (String) -> TaskEvent? = { null },
 ) {
-    val colors = LumynoidTheme.colors
     val rows = remember(events) { actionLogRows(events) }
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
-    val selected = remember(rows, selectedKey) {
-        rows.firstOrNull { it.key == selectedKey } as? ActionLogRow.Action
-    }
     BackHandler { if (selectedKey != null) selectedKey = null else onBack() }
 
-    if (selected != null) {
-        ActionDetail(selected, conversationId, onBack = { selectedKey = null }, onOpenArtifact = onOpenArtifact, loadEvent = loadEvent)
-        return
+    AnimatedPages(selectedKey, depth = { if (it == null) 0 else 1 }) { key ->
+        val action = remember(rows, key) { rows.firstOrNull { it.key == key } as? ActionLogRow.Action }
+        if (action == null) {
+            ActionList(rows, title, listState, onBack, onSelect = { selectedKey = it })
+        } else {
+            ActionDetail(action, conversationId, onBack = { selectedKey = null }, onOpenArtifact = onOpenArtifact, loadEvent = loadEvent)
+        }
     }
+}
 
+@Composable
+private fun ActionList(
+    rows: List<ActionLogRow>,
+    title: String,
+    listState: LazyListState,
+    onBack: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    val colors = LumynoidTheme.colors
     val actionCount = rows.count { it is ActionLogRow.Action }
     val zone = remember { ZoneId.systemDefault() }
     Column(Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().navigationBarsPadding()) {
@@ -113,7 +124,7 @@ internal fun ActionLogScreen(
                 items(rows, key = { it.key }) { row ->
                     AnimatedRow {
                         when (row) {
-                            is ActionLogRow.Action -> ActionEntry(row, zone) { selectedKey = row.key }
+                            is ActionLogRow.Action -> ActionEntry(row, zone) { onSelect(row.key) }
                             is ActionLogRow.Notice -> NoticeRow(row.event)
                             is ActionLogRow.Usage -> UsageRow(row)
                         }

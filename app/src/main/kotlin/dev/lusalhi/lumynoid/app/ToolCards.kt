@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -598,6 +599,23 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
         }
     }
     val status = approvalStatus(row, elapsedDeadline, now)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    // A decided card shrinks to its one line, so the chat above closes up with it instead of jumping.
+    AnimatedContent(status == ApprovalStatus.PENDING, transitionSpec = { swapTransition() }, label = "approval") { pending ->
+        ApprovalCardContent(row, status, pending, expanded, onToggle = { expanded = !expanded }, onDecision)
+    }
+}
+
+/** The card while [pending], the one line it leaves otherwise. [status] can be a step ahead of [pending] while one turns into the other. */
+@Composable
+private fun ApprovalCardContent(
+    row: ChatRow.Approval,
+    status: ApprovalStatus,
+    pending: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onDecision: (ApprovalDecision) -> Unit,
+) {
     val approval = row.event.approval
     val description = approval.call.description
     val colors = LumynoidTheme.colors
@@ -615,9 +633,8 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
             if (proposed != null) add(FieldItem(stringResource(R.string.tool_field_new_content), proposed, maxHeight = 240.dp))
         }
     }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val title = stringResource(toolTitle(description))
-    if (status == ApprovalStatus.PENDING) {
+    if (pending) {
         val riskRes = riskLabelRes(approval.risk, description.key)
         val riskIcon = riskIcon(approval.risk)
         LumynoidCard(Modifier.fillMaxWidth(), LumynoidCardStyle.Approval) {
@@ -640,7 +657,7 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                 }
                 FieldGroup(faceItems)
                 if (detailItems.isNotEmpty()) {
-                    DetailsToggle(expanded) { expanded = !expanded }
+                    DetailsToggle(expanded, onToggle)
                     ExpandableSection(expanded) { FieldGroup(detailItems) }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -682,7 +699,8 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                     .clickable(
                         onClickLabel = stringResource(if (expanded) R.string.tool_hide_details else R.string.tool_show_details),
                         role = Role.Button,
-                    ) { expanded = !expanded }
+                        onClick = onToggle,
+                    )
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

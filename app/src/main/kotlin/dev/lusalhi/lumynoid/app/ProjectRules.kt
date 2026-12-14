@@ -198,6 +198,7 @@ private fun RuleChoiceSheet(
 ) {
     val colors = LumynoidTheme.colors
     LumynoidBottomSheet(onDismiss) {
+        val close = LocalCloseSheet.current
         Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 title,
@@ -210,7 +211,7 @@ private fun RuleChoiceSheet(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .selectable(selected = active, role = Role.RadioButton) { onChoose(choice) }
+                            .selectable(selected = active, role = Role.RadioButton) { close { onChoose(choice) } }
                             .padding(vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),

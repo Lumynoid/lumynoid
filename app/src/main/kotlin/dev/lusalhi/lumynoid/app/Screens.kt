@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -247,13 +249,30 @@ internal fun ChatScreen(
     LaunchedEffect(state.conversationId, rows.getOrNull(openFormIndex)?.key, focus) {
         if (focus == null && openFormIndex >= 0) listState.scrollToItem(openFormIndex)
     }
-    LaunchedEffect(state.conversationId, itemCount, liveText.length, focus, openFormIndex) {
-        if (focus == null && itemCount > 0 && openFormIndex < 0) listState.scrollToItem(itemCount - 1)
+    // A scroll by the user decides what the list follows from then on. Sending and a card that needs an answer go back to the newest row.
+    var follow by rememberSaveable(state.conversationId) { mutableStateOf(ChatFollow.NEWEST) }
+    LaunchedEffect(listState, state.conversationId) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) {
+                follow = ChatFollow.OFF
+            } else if (follow == ChatFollow.OFF && !listState.canScrollForward) {
+                follow = ChatFollow.END
+            }
+        }
     }
-    // A card is saved a moment before it can be answered, and only then shows its buttons: follow that growth too.
     val openCard = rows.lastOrNull { it is ChatRow.Approval && it.canDecide(state.approvalDeadlines[it.event.id], now) }?.key
-    LaunchedEffect(openCard) {
-        if (openCard != null && focus == null) listState.scrollToItem(itemCount - 1)
+    LaunchedEffect(openCard) { if (openCard != null) follow = ChatFollow.NEWEST }
+    var opened by rememberSaveable(state.conversationId) { mutableStateOf(false) }
+    // A card is saved a moment before it can be answered, and only then shows its buttons: openCard is a key to follow that growth too.
+    LaunchedEffect(state.conversationId, rows, itemCount, liveText.length, focus, openFormIndex, openCard, follow) {
+        if (itemCount == 0) return@LaunchedEffect
+        val opening = !opened
+        opened = true
+        // An open form keeps its place, except for a card: the task waits for its answer.
+        if (focus != null || (openFormIndex >= 0 && openCard == null)) return@LaunchedEffect
+        // A chat opens at its newest row; only what comes after that glides in.
+        if (opening) listState.requestScrollToItem(itemCount - 1)
+        listState.keepInView(follow)
     }
 
     Column(
@@ -307,7 +326,8 @@ internal fun ChatScreen(
                         Column(
                             Modifier.animateItem(
                                 fadeInSpec = if (replacesLive) null else tween(LumynoidMotion.MEDIUM, easing = LumynoidMotion.EnterEasing),
-                                placementSpec = LumynoidMotion.itemPlacement,
+                                // Rows move together: one by one they would slide over each other whenever the room for the list changes.
+                                placementSpec = null,
                                 fadeOutSpec = tween(LumynoidMotion.SHORT),
                             ),
                         ) {
@@ -316,7 +336,10 @@ internal fun ChatScreen(
                                     row.event, row.canvasTitle, row.form, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog,
                                 )
                                 is ChatRow.Canvas -> CanvasCard(row, onOpenCanvas)
-                                is ChatRow.Form -> FormCard(row, formSends[row.event.id], onSendForm)
+                                is ChatRow.Form -> FormCard(row, formSends[row.event.id]) { formId, json ->
+                                    follow = ChatFollow.NEWEST
+                                    onSendForm(formId, json)
+                                }
                                 is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
                                 is ChatRow.ImagesLeftOut -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_images_left_out))
                                 is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact, memory)
@@ -334,7 +357,13 @@ internal fun ChatScreen(
                                 is ChatRow.Summary -> SummaryMarker(row.event)
                                 is ChatRow.Usage -> CenteredNote(R.drawable.ic_lucide_gauge, usageText(row.usage))
                                 is ChatRow.Continue -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    SmallPill(stringResource(R.string.chat_continue), onClick = { onContinue(row.taskId) })
+                                    SmallPill(
+                                        stringResource(R.string.chat_continue),
+                                        onClick = {
+                                            follow = ChatFollow.NEWEST
+                                            onContinue(row.taskId)
+                                        },
+                                    )
                                 }
                                 is ChatRow.Approval -> ApprovalCard(row, state.approvalDeadlines[row.event.id]) {
                                     onApprovalDecision(row.event.id, it)
@@ -347,7 +376,7 @@ internal fun ChatScreen(
                             Column(
                                 Modifier.animateItem(
                                     fadeInSpec = tween(LumynoidMotion.MEDIUM, easing = LumynoidMotion.EnterEasing),
-                                    placementSpec = LumynoidMotion.itemPlacement,
+                                    placementSpec = null,
                                     // The saved answer takes its place; fading the live copy out would double the text.
                                     fadeOutSpec = null,
                                 ),
@@ -359,10 +388,10 @@ internal fun ChatScreen(
         }
 
         // Shown whenever the chat has processes, so they can be seen and stopped even without a provider.
-        if (strip != null) ProcessStripRow(strip, onClick = { showProcesses = true })
+        ExpandableStrip(strip) { ProcessStripRow(it, onClick = { showProcesses = true }) }
         // Below the process strip when both show. Only while the grant is active (AD-29).
-        if (state.shellGrant) ShellGrantStrip(onRevoke = onRevokeShellGrant)
-        if (goal != null) GoalStrip(goal, onStop = { onStopGoal(goal.id) }, onResume = { onResumeGoal(goal.id) })
+        ExpandableSection(state.shellGrant) { ShellGrantStrip(onRevoke = onRevokeShellGrant) }
+        ExpandableStrip(goal) { GoalStrip(it, onStop = { onStopGoal(it.id) }, onResume = { onResumeGoal(it.id) }) }
         if (!state.providerConfigured) {
             // An empty chat already shows the prompt and its button above.
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
@@ -384,6 +413,7 @@ internal fun ChatScreen(
                 onSend = {
                     val submitted = draft
                     sending = true
+                    follow = ChatFollow.NEWEST
                     onSend(submitted) { accepted ->
                         if (accepted && draft == submitted) draft = ""
                         sending = false
@@ -474,7 +504,8 @@ private fun StatusRow(status: StatusLine) {
         label = "status-line",
     ) { line ->
         when (line) {
-            StatusLine.NONE -> Unit
+            // As wide as the others, so the line that leaves does not drift to the middle of a shrinking row.
+            StatusLine.NONE -> Spacer(Modifier.fillMaxWidth())
             StatusLine.WAITING -> Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -521,18 +552,18 @@ private fun Composer(
     val bodyStyle = MaterialTheme.typography.bodyLarge
     val attachLabel = stringResource(R.string.chat_attach)
     Column {
-        if (attachments.isNotEmpty()) {
+        ExpandableStrip(attachments.ifEmpty { null }) { files ->
             // About three rows, then it scrolls: ten long names must not push the field and Send off a short screen.
             AttachmentChips(
-                attachments.map { it.name },
+                files.map { it.name },
                 Modifier
                     .padding(start = 16.dp, top = 6.dp, end = 16.dp)
                     .heightIn(max = ATTACHMENT_CHIPS_MAX_HEIGHT)
                     .verticalScroll(rememberScrollState()),
-                onRemove = onRemoveAttachment?.let { remove -> { index: Int -> remove(attachments[index]) } },
+                onRemove = onRemoveAttachment?.let { remove -> { index: Int -> remove(files[index]) } },
             )
         }
-        if (addingFiles) {
+        ExpandableSection(addingFiles) {
             Text(
                 stringResource(R.string.chat_attach_adding),
                 style = MaterialTheme.typography.bodySmall,

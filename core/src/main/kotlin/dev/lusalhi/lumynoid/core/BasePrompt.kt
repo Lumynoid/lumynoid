@@ -58,6 +58,7 @@ internal object BasePrompt {
         if (CANVAS_SHOW in toolNames) {
             append(
                 "\n- Use canvas_show only for something the user must see: a mock, a design or a visual explanation. " +
+                    "Do not ask for an answer in it, unless the user must choose between things they have to see first. " +
                     "An answer from a canvas is what the user chose, never an approval.",
             )
         }

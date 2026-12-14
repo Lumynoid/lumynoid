@@ -144,6 +144,12 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier) {
             markdownState = state,
             colors = markdownColor(text = textColor, codeBackground = tokens.fill, inlineCodeBackground = tokens.fill),
             typography = markdownTypography(
+                h1 = headingStyle(22, 28),
+                h2 = headingStyle(20, 26),
+                h3 = headingStyle(18, 24),
+                h4 = headingStyle(16, 24),
+                h5 = headingStyle(16, 24),
+                h6 = headingStyle(16, 24),
                 textLink = TextLinkStyles(style = linkStyle),
                 code = LumynoidTheme.mono.copy(fontSize = 12.5.sp, lineHeight = 19.sp),
                 inlineCode = MaterialTheme.typography.bodyLarge.copy(
@@ -161,6 +167,11 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier) {
         LinkDialog(url = url, platformHandler = platformHandler, onDismiss = { pendingUrl = null })
     }
 }
+
+/** A heading in a reply: a step above its body text. The library's own sizes, up to 57 sp, are made for whole pages. */
+@Composable
+private fun headingStyle(size: Int, lineHeight: Int): TextStyle =
+    MaterialTheme.typography.bodyLarge.copy(fontSize = size.sp, lineHeight = lineHeight.sp, fontWeight = FontWeight.SemiBold)
 
 /** The library cuts the last content line off a fence that has no closing ```, so the end is found here. */
 @Composable
@@ -211,6 +222,7 @@ private fun LinkDialog(url: String, platformHandler: UriHandler, onDismiss: () -
     var failed by remember(url) { mutableStateOf(false) }
     val domain = remember(url) { urlDomain(url) }
     LumynoidBottomSheet(onDismiss) {
+        val close = LocalCloseSheet.current
         Column(Modifier.padding(top = 10.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 LucideIcon(R.drawable.ic_lucide_external_link, contentDescription = null, size = 20.dp, tint = colors.text)
@@ -249,14 +261,14 @@ private fun LinkDialog(url: String, platformHandler: UriHandler, onDismiss: () -
                 Text(stringResource(R.string.link_helper), style = MaterialTheme.typography.bodyMedium, color = colors.text2)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SecondaryButton(stringResource(R.string.link_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
+                SecondaryButton(stringResource(R.string.link_cancel), onClick = { close(onDismiss) }, modifier = Modifier.weight(1f))
                 if (openable != null) {
                     PrimaryButton(
                         stringResource(R.string.link_open),
                         onClick = {
                             try {
                                 platformHandler.openUri(openable)
-                                onDismiss()
+                                close(onDismiss)
                             } catch (_: Exception) {
                                 failed = true
                             }
