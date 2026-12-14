@@ -9,6 +9,7 @@ import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.Attachment
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
+import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.CompletedTask
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.FailureReason
@@ -144,6 +145,38 @@ class PersistenceTest {
         second.close()
     }
 
+    @Test
+    fun aSummaryRecordedBeforeAClosedDatabaseStillShapesTheContextAfterItReopens() = runTest {
+        val file = folder.newFile("compacted.db")
+        val first = open(file)
+        val conversation = conversationPort(first.dao(), Clock { 10L }).create("hello")
+        val events = repository(first.dao())
+        events.createTask("t1", TaskRequest(Origin.User, conversation.id, "first question"), 10L, workspaceId = null)
+        events.append(conversation.id, TaskEvent.UserMessage("e1", "t1", 10L, Origin.User, "first question"))
+        events.append(conversation.id, TaskEvent.AssistantMessage("e2", "t1", 11L, "first answer"))
+        events.append(conversation.id, TaskEvent.TaskFinished("e3", "t1", 12L))
+        events.createTask("t2", TaskRequest(Origin.User, conversation.id, "second question"), 13L, workspaceId = null)
+        events.append(conversation.id, TaskEvent.UserMessage("e4", "t2", 13L, Origin.User, "second question"))
+        val compacted = TaskEvent.ContextCompacted(
+            "e5", "t2", 14L, "The user asked a first question.", listOf("t1"), partialTaskId = null, partialLastEventId = null,
+            estimateBefore = 90_000, estimateAfter = 12_000,
+        )
+        events.append(conversation.id, compacted)
+        first.close()
+
+        val second = open(file)
+        val log = repository(second.dao()).history(conversation.id)
+        second.close()
+
+        assertEquals(compacted, log.last())
+        // Every original event is still in the log; the request leaves the covered task out and carries the summary.
+        assertEquals(listOf("e1", "e2", "e3", "e4", "e5"), log.map { it.id })
+        val messages = requireNotNull(ContextAssembler.capture(log, "t2").fit(400_000)).messages.map { it.content }
+        assertFalse(messages.any { it == "first question" || it == "first answer" })
+        assertTrue(messages.any { it.endsWith(compacted.summary) })
+        assertTrue("second question" in messages)
+    }
+
     /**
      * Approval events for `skill_run` and `skill_financial_execute`, encoded by the baseline (dae932b) serializer before
      * 6.12 removed the skill runtime. Old chats must still read them as approvals, not as [TaskEvent.Unknown].
@@ -213,7 +246,8 @@ class PersistenceTest {
         )
         val tail = "END OF FULL TOOL OUTPUT"
         val source = "https://fixture.example/full-page"
-        val outcome = ToolOutcome("界".repeat(90_000) + tail, sourceUrls = listOf(source), truncationHint = TruncationHint.TEXT)
+        // Without a hint the model gets all of it, so the row has no excerpt and reading the log reads the blob.
+        val outcome = ToolOutcome("界".repeat(90_000) + tail, sourceUrls = listOf(source))
         val result = TaskEvent.ToolResult("result", "t", 3L, call.id, outcome)
         events.append(c.id, requested)
         events.append(c.id, result)

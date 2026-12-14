@@ -196,6 +196,8 @@
     <string name="chat_switch_tools_unsupported">model does not support tools</string>
     <string name="chat_switch_context_limit">the task does not fit its context limit</string>
     <string name="chat_user_limit_note">The provider refused your context limit for %1$s (%2$s tokens). It allows at most %3$s.</string>
+    <string name="chat_summary_marker">Earlier messages were summarized to make room. Tap to read the summary.</string>
+    <string name="chat_summary_title">Summary of the conversation</string>
     <string name="chat_images_left_out">The model could not see every image you attached. The files are still saved in this chat.</string>
     <string name="chat_text_only_fallback">This reply is text only because none of the configured models support tools.</string>
     <string name="chat_failure_route_exhausted">No configured provider is available.</string>
@@ -390,6 +392,46 @@
     <string name="tool_create_file">Create a workspace file</string>
     <string name="tool_show_file">Show a file</string>
     <string name="tool_replace_file">Replace a workspace file</string>
+    <string name="tool_memory_update">Update project notes</string>
+    <string name="memory_diff_unchanged">Nothing changed</string>
+    <string name="memory_diff_final_newline">Only the line break at the end changed</string>
+    <string name="memory_diff_empty">The file is empty</string>
+    <plurals name="memory_diff_gap">
+        <item quantity="one">%d unchanged line</item>
+        <item quantity="other">%d unchanged lines</item>
+    </plurals>
+    <plurals name="memory_diff_more">
+        <item quantity="one">%d more line is not shown</item>
+        <item quantity="other">%d more lines are not shown</item>
+    </plurals>
+    <string name="memory_undo_too_big">The earlier note was over 16 KiB, so it cannot be undone here.</string>
+    <string name="memory_refused_not_regular">This note is not an ordinary file (a link or a folder is in its place), so it cannot be changed here.</string>
+    <string name="memory_refused_utf8">This note is not valid UTF-8 text, so it cannot be changed here.</string>
+    <string name="memory_refused_large">This note is over 256 KiB, so it cannot be changed here.</string>
+    <string name="memory_refused_unreadable">This note could not be read, so it cannot be changed here.</string>
+    <string name="memory_refused_unavailable">The project is not available, so nothing was changed.</string>
+    <string name="memory_created">New file</string>
+    <string name="memory_undo">Undo</string>
+    <string name="memory_undone">Undone. The note is as it was before.</string>
+    <string name="memory_undo_changed">The note changed since, so nothing was undone.</string>
+    <string name="memory_undo_failed">Could not undo. Try again.</string>
+    <string name="memory_tab_chats">Chats</string>
+    <string name="memory_tab_memory">Memory</string>
+    <string name="memory_file_memory_title">MEMORY.md</string>
+    <string name="memory_file_memory_help">Lasting facts the AI keeps about this project. It reads them at the start of every task.</string>
+    <string name="memory_file_progress_title">PROGRESS.md</string>
+    <string name="memory_file_progress_help">Where the work stands. It goes with every task of this project.</string>
+    <string name="memory_file_empty">Nothing written yet.</string>
+    <string name="memory_file_size">%1$s / %2$s bytes</string>
+    <string name="memory_retry">Try again</string>
+    <string name="memory_unreadable">The notes could not be read. Try again.</string>
+
+    <string name="memory_editor_count">%1$s / %2$s bytes</string>
+    <string name="memory_editor_over_limit">Too long. A note can be at most 16 KiB.</string>
+    <string name="memory_editor_save_failed">Could not save the note. Try again.</string>
+    <string name="memory_editor_changed">The file changed after you opened it, so nothing was saved. Your text is still here.</string>
+    <string name="memory_editor_load_current">Load the current file</string>
+    <string name="memory_editor_label">Text</string>
     <!-- History only: titles of tools removed in 9.11 that old chats still show. -->
     <string name="tool_npm_install">Install the bundled npm package</string>
     <string name="tool_run_script">Run the built-in JSON formatter</string>
@@ -429,7 +471,7 @@
     <string name="tool_no_artifact">No output file was published.</string>
     <string name="tool_show_details">Show details</string>
     <string name="tool_hide_details">Hide details</string>
-    <string name="tool_output_preview">Only the beginning of this output is shown.</string>
+    <string name="tool_output_preview">Only the beginning of this output is shown. It has %1$s characters.</string>
     <string name="tool_field_value">%1$s: %2$s</string>
     <string name="tool_field_path">File path</string>
     <!-- History only: an argument of shell_run_script (removed in 9.11). -->
@@ -515,6 +557,7 @@
     <string name="tool_skill_part_output_styles">output styles</string>
     <string name="tool_skill_total_bytes">%1$s (%2$d bytes)</string>
     <string name="tool_field_offset">Offset</string>
+    <string name="tool_field_limit">Limit</string>
     <string name="tool_field_financial_asset">Asset</string>
     <string name="tool_field_financial_amount">Amount</string>
     <string name="tool_field_financial_destination">Destination</string>
@@ -565,6 +608,7 @@
     <string name="action_notice_budget_reached">The task reached its limit of %1$d AI calls.</string>
     <string name="action_notice_limit_saved">The context limit of %1$s was lowered to %2$s tokens and saved.</string>
     <string name="action_notice_limit_task_only">The context limit of %1$s was lowered to %2$s tokens for this task only.</string>
+    <string name="action_notice_compacted">The conversation was summarized: about %1$s tokens before, about %2$s after.</string>
     <string name="action_notice_rejected">The provider returned an invalid tool call; it was discarded. (AI call %1$d)</string>
     <string name="action_notice_retry">A corrected request was prepared for AI call %1$d.</string>
     <string name="action_notice_unknown">An event could not be read.</string>
@@ -618,6 +662,8 @@
     <string name="server_preview_unavailable_title">Can’t open this server</string>
     <string name="server_preview_not_running">This server is not running.</string>
     <string name="action_output_size">%1$d characters stored</string>
+    <string name="action_output_loading">Loading the full output…</string>
+    <string name="action_output_missing">The full output could not be read. Only its start and end are shown.</string>
     <string name="action_jump_end">Jump to end</string>
     <string name="action_jump_top">Back to top</string>
 
@@ -738,7 +784,7 @@
     <string name="schedule_autostart_brand_vivo">Vivo / iQOO</string>
     <string name="schedule_autostart_brand_generic">Other devices</string>
 
-    <string name="notification_channel_task_result">Scheduled task results</string>
+    <string name="notification_channel_task_result">Scheduled task and goal results</string>
     <string name="notification_task_result_title">Scheduled task finished</string>
     <string name="notification_task_result_declined_title">Scheduled task declined</string>
     <string name="notification_task_result_expired_title">Scheduled task approval expired</string>
@@ -749,4 +795,54 @@
     <string name="notification_task_result_named_failed_title">%1$s · Failed</string>
     <string name="notification_task_result_named_cancelled_title">%1$s · Stopped</string>
     <string name="notification_task_result_ready">Tap to view the answer.</string>
+
+    <string name="tool_goal_propose">Set a project goal</string>
+    <string name="tool_goal_update">Report on the project goal</string>
+    <string name="tool_field_goal">Goal</string>
+    <string name="tool_field_goal_status">Status</string>
+    <string name="tool_field_goal_reason">Reason</string>
+    <string name="rule_tool_goal_propose">Propose a goal</string>
+    <string name="project_goal_title">Goal</string>
+    <string name="project_goal_empty">Give this project a goal and the AI works on it round after round in one chat, until it is done, blocked, or you stop it.</string>
+    <string name="project_goal_set">Set a goal</string>
+    <string name="project_goal_new">New goal</string>
+    <string name="project_goal_need_provider">Connect an AI provider first.</string>
+    <string name="project_goal_round">Round %1$d of %2$d</string>
+    <string name="project_goal_resume">Resume</string>
+    <string name="project_goal_stop">Stop goal</string>
+    <string name="project_goal_open_chat">Open chat</string>
+    <string name="project_goal_status_active">Working</string>
+    <string name="project_goal_status_paused">Paused</string>
+    <string name="project_goal_status_done">Done</string>
+    <string name="project_goal_status_blocked">Blocked</string>
+    <string name="project_goal_status_stopped">Stopped</string>
+    <string name="project_goal_status_limit">Limit reached</string>
+    <string name="project_goal_cause_cancelled">You stopped a round.</string>
+    <string name="project_goal_cause_declined">A card was declined.</string>
+    <string name="project_goal_cause_expired">A card expired before you answered.</string>
+    <string name="project_goal_cause_failed">A round failed. Open the chat to see why.</string>
+    <string name="project_goal_cause_not_started">The next round could not start.</string>
+    <string name="project_goal_cause_restarted">The app was closed while the goal was working.</string>
+    <string name="project_goal_cause_idle">Three rounds in a row used no tool, so the AI may be stuck.</string>
+    <string name="project_goal_cause_limit">All %1$d rounds were used.</string>
+    <string name="project_goal_cause_stopped">Stopped by you.</string>
+    <string name="project_goal_editor_help">Say what should be true when the work is finished. The AI sees this text in every round, and you can stop the goal at any time.</string>
+    <string name="project_goal_editor_label">Goal</string>
+    <string name="project_goal_editor_count">%1$d / %2$d characters</string>
+    <string name="project_goal_editor_over_limit">Too long. A goal can be at most %1$d characters.</string>
+    <string name="project_goal_start">Start</string>
+    <string name="project_goal_already_active">This project already has a goal that is working. Stop it first.</string>
+    <string name="project_goal_unavailable">The goal could not start. The project may be going away.</string>
+    <string name="project_goal_start_failed">Could not start the goal.</string>
+    <string name="project_goal_resume_failed">The goal could not go on.</string>
+    <string name="project_goal_stop_failed">Could not stop the goal.</string>
+    <string name="chat_goal_round_note">Round %1$d of the project goal</string>
+    <string name="goal_strip_working">Goal · round %1$d of %2$d</string>
+    <string name="goal_strip_paused">Goal paused</string>
+    <string name="goal_strip_blocked">Goal blocked</string>
+    <string name="notification_goal_done">Goal done</string>
+    <string name="notification_goal_blocked">Goal blocked</string>
+    <string name="notification_goal_paused">Goal paused</string>
+    <string name="notification_goal_limit">Goal reached its limit</string>
+    <string name="notification_goal_open">Tap to open the chat.</string>
 </resources>

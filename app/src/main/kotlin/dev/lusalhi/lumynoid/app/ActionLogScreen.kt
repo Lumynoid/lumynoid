@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolOutcome
@@ -63,6 +65,8 @@ internal fun ActionLogScreen(
     title: String,
     onBack: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
+    /** Reads one event of the conversation with its whole output, which [events] leaves out when it is large (AD-31). */
+    loadEvent: suspend (String) -> TaskEvent? = { null },
 ) {
     val colors = LumynoidTheme.colors
     val rows = remember(events) { actionLogRows(events) }
@@ -74,7 +78,7 @@ internal fun ActionLogScreen(
     BackHandler { if (selectedKey != null) selectedKey = null else onBack() }
 
     if (selected != null) {
-        ActionDetail(selected, conversationId, onBack = { selectedKey = null }, onOpenArtifact = onOpenArtifact)
+        ActionDetail(selected, conversationId, onBack = { selectedKey = null }, onOpenArtifact = onOpenArtifact, loadEvent = loadEvent)
         return
     }
 
@@ -188,10 +192,9 @@ private fun ActionEntry(row: ActionLogRow.Action, zone: ZoneId, onOpen: () -> Un
 private val SmallStatus: TextStyle
     @Composable get() = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp)
 
-/** "3 AI calls · 41,200 tokens in (38,900 cached) · 1,150 out"; a part nobody reported is left out. */
+/** "3 AI calls · 41,200 tokens in (38,900 cached) · 1,150 out"; a part nobody reported is left out. Also the chat's line. */
 @Composable
-private fun UsageRow(row: ActionLogRow.Usage) {
-    val colors = LumynoidTheme.colors
+internal fun usageText(row: ActionLogRow.Usage): String {
     val locale = Locale.getDefault()
     val parts = buildList {
         add(pluralStringResource(R.plurals.action_usage_calls, row.calls, Formatters.formatCount(row.calls.toLong(), locale)))
@@ -204,11 +207,16 @@ private fun UsageRow(row: ActionLogRow.Usage) {
         }
         row.outputTokens?.let { add(stringResource(R.string.action_usage_out, Formatters.formatCount(it, locale))) }
     }
+    return parts.joinToString(" · ")
+}
+
+@Composable
+private fun UsageRow(row: ActionLogRow.Usage) {
     Text(
-        parts.joinToString(" · "),
+        usageText(row),
         Modifier.padding(top = 10.dp),
         style = MaterialTheme.typography.bodySmall,
-        color = colors.text3,
+        color = LumynoidTheme.colors.text3,
     )
 }
 
@@ -225,6 +233,11 @@ private fun NoticeRow(event: TaskEvent) {
         is TaskEvent.ContextLimitAdjusted -> stringResource(
             if (event.saved) R.string.action_notice_limit_saved else R.string.action_notice_limit_task_only,
             event.modelId, Formatters.formatCount(event.tokens.toLong(), Locale.getDefault()),
+        )
+        is TaskEvent.ContextCompacted -> stringResource(
+            R.string.action_notice_compacted,
+            Formatters.formatCount(event.estimateBefore.toLong(), Locale.getDefault()),
+            Formatters.formatCount(event.estimateAfter.toLong(), Locale.getDefault()),
         )
         is TaskEvent.Unknown -> stringResource(R.string.action_notice_unknown)
         else -> return
@@ -244,11 +257,14 @@ private fun ActionDetail(
     conversationId: String,
     onBack: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
+    loadEvent: suspend (String) -> TaskEvent?,
 ) {
     val colors = LumynoidTheme.colors
     val outcome = row.outcome
+    val output by produceState(outcome.detailOutput(), row.resultEventId, outcome) { value = row.loadDetailOutput(loadEvent) }
+    val loaded = output as? DetailOutput.Loaded
     val status = row.status()
-    val chunks = remember(outcome?.output) { outputChunks(outcome?.output.orEmpty()) }
+    val chunks = remember(loaded?.text) { outputChunks(loaded?.text.orEmpty()) }
     val artifacts = remember(row, conversationId) { row.artifactIdentities(conversationId) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -302,6 +318,7 @@ private fun ActionDetail(
                             Text(stringResource(R.string.tool_no_result), style = MaterialTheme.typography.bodySmall, color = colors.text3)
                         } else {
                             OutcomeFields(outcome)
+                            (outcome.effect as? MemoryChange)?.let { MemoryChangeBlock(it, null) }
                             for (artifact in artifacts) PreviewCard(artifact, onOpenArtifact)
                         }
                     }
@@ -311,10 +328,16 @@ private fun ActionDetail(
                         Column(Modifier.padding(top = 12.dp)) {
                             Text(stringResource(R.string.tool_field_output), style = MaterialTheme.typography.labelMedium, color = colors.text2)
                             Text(
-                                stringResource(R.string.action_output_size, outcome.output.length),
+                                stringResource(R.string.action_output_size, outcome.outputLength),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.text3,
                             )
+                            val note = when {
+                                loaded == null -> R.string.action_output_loading
+                                loaded.missing -> R.string.action_output_missing
+                                else -> null
+                            }
+                            if (note != null) Text(stringResource(note), style = MaterialTheme.typography.bodySmall, color = colors.text2)
                         }
                     }
                     // Each chunk is its own bounded Text, so even a very large stored result stays

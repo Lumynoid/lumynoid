@@ -2,17 +2,48 @@
 
 `ContextAssembler` builds each model request from pinned instructions and complete conversation turns. It projects tool results into messages before estimating prompt size or dropping older turns. The request may contain a shortened result; the event log and **Log** details always keep the full output.
 
-Live tool calls and results add only their model messages to the current turn. Truncation policies receive the full outcome at projection time; after that, the event log is the source for the original output.
+Live tool calls and results add only their model messages to the current turn. The text of a result is always made from its excerpt form and `ToolResult.spillPath`, so a running task, a restored one and every later task send the same text.
+
+## Large tool output (story 13.1)
+
+A `TEXT` output of more than 16,000 UTF-16 code units, which includes every `shell_exec` output of that size, is handled in three places (AD-31):
+
+1. `TaskRunner` saves all of it with `SpillPort` in `/workspace/.lumynoid/output/<conversationId>/<callId>.txt` before it records the result, and puts the path in `ToolResult.spillPath`. The path stays null when the file could not be written; that never fails the task.
+2. `ToolResult.withExcerpt()` is the only place that shortens: the first and last 4,000 code units, never half of a surrogate pair, with the number left out between them. `ToolOutcome.fullOutputChars` marks an output that is an excerpt. `TruncationPolicy` adds the line with the path:
+
+   ```
+   <first 4,000 characters>
+   [... 292,000 of 300,000 characters left out ...]
+   <last 4,000 characters>
+   [Full output: /workspace/.lumynoid/output/<conversationId>/<callId>.txt. Read it in parts with shell_read_file.]
+   ```
+
+3. `:data` stores the whole event as a blob, and the row has the event with the excerpt. `observe` and `history` never read that blob; only `LumynoidData.event()` does, for the one result the user opens in **Log**. When the blob is missing, `event()` returns the excerpt.
+
+The file is a copy for the model: the agent may change or delete it. It goes with its chat. The app never writes or deletes it through a link.
+
+`shell_read_file` takes optional `offset` and `limit` in bytes. One call returns at most 32 KiB of whole characters with the file's `size`, and `nextOffset` when more follows. A file of up to 256 KiB also gets the `sha256` that `shell_replace_file` needs.
+
+## Summaries of long conversations (story 13.1, part 2)
+
+`ContextBudget` holds the numbers (AD-30, AD-31). With `W` the window of the active model, the reply reserve is `O = min(8192, W / 4)`, a request holds at most `W - O` tokens, and a summary starts once the whole context is above `max(min(0.8 W, W - O - 65536), 0.5 W)`.
+
+1. Before each model request `TaskRunner` asks `ContextRequest.planCompaction` what to summarize. The plan covers whole ended turns, and the rounds of the running task before its last unanswered round, and keeps the newest units up to 16 % of `W - O`. An ended turn that alone is larger than `W - O` is cut between two rounds and summarized in parts.
+2. The summary is asked of the chat's own model through `LlmPort.stream(ContextRequest)` with the same tool list as the task and `tool_choice` none, so the cached prefix is the same and no call can be made. Its output is capped at `min(O, 10 % W)` through `ContextRequest.maxOutputTokens`, which the router combines with the model's own limit by taking the smaller. It counts as a call (AD-26), streams nothing to the chat, and stops with Stop. The reply is kept up to `min(O, 10 % W)` tokens; a blank reply, a failed one or one that is not smaller than what it covers is refused and nothing is recorded.
+3. `TaskEvent.ContextCompacted` records the summary, the tasks it covers whole, the last covered event of a task it covers in part, and the estimates before and after. `ContextAssembler` applies the last such event in the same way from the log and in place, so a restart builds the same request. It places the summary after the pinned messages as an app-labelled `user` message, never `system` (AD-8).
+4. A refusal as too long that the router could not fix triggers one forced summary and one more request.
+
+`LlmPort.limits()` gives the active model and its window. Implement it only if your port knows them; the default is the 400,000-token window with no model. A port that wraps another should delegate with `LlmPort by inner` so that new members pass through.
 
 ## Epic 5: web tool output
 
-Return the complete captured result in `ToolOutcome.output` and use `ToolOutcome.truncationHint` to tell `TruncationPolicy` where it may shorten a copy for the model:
+Return the complete captured result in `ToolOutcome.output` and use `ToolOutcome.truncationHint` to say how a copy for the model may be shortened:
 
-- `TEXT` accepts plain text, such as extracted page text. Put exact source URLs in `ToolOutcome.sourceUrls`; the model gets them separately from the text excerpt, and the action log shows them alongside the full output.
-- `FILE_CONTENT` accepts a JSON object with a string `content` field, as returned by `shell_read_file`. The model gets valid JSON; `sha256` still describes the full file, not the excerpt.
+- `TEXT` accepts plain text, such as extracted page text or command output, and gets the excerpt described above. Put exact source URLs in `ToolOutcome.sourceUrls`; the model gets them separately from the text excerpt, and the action log shows them alongside the full output.
+- `FILE_CONTENT` accepts a JSON object with a string `content` field, as returned by `shell_read_file`, which reads in parts itself, so it is never saved or shortened. Only a result of an older version with more than 32 KiB of `content` is cut to its first 32 KiB, with `size` and `nextOffset` added. The model gets valid JSON; `sha256` describes the full file.
 - `null` means no result-level shortening. The enclosing turn still counts toward the budget and can be dropped if it is historical.
 
-Both policies keep up to 4,096 UTF-16 code units without splitting a surrogate pair and append a marker when they omit content. If the web tool needs another structured format, add a hint and matching policy in `:core`; don't shorten the stored outcome or apply `TEXT` to serialized JSON. Keep the tool call/result pair intact even when the projected result is shortened. If the required context is still too large, the existing context-limit failure applies.
+If the web tool needs another structured format, add a hint and matching policy in `:core`; don't shorten the stored outcome or apply `TEXT` to serialized JSON. Keep the tool call/result pair intact even when the projected result is shortened. If the required context is still too large, the existing context-limit failure applies.
 
 ## Epic 6: skill folders and the skill index
 
@@ -117,7 +148,7 @@ A user message may carry files (AD-33). `TaskRequest.attachments` holds the stag
 ```
 [Attached by the user, saved by the app in the workspace]
 - attachments/data.csv (text/csv, 48213 bytes)
-[shell_read_file reads text files up to 256 KiB; commands see them under /workspace/]
+[shell_read_file reads text files in parts of up to 32 KiB; commands see them under /workspace/]
 ```
 
 The last line is fixed text, so a later task with other tools does not change it. The file's content never enters the context unless the model reads it with a tool. A message of files only has no text before the block; its chat title is the first file name. `shell_show_file {path}` is read-only and needs no card: it checks that the path is a regular, single-linked workspace file and returns its path and size with one `ToolArtifact` of the type of its extension. The content does not go to the model.
@@ -131,3 +162,30 @@ The runner reads the bytes of the pictures of the history (`ContextAssembler.pic
 Wire formats: Anthropic puts one `image` block (base64 source) per picture before the text block, and the cache marker stays on the text; the hash that guards replayed thinking covers the picture's sha256, not its bytes. OpenAI-compatible providers get `content` as an array of one `text` part and one `image_url` part per picture (data URL). A request without pictures has the same bytes as before (`WireGoldenTest`).
 
 Catalogs: OpenRouter `architecture.input_modalities` containing `image`, and Anthropic `capabilities.image_input` (`supported` or a boolean), fill `supports_images` (database version 13); an absent or unclear answer stays unknown. A model with `supports_images = false` is sent path text with no refused call. When a request with pictures is refused, `ImageRefusalClassifier` runs after the overflow, stream-option and tool refusals: a known text (OpenRouter "No endpoints found that support image input", OpenAI "image_url is only supported by certain models") saves `supports_images = false` and asks again without pictures; "At most N image(s)" with N of 1 or more, or a 413, asks again with the newest picture, then none; any other 400, 404, 415, 422 or error frame asks again without pictures and saves nothing; 401, 402, 403, 429 and 5xx are never read as a refusal of pictures unless the text names images. A second refusal keeps today's failure. The limit that a refusal taught is kept for that model for the rest of the task only (`ContextRequest.taskImages`). A backup model is judged on its own, so a vision backup gets the picture and no note is shown for its reply.
+
+## Project notes: MEMORY.md and PROGRESS.md (story 13.2)
+
+A project has two files in its workspace (AD-35): `/workspace/MEMORY.md` for lasting facts (the build command, where things are, what the user prefers) and `/workspace/PROGRESS.md` for the state of the work (what is done, what is next). Plain chats and their scratch workspaces have neither.
+
+**What the model gets.** `TaskRunner` reads both files once, when a task starts (a task rebuilt after a restart reads again), through `ProjectMemoryPort.read`, and gives them to `ContextAssembler.capture` as `ProjectNotes`. A file that is missing, blank, linked, not UTF-8 or unreadable counts as no notes and never fails the task. The notes are data (AD-8), never `system` text:
+
+1. `MEMORY.md` is one `user` message with the app label, after the project instructions and the skill index and before the summary and the history.
+2. `PROGRESS.md` is appended to the running user message (after its attachment lines and the sent-time line), so history never has it. In a summary request it goes on the running message when that message is part of the request.
+
+Each note is cut to its first 16 KiB, whole characters, with the marker `[The file was cut here: it has N bytes and the first M are shown.]`. The system messages and the notes share 25 % of the window `W` (`ContextBudget.noteChars(W)`, in estimator characters). Over that, `MEMORY.md` is cut first, then `PROGRESS.md`; the system messages are never cut. A valid UTF-8 file of more than 256 KiB counts by its first 16 KiB, with the marker, and cannot be written by the app.
+
+**Changing the notes.** In interactive project chats the runner adds `memory_update {file, content}`, a `LOCAL_WRITE` tool that replaces a whole file (at most 16 KiB UTF-8, `MEMORY.md` or `PROGRESS.md` only, nothing else in the arguments). Scheduled tasks get the notes but not the tool. The model never gives a version: the runner keeps, per task, the hash of each file as it read it or as the tool last wrote it, and `ProjectMemoryPort.write` refuses a write whose expected hash is not the file's. A refused write returns the file's current text to the model as a failed result and adopts it as the version seen. `shell_create_file` and `shell_replace_file` are `DENIED` for these two paths in a project (the text names `memory_update` in an interactive task and says the files cannot be changed in a scheduled one); a command in `shell_exec` can still change them, so a note is always data.
+
+**On the screen.** The card of `memory_update` shows a plain-text diff (a line diff with a bound on its table size; only the changed lines with 3 unchanged ones around them, at most 200 rows, lines cut at 500 characters) and an Undo button. `ToolOutcome.effect = MemoryChange(file, before, after)` is stored in the log with the result and never reaches the model. Undo writes `before` only while the file's hash is the hash of `after`, so a later change by the user, the shell or another update hides the button; a created file is undone by deleting it. When the earlier text is over 16 KiB the app cannot write it back (a write is at most 16 KiB), so the card has no Undo and says so instead. The **Memory** tab of a project page shows both files and edits them with the same port, against the version the editor opened; when the file changed meanwhile the draft stays and the editor offers to load the current file, unless that file is one the tab cannot edit (then it says why).
+
+Writes never go through a link, and a project being deleted refuses them: they run under the same lock as deleting the workspace.
+
+## Project goals (story 13.3)
+
+A goal is a row of `project_goal` (database version 15): `id`, `project_id`, `conversation_id`, `text`, `status` (`active`, `paused`, `done`, `blocked`, `stopped`, `limit_reached`), `round`, `count_from_round`, `cause` (the app's reason, `GoalCause`), `reason` (the agent's own words from `goal_update`) and `created_at`. A project has at most one `active` goal; `createGoalAtomically` checks the project and that rule in one transaction and stops the project's paused or blocked goals, and `transitionGoalAtomically` is a compare-and-set on status and round. Rows go with the chat (`deleteConversation`) or the project (`deleteProjectAndRules`).
+
+**Rounds.** Only `TaskRunner` starts a round, and only after the previous round's terminal event is stored, inside `notifyCompleted`, before `busy` clears: `GoalDecision.after(log, goal, taskId)` reads the round's events, first match wins (cancelled, declined or expired card, failure, `goal_update`, three rounds without a model tool call, round 256, else next). The next round is `transitionGoal(ACTIVE n, ACTIVE n+1)` and then a submit with run key `goal:<id>:<n+1>` and `Origin.Goal(goalId, round)`; `enqueue` admits an `Origin.Goal` task only while the goal is `ACTIVE` at exactly that round, inside `admissionLock`. The public `submit` refuses `Origin.Goal`. The round's message is `APP_MESSAGE_LABEL` plus the goal text and a request to keep PROGRESS.md current; the next round's first request reads the notes again, so progress written in round n reaches round n+1 (story 13.2). A round that ends at its call limit or a task cut by `BudgetReached` still goes on to the next round.
+
+**Tools.** `goal_propose {text}` (runner-owned, `PERSISTENT`, only in user or Continue tasks of a project chat, never scheduled tasks) always shows its card (`alwaysAsksCard`), offers Block but never Always allow, and creates the goal active at round 0 in the chat; round 1 starts when the proposing task ends. `goal_update {status: done|blocked, reason}` (`LOCAL_WRITE`, only in goal rounds) records `GoalReport` as the result's effect and changes nothing itself. Both effects (`GoalCreated`, `GoalReport`) stay in the log and never reach the model. Neither name can come from a provider's tools.
+
+**Stop and restart.** `stopGoal` does its compare-and-set and the cancel of the goal's tasks inside `admissionLock`, so a round is either admitted before it and cancelled, or refused after it. The chat's own Stop cancels the round, which pauses the goal. At start, `sweepGoals` pauses every `ACTIVE` goal whose task did not come back (also when the process died between two rounds); a goal whose proposing task came back as a waiting card stays active. `endGoalsForDeletion` stops the goals of chats about to be deleted, cancels their tasks and waits for them to leave the queue, outside the admission gate; it refuses (and changes nothing) when a task that is not a goal round is pending in those chats.

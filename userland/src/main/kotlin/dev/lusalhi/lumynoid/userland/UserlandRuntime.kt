@@ -9,12 +9,15 @@ import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.SkillFolderPort
+import dev.lusalhi.lumynoid.core.SpillPort
 import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolSessionRelease
+import dev.lusalhi.lumynoid.core.ProjectMemoryPort
+import dev.lusalhi.lumynoid.core.WorkspaceScope
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import io.ktor.client.HttpClient
@@ -25,6 +28,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -97,8 +101,22 @@ class UserlandRuntime internal constructor(
     )
 
     override fun tools(task: ToolTask): List<Tool> =
-        listOf(setupTool, probeTool) + codingTools.tools() +
+        listOf(setupTool, probeTool) + codingTools.tools(noteProtection(task)) +
             packagePlans.tools(task.context, interactive = task.request.origin !is Origin.Scheduled)
+
+    /** In a project the two note files are changed only by `memory_update`, or not at all in a scheduled run (AD-35). */
+    private fun noteProtection(task: ToolTask): CodingTools.NoteProtection? {
+        val scope = task.context.scope as? WorkspaceScope.Project ?: return null
+        val agentMayUpdate = task.request.origin !is Origin.Scheduled && scope.projectId != null
+        return CodingTools.NoteProtection(
+            if (agentMayUpdate) {
+                "MEMORY.md and PROGRESS.md are this project's notes, and the file tools cannot change them. " +
+                    "Use memory_update to change one."
+            } else {
+                "MEMORY.md and PROGRESS.md are this project's notes, and they cannot be changed in this task."
+            },
+        )
+    }
 
     override suspend fun release(context: ToolContext) {
         try {
@@ -412,6 +430,28 @@ class UserlandRuntime internal constructor(
         internal fun attachments(workspaceRoot: Path, io: CoroutineDispatcher = Dispatchers.IO): AttachmentPort =
             Attachments(workspaceDirectories(workspaceRoot), io)
 
+        /** Keeps large tool outputs in a task's workspace (AD-31). Works without the runtime (any ABI) and never touches packages. */
+        fun spills(context: Context, io: CoroutineDispatcher = Dispatchers.IO): SpillPort = spills(workspaceRoot(context), io)
+
+        internal fun spills(workspaceRoot: Path, io: CoroutineDispatcher = Dispatchers.IO): SpillPort =
+            Spill(workspaceDirectories(workspaceRoot), io)
+
+        /**
+         * The notes of projects (AD-35). Works without the runtime (any ABI) and never touches packages. [workspaceOf] gives a
+         * project's workspace ID, or null for a project that is missing or being deleted.
+         */
+        fun projectMemory(
+            context: Context,
+            workspaceOf: suspend (String) -> String?,
+            io: CoroutineDispatcher = Dispatchers.IO,
+        ): ProjectMemoryPort = projectMemory(workspaceRoot(context), workspaceOf, io)
+
+        internal fun projectMemory(
+            workspaceRoot: Path,
+            workspaceOf: suspend (String) -> String?,
+            io: CoroutineDispatcher = Dispatchers.IO,
+        ): ProjectMemoryPort = ProjectMemoryFiles(workspaceDirectories(workspaceRoot), workspaceOf, io)
+
         /** Per-workspace package plans, keyed by workspace ID like the other roots. Never holds a package root since 9.9. */
         private fun packageRoot(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(LEGACY_PACKAGE_PLANS_DIRECTORY)
 
@@ -467,8 +507,11 @@ class UserlandRuntime internal constructor(
             deleteWorkspace(workspaceRoot(context), id, io)
 
         internal suspend fun deleteWorkspace(workspaces: Path, id: String, io: CoroutineDispatcher = Dispatchers.IO) = withContext(io) {
-            deleteWorkspaceTree(workspaces, id)
-            deleteWorkspaceTree(packageRoot(workspaces), id)
+            // Under the lock of every write the app makes into a workspace, so a note is written before the deletion or not at all (AD-35).
+            WorkspaceWriteLock.mutex.withLock {
+                deleteWorkspaceTree(workspaces, id)
+                deleteWorkspaceTree(packageRoot(workspaces), id)
+            }
         }
     }
 }

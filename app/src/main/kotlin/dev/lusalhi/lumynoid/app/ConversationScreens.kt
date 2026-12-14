@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +33,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -44,7 +48,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.core.GoalStart
+import dev.lusalhi.lumynoid.core.ProjectGoal
 import dev.lusalhi.lumynoid.core.Conversation
+import dev.lusalhi.lumynoid.core.MemoryFile
+import dev.lusalhi.lumynoid.core.MemoryFileState
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectPort
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
@@ -296,12 +304,39 @@ internal fun ProjectScreen(
     /** The project's stored rules; null until they are read, and again while a read fails. */
     rules: List<ProjectToolRule>?,
     onSetRule: (String, ProjectRuleEffect?) -> Unit,
+    /** The project's notes (AD-35); null until they are read, and when they cannot be. */
+    memory: MemoryTabState?,
+    /** Saves an edited note against the file as the editor opened it. */
+    onSaveMemory: (MemoryFile, String, MemoryFileState, (MemoryOutcome) -> Unit) -> Unit,
+    onRefreshMemory: () -> Unit,
+    /** The newest goal of the project (AD-35); null when it has none or it cannot be read. */
+    goal: ProjectGoal?,
+    onStartGoal: (String, (GoalStart?) -> Unit) -> Unit,
+    onResumeGoal: (String) -> Unit,
+    onStopGoal: (String) -> Unit,
     onDeleteProject: () -> Unit,
     onBack: () -> Unit,
 ) {
     var editing by remember { mutableStateOf(false) }
+    var editingGoal by remember { mutableStateOf(false) }
     var viewingRules by remember { mutableStateOf(false) }
-    if (editing) {
+    var editingMemory by remember { mutableStateOf<Pair<MemoryFile, MemoryFileState>?>(null) }
+    // Here, not in the page: the editor replaces the page, and closing it must show the tab it was opened from.
+    var memoryTab by rememberSaveable { mutableStateOf(false) }
+    if (editingMemory != null) {
+        val (file, opened) = checkNotNull(editingMemory)
+        MemoryEditor(
+            file, opened,
+            onSave = { draft, openedState, onResult -> onSaveMemory(file, draft, openedState, onResult) },
+            onClose = { editingMemory = null },
+        )
+    } else if (editingGoal) {
+        GoalEditor(
+            onStart = { text, onResult -> onStartGoal(text, onResult) },
+            onStarted = { editingGoal = false; onOpen(it.goal.conversationId) },
+            onClose = { editingGoal = false },
+        )
+    } else if (editing) {
         InstructionsEditor(project.instructions, onSaveInstructions, onClose = { editing = false })
     } else if (viewingRules) {
         ProjectRulesScreen(project.name, rules, onSetRule, onBack = { viewingRules = false })
@@ -309,7 +344,9 @@ internal fun ProjectScreen(
         ProjectPage(
             project, conversations, marks, deletingProjectIds, providerConfigured, onOpenProvider, onOpen, onNew,
             onRename, onDelete, onEditInstructions = { editing = true }, ruleCount = rules?.size,
-            onOpenRules = { viewingRules = true }, onDeleteProject, onBack,
+            onOpenRules = { viewingRules = true }, memoryTab, onMemoryTab = { memoryTab = it }, memory, onRefreshMemory,
+            onEditMemory = { file, state -> editingMemory = file to state },
+            goal, onSetGoal = { editingGoal = true }, onResumeGoal, onStopGoal, onDeleteProject, onBack,
         )
     }
 }
@@ -329,10 +366,20 @@ private fun ProjectPage(
     onEditInstructions: () -> Unit,
     ruleCount: Int?,
     onOpenRules: () -> Unit,
+    memoryTab: Boolean,
+    onMemoryTab: (Boolean) -> Unit,
+    memory: MemoryTabState?,
+    onRefreshMemory: () -> Unit,
+    onEditMemory: (MemoryFile, MemoryFileState) -> Unit,
+    goal: ProjectGoal?,
+    onSetGoal: () -> Unit,
+    onResumeGoal: (String) -> Unit,
+    onStopGoal: (String) -> Unit,
     onDeleteProject: () -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = LumynoidTheme.colors
+    LaunchedEffect(memoryTab) { if (memoryTab) onRefreshMemory() }
     val now = System.currentTimeMillis()
     val zone = ZoneId.systemDefault()
     val chats = remember(conversations) { conversations.sortedByDescending { it.lastActivityAt } }
@@ -389,10 +436,29 @@ private fun ProjectPage(
                 overflow = TextOverflow.Ellipsis,
             )
             if (!providerConfigured) SetupBanner(onOpenProvider, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
+            LumynoidSegmented(
+                options = listOf(false, true),
+                selected = memoryTab,
+                label = { stringResource(if (it) R.string.memory_tab_memory else R.string.memory_tab_chats) },
+                onSelect = onMemoryTab,
+                modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp),
+            )
+            if (memoryTab) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                    MemoryTab(memory, onRefreshMemory, onEditMemory)
+                }
+            } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
                 item(key = "instructions") {
                     AnimatedRow {
                         InstructionsCard(project.instructions, Modifier.padding(horizontal = 20.dp), onClick = onEditInstructions)
+                    }
+                }
+                item(key = "goal") {
+                    AnimatedRow {
+                        GoalCard(
+                            goal, canStart = providerConfigured, onSet = onSetGoal, onResume = onResumeGoal, onStop = onStopGoal,
+                            onOpenChat = onOpen, modifier = Modifier.padding(horizontal = 20.dp).padding(top = 12.dp),
+                        )
                     }
                 }
                 item(key = "rules") {
@@ -436,7 +502,7 @@ private fun ProjectPage(
                 }
             }
         }
-        LumynoidFab(
+        if (!memoryTab) LumynoidFab(
             stringResource(R.string.project_new_conversation), onNew,
             Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
         )

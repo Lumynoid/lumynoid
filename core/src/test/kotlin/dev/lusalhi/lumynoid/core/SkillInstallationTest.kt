@@ -480,8 +480,9 @@ class SkillInstallationTest {
         val first = artifact(id = "first", description = "d".repeat(1_024), body = "x".repeat(50_000))
         catalog.install(first)
         val oneIndex = SkillIndex.message(listOf(installed(first)), false)!!
-        // Fill the budget exactly: 400,000 tokens * 4/5 * 4 chars, less the pinned project rules, index and fixture tool.
-        val budget = (ContextAssembler.DEFAULT_CONTEXT_LIMIT * 4L / 5) * 4
+        // Fill the budget exactly: the 400,000-token window less its output reserve, in characters, less the pinned project rules,
+        // index and fixture tool.
+        val budget = ContextBudget.requestChars(ContextAssembler.DEFAULT_CONTEXT_LIMIT)
         val basePrompt = BasePrompt.render(listOf("shell_fixture"), BasePrompt.Setting(Origin.User, WorkspaceScope.Project("project")))
         val fixed = (32 + basePrompt.length) + (32 + PROJECT_RULES.length) + (32 + oneIndex.length) +
             (64 + "shell_fixture".length + "Fixture tool".length + 2) + 32

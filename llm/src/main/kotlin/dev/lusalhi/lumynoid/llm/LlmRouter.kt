@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.llm
 
-import dev.lusalhi.lumynoid.core.ContextAssembler
+import dev.lusalhi.lumynoid.core.ActiveLimits
+import dev.lusalhi.lumynoid.core.ContextBudget
 import dev.lusalhi.lumynoid.core.ContextLimit
 import dev.lusalhi.lumynoid.core.ContextLimitSource
 import dev.lusalhi.lumynoid.core.ContextRequest
@@ -127,6 +128,14 @@ class LlmRouter(
     /** How a reply's request is sent: as asked, for a model without tools, or after a provider refused `tool_choice` (AD-26). */
     private enum class Form { NORMAL, TEXT_ONLY, CHOICE_REFUSED }
 
+    /** The model the next reply goes to first, and its window; compaction is sized by it and not by a backup (AD-30, AD-31). */
+    override suspend fun limits(): ActiveLimits {
+        return configurationLock.withLock {
+            val active = configs.active() ?: return@withLock super.limits()
+            ActiveLimits(ModelRef(active.providerId, active.modelId), limitOf(configs.model(active.providerId, active.modelId), null))
+        }
+    }
+
     override fun stream(request: LlmRequest): Flow<LlmChunk> =
         streamRoute(
             request.tools.isNotEmpty(), request.toolChoice == ToolChoice.NONE, request.maxAttempts, budgeted = false,
@@ -147,7 +156,10 @@ class LlmRouter(
         ) { contextLimit, form, images ->
             val input = when (form) {
                 Form.NORMAL -> request
-                Form.TEXT_ONLY -> request.copy(tools = emptyList(), requireCompleteText = true, toolChoice = ToolChoice.AUTO)
+                // A summary that was cut off is kept with a note, so it does not need the complete text a task's answer does (AD-31).
+                Form.TEXT_ONLY -> request.copy(
+                    tools = emptyList(), requireCompleteText = request.requireCompleteText || request.mayDropTurns, toolChoice = ToolChoice.AUTO,
+                )
                 Form.CHOICE_REFUSED -> request.copy(tools = emptyList(), toolChoice = ToolChoice.AUTO)
             }
             input.fit(contextLimit, images, transcript = if (form == Form.NORMAL) null else LlmMessage::asToolTranscript)
@@ -246,8 +258,17 @@ class LlmRouter(
                     retryReason = null
                     val choiceSent = requestForbidsCalls && form == Form.NORMAL
                     val toolsSent = offersTools && form != Form.CHOICE_REFUSED
+                    // A request the assembler sized asks for the output the model's catalog allows, within what the window leaves (AD-30).
+                    val sent = if (fitted.estimatedTokens > 0) {
+                        fitted.copy(
+                            maxOutputTokens = ContextBudget.outputLimit(ready.model?.maxOutputTokens, limit, fitted.estimatedTokens)
+                                .coerceAtMost(fitted.maxOutputTokens ?: Int.MAX_VALUE),
+                        )
+                    } else {
+                        fitted
+                    }
                     adapters.forKind(provider.kind)
-                        .stream(provider.baseUrl, candidate.modelId, ready.key, fitted) { limits ->
+                        .stream(provider.baseUrl, candidate.modelId, ready.key, sent) { limits ->
                             recordRateLimits(candidate, limits)
                         }.collect { chunk ->
                             when (chunk) {
@@ -353,7 +374,7 @@ class LlmRouter(
             ref in taskSizes
         val lowerNumber = number?.takeIf { it < limit }
         val canRefit = retryAllowed && estimatedTokens > 0
-        val smallestFit = if (estimatedTokens > 0) ContextAssembler.smallestLimitFor(estimatedTokens) else limit
+        val smallestFit = if (estimatedTokens > 0) ContextBudget.smallestWindowFor(estimatedTokens) else limit
         val half = maxOf(OVERFLOW_FLOOR, minOf(limit, smallestFit) / 2).takeIf { canRefit && it < limit }
 
         val retryLimit = if (canRefit && lowerNumber != null && smallestFit > lowerNumber) lowerNumber else half

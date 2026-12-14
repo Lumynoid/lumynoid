@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.llm
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.ContextAssembler
+import dev.lusalhi.lumynoid.core.ContextBudget
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
@@ -590,7 +591,7 @@ class LlmRouterTest {
         fixture.configure()
         fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
         fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", contextLimit = 8_000))
-        val backupLimit = 600 + promptTokens(toolRequest.tools)
+        val backupLimit = windowFor(480, toolRequest.tools)
         fixture.store.updateModelMetadata(ModelProfile("p3", "second-model", contextLimit = backupLimit))
         val events = lookupTurn("old", "old question", "a".repeat(1_180)) +
             lookupTurn("recent", "recent question", "recent result") +
@@ -613,7 +614,7 @@ class LlmRouterTest {
         assertTrue("old question" in primary.getValue("messages").toString())
         assertFalse("old question" in backup.getValue("messages").toString())
         assertEquals(primary.getValue("tools"), backup.getValue("tools"))
-        assertTrue(backup.toString().length <= backupLimit * 16 / 5)
+        assertTrue(backup.toString().length <= ContextBudget.requestChars(backupLimit))
         val messages = backup.getValue("messages").jsonArray.map { it.jsonObject }
         // Since 6.13 one pinned skill index follows the project rules; SKILL.md bodies are read with skill_read (AD-21).
         assertEquals(List(3) { "system" }, messages.take(3).map { it.getValue("role").jsonPrimitive.content })
@@ -635,7 +636,7 @@ class LlmRouterTest {
         val fixture = Fixture(MockEngine { respond(okStream) })
         fixture.configure()
         val context = ContextAssembler.capture(
-            listOf(TaskEvent.UserMessage("now-u", "now", 1L, Origin.User, "x".repeat(1_281_000))),
+            listOf(TaskEvent.UserMessage("now-u", "now", 1L, Origin.User, "x".repeat(1_568_000))),
             "now",
         )
 
@@ -664,7 +665,7 @@ class LlmRouterTest {
         fixture.configure()
         fixture.admin.setBackups(emptyList())
         // The base prompt takes its share of the window: a reply without tools names none, so its prompt is the shorter one.
-        val limit = 255 + promptTokens(emptyList())
+        val limit = windowFor(204, emptyList())
         fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", supportsTools = false, contextLimit = limit))
         val events = lookupTurn("old", "escaped output", "\"".repeat(260)) +
             TaskEvent.UserMessage("recent-u", "recent", 4L, Origin.User, "recent question") +
@@ -672,7 +673,7 @@ class LlmRouterTest {
             TaskEvent.UserMessage("now-u", "now", 6L, Origin.User, "current question")
         val context = ContextAssembler.capture(events, "now", "rules")
         assertTrue(
-            context.copy(tools = toolRequest.tools).fit(255 + promptTokens(toolRequest.tools))?.messages.orEmpty()
+            context.copy(tools = toolRequest.tools).fit(windowFor(204, toolRequest.tools))?.messages.orEmpty()
                 .any { it.role == Role.TOOL },
         )
         val tool = ToolDefinition("lookup", "search", JsonObject(mapOf("description" to JsonPrimitive("x".repeat(900)))))
@@ -690,11 +691,11 @@ class LlmRouterTest {
         )
     }
 
-    /** The window the base prompt of a request with [tools] takes, in the tokens the context limit counts. */
-    private fun promptTokens(tools: List<ToolDefinition>): Int {
+    /** The smallest window whose request budget (`W - O`) holds the base prompt of a request with [tools] and [room] tokens more. */
+    private fun windowFor(room: Int, tools: List<ToolDefinition>): Int {
         val context = ContextAssembler.capture(listOf(TaskEvent.UserMessage("u", "t", 0L, Origin.User, "x")), "t")
         val chars = 32 + checkNotNull(context.copy(tools = tools).fit()).messages.first().content.length
-        return (chars * 5 + 15) / 16
+        return ContextBudget.smallestWindowFor(room + (chars + 3) / 4)
     }
 
     private fun skill(id: String, description: String): InstalledSkill {

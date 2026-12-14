@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.data
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.UuidV7
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
@@ -131,7 +132,36 @@ internal class EventBlobStore(private val root: File) {
     }
 }
 
-/** A storage-only versioned envelope; inline TaskEvent JSON stays unchanged. */
+/**
+ * The row of a tool result whose whole output is a blob (AD-19, AD-31): the event's ordinary JSON with the excerpt in it, plus one
+ * storage-only key that names the blob. Readers decode it like any inline event, so only opening that one result reads the blob.
+ */
+internal object ExcerptRow {
+    private const val KEY = "full_event_blob_v1"
+
+    fun encode(excerpt: TaskEvent.ToolResult, ref: EventBlobRef): String {
+        val event = TaskEventJson.json.parseToJsonElement(TaskEventJson.encode(excerpt)).jsonObject
+        return JsonObject(
+            event + (KEY to buildJsonObject {
+                put("id", ref.id)
+                put("size", ref.size)
+                put("sha256", ref.sha256)
+            }),
+        ).toString()
+    }
+
+    /** The blob of the whole event, or null for a row that has none. */
+    fun blobOf(payload: String): EventBlobRef? {
+        val fields = TaskEventJson.json.parseToJsonElement(payload).jsonObject[KEY]?.jsonObject ?: return null
+        val read = { key: String -> fields.getValue(key).jsonPrimitive }
+        return EventBlobRef(read("id").content, read("size").int, read("sha256").content)
+    }
+}
+
+/**
+ * A storage-only versioned envelope for an event that is too big for its row and has no excerpt; inline TaskEvent JSON stays
+ * unchanged. Reading the log reads the blob.
+ */
 internal data class StoredEventBlob(val ref: EventBlobRef, val eventType: String, val needsRecovery: Boolean) {
     companion object {
         const val MAX_INLINE_BYTES = 256 * 1024

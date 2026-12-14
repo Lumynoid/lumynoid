@@ -20,6 +20,7 @@ import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.ProjectMemoryPort
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.SchedulerPort
@@ -68,6 +69,15 @@ class AppGraph(private val application: Application) {
     /** Moves the files of a message into its workspace (AD-33). It needs no Linux runtime; the chat only offers files when the runtime exists. */
     private val attachmentPort = UserlandRuntime.attachments(application, io)
 
+    /** Files of large tool outputs (AD-31): the runner writes them and deleting a chat removes them. */
+    private val spills = UserlandRuntime.spills(application, io)
+
+    /**
+     * `MEMORY.md` and `PROGRESS.md` of projects (AD-35): the runner, the Memory tab and Undo all write through it. It needs no Linux
+     * runtime. [workspaceOf] reads the project's workspace while it is active, inside the workspace write lock.
+     */
+    internal val projectMemory: ProjectMemoryPort = UserlandRuntime.projectMemory(application, { id -> data.activeWorkspaceId(id) }, io)
+
     /** Where picked files wait until the message is accepted; this run's own folder (AD-33). */
     internal val attachmentStaging = AttachmentStaging(application.cacheDir)
 
@@ -96,11 +106,14 @@ class AppGraph(private val application: Application) {
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
         deleteWorkspace = { id -> UserlandRuntime.deleteWorkspace(application, id, io) },
         chatWorkspaces = chatWorkspaces,
+        spills = spills,
         deleteProjectSchedules = { id -> scheduleManager.cancelAndDeleteForProject(id) },
         processes = { backgroundProcesses },
         // Only an existing runner can hold a grant; building one here would just give a fresh runner with none.
         revokeConversationGrant = { id -> if (runnerHandle.isInitialized()) runnerHandle.value.revokeConversationGrant(id) },
         io = io,
+        // A goal's running round is stopped and awaited before its chat or project is deleted (AD-35); the runner is built when needed.
+        endGoals = { ids -> runner.endGoalsForDeletion(ids) },
     )
 
     private val httpClient = HttpClient(OkHttp) {
@@ -272,6 +285,8 @@ class AppGraph(private val application: Application) {
             resolveWorkspace = data.conversations::workspace,
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
             projectRules = data.projects,
+            projectGoals = data.projects,
+            onGoalEnded = { goal -> scheduleResultNotifications.notifyGoalEnded(goal) },
             onTaskCompleted = { completed ->
                 val origin = completed.origin
                 if (origin is Origin.Scheduled) {
@@ -293,6 +308,9 @@ class AppGraph(private val application: Application) {
             zoneId = { ZoneId.systemDefault().id },
             attachmentPort = attachmentPort,
             attachmentBlobs = data.attachmentBlobs,
+            // Without the Linux runtime the model has no shell_read_file, so it gets no path to read.
+            spills = spills.takeIf { userland != null },
+            projectMemory = projectMemory,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
     val runner: TaskRunner get() = runnerHandle.value

@@ -13,7 +13,9 @@ import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import dev.lusalhi.lumynoid.core.CompletedTask
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.ProjectGoal
 
 internal enum class ScheduleResultKind {
     FINISHED,
@@ -77,6 +79,19 @@ internal fun scheduleResultBody(completed: CompletedTask): ScheduleResultBody = 
     ScheduleResultKind.CANCELLED -> ScheduleResultBody.Resource(R.string.task_cancelled)
 }
 
+/** The notification title of a goal that ended by itself or by a problem; the runner never announces a goal the user stopped (AD-35). */
+@StringRes
+internal fun goalNotificationTitleRes(status: GoalStatus): Int = when (status) {
+    GoalStatus.DONE -> R.string.notification_goal_done
+    GoalStatus.BLOCKED -> R.string.notification_goal_blocked
+    GoalStatus.LIMIT_REACHED -> R.string.notification_goal_limit
+    GoalStatus.PAUSED, GoalStatus.ACTIVE, GoalStatus.STOPPED -> R.string.notification_goal_paused
+}
+
+/** The text under the title: the agent's own words when it gave any, else a preview of the goal. */
+internal fun goalNotificationBody(goal: ProjectGoal): String? =
+    (goal.reason?.takeIf { it.isNotBlank() } ?: goal.text).let(::resultPreview).takeIf { it.isNotBlank() }
+
 /** Posts `task_result` notifications for completed scheduled tasks and hands off the target chat in-process (AD-10). */
 internal class ScheduleResultNotifications(private val context: Context) {
     private val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
@@ -104,6 +119,35 @@ internal class ScheduleResultNotifications(private val context: Context) {
             manager.notify(completed.taskId, NOTIFICATION_ID, notification)
         } catch (e: SecurityException) {
             Log.w(TAG, "Could not post scheduled task result notification", e)
+        }
+    }
+
+    /** One notification when a goal is done, blocked, paused by a problem or at its limit; a tap opens the goal's chat (AD-35). */
+    fun notifyGoalEnded(goal: ProjectGoal) {
+        if (goal.status == GoalStatus.ACTIVE || goal.status == GoalStatus.STOPPED) return
+        createChannel()
+        if (!manager.areNotificationsEnabled()) return
+        if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
+        val intent = Intent(context, ResultLinkActivity::class.java)
+            .setIdentifier("goal:${goal.id}")
+            .putExtra(EXTRA_CONVERSATION_ID, goal.conversationId)
+        val open = PendingIntent.getActivity(
+            context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val body = goalNotificationBody(goal) ?: context.getString(R.string.notification_goal_open)
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_task)
+            .setContentTitle(context.getString(goalNotificationTitleRes(goal.status)))
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(open)
+            .build()
+        try {
+            manager.notify("goal:${goal.id}", NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Could not post goal notification", e)
         }
     }
 

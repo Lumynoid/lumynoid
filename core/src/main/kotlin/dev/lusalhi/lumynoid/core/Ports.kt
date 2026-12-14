@@ -55,6 +55,8 @@ data class ModelProfile(
     val manualContextLimit: Int? = null,
     /** Whether the model takes images: null is not known yet and is tried; false is the catalog's word or a refusal (AD-33). */
     val supportsImages: Boolean? = null,
+    /** The most output a reply of this model may have, as the provider's model list says; null is not known (AD-30). */
+    val maxOutputTokens: Int? = null,
 ) {
     /** The limit requests to this model are fitted to (AD-30). */
     val contextWindow: ContextLimit get() = ContextLimit.of(contextLimit, learnedContextLimit, manualContextLimit)
@@ -176,6 +178,7 @@ data class CatalogModel(
     val supportsTools: Boolean? = null,
     val contextLimit: Int? = null,
     val supportsImages: Boolean? = null,
+    val maxOutputTokens: Int? = null,
 )
 
 sealed interface ModelListResult {
@@ -276,7 +279,150 @@ interface ProjectRulePort {
     suspend fun removeRule(projectId: String, ruleKey: String)
 }
 
-interface ProjectPort : ProjectRulePort {
+/** Where a project's goal stands (AD-35). The stored names never change. */
+@Serializable
+enum class GoalStatus(val wireName: String) {
+    /** The runner starts a round after each round, in the goal's chat. At most one goal of a project is active. */
+    @SerialName("active") ACTIVE("active"),
+
+    /** Stopped by a problem or by the user's Stop on a round; only the user's Resume goes on. */
+    @SerialName("paused") PAUSED("paused"),
+
+    /** The agent reported the goal reached. */
+    @SerialName("done") DONE("done"),
+
+    /** The agent reported it cannot go on, or kept answering without a tool; Resume is possible. */
+    @SerialName("blocked") BLOCKED("blocked"),
+
+    /** The user ended the goal, or a newer goal replaced it. */
+    @SerialName("stopped") STOPPED("stopped"),
+
+    /** All [ProjectGoals.MAX_ROUNDS] rounds were used. */
+    @SerialName("limit_reached") LIMIT_REACHED("limit_reached"),
+    ;
+
+    /** A goal in this status can still become active again. */
+    val isResumable: Boolean get() = this == PAUSED || this == BLOCKED
+
+    companion object {
+        /** Null for a name this build does not know. */
+        fun fromWireName(name: String?): GoalStatus? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/** Why a goal is not active any more, as far as the app knows; the agent's own words are [ProjectGoal.reason]. The stored names never change. */
+enum class GoalCause(val wireName: String) {
+    /** The agent called `goal_update`. */
+    AGENT_REPORT("agent_report"),
+
+    /** The user stopped the round with the chat's Stop. */
+    CANCELLED("cancelled"),
+    APPROVAL_DECLINED("approval_declined"),
+    APPROVAL_EXPIRED("approval_expired"),
+
+    /** The round ended in failure (a provider error, a limit, a broken store). */
+    TASK_FAILED("task_failed"),
+
+    /** The next round could not be admitted. */
+    NOT_STARTED("not_started"),
+
+    /** The app was closed or killed while the goal was active. */
+    APP_RESTARTED("app_restarted"),
+
+    /** Three rounds in a row made no tool call. */
+    NO_TOOL_CALLS("no_tool_calls"),
+    ROUND_LIMIT("round_limit"),
+
+    /** The user pressed Stop goal, or started another goal. */
+    USER_STOPPED("user_stopped"),
+    ;
+
+    companion object {
+        fun fromWireName(name: String?): GoalCause? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/**
+ * The goal of a project (AD-35). [round] is the number of the round that ran last or is queued or running now; a goal starts at 0.
+ * The rule of three rounds without a tool call counts only from [countFromRound], the round of the last start or resume, so a
+ * resumed goal gets three fresh rounds. [cause] and [reason] say why it is not active.
+ */
+data class ProjectGoal(
+    val id: String,
+    val projectId: String,
+    val text: String,
+    val conversationId: String,
+    val status: GoalStatus,
+    val round: Int,
+    val countFromRound: Int = 1,
+    val cause: GoalCause? = null,
+    /** What the agent said when it reported the goal done or blocked, at most [ProjectGoals.MAX_REASON_CHARS] characters. */
+    val reason: String? = null,
+)
+
+/** The next state of a goal in a compare-and-set (AD-35). A null [countFromRound] leaves it as it was. */
+data class GoalMove(
+    val status: GoalStatus,
+    val round: Int,
+    val cause: GoalCause? = null,
+    val reason: String? = null,
+    val countFromRound: Int? = null,
+)
+
+/** What creating a goal came to. */
+sealed interface GoalCreation {
+    data class Created(val goal: ProjectGoal) : GoalCreation
+
+    /** The project has an active goal already; nothing was stored. */
+    data object AlreadyActive : GoalCreation
+
+    /** The project or the chat is missing or being deleted, or the chat is not the project's; nothing was stored. */
+    data object Unavailable : GoalCreation
+}
+
+/** The goals of projects, read and written through here only (AD-5, AD-35). A project has at most one [GoalStatus.ACTIVE] goal. */
+interface ProjectGoalPort {
+    /** The newest goal of [projectId], or null while it has none. */
+    fun observeGoal(projectId: String): Flow<ProjectGoal?>
+
+    suspend fun goal(goalId: String): ProjectGoal?
+
+    /** Every goal that is [GoalStatus.ACTIVE], in any project. */
+    suspend fun activeGoals(): List<ProjectGoal>
+
+    /** The goals whose chat is one of [conversationIds]. */
+    suspend fun goalsOfConversations(conversationIds: Set<String>): List<ProjectGoal>
+
+    /**
+     * Stores a new active goal at round 0 in one step with these checks: the project exists and is not being deleted, it has no
+     * active goal, and a paused or blocked goal of it becomes [GoalStatus.STOPPED]. A null [conversationId] creates the goal's chat
+     * in the same step, titled from [text], so a refusal leaves no empty chat; otherwise the chat must exist and belong to the project.
+     */
+    suspend fun createGoal(projectId: String, text: String, conversationId: String?): GoalCreation
+
+    /**
+     * Compare-and-set: changes the goal only while it has [expectedStatus] and [expectedRound], and returns whether it did. A move
+     * to [GoalStatus.ACTIVE] from another status is refused while the project has another active goal.
+     */
+    suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean
+}
+
+/** The limits of goals (AD-35). */
+object ProjectGoals {
+    /** Rounds one goal may use; round 256 is the last. */
+    const val MAX_ROUNDS = 256
+
+    /** Rounds in a row without a tool call that block a goal. */
+    const val MAX_IDLE_ROUNDS = 3
+
+    /** The most Unicode code points of a goal's text. */
+    const val MAX_TEXT_CODE_POINTS = 2_000
+
+    /** The most characters of the reason in `goal_update`. */
+    const val MAX_REASON_CHARS = 1_000
+}
+
+interface ProjectPort : ProjectRulePort, ProjectGoalPort {
     /** Returns null for a blank name. */
     suspend fun create(name: String): Project?
     fun observeAll(): Flow<List<Project>>
@@ -444,6 +590,112 @@ interface AttachmentPort {
 
     /** Moves placed files back to their staged locations; a file that cannot go back is deleted. Never throws for one file's failure. */
     suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>)
+}
+
+/**
+ * Keeps large tool outputs in files of the task's workspace, so the model can read what its excerpt leaves out (AD-31). Implemented
+ * by `:userland` without the Linux runtime. The files are copies: the log has the whole output, and the agent may change or delete
+ * them. A link is never followed.
+ */
+interface SpillPort {
+    /**
+     * Writes all of [text] to the file of [callId] and returns its path as commands and the file tools name it, under `/workspace`.
+     * Null when it could not be written; nothing is left behind then.
+     */
+    suspend fun write(scope: WorkspaceScope, conversationId: String, callId: String, text: String): String?
+
+    /**
+     * Deletes the files of [conversationId] in [scope] and no other chat's. Nothing to delete is fine, also when a link or a file
+     * sits where the folder would be. Throws when the files exist and cannot be deleted, so the caller can try again.
+     */
+    suspend fun delete(scope: WorkspaceScope, conversationId: String)
+}
+
+/** The two files of a project's notes in its workspace (AD-35). Each is at most [ProjectMemoryLimits.NOTE_BYTES] when the app writes it. */
+enum class MemoryFile(val fileName: String) {
+    /** Lasting facts about the project. */
+    MEMORY("MEMORY.md"),
+
+    /** The state of the work. */
+    PROGRESS("PROGRESS.md"),
+    ;
+
+    companion object {
+        /** The file named [name] exactly, or null: no other name is a note. */
+        fun fromName(name: String): MemoryFile? = entries.firstOrNull { it.fileName == name }
+    }
+}
+
+object ProjectMemoryLimits {
+    /** The most UTF-8 bytes the app writes to a note, and the most of one that goes into a request. */
+    const val NOTE_BYTES = 16 * 1024
+
+    /** The most a note file may hold for the app to read it whole or write over it. */
+    const val FILE_BYTES = 256 * 1024
+}
+
+/** Why a note cannot be written, or read as notes. */
+enum class MemoryRefusal {
+    /** The new content is over [ProjectMemoryLimits.NOTE_BYTES] bytes. */
+    CONTENT_TOO_BIG,
+
+    /** The file is a link, a folder, has more than one hard link, or is not an ordinary file. */
+    NOT_REGULAR,
+    NOT_UTF8,
+
+    /** The file is over [ProjectMemoryLimits.FILE_BYTES] bytes. */
+    FILE_TOO_LARGE,
+    UNREADABLE,
+    PROJECT_UNAVAILABLE,
+    FAILED,
+}
+
+/** What one note file is, read at one moment (AD-35). */
+sealed interface MemoryFileState {
+    data object Absent : MemoryFileState
+
+    /** An ordinary UTF-8 file of at most [ProjectMemoryLimits.FILE_BYTES] bytes: its whole text, its size and the SHA-256 of its bytes. */
+    data class Present(val text: String, val sizeBytes: Long, val sha256: String) : MemoryFileState
+
+    /** An ordinary UTF-8 file over [ProjectMemoryLimits.FILE_BYTES] bytes: only its start, which counts as notes; it is never written. */
+    data class TooLarge(val sizeBytes: Long, val head: String) : MemoryFileState
+
+    /** A file that is no notes and is never written. [sha256] is set for an ordinary file within the limit that is not UTF-8. */
+    data class Unusable(val reason: MemoryRefusal, val sha256: String? = null) : MemoryFileState
+}
+
+/** Both note files of one project. */
+data class ProjectMemory(val memory: MemoryFileState, val progress: MemoryFileState) {
+    operator fun get(file: MemoryFile): MemoryFileState = if (file == MemoryFile.MEMORY) memory else progress
+}
+
+/** What a write to a note came to. */
+sealed interface MemoryWrite {
+    /** The file now holds the content (or is gone): [before] is what it held, null when it was absent; [sha256] is that of the new bytes, null when deleted. */
+    data class Written(val before: String?, val sha256: String?) : MemoryWrite
+
+    /** The file is not the version the writer saw. Nothing was written; [current] is what the file is now, read in the same step. */
+    data class Changed(val current: MemoryFileState) : MemoryWrite
+
+    /** Nothing was written, and the file is untouched. */
+    data class Refused(val reason: MemoryRefusal) : MemoryWrite
+}
+
+/**
+ * The only way the app reads and writes `MEMORY.md` and `PROGRESS.md` of a project's workspace (AD-35), implemented by `:userland`
+ * without the Linux runtime. The files are the only source of truth. A write is refused when the file is not the version the writer
+ * saw, so the agent, the Memory tab, Undo and the shell never overwrite each other unseen.
+ */
+interface ProjectMemoryPort {
+    /** Both files of [projectId], or null when the project is missing or being deleted. Creates nothing. Throws only for a broken store. */
+    suspend fun read(projectId: String): ProjectMemory?
+
+    /**
+     * Replaces [file] with [content], or deletes it when [content] is null. [expectedSha256] is the SHA-256 of the bytes the writer
+     * saw; null means the file must not exist. The project check, the version check and the write are one step, never through a
+     * link, and never recreate the workspace of a project that is being deleted.
+     */
+    suspend fun write(projectId: String, file: MemoryFile, content: String?, expectedSha256: String?): MemoryWrite
 }
 
 /** Day of week for [TaskSchedule.Weekly], persisted as snake_case `@SerialName` (AD-16, AD-19). */

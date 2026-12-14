@@ -44,7 +44,7 @@ import dev.lusalhi.lumynoid.userland.SHELL_EXEC_CARD
  * One tool a project's rule can name (AD-32). [key] is the rule key, which is the tool name except for the shell tools'
  * `shell`; [cardKey] is the key its card uses, which names its icon, because cards and rules do not share names.
  */
-internal class RuleTool(val key: String, @StringRes val name: Int, val cardKey: String)
+internal class RuleTool(val key: String, @StringRes val name: Int, val cardKey: String, val canAllow: Boolean = true)
 
 /** Every tool that can ask for a card, in the order the project page lists them. A new asking tool needs an entry. */
 internal val RULE_TOOLS = listOf(
@@ -63,6 +63,8 @@ internal val RULE_TOOLS = listOf(
     RuleTool(ScheduleToolProvider.TOOL_CREATE, R.string.tool_schedule_create, ScheduleToolProvider.CARD_CREATE),
     RuleTool(ScheduleToolProvider.TOOL_UPDATE, R.string.tool_schedule_update, ScheduleToolProvider.CARD_UPDATE),
     RuleTool(ScheduleToolProvider.TOOL_DELETE, R.string.tool_schedule_delete, ScheduleToolProvider.CARD_DELETE),
+    // A goal always shows its card, so Always allow is not offered (AD-35); Block keeps the agent from proposing one.
+    RuleTool("goal_propose", R.string.rule_tool_goal_propose, GOAL_PROPOSE_CARD, canAllow = false),
 )
 
 /** One row of the list: a known tool, or a stored key this build has no name for, which still shows so it can be removed. */
@@ -168,6 +170,7 @@ internal fun ProjectRulesScreen(
             title = open.tool?.let { stringResource(it.name) } ?: open.key,
             current = open.effect,
             known = rules != null,
+            canAllow = open.tool?.canAllow ?: true,
             // Always sent: an earlier write may still be pending, and the page may not know what is stored.
             onChoose = { effect ->
                 picking = null
@@ -178,6 +181,10 @@ internal fun ProjectRulesScreen(
     }
 }
 
+/** The choices the sheet of one tool offers: Ask, Always allow unless the tool's card always shows, and Block. */
+internal fun ruleChoices(canAllow: Boolean): List<ProjectRuleEffect?> =
+    if (canAllow) listOf(null, ProjectRuleEffect.ALLOW, ProjectRuleEffect.BLOCK) else listOf(null, ProjectRuleEffect.BLOCK)
+
 /** Ask, Always allow and Block for one tool, the stored one checked. Tapping one applies it and closes. */
 @Composable
 private fun RuleChoiceSheet(
@@ -185,6 +192,7 @@ private fun RuleChoiceSheet(
     current: ProjectRuleEffect?,
     /** False while the stored rules are not known: then no choice is marked as current. */
     known: Boolean,
+    canAllow: Boolean,
     onChoose: (ProjectRuleEffect?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -197,7 +205,7 @@ private fun RuleChoiceSheet(
                 color = colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
             Column(Modifier.selectableGroup()) {
-                for (choice in listOf<ProjectRuleEffect?>(null, ProjectRuleEffect.ALLOW, ProjectRuleEffect.BLOCK)) {
+                for (choice in ruleChoices(canAllow)) {
                     val active = known && choice == current
                     Row(
                         Modifier

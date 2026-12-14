@@ -48,6 +48,16 @@ internal sealed interface ChatRow {
         override val key get() = event.id
     }
 
+    /** The older part of the conversation was summarized here (AD-31); a tap on the marker opens the summary. */
+    data class Summary(val event: TaskEvent.ContextCompacted) : ChatRow {
+        override val key get() = event.id
+    }
+
+    /** What a finished task used, worded as in the action log. Only for a task with a token count, which not every provider reports. */
+    data class Usage(val usage: ActionLogRow.Usage) : ChatRow {
+        override val key get() = usage.key
+    }
+
     /** The one Continue offer of the chat: after the last answer or failure of a task that stopped at its limit. */
     data class Continue(val taskId: String) : ChatRow {
         override val key get() = "continue:$taskId"
@@ -70,9 +80,10 @@ internal sealed interface ChatRow {
 }
 
 /** Preserve request positions as results arrive. Neither Markdown nor tool output is parsed as UI. */
-internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
+internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): List<ChatRow> = buildList {
     val callRows = mutableMapOf<Pair<String, String>, Int>()
     val approvalRows = mutableMapOf<String, Int>()
+    val usage = mutableMapOf<String, UsageTotals>()
     for (event in events) {
         when (event) {
             is TaskEvent.UserMessage, is TaskEvent.ProviderSwitched -> add(ChatRow.Event(event))
@@ -86,7 +97,9 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
                     set(index, (get(index) as ChatRow.Approval).copy(closed = true))
                 }
                 if (event !is TaskEvent.TaskFinished) add(ChatRow.Event(event))
+                usage.remove(event.taskId)?.row(event.taskId)?.takeIf { it.hasTokens }?.let { add(ChatRow.Usage(it)) }
             }
+            is TaskEvent.LlmUsage -> usage.getOrPut(event.taskId, ::UsageTotals).add(event)
             is TaskEvent.ToolCallRequested -> {
                 // Preflight-denied batches are audit-only: chat keeps its blocked error, not result-less cards.
                 if (event.deniedCallIds.isNotEmpty() && event.assistantText.isEmpty()) continue
@@ -102,6 +115,7 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
             }
             is TaskEvent.BudgetReached -> add(ChatRow.LimitNotice(event))
             is TaskEvent.ContextLimitAdjusted -> if (event.userLimit != null) add(ChatRow.UserLimitNote(event))
+            is TaskEvent.ContextCompacted -> add(ChatRow.Summary(event))
             is TaskEvent.ApprovalRequested -> {
                 approvalRows[event.taskId] = size
                 add(ChatRow.Approval(event))
@@ -119,7 +133,8 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
             else -> Unit
         }
     }
-    continueOffer(events)?.let { add(ChatRow.Continue(it)) }
+    // While the goal of the chat works, the next round starts by itself, so there is nothing to continue by hand (AD-35).
+    if (!goalActive) continueOffer(events)?.let { add(ChatRow.Continue(it)) }
 }
 
 /**
@@ -201,7 +216,10 @@ internal sealed interface ActionLogRow {
         val inputTokens: Long? = null,
         val cachedTokens: Long? = null,
         val outputTokens: Long? = null,
-    ) : ActionLogRow
+    ) : ActionLogRow {
+        /** The text has a token count; the cached part shows only beside the input. */
+        val hasTokens: Boolean get() = inputTokens != null || outputTokens != null
+    }
 }
 
 /**
@@ -220,6 +238,8 @@ private class UsageTotals {
         event.cacheReadTokens?.let { cached = (cached ?: 0L) + it }
         event.outputTokens?.let { output = (output ?: 0L) + it }
     }
+
+    fun row(taskId: String) = ActionLogRow.Usage("usage-$taskId", calls, input, cached, output)
 }
 
 /** A published file in its originating workspace, identified by the persisted result that named it. */
@@ -348,17 +368,39 @@ internal fun actionLogRows(events: List<TaskEvent>): List<ActionLogRow> = buildL
                     set(index, (get(index) as ActionLogRow.Action).copy(taskEnd = event))
                 }
                 // One line per task, just before its end notice.
-                usage.remove(event.taskId)?.let { totals ->
-                    add(ActionLogRow.Usage("usage-${event.taskId}", totals.calls, totals.input, totals.cached, totals.output))
-                }
+                usage.remove(event.taskId)?.let { add(it.row(event.taskId)) }
                 add(ActionLogRow.Notice(event, event.id))
             }
             is TaskEvent.ToolCallRejected, is TaskEvent.LlmRetry, is TaskEvent.BudgetReached,
-            is TaskEvent.ContextLimitAdjusted -> add(ActionLogRow.Notice(event, event.id))
+            is TaskEvent.ContextLimitAdjusted, is TaskEvent.ContextCompacted -> add(ActionLogRow.Notice(event, event.id))
             is TaskEvent.Unknown -> add(ActionLogRow.Notice(event, "unknown-$size"))
             else -> Unit
         }
     }
+}
+
+/** The length of the whole output in UTF-16 units, also when [ToolOutcome.output] is only its excerpt (AD-31). */
+internal val ToolOutcome.outputLength: Int get() = fullOutputChars ?: output.length
+
+/** What the opened entry of the log shows as its output. */
+internal sealed interface DetailOutput {
+    /** The log's rows hold only the excerpt of a large output; the whole one is being read. */
+    data object Loading : DetailOutput
+
+    /** [missing]: the stored copy of a large output is gone or damaged, so [text] is its excerpt. */
+    data class Loaded(val text: String, val missing: Boolean = false) : DetailOutput
+}
+
+/** What an entry can show before anything is read: the output itself, unless the row has only the excerpt. */
+internal fun ToolOutcome?.detailOutput(): DetailOutput =
+    if (this?.fullOutputChars != null) DetailOutput.Loading else DetailOutput.Loaded(this?.output.orEmpty())
+
+/** Reads the whole output of the one opened entry with [loadEvent]; the excerpt stays when its stored copy is missing. */
+internal suspend fun ActionLogRow.Action.loadDetailOutput(loadEvent: suspend (String) -> TaskEvent?): DetailOutput {
+    if (outcome?.fullOutputChars == null) return outcome.detailOutput()
+    val whole = resultEventId?.let { loadEvent(it) } as? TaskEvent.ToolResult
+    if (whole == null || whole.outcome.fullOutputChars != null) return DetailOutput.Loaded(outcome.output, missing = true)
+    return DetailOutput.Loaded(whole.outcome.output)
 }
 
 /**

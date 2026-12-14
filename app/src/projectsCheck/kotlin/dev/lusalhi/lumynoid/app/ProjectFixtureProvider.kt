@@ -210,6 +210,7 @@ internal class ProjectFixture(
         withLifecycle = { action -> runner.withConversationLifecycle(action) },
         deleteWorkspace = deleteWorkspace,
         chatWorkspaces = UserlandRuntime.chatWorkspaces(context),
+        spills = UserlandRuntime.spills(context),
     )
     val runner: TaskRunner by lazy {
         TaskRunner(
@@ -220,6 +221,7 @@ internal class ProjectFixture(
             maxLlmCalls = data.taskSettings::maxLlmCalls,
             resolveWorkspace = data.conversations::workspace,
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
+            spills = UserlandRuntime.spills(context),
         )
     }
 

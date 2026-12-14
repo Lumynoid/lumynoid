@@ -25,6 +25,29 @@ internal data class ProjectToolRuleEntity(
     @ColumnInfo(name = "created_at") val createdAt: Long,
 )
 
+/** One goal of a project (AD-35). Rows are kept after the goal ends; they go with the chat or the project. */
+@Entity(
+    tableName = "project_goal",
+    indices = [Index("project_id"), Index("conversation_id")],
+)
+internal data class ProjectGoalEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "project_id") val projectId: String,
+    @ColumnInfo(name = "conversation_id") val conversationId: String,
+    val text: String,
+    /** The [dev.lusalhi.lumynoid.core.GoalStatus] wire name. */
+    val status: String,
+    val round: Int,
+    @ColumnInfo(name = "count_from_round") val countFromRound: Int,
+    /** The [dev.lusalhi.lumynoid.core.GoalCause] wire name, or null. */
+    val cause: String?,
+    val reason: String?,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+)
+
+/** What [LumynoidDao.createGoalAtomically] did. */
+internal enum class GoalCreateResult { CREATED, ACTIVE_EXISTS, UNAVAILABLE }
+
 @Entity(
     tableName = "conversation",
     foreignKeys = [ForeignKey(entity = ProjectEntity::class, parentColumns = ["id"], childColumns = ["project_id"])],
@@ -150,6 +173,8 @@ internal data class ModelProfileEntity(
     @ColumnInfo(name = "manual_context_limit") val manualContextLimit: Int? = null,
     /** 1 the catalog says the model takes images, 0 it says it does not, [IMAGES_REJECTED] a refusal showed it; null is not known. */
     @ColumnInfo(name = "supports_images") val supportsImages: Int? = null,
+    /** What the provider's model list says a reply may have (AD-30); a catalog refresh replaces it, a new connection clears it. */
+    @ColumnInfo(name = "max_output_tokens") val maxOutputTokens: Int? = null,
 )
 
 /** At most one row (`id = 1`): the provider and model every message uses. */

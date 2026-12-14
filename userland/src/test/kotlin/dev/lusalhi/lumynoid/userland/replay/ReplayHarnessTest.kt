@@ -337,12 +337,12 @@ class ReplayHarnessTest {
 
     @Test
     fun outputIsCappedLikeTheAppsGuestAndTheExitCodeIsKept() = runBlocking {
-        val big = "x".repeat(200_000)
+        val big = "x".repeat(2_000_000)
         val docker = DockerGuest(DockerSettings("img", "1", "1"), start = { FakeProcess(big, 3) })
         val result = docker.run(listOf("true"), "/workspace", mapOf(folder.newFolder("w3").toString() to "/workspace"), emptyMap(), 5_000)
         result as ProcessResult.Exited
         assertEquals(3, result.code)
-        assertTrue(result.output.length < 60_000)
+        assertTrue(result.output.length < 1_100_000)
     }
 
     @Test

@@ -125,10 +125,10 @@ private val SEARCH_ARGUMENTS = """{"query":"$SEARCH_QUERY"}"""
 
 @OptIn(ExperimentalCoroutinesApi::class)
 /**
- * A port that fits each request to a 32,000-token window, as the default window did before it became 400,000 (AD-30), so a test
- * can keep the sizes that make its requests just fit or just not fit.
+ * A port that fits each request to a window whose request budget (`W - O`) is 25,600 tokens, 102,400 characters, so a test can keep
+ * the sizes that make its requests just fit or just not fit.
  */
-private fun smallWindow(limit: Int = 32_000, send: (LlmRequest) -> Flow<LlmChunk>): LlmPort = object : LlmPort {
+private fun smallWindow(limit: Int = ContextBudget.smallestWindowFor(25_600), send: (LlmRequest) -> Flow<LlmChunk>): LlmPort = object : LlmPort {
     override fun stream(request: LlmRequest): Flow<LlmChunk> = send(request)
     override fun stream(request: ContextRequest): Flow<LlmChunk> =
         request.fit(limit)?.let(::stream) ?: flowOf(LlmChunk.Failed(LlmError.ContextLimitExceeded))

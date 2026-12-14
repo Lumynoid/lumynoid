@@ -135,7 +135,7 @@ class ContextOverflowAdapterTest {
         }
         assertEquals(
             listOf(
-                dev.lusalhi.lumynoid.core.CatalogModel("claude-x", null, 200000),
+                dev.lusalhi.lumynoid.core.CatalogModel("claude-x", null, 200000, null, 64000),
                 dev.lusalhi.lumynoid.core.CatalogModel("claude-y", null, null),
             ),
             list(

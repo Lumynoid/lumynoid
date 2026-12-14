@@ -182,6 +182,7 @@ private class RestartPhone(private val test: TestScope) {
     var rules: ProjectRulePort? = null
     var attachments: AttachmentPort? = null
     var blobs: AttachmentBlobPort? = null
+    var memory: ProjectMemoryPort? = null
 
     /** From this many requests on, the model's reply is a malformed tool call. */
     var malformedFrom = Int.MAX_VALUE
@@ -228,6 +229,7 @@ private class RestartPhone(private val test: TestScope) {
             projectRules = rules,
             attachmentPort = attachments,
             attachmentBlobs = blobs,
+            projectMemory = memory,
         )
     }
 
@@ -399,6 +401,37 @@ class ApprovalRestoreTest {
         assertTrue(fourth.pendingApprovals.value.isEmpty())
         assertEquals(emptySet(), fourth.pendingConversations.value)
         assertEquals(size, phone.log.size)
+    }
+
+    @Test
+    fun aRestoredCardReadsTheNotesAgainSoAnUpdateAfterItUsesTheFileAsItIsNow() = runTest {
+        val notes = FakeProjectMemory().apply { put("proj-1", MemoryFile.MEMORY, "v0") }
+        val update = "memory_update" to """{"file":"MEMORY.md","content":"new"}"""
+        val phone = RestartPhone(this).apply {
+            script = listOf(listOf(RestartPhone.exec("ls"), update))
+            memory = notes
+        }
+        val taskId = phone.start().submit(request)
+        runCurrent()
+        // The process dies at the card; while it is dead a program changes the note.
+        phone.kill()
+        notes.put("proj-1", MemoryFile.MEMORY, "v1")
+        val sentBefore = phone.requests.size
+
+        val runner = phone.start()
+        runCurrent()
+        assertTrue(runner.resolve(runner.card().event.approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+
+        val result = phone.log.all<TaskEvent.ToolResult>(taskId).last { it.outcome.effect != null }
+        assertEquals(MemoryChange("MEMORY.md", "v1", "new"), result.outcome.effect)
+        assertEquals("new", notes.text("proj-1", MemoryFile.MEMORY))
+        // The request after the restart carries the file as it is now, not as the first run read it.
+        val after = phone.requests.drop(sentBefore)
+        assertTrue(after.isNotEmpty())
+        assertTrue(after.all { request -> request.messages.any { it.content.endsWith("v1") } })
+        assertTrue(after.none { request -> request.messages.any { it.content.endsWith("v0") } })
+        assertIs<TaskEvent.TaskFinished>(phone.log.of(taskId).last())
     }
 
     @Test

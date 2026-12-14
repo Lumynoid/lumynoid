@@ -4,6 +4,7 @@ import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
+import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.WorkspaceNeed
 import dev.lusalhi.lumynoid.core.WorkspaceScope
@@ -152,8 +153,9 @@ internal class ShellExecTool(
         "Run a bash command line (pipes, &&, redirects, scripts) in the installed Linux packages, which all chats and projects " +
             "share (see shell_package_install), with this task's workspace (the project's, or this chat's own) at /workspace and " +
             "the installed skills' folders at /skills/<name> (a fresh copy for each call). Optional cwd is a folder inside the " +
-            "workspace. The command waits for the end and returns the output (the middle of long output is cut) and the exit " +
-            "code. /tmp is private to this task and may be emptied between calls: keep files you need in /workspace. Scripts and servers you start must listen on 127.0.0.1. " +
+            "workspace. The command waits for the end and returns the exit code and the output. Of a long " +
+            "output you get the start and the end, and the path of a file with all of it (the middle of output over 1 MiB is cut). " +
+            "/tmp is private to this task and may be emptied between calls: keep files you need in /workspace. Scripts and servers you start must listen on 127.0.0.1. " +
             NO_TERMINAL_NOTE + "Every call needs the owner's approval."
     override val inputSchema = buildJsonObject {
         put("type", "object")
@@ -265,6 +267,7 @@ internal class ShellExecTool(
                 if (note == null) body else if (output.isEmpty()) "$body$note" else "$body\n$note",
                 target = commandTarget(request.command),
                 exitCode = result.code,
+                truncationHint = TruncationHint.TEXT,
                 succeeded = result.code == 0,
             )
         }
@@ -306,8 +309,8 @@ internal class ShellExecTool(
         /** [runEnvironment] with HOME in the workspace, as every shell command and background process sees it. */
         fun guestEnvironment(root: Path): Map<String, String> = runEnvironment(root) + ("HOME" to HOME_GUEST)
 
-        /** Head and tail of the output a run returns. */
-        val OUTPUT_LIMIT = OutputLimit(32 * 1024, 16 * 1024)
+        /** Head and tail of the output a run returns: 1 MiB in all (AD-29). What of it reaches the model is decided later (AD-31). */
+        val OUTPUT_LIMIT = OutputLimit(512 * 1024, 512 * 1024)
 
         const val SETUP_REQUIRED =
             "The Debian base Linux runtime is not set up. Call shell_runtime_setup, then run the command again. Nothing was run."

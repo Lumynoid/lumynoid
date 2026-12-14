@@ -194,7 +194,7 @@ class ContextAssemblerTest {
             user("oversized", "two") + round("oversized", oversizedCall, "x".repeat(400)) +
             answer("oversized", "done") + user("recent", "three") + round("recent", recentCall, "found") +
             answer("recent", "here it is") + user("active", "four")
-        val fitted = assertNotNull(ContextAssembler.capture(events, "active", "rules").fit(contextLimit = withPrompt(160)))
+        val fitted = assertNotNull(ContextAssembler.capture(events, "active", "rules").fit(contextLimit = withPrompt(128)))
         assertEquals(
             listOf(
                 LlmMessage(Role.SYSTEM, "rules"), u("three"),
@@ -210,14 +210,14 @@ class ContextAssemblerTest {
     fun includesToolSchemasAndTheOutputReserveInTheBudget() {
         val schema = JsonObject(mapOf("description" to JsonPrimitive("x".repeat(160))))
         val request = ContextAssembler.capture(listOf(user("now", "x".repeat(180))), "now")
-        assertNotNull(request.fit(contextLimit = withPrompt(100)))
-        assertNull(request.copy(tools = listOf(ToolDefinition("lookup", "look up", schema))).fit(contextLimit = withPrompt(100)))
+        assertNotNull(request.fit(contextLimit = withPrompt(80)))
+        assertNull(request.copy(tools = listOf(ToolDefinition("lookup", "look up", schema))).fit(contextLimit = withPrompt(80)))
 
-        // This input fits the full 100-token window, but not the 80-token prompt budget.
+        // This input is 76 tokens, within the room of 80, and the next one is 93 tokens, over it: the reserve is not room.
         val fitsWithReserve = ContextAssembler.capture(listOf(user("now", "x".repeat(270))), "now")
         val tooLong = ContextAssembler.capture(listOf(user("now", "x".repeat(340))), "now")
-        assertNotNull(fitsWithReserve.fit(contextLimit = withPrompt(100)))
-        assertNull(tooLong.fit(contextLimit = withPrompt(100)))
+        assertNotNull(fitsWithReserve.fit(contextLimit = withPrompt(80)))
+        assertNull(tooLong.fit(contextLimit = withPrompt(80)))
     }
 
     @Test
@@ -225,21 +225,23 @@ class ContextAssemblerTest {
         val call = ToolCall("read", "web_fixture", "{}")
         val request = ContextAssembler.capture(listOf(user("now", "lookup")), "now")
         request.append(requested("now", call))
-        val prefix = "x".repeat(4_095)
+        val prefix = "x".repeat(3_999)
         val source = "https://fixture.example/page?q=" + "s".repeat(4_300)
         val outcome = ToolOutcome(
             prefix + "😀" + "x".repeat(20_000), sourceUrls = listOf(source), truncationHint = TruncationHint.TEXT,
         )
         request.append(TaskEvent.ToolResult("result", "now", 2L, call.id, outcome))
 
-        val fitted = assertNotNull(request.fit(contextLimit = 3_000) { message ->
+        val fitted = assertNotNull(request.fit(contextLimit = 5_000) { message ->
             if (message.role == Role.TOOL) a("result ${message.toolCallId}: ${message.content}") else message
         })
         val displayed = fitted.messages.last().content
-        val (sourceLine, excerpt, marker) = displayed.split('\n')
+        val (sourceLine, start, marker, end, note) = displayed.split('\n')
         assertEquals("result read: Source URL: $source", sourceLine)
-        assertEquals(prefix, excerpt)
-        assertTrue(marker.contains("truncated"))
+        assertEquals(prefix, start)
+        assertEquals("[... 16,002 of 24,001 characters left out ...]", marker)
+        assertEquals("x".repeat(4_000), end)
+        assertEquals("[The full output was not saved in a file.]", note)
     }
 
     @Test
@@ -248,9 +250,9 @@ class ContextAssemblerTest {
         val unchanged = listOf(
             ToolOutcome("x".repeat(5_000)),
             ToolOutcome("""{ "content": "small", "sha256": "digest" }""", truncationHint = TruncationHint.FILE_CONTENT),
-            ToolOutcome("x".repeat(4_096), truncationHint = TruncationHint.TEXT),
-            ToolOutcome("{" + " ".repeat(5_000), truncationHint = TruncationHint.FILE_CONTENT),
-            ToolOutcome("""{"content":${"1".repeat(5_000)}}""", truncationHint = TruncationHint.FILE_CONTENT),
+            ToolOutcome("x".repeat(16_000), truncationHint = TruncationHint.TEXT),
+            ToolOutcome("{" + " ".repeat(40_000), truncationHint = TruncationHint.FILE_CONTENT),
+            ToolOutcome("""{"content":${"1".repeat(40_000)}}""", truncationHint = TruncationHint.FILE_CONTENT),
         )
         for (outcome in unchanged) {
             val result = TaskEvent.ToolResult("result", "now", 2L, call.id, outcome)
@@ -346,10 +348,10 @@ class ContextAssemblerTest {
         return drop(1)
     }
 
-    /** The context limit that leaves the room [limit] gave before the base prompt took its share. */
-    private fun withPrompt(limit: Int): Int {
+    /** The smallest context limit whose request budget (`W - O`) holds the base prompt and [room] tokens more. */
+    private fun withPrompt(room: Int): Int {
         val chars = 32 + BasePrompt.render(emptyList(), BasePrompt.Setting()).length
-        return limit + (chars * 5 + 15) / 16
+        return ContextBudget.smallestWindowFor(room + (chars + 3) / 4)
     }
 
     @Test

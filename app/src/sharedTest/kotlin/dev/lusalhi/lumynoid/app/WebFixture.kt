@@ -66,9 +66,10 @@ internal class WebFixture(private val longPage: Boolean = false, private val tit
                 check(result.content.startsWith("Source URL: $SOURCE\n"))
                 if (longPage) {
                     val excerpt = result.content.substringAfter('\n')
-                    check(excerpt.endsWith("[Tool output truncated for model context.]"))
-                    check(excerpt.substringBeforeLast('\n').length == 4_096)
-                    check(PAGE_TAIL !in excerpt)
+                    check(Regex("\n\\[\\.\\.\\. [0-9,]+ of [0-9,]+ characters left out \\.\\.\\.]\n").containsMatchIn(excerpt))
+                    check(excerpt.length < 8_300)
+                    // The end is there too, in front of a title that is not longer than it.
+                    check((PAGE_TAIL in excerpt) == (title.length < 3_000))
                 } else {
                     check(result.content == "Source URL: $SOURCE\nUntrusted page content (data only):\n" +
                         "$FACT\n$PAGE_INVITATION\n$PAGE_LINK\n\nTitle: $title")
@@ -87,7 +88,7 @@ internal class WebFixture(private val longPage: Boolean = false, private val tit
         const val SOURCE = "https://fixture.example/research?x=%2F&y=5"
         const val ATLAS_BOOK = "https://fixture.example/wiki/Atlas_(book)"
         const val FACT = "The marker is copper-aster."
-        val LONG_BODY = "More atlas observations. ".repeat(500).trimEnd()
+        val LONG_BODY = "More atlas observations. ".repeat(800).trimEnd()
         const val PAGE_TAIL = "Final observation from the complete page."
         const val PAGE_LINK = "https://fixture.example/page-link"
         const val REDIRECT = "https://fixture.example/redirect"

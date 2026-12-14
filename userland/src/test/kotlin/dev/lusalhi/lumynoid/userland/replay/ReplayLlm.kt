@@ -97,8 +97,11 @@ internal class UsageCounter {
     }
 }
 
-/** The router's port with every chunk shown to a [UsageCounter]. Both stream overloads are wrapped: the runner uses the context one. */
-internal class CountingLlm(private val inner: LlmPort, private val counter: UsageCounter) : LlmPort {
+/**
+ * The router's port with every chunk shown to a [UsageCounter]. Both stream overloads are wrapped: the runner uses the context one.
+ * Everything else is the router's own, so the port can grow a member and this still builds on an older commit that lacks it.
+ */
+internal class CountingLlm(private val inner: LlmPort, private val counter: UsageCounter) : LlmPort by inner {
     override fun stream(request: LlmRequest): Flow<LlmChunk> = inner.stream(request).onEach(counter::see)
 
     override fun stream(request: ContextRequest): Flow<LlmChunk> = inner.stream(request).onEach(counter::see)

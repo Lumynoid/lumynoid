@@ -20,6 +20,7 @@ import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SkillCatalog
 import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.SkillPlanPort
+import dev.lusalhi.lumynoid.core.SpillPort
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSettings
@@ -45,6 +46,8 @@ class LumynoidData(
     deleteWorkspace: suspend (String) -> Unit,
     /** Plain chats' scratch workspaces, deleted with their chat (AD-27). */
     chatWorkspaces: ChatWorkspacePort,
+    /** The files of a project chat's large outputs, deleted with the chat (AD-31). Null in fixtures that write none. */
+    spills: SpillPort? = null,
     deleteProjectSchedules: (suspend (String) -> Unit)? = null,
     /** Background processes stop with their chat or project (AD-29). Called when needed, so the Linux runtime is not built early. */
     processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
@@ -52,6 +55,8 @@ class LumynoidData(
     revokeConversationGrant: (String) -> Unit = {},
     /** Where file, secret and preference work runs; the app passes its one value down. */
     io: CoroutineDispatcher = Dispatchers.IO,
+    /** Ends the goals of chats about to be deleted and awaits their rounds, outside the admission gate (AD-35). */
+    endGoals: suspend (Set<String>) -> Unit = {},
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val database: LumynoidDatabase =
@@ -72,12 +77,12 @@ class LumynoidData(
         plans = File(appContext.filesDir, "skill-plans"), io = io,
     )
     private val conversationRepository = RoomConversationPort(
-        database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces, skillStore::deletePlan, processes,
-        revokeConversationGrant, io,
+        database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces, spills, skillStore::deletePlan, processes,
+        revokeConversationGrant, io, endGoals,
     )
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(
-        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes, clock, io,
+        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes, clock, io, endGoals,
     )
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())
@@ -98,11 +103,17 @@ class LumynoidData(
     /** Every existing conversation ID, for the start sweep of plain chats' scratch workspaces (AD-27). */
     suspend fun liveConversationIds(): Set<String> = conversationRepository.liveConversationIds()
 
-    /** Opens a single persisted event without reading unrelated conversation blobs. */
+    /**
+     * Opens a single persisted event without reading unrelated conversation blobs, with the whole of a large tool output. When that
+     * copy is missing the event has the excerpt, as [events] gives it.
+     */
     suspend fun event(conversationId: String, eventId: String): TaskEvent? = eventRepository.event(conversationId, eventId)
 
     /** True while [id] exists and has not been marked deleting (AD-16, AD-27). */
     suspend fun isProjectActive(id: String): Boolean = database.dao().isProjectActive(id)
+
+    /** The workspace ID of project [id] while it exists and is not being deleted; null otherwise (AD-27, AD-35). */
+    suspend fun activeWorkspaceId(id: String): String? = database.dao().activeWorkspaceId(id)
 
     override fun close() = database.close()
 }

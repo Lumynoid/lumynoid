@@ -461,6 +461,71 @@ class MigrationTest {
     }
 
     @Test
+    fun v14AddsTheCatalogOutputLimitAndEveryOldModelIsNotKnownYet() = runTest {
+        helper.createDatabase(13).use { v13 ->
+            v13.execSQL("INSERT INTO model_profile (provider_id, model_id, supports_tools, context_limit) VALUES ('p', 'm', 1, 8192)")
+        }
+
+        helper.runMigrationsAndValidate(14, listOf(MIGRATION_13_14)).use { v14 ->
+            assertEquals(
+                listOf(listOf<String?>("m", "8192", null)),
+                v14.rows("SELECT model_id, context_limit, max_output_tokens FROM model_profile"),
+            )
+            v14.execSQL("UPDATE model_profile SET max_output_tokens = 64000 WHERE model_id = 'm'")
+            assertEquals(listOf(listOf<String?>("64000")), v14.rows("SELECT max_output_tokens FROM model_profile"))
+        }
+    }
+
+    @Test
+    fun v15AddsTheGoalsOfProjectsAndKeepsEveryProjectAndChat() = runTest {
+        helper.createDatabase(14).use { v14 ->
+            v14.execSQL("INSERT INTO project (id, name, workspace_id, instructions, deleting) VALUES ('p1', 'App', 'p1', '', 0)")
+            v14.execSQL("INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) VALUES ('c1', 1, 'T', 'p1', 0)")
+        }
+
+        helper.runMigrationsAndValidate(15, listOf(MIGRATION_14_15)).use { v15 ->
+            assertEquals(listOf(listOf<String?>("0")), v15.rows("SELECT COUNT(*) FROM project_goal"))
+            assertEquals(listOf(listOf<String?>("p1", "App")), v15.rows("SELECT id, name FROM project"))
+            assertEquals(listOf(listOf<String?>("c1", "p1")), v15.rows("SELECT id, project_id FROM conversation"))
+            v15.execSQL(
+                "INSERT INTO project_goal (id, project_id, conversation_id, text, status, round, count_from_round, cause, reason, created_at) " +
+                    "VALUES ('g1', 'p1', 'c1', 'Build it', 'active', 0, 1, NULL, NULL, 5)",
+            )
+            assertEquals(
+                listOf(listOf<String?>("g1", "active", "0", "1", null)),
+                v15.rows("SELECT id, status, round, count_from_round, cause FROM project_goal"),
+            )
+        }
+    }
+
+    @Test
+    fun theCatalogOutputLimitSurvivesASaveAndACatalogWithNoWordAndNotANewConnection() = runTest {
+        val db = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
+            .setDriver(BundledSQLiteDriver())
+            .build()
+        try {
+            val store = RoomProviderConfigStore(db.dao())
+            store.save(ProviderConfig("a", "One", null, "https://one.test/v1", SecretRef("k1")))
+            store.saveModel(ModelProfile("a", "m1"))
+            assertEquals(null, store.model("a", "m1")?.maxOutputTokens)
+
+            store.updateModelMetadata(ModelProfile("a", "m1", maxOutputTokens = 64_000))
+            assertEquals(64_000, store.model("a", "m1")?.maxOutputTokens)
+            store.updateModelMetadata(ModelProfile("a", "m1", contextLimit = 5_000))
+            store.saveModel(ModelProfile("a", "m1"))
+            assertEquals(64_000, store.model("a", "m1")?.maxOutputTokens)
+            // A later catalog replaces it.
+            store.updateModelMetadata(ModelProfile("a", "m1", maxOutputTokens = 32_000))
+            assertEquals(32_000, store.model("a", "m1")?.maxOutputTokens)
+
+            store.clearModelMetadata("a")
+            assertEquals(null, store.model("a", "m1")?.maxOutputTokens)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun aLearnedRefusalOfImagesSurvivesCatalogRefreshesAndSavesButNotANewConnection() = runTest {
         fun open() = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
             .setDriver(BundledSQLiteDriver())

@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.channels.SeekableByteChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -19,16 +20,19 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.attribute.BasicFileAttributes
 
-/** Maximum size of a workspace file the coding tools read or write. */
+/** Maximum size of a workspace file the coding tools write, or read as a whole. Larger files are read in parts. */
 internal const val CODING_FILE_LIMIT = 256 * 1024
 
 /**
- * The one lock of every write the app makes into a workspace on its own (the file tools and the attachments), so a name checked
- * free is still free when it is taken. It cannot hold back a program a command started.
+ * The one lock of every write the app makes into a workspace on its own (the file tools, the attachments and the files of large
+ * outputs), so a name checked free is still free when it is taken. It cannot hold back a program a command started.
  */
 internal object WorkspaceWriteLock {
     val mutex = Mutex()
 }
+
+/** The [bytes] from [start] of a file that has [size] bytes in all; [sha256] is the whole file's, for one of at most [CODING_FILE_LIMIT]. */
+internal class FilePart(val bytes: ByteArray, val start: Long, val size: Long, val sha256: String?)
 
 /** An expected, data-only rejection. The message is safe to show: it never carries host paths or file contents. */
 internal class CodingReject(message: String) : Exception(message)
@@ -96,13 +100,37 @@ internal class CodingWorkspace(private val root: Path) {
     fun readBounded(path: Path): ByteArray = Files.newByteChannel(path, READ, NOFOLLOW_LINKS).use { channel ->
         val size = channel.size()
         if (size > CODING_FILE_LIMIT) throw CodingReject("File exceeds the size limit.")
-        val bytes = ByteArray(size.toInt())
-        val buffer = ByteBuffer.wrap(bytes)
-        while (buffer.hasRemaining()) {
-            if (channel.read(buffer) < 0) throw CodingReject("File changed during read.")
-        }
+        val bytes = channel.readExactly(size.toInt())
         if (channel.size() != size) throw CodingReject("File changed during read.")
         bytes
+    }
+
+    /**
+     * The [count] bytes of a file of any size from [offset], with up to [margin] more on both sides, less what is outside the file.
+     * The hash of a small file is that of the very bytes the part is taken from, so it can never vouch for content nobody read.
+     */
+    fun readPart(path: Path, offset: Long, count: Int, margin: Int): FilePart = Files.newByteChannel(path, READ, NOFOLLOW_LINKS).use { channel ->
+        val size = channel.size()
+        if (offset > size) throw CodingReject("The offset is past the end of the file, which has $size bytes.")
+        val start = (offset - margin).coerceAtLeast(0L)
+        val end = (offset + count + margin).coerceAtMost(size)
+        if (size <= CODING_FILE_LIMIT) {
+            val whole = channel.readExactly(size.toInt())
+            if (channel.size() != size) throw CodingReject("File changed during read.")
+            FilePart(whole.copyOfRange(start.toInt(), end.toInt()), start, size, sha256Hex(whole))
+        } else {
+            channel.position(start)
+            FilePart(channel.readExactly((end - start).toInt()), start, size, sha256 = null)
+        }
+    }
+
+    private fun SeekableByteChannel.readExactly(count: Int): ByteArray {
+        val bytes = ByteArray(count)
+        val buffer = ByteBuffer.wrap(bytes)
+        while (buffer.hasRemaining()) {
+            if (read(buffer) < 0) throw CodingReject("File changed during read.")
+        }
+        return bytes
     }
 
     fun publishNew(parent: Path, name: String, bytes: ByteArray, beforeCommit: () -> Unit) =
@@ -253,6 +281,30 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
      */
     fun home(scope: WorkspaceScope): Path = realChild(realChild(files(scope), PREFIX_ROOT), HOME_DIRECTORY)
 
+    /** The folder of one chat's large outputs (`.lumynoid/output/<conversationId>`, AD-31), created on first use like [home]. */
+    fun outputs(scope: WorkspaceScope, conversationId: String): Path =
+        realChild(realChild(realChild(files(scope), PREFIX_ROOT), OUTPUT_DIRECTORY), conversationId)
+
+    /**
+     * [outputs] when it exists as real folders; null when it is absent or a link or a file is in the way. A program can take the
+     * owner's access to the app-made folders away, so that is given back first. Throws when a folder cannot be looked into: what it
+     * holds must not pass for absent.
+     */
+    fun existingOutputs(scope: WorkspaceScope, conversationId: String): Path? {
+        var current = existingFiles(scope) ?: return null
+        for (name in listOf(PREFIX_ROOT, OUTPUT_DIRECTORY, conversationId)) {
+            current = current.resolve(name)
+            val attributes = try {
+                Files.readAttributes(current, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            } catch (_: NoSuchFileException) {
+                return null
+            }
+            if (!attributes.isDirectory) return null
+            makeOwnerAccessible(current)
+        }
+        return current
+    }
+
     private fun realChild(parent: Path, name: String): Path {
         val directory = parent.resolve(name)
         try {
@@ -286,6 +338,9 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
 
         /** Inside [PREFIX_ROOT]: the shell commands' `HOME`. */
         const val HOME_DIRECTORY = "home"
+
+        /** Inside [PREFIX_ROOT]: the large tool outputs, one folder per chat. */
+        const val OUTPUT_DIRECTORY = "output"
 
         /** True when the scope's IDs can name a folder; a project scope also needs its project for plans and runs. */
         fun isValid(scope: WorkspaceScope?, needProject: Boolean = false): Boolean = when (scope) {

@@ -47,11 +47,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.PermissionSource
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.SHELL_RULE_KEY
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
+import dev.lusalhi.lumynoid.core.ToolOutputLimits
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.parseToolArguments
 import dev.lusalhi.lumynoid.core.ruleKeyOf
@@ -74,6 +76,9 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_create_file" -> R.string.tool_create_file
     "shell_show_file" -> R.string.tool_show_file
     "shell_replace_file" -> R.string.tool_replace_file
+    MEMORY_UPDATE_CARD -> R.string.tool_memory_update
+    GOAL_PROPOSE_CARD -> R.string.tool_goal_propose
+    GOAL_UPDATE_CARD -> R.string.tool_goal_update
     // History only: tools removed in 9.11 whose rows old chats still hold.
     "shell_npm_install" -> R.string.tool_npm_install
     "shell_run_script" -> R.string.tool_run_script
@@ -279,7 +284,8 @@ internal fun activityStatus(row: ChatRow.Activity, runningTaskId: String?): Acti
 
 /** Every card key that [toolTitle] names. A new tool needs an entry in both. */
 internal val TOOL_CARD_KEYS = listOf(
-    "shell_read_file", "shell_create_file", "shell_replace_file", "shell_show_file",
+    "shell_read_file", "shell_create_file", "shell_replace_file", "shell_show_file", MEMORY_UPDATE_CARD,
+    GOAL_PROPOSE_CARD, GOAL_UPDATE_CARD,
     // History only: tools removed in 9.11 whose rows old chats still hold.
     "shell_npm_install", "shell_run_script",
     "runtime_setup", "runtime_probe",
@@ -310,6 +316,8 @@ internal fun toolIcon(key: String): Int = when (key) {
     "shell_create_file" -> R.drawable.ic_lucide_file_plus
     "shell_replace_file" -> R.drawable.ic_lucide_pencil
     "shell_show_file" -> R.drawable.ic_lucide_eye
+    MEMORY_UPDATE_CARD -> R.drawable.ic_lucide_scroll_text
+    GOAL_PROPOSE_CARD, GOAL_UPDATE_CARD -> R.drawable.ic_lucide_rotate_cw
     // shell_npm_install and shell_run_script are history only (removed in 9.11).
     "shell_npm_install", "package_install", PACKAGE_CARD_INSTALL_WORKSPACE -> R.drawable.ic_lucide_package
     "shell_run_script", "package_run", SHELL_EXEC_CARD, SHELL_PROCESS_START_CARD -> R.drawable.ic_lucide_square_terminal
@@ -415,6 +423,8 @@ internal fun ActivityCard(
     conversationId: String?,
     runningTaskId: String?,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
+    /** The notes of the chat's project, for the Undo of an update of them (AD-35); null in a chat without a project. */
+    memory: MemoryUi? = null,
 ) {
     val outcome = row.outcome
     val description = row.call.description
@@ -494,6 +504,7 @@ internal fun ActivityCard(
                 val artifacts = remember(row, conversationId) { row.artifactIdentities(conversationId) }
                 for (artifact in artifacts) PreviewCard(artifact, onOpenArtifact)
             }
+            (outcome.effect as? MemoryChange)?.let { MemoryChangeBlock(it, memory) }
             // History only: shell_run_script was removed in 9.11; old rows keep their note.
             if (row.call.call.name == "shell_run_script" && outcome.artifacts.isEmpty()) {
                 NoteText(stringResource(R.string.tool_no_artifact))
@@ -511,7 +522,10 @@ internal fun ActivityCard(
                     if (preview.isNotEmpty()) add(FieldItem(stringResource(R.string.tool_field_output), preview, maxHeight = 240.dp))
                 }
                 FieldGroup(items)
-                if (outcome != null && preview.length < outcome.output.length) NoteText(stringResource(R.string.tool_output_preview))
+                if (outcome != null && preview.length < outcome.outputLength) {
+                    val length = Formatters.formatCount(outcome.outputLength.toLong(), Locale.getDefault())
+                    NoteText(stringResource(R.string.tool_output_preview, length))
+                }
             }
         }
     }
@@ -705,6 +719,10 @@ internal fun ApprovalResolution.approvalLabelRes(projectRule: ProjectRuleEffect?
 @StringRes
 internal fun fieldLabel(key: String): Int = when (key) {
     "path" -> R.string.tool_field_path
+    "file" -> R.string.tool_field_path
+    "goal" -> R.string.tool_field_goal
+    "status" -> R.string.tool_field_goal_status
+    "reason" -> R.string.tool_field_goal_reason
     "input" -> R.string.tool_field_input // History only: shell_run_script (removed in 9.11).
     "output" -> R.string.tool_field_destination
     "package" -> R.string.tool_field_package
@@ -756,6 +774,7 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "skillMarketplace" -> R.string.tool_field_skill_marketplace
     "skillSkippedParts" -> R.string.tool_field_skill_skipped_parts
     "offset" -> R.string.tool_field_offset
+    "limit" -> R.string.tool_field_limit
     "skillAccountReads" -> R.string.tool_field_skill_account_reads
     "financialAsset" -> R.string.tool_field_financial_asset
     "financialAmount" -> R.string.tool_field_financial_amount
@@ -784,7 +803,7 @@ private val SCHEDULE_SUMMARY_KEYS = setOf(
     ScheduleToolProvider.CARD_DELETE,
 )
 internal val APPROVAL_SUMMARY_FIELDS =
-    setOf("path", "version", "source", "sizeBytes", "query", "destination", "url", "locator", "host", "plugin", "skill", "skillVersion",
+    setOf("goal", "path", "version", "source", "sizeBytes", "query", "destination", "url", "locator", "host", "plugin", "skill", "skillVersion",
         "package", "skillEntrypoint", "skillCommand", "skillInput", "skillInternet",
         "financialAsset", "financialAmount", "financialDestination", "financialNetwork")
 /** Skill cards: since 6.13 the revision, file count, total size and file list of the folder; older keys stay for old chats. */
@@ -810,4 +829,5 @@ internal val SHELL_PROCESS_START_SUMMARY_FIELDS = setOf("command", "directory", 
 /** A removal shows on the card face every package it purges, the space it frees and the shared environment it changes. */
 internal val PACKAGE_REMOVE_SUMMARY_FIELDS =
     linkedSetOf("ecosystem", "location", "packages", "alsoRemoved", "interpreterOrphans", "freedBytes", "environment")
-private const val OUTPUT_PREVIEW_LENGTH = 4_096
+/** The beginning a card shows; a large output's excerpt starts with as much of it (AD-31). */
+private const val OUTPUT_PREVIEW_LENGTH = ToolOutputLimits.EXCERPT_PART_CHARS

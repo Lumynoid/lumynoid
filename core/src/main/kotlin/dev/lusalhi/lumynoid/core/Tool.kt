@@ -103,13 +103,13 @@ fun interface ToolSessionRelease {
 @Serializable
 data class ToolArtifact(val path: String, val mediaType: String)
 
-/** How model context may shorten a tool result. Stored output is always unchanged. */
+/** How model context may shorten a tool result. The log always keeps the whole output. */
 @Serializable
 enum class TruncationHint {
-    /** Clip the `content` string in a JSON object, retaining the other fields. */
+    /** A JSON object with a file's `content`. The tool reads in parts itself; only an older version's whole-file read is clipped. */
     @SerialName("file_content") FILE_CONTENT,
 
-    /** Clip a plain-text result. */
+    /** Plain text. A large one is kept in a workspace file and the model gets its start and end (AD-31). */
     @SerialName("text") TEXT,
 }
 
@@ -125,7 +125,43 @@ data class ToolOutcome(
     val truncationHint: TruncationHint? = null,
     /** Null when the tool did not record whether its operation succeeded (including legacy results). */
     val succeeded: Boolean? = null,
+    /**
+     * Set by the app, never by a tool, when [output] is only the excerpt of a large output: the length of the whole output in
+     * UTF-16 units. The whole output is then stored apart from the log's row (AD-19, AD-31).
+     */
+    val fullOutputChars: Int? = null,
+    /** What the call changed beyond its text, for the app's card and log (AD-6). Never sent to the model: only [output] is. */
+    val effect: ToolEffect? = null,
 )
+
+/** A change a tool made that the app shows and can undo. Only a tool of the app sets one. */
+@Serializable
+sealed interface ToolEffect
+
+/**
+ * A project note replaced, created or deleted by the agent (AD-35): the whole text before and after, so the card can show the
+ * difference and Undo can write the earlier text back. [file] is a [MemoryFile] name; [before] is null when the call created the
+ * file, [after] is null when it deleted it.
+ */
+@Serializable
+@SerialName("memory_change")
+data class MemoryChange(val file: String, val before: String?, val after: String?) : ToolEffect
+
+/**
+ * A goal the agent proposed and the user approved (AD-35): the goal is stored and active at round 0. The log of the ended task says
+ * which task starts round 1.
+ */
+@Serializable
+@SerialName("goal_created")
+data class GoalCreated(val goalId: String) : ToolEffect
+
+/**
+ * What the agent told with `goal_update` (AD-35): [status] is [GoalStatus.DONE] or [GoalStatus.BLOCKED]. The goal changes only
+ * once the round has ended, from this record.
+ */
+@Serializable
+@SerialName("goal_report")
+data class GoalReport(val status: GoalStatus, val reason: String) : ToolEffect
 
 interface Tool {
     val name: String
@@ -138,6 +174,12 @@ interface Tool {
     /** Describe the action and its target for approval using the same state as [assess]. */
     fun describe(args: JsonObject): UiText
     suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome
+
+    /**
+     * The text the model gets when [assess] says [RiskAssessment.DENIED] for [args], or null for the runner's general one. No I/O:
+     * it is read where the call is checked, with the same state as [assess].
+     */
+    fun deniedText(args: JsonObject): String? = null
 }
 
 interface SearchAttemptTool : Tool {

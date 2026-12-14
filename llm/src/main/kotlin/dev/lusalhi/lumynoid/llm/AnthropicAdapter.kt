@@ -97,7 +97,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
         }
         val body = MessagesRequest(
             model = route.model,
-            maxTokens = MAX_TOKENS,
+            maxTokens = request.maxOutputTokens ?: MAX_TOKENS,
             stream = true,
             // Anthropic takes system text beside the turns, one block per app message; the last one carries the cache marker.
             system = system.mapIndexed { index, text ->
@@ -619,7 +619,7 @@ class AnthropicAdapter(private val client: HttpClient) : WireAdapter {
     private companion object {
         const val API_VERSION = "2023-06-01"
 
-        /** Messages requires `max_tokens`; a reply that reaches it still ends in `message_stop`. */
+        /** Messages requires `max_tokens`; this is what a request that names none gets. A reply that reaches it still ends in `message_stop`. */
         const val MAX_TOKENS = 8192
         const val MODEL_LIST_LIMIT = 1000
     }

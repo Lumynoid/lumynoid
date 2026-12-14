@@ -31,6 +31,10 @@ internal interface LumynoidDao {
     @Query("SELECT EXISTS(SELECT 1 FROM project WHERE id = :id AND deleting = 0)")
     suspend fun isProjectActive(id: String): Boolean
 
+    /** The workspace of a project that exists and is not being deleted (AD-27, AD-35); null otherwise. */
+    @Query("SELECT workspace_id FROM project WHERE id = :id AND deleting = 0")
+    suspend fun activeWorkspaceId(id: String): String?
+
     @Query("SELECT id FROM conversation WHERE project_id = :projectId")
     suspend fun projectConversationIds(projectId: String): List<String>
 
@@ -63,11 +67,86 @@ internal interface LumynoidDao {
     @Query("DELETE FROM project_tool_rule WHERE project_id = :projectId")
     suspend fun deleteToolRules(projectId: String)
 
-    /** The rules go with the project, or neither does; a resumed deletion runs this again. */
+    /** The rules and the goals go with the project, or nothing does; a resumed deletion runs this again. */
     @Transaction
     suspend fun deleteProjectAndRules(id: String) {
         deleteToolRules(id)
+        deleteGoalsOfProject(id)
         deleteProject(id)
+    }
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertGoal(goal: ProjectGoalEntity)
+
+    @Query("SELECT * FROM project_goal WHERE id = :id")
+    suspend fun goal(id: String): ProjectGoalEntity?
+
+    /** The newest goal of the project, whatever its status; the page shows this one. */
+    @Query("SELECT * FROM project_goal WHERE project_id = :projectId ORDER BY rowid DESC LIMIT 1")
+    fun observeLatestGoal(projectId: String): Flow<ProjectGoalEntity?>
+
+    @Query("SELECT * FROM project_goal WHERE status = 'active' ORDER BY rowid")
+    suspend fun activeGoals(): List<ProjectGoalEntity>
+
+    @Query("SELECT * FROM project_goal WHERE conversation_id IN (:conversationIds) ORDER BY rowid")
+    suspend fun goalsOfConversations(conversationIds: List<String>): List<ProjectGoalEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM project_goal WHERE project_id = :projectId AND status = 'active' AND id != :exceptId)")
+    suspend fun hasOtherActiveGoal(projectId: String, exceptId: String): Boolean
+
+    @Query("UPDATE project_goal SET status = 'stopped', cause = 'user_stopped', reason = NULL WHERE project_id = :projectId AND status IN ('paused', 'blocked')")
+    suspend fun stopResumableGoals(projectId: String)
+
+    @Query(
+        "UPDATE project_goal SET status = :status, round = :round, cause = :cause, reason = :reason, " +
+            "count_from_round = COALESCE(:countFromRound, count_from_round) " +
+            "WHERE id = :id AND status = :expectedStatus AND round = :expectedRound",
+    )
+    suspend fun updateGoal(
+        id: String, expectedStatus: String, expectedRound: Int,
+        status: String, round: Int, cause: String?, reason: String?, countFromRound: Int?,
+    ): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM conversation WHERE id = :conversationId AND project_id = :projectId)")
+    suspend fun conversationBelongsToProject(conversationId: String, projectId: String): Boolean
+
+    @Query("DELETE FROM project_goal WHERE conversation_id = :conversationId")
+    suspend fun deleteGoalsOfConversation(conversationId: String)
+
+    @Query("DELETE FROM project_goal WHERE project_id = :projectId")
+    suspend fun deleteGoalsOfProject(projectId: String)
+
+    /**
+     * Stores a goal while the project exists and is not being deleted, has no active goal, and the goal's chat is one of the
+     * project's (or [newChat] is made with it); a paused or blocked goal of the project becomes stopped. One transaction, so a
+     * refusal leaves no chat and no goal behind (AD-35).
+     */
+    @Transaction
+    suspend fun createGoalAtomically(goal: ProjectGoalEntity, newChat: ConversationEntity?): GoalCreateResult {
+        if (!isProjectActive(goal.projectId)) return GoalCreateResult.UNAVAILABLE
+        if (newChat == null && !conversationBelongsToProject(goal.conversationId, goal.projectId)) return GoalCreateResult.UNAVAILABLE
+        if (hasOtherActiveGoal(goal.projectId, goal.id)) return GoalCreateResult.ACTIVE_EXISTS
+        stopResumableGoals(goal.projectId)
+        if (newChat != null) insertConversation(newChat)
+        insertGoal(goal)
+        return GoalCreateResult.CREATED
+    }
+
+    /**
+     * Compare-and-set on status and round. A goal becomes active again only while its project is not being deleted and no other
+     * goal of the project is active (AD-35).
+     */
+    @Transaction
+    suspend fun transitionGoalAtomically(
+        id: String, expectedStatus: String, expectedRound: Int,
+        status: String, round: Int, cause: String?, reason: String?, countFromRound: Int?,
+    ): Boolean {
+        val current = goal(id) ?: return false
+        if (current.status != expectedStatus || current.round != expectedRound) return false
+        if (status == "active" && expectedStatus != "active") {
+            if (!isProjectActive(current.projectId) || hasOtherActiveGoal(current.projectId, id)) return false
+        }
+        return updateGoal(id, expectedStatus, expectedRound, status, round, cause, reason, countFromRound) == 1
     }
 
     @Query("UPDATE project SET instructions = :instructions WHERE id = :id AND deleting = 0")
@@ -130,9 +209,10 @@ internal interface LumynoidDao {
     @Query("DELETE FROM conversation WHERE id = :id")
     suspend fun deleteConversationRow(id: String)
 
-    /** Events, tasks and the conversation go together or not at all. */
+    /** Events, tasks, goals and the conversation go together or not at all. */
     @Transaction
     suspend fun deleteConversation(id: String) {
+        deleteGoalsOfConversation(id)
         deleteEvents(id)
         deleteTasks(id)
         deleteConversationRow(id)
@@ -337,6 +417,7 @@ internal interface LumynoidDao {
                 manualContextLimit = model.manualContextLimit ?: previous?.manualContextLimit,
                 supportsImages = if (previous?.supportsImages == IMAGES_REJECTED) IMAGES_REJECTED
                     else model.supportsImages ?: previous?.supportsImages,
+                maxOutputTokens = model.maxOutputTokens ?: previous?.maxOutputTokens,
             ),
         )
     }
@@ -347,10 +428,18 @@ internal interface LumynoidDao {
                                      ELSE COALESCE(:toolSupport, supports_tools) END,
                context_limit = COALESCE(:contextLimit, context_limit),
                supports_images = CASE WHEN supports_images = $IMAGES_REJECTED THEN supports_images
-                                      ELSE COALESCE(:imageSupport, supports_images) END
+                                      ELSE COALESCE(:imageSupport, supports_images) END,
+               max_output_tokens = COALESCE(:maxOutputTokens, max_output_tokens)
            WHERE provider_id = :providerId AND model_id = :modelId""",
     )
-    suspend fun updateModelMetadata(providerId: String, modelId: String, toolSupport: Int?, contextLimit: Int?, imageSupport: Int?)
+    suspend fun updateModelMetadata(
+        providerId: String,
+        modelId: String,
+        toolSupport: Int?,
+        contextLimit: Int?,
+        imageSupport: Int?,
+        maxOutputTokens: Int?,
+    )
 
     @Query("UPDATE model_profile SET supports_tools = $TOOLS_REJECTED WHERE provider_id = :providerId AND model_id = :modelId")
     suspend fun rejectTools(providerId: String, modelId: String)
@@ -360,7 +449,8 @@ internal interface LumynoidDao {
 
     /** A new connection drops what was learned about the old one; the user's limit stays. */
     @Query(
-        """UPDATE model_profile SET supports_tools = NULL, supports_images = NULL, context_limit = NULL, learned_context_limit = NULL
+        """UPDATE model_profile SET supports_tools = NULL, supports_images = NULL, context_limit = NULL, learned_context_limit = NULL,
+               max_output_tokens = NULL
            WHERE provider_id = :providerId""",
     )
     suspend fun clearModelMetadata(providerId: String)
