@@ -10,15 +10,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnboardingTest {
-    @Test fun backWalksKeyToChooseToLookToWelcomeThenLeaves() {
-        assertEquals(OnboardingStep.CHOOSE, OnboardingStep.KEY.previous())
-        assertEquals(OnboardingStep.THEME, OnboardingStep.CHOOSE.previous())
-        assertEquals(OnboardingStep.WELCOME, OnboardingStep.THEME.previous())
-        assertNull(OnboardingStep.WELCOME.previous())
-    }
-
-    @Test fun choosingAlwaysContinuesToTheKeyScreen() {
-        assertEquals(OnboardingStep.KEY, stepAfterChoose())
+    @Test fun setupWalksTheSameStepsInBothDirectionsWithoutSkippingTheWarning() {
+        val route = listOf(
+            OnboardingStep.WELCOME, OnboardingStep.THEME, OnboardingStep.SECURITY, OnboardingStep.PERMISSIONS,
+            OnboardingStep.SEARCH, OnboardingStep.CHOOSE, OnboardingStep.KEY,
+        )
+        assertEquals(route, generateSequence(OnboardingStep.WELCOME) { it.next() }.toList())
+        assertEquals(route.reversed(), generateSequence(OnboardingStep.KEY) { it.previous() }.toList())
     }
 
     @Test fun customFieldsShowOnlyWithoutAPreset() {
@@ -43,12 +41,25 @@ class OnboardingTest {
         val typed = firstRunForm().copy(
             presetId = null, name = "Mine", baseUrl = "https://example.test/v1", apiKey = "k", model = "m", keySaved = true,
         )
-        val cleared = typed.forNewChoice()
-        assertEquals("", cleared.name)
-        assertEquals("", cleared.baseUrl)
-        assertEquals("", cleared.apiKey)
-        assertEquals("", cleared.model)
-        assertFalse(cleared.keySaved)
+        val preset = ProviderPresets.all.last()
+        val next = typed.forNewChoice(preset)
+        assertEquals(preset.baseUrl, next.baseUrl)
+        assertEquals(preset.kind, next.kind)
+        assertEquals("", next.apiKey)
+        assertEquals("", next.model)
+        assertFalse(next.keySaved)
+        assertTrue(next.makeActive)
+        val custom = next.copy(apiKey = "private", model = "m").forNewChoice(null)
+        assertTrue(showsCustomFields(custom))
+        assertEquals("", custom.name)
+        assertEquals("", custom.baseUrl)
+        assertEquals("", custom.apiKey)
+        assertEquals("", custom.model)
+    }
+
+    @Test fun returningToTheSameProviderKeepsTheTypedFormAndTestResult() {
+        val typed = firstRunForm().copy(apiKey = "private", model = "m", test = TestState.Failed(LlmError.AuthFailed))
+        assertEquals(typed, typed.forNewChoice(ProviderPresets.byId(typed.presetId)))
     }
 
     @Test fun backWaitsWhileConnecting() {

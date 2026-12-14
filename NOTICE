@@ -15,4 +15,11 @@ Lucide (icons, converted to Android vector drawables by scripts/lucide_to_vector
   Source:    https://github.com/lucide-icons/lucide (lucide-icons-1.88.0.zip release asset)
   Licence:   ISC License (some icons derived from Feather are also under the MIT License; both texts are in the file)
   Licence file: app/src/main/assets/licenses/lucide-LICENSE.txt
-  Files:     app/src/main/res/drawable/ic_lucide_*.xml
+  Files:     app/src/main/res/drawable/ic_lucide_*.xml, ic_onboarding_folder_open.xml, onboarding_provider_model_list.xml
+
+LobeHub (AI provider marks)
+  Version:   @lobehub/icons-static-svg 1.107.0
+  Source:    https://github.com/lobehub/lobe-icons
+  Licence:   MIT
+  Licence file: app/src/main/assets/licenses/lobehub-LICENSE.txt
+  Files:     app/src/main/res/drawable/onboarding_provider_{openrouter,groq,gemini,openai,anthropic}.xml

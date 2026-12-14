@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_theme_title">Choose a look</string>
+    <string name="onboarding_theme_body">Match your phone or pick a theme for Lumynoid.</string>
+    <string name="onboarding_theme_system_detail">Follows your phone</string>
+    <string name="onboarding_theme_light_detail">Always use a light background</string>
+    <string name="onboarding_theme_dark_detail">Always use a dark background</string>
+    <string name="onboarding_theme_caption">Change later in Settings → Appearance</string>
+    <string name="onboarding_theme_preview_question">Moon phases?</string>
+    <string name="onboarding_theme_preview_author">Lumy</string>
+    <string name="onboarding_theme_preview_reply">One cycle: 29.5 days.</string>
+    <string name="onboarding_theme_preview_new">New</string>
+    <string name="onboarding_theme_preview_full">Full moon</string>
+
+    <string name="onboarding_security_warning">SECURITY WARNING</string>
+    <string name="onboarding_security_title">Shell commands can delete files or leak data</string>
+    <string name="onboarding_security_body">They run on your phone with Lumynoid’s access to files and the internet.</string>
+    <string name="onboarding_security_backup">Back up important files</string>
+    <string name="onboarding_security_backup_body">A command in one project can read or change files in another.</string>
+    <string name="onboarding_security_secrets">Keep secrets out of chat</string>
+    <string name="onboarding_security_secrets_body">Your AI provider receives your messages. Leave out passwords and private files.</string>
+    <string name="onboarding_security_review">Review every command</string>
+    <string name="onboarding_security_review_body">Files and websites can mislead the AI. Use “Ask” instead of “Always allow”.</string>
+    <string name="onboarding_security_caption">I’ll review each command before approving it. This step grants no permissions.</string>
+    <string name="onboarding_security_action">I agree and continue</string>
+
+    <string name="onboarding_permissions_title">Phone permissions</string>
+    <string name="onboarding_permissions_body">Choose how Lumy works in the background. You can skip this step and still chat.</string>
+    <string name="onboarding_permissions_optional">OPTIONAL ACCESS</string>
+    <string name="onboarding_permissions_count">%1$d of %2$d enabled</string>
+    <string name="onboarding_permissions_notifications_body">See task results, approval requests and errors.</string>
+    <string name="onboarding_permissions_alarms_body">Scheduled tasks stay paused without this permission.</string>
+    <string name="onboarding_permissions_battery_body">Reduce delays when idle. This may use more battery.</string>
+    <string name="onboarding_permissions_allow">Allow</string>
+    <string name="onboarding_permissions_setup">Set up</string>
+    <string name="onboarding_permissions_change">Change</string>
+    <string name="onboarding_permissions_enabled">Enabled</string>
+    <string name="onboarding_permissions_unrestricted">Unrestricted</string>
+    <string name="onboarding_permissions_autostart_on">Autostart on %1$s</string>
+    <string name="onboarding_permissions_autostart">Autostart and background activity</string>
+    <string name="onboarding_permissions_autostart_xiaomi">Open Lumynoid in Manage apps. Turn on Autostart, then choose Battery saver → No restrictions.</string>
+    <string name="onboarding_permissions_autostart_samsung">In Settings → Battery → Background usage limits, add Lumynoid to Never auto sleeping apps if available.</string>
+    <string name="onboarding_permissions_autostart_oppo">Open Lumynoid in App management. Under Battery usage, allow background activity and auto launch if available.</string>
+    <string name="onboarding_permissions_autostart_vivo">In iManager → App manager, open Autostart manager and allow Lumynoid.</string>
+    <string name="onboarding_permissions_autostart_generic">Open Lumynoid in Settings → Apps → Battery. Choose Unrestricted or Not optimized if available.</string>
+    <string name="onboarding_permissions_caption">Set up later in Settings → Battery and autostart</string>
+    <string name="onboarding_permissions_skip">Skip for now</string>
+</resources>

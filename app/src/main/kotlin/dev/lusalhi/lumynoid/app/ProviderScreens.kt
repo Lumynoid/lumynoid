@@ -72,11 +72,7 @@ internal fun ProvidersRoute(
     viewModel: ProvidersViewModel,
     canLeave: Boolean,
     onLeave: () -> Unit,
-    /** The first provider is connected and saved: chat starts in a new conversation. */
-    onFirstRunDone: () -> Unit,
-    /** The app theme, chosen on the first-run look step as well as in Settings. */
-    themeMode: ThemeMode,
-    onThemeMode: (ThemeMode) -> Unit,
+    firstRun: @Composable (ProviderFormState) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     val form = state.form
@@ -84,8 +80,10 @@ internal fun ProvidersRoute(
     BackHandler(enabled = form != null && state.providers.isNotEmpty()) { viewModel.closeForm() }
     BackHandler(enabled = form == null && canLeave, onBack = onLeave)
 
-    if (state.isFirstRun) {
-        FirstRunFlow(state, viewModel, onFirstRunDone, themeMode, onThemeMode)
+    if (!state.loaded) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    } else if (form != null && state.isFirstRun) {
+        firstRun(form)
     } else if (form != null) {
         ProviderFormScreen(
             form = form,

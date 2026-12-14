@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_search_title">Search the web</string>
+    <string name="onboarding_search_body">Lumy can look up tonight’s moonrise or the latest news and link to its sources.</string>
+    <string name="onboarding_search_automatic">Automatic</string>
+    <string name="onboarding_search_keyless">No search key needed</string>
+    <string name="onboarding_search_automatic_details">Automatic rotates between Exa, Parallel, Firecrawl and Keenable. You can also pick one service.</string>
+    <string name="onboarding_search_backups">Optional backups</string>
+    <string name="onboarding_search_backup_order">If a search fails, Lumy tries these in order.</string>
+    <string name="onboarding_search_searx">SearXNG</string>
+    <string name="onboarding_search_searx_requirement">Requires a public HTTPS /search URL</string>
+    <string name="onboarding_search_brave">Brave Search</string>
+    <string name="onboarding_search_brave_requirement">Requires a Brave Search API key</string>
+    <string name="onboarding_search_brave_required">Enter a Brave Search API key to use this backup.</string>
+    <string name="onboarding_search_privacy_title">Before a search</string>
+    <string name="onboarding_search_privacy_body">By default, Lumy asks you to approve the query and the service receiving it.</string>
+    <string name="onboarding_search_caption">Change later in Settings → Web Search</string>
+    <string name="onboarding_search_saving">Saving…</string>
+</resources>

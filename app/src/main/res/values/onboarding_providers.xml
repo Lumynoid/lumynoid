@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_choose_title">Choose a provider</string>
+    <string name="onboarding_choose_body">Pick the service that issued your AI key. You can add more providers later.</string>
+    <string name="onboarding_choose_caption">Your phone connects directly to your provider.</string>
+    <string name="onboarding_preset_openrouter">Many models, including free options</string>
+    <string name="onboarding_preset_groq">Open models like GPT-OSS</string>
+    <string name="onboarding_preset_gemini">Use a key from Google AI Studio</string>
+    <string name="onboarding_preset_openai">GPT models with an API key</string>
+    <string name="onboarding_preset_anthropic">Claude models with an API key</string>
+    <string name="onboarding_custom_description">Any OpenAI-compatible endpoint</string>
+
+    <string name="onboarding_key_title">Connect %1$s</string>
+    <string name="onboarding_key_title_custom">Connect your provider</string>
+    <string name="onboarding_key_body">Add your key and choose a model. Lumynoid will test the connection before saving.</string>
+    <string name="onboarding_key_body_custom">Enter your provider’s address, key and model. Lumynoid will test the connection before saving.</string>
+    <string name="onboarding_key_caption">%1$s’s pricing and usage limits apply.</string>
+    <string name="onboarding_key_caption_custom">Your provider’s pricing and usage limits apply.</string>
+    <string name="onboarding_key_get">Get a key</string>
+    <string name="onboarding_key_private">Lumynoid encrypts your key on this phone and sends it only to %1$s.</string>
+    <string name="onboarding_key_private_custom">Lumynoid encrypts your key on this phone and sends it only to the address you enter.</string>
+    <string name="onboarding_key_placeholder">Paste your API key</string>
+    <string name="onboarding_model_placeholder_openrouter" translatable="false">openrouter/free</string>
+    <string name="onboarding_model_tool_hint">For web search and coding, choose a model that supports tool calls.</string>
+    <string name="onboarding_models_load">Load models</string>
+    <string name="onboarding_models_loading">Loading models…</string>
+    <string name="onboarding_models_load_failed">Could not load models: %1$s</string>
+    <string name="onboarding_models_no_matches">No matching models. You can still enter a model ID manually.</string>
+    <string name="onboarding_provider_saving">Saving provider…</string>
+</resources>

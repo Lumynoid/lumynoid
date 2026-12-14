@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
@@ -152,6 +153,7 @@ internal fun PrimaryButton(
     @DrawableRes icon: Int? = null,
     /** An 18 dp icon after the text, such as an arrow. */
     @DrawableRes trailingIcon: Int? = null,
+    labelStyle: TextStyle = MaterialTheme.typography.labelLarge,
 ) {
     val interaction = remember { MutableInteractionSource() }
     Button(
@@ -168,7 +170,7 @@ internal fun PrimaryButton(
         ),
         contentPadding = ButtonPadding,
     ) {
-        ButtonContent(text, icon, trailingIcon)
+        ButtonContent(text, icon, trailingIcon, labelStyle)
     }
 }
 
@@ -201,12 +203,17 @@ internal fun SecondaryButton(
 }
 
 @Composable
-private fun RowScope.ButtonContent(text: String, @DrawableRes icon: Int?, @DrawableRes trailingIcon: Int? = null) {
+private fun RowScope.ButtonContent(
+    text: String,
+    @DrawableRes icon: Int?,
+    @DrawableRes trailingIcon: Int? = null,
+    labelStyle: TextStyle = MaterialTheme.typography.labelLarge,
+) {
     if (icon != null) {
         LucideIcon(icon, contentDescription = null, size = 18.dp)
         Spacer(Modifier.size(8.dp))
     }
-    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(text, Modifier.weight(1f, fill = false), style = labelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (trailingIcon != null) {
         Spacer(Modifier.size(8.dp))
         LucideIcon(trailingIcon, contentDescription = null, size = 18.dp)
@@ -579,6 +586,7 @@ internal fun OnboardingField(
     trailing: (@Composable () -> Unit)? = null,
     fill: Boolean = false,
     modifier: Modifier = Modifier,
+    labelAction: (@Composable () -> Unit)? = null,
 ) {
     val colors = LumynoidTheme.colors
     var focused by remember { mutableStateOf(false) }
@@ -605,13 +613,20 @@ internal fun OnboardingField(
                 if (fill) Modifier.fillMaxSize() else Modifier,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(label, style = MaterialTheme.typography.labelMedium, color = colors.text2)
+                if (labelAction == null) {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = colors.text2)
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.weight(1f), style = OnboardingRowTitle, color = colors.text)
+                        labelAction()
+                    }
+                }
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .then(
                             when {
-                                singleLine -> Modifier.height(48.dp)
+                                singleLine -> Modifier.height(if (labelAction != null) 52.dp else 48.dp)
                                 fill -> Modifier.weight(1f).heightIn(min = 48.dp)
                                 else -> Modifier.heightIn(min = 48.dp)
                             },

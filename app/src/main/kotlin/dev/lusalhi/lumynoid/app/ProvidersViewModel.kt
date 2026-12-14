@@ -122,17 +122,14 @@ data class ProvidersState(
     val isFirstRun get() = form != null && form.id == null && providers.isEmpty()
 }
 
-/** The first provider starts with OpenRouter chosen, so only the key and a model are left to fill in. */
-internal fun firstRunForm(): ProviderFormState {
-    val preset = ProviderPresets.all.first()
-    return ProviderFormState(
-        presetId = preset.id,
-        kind = preset.kind,
-        name = preset.name,
-        baseUrl = preset.baseUrl,
-        makeActive = true,
-    )
-}
+/** First run starts with OpenRouter. A custom endpoint starts blank and uses the compatible protocol. */
+internal fun firstRunForm(preset: ProviderPreset? = ProviderPresets.all.first()) = ProviderFormState(
+    presetId = preset?.id,
+    kind = preset?.kind ?: ProviderKind.OPENAI_COMPATIBLE,
+    name = preset?.name.orEmpty(),
+    baseUrl = preset?.baseUrl.orEmpty(),
+    makeActive = true,
+)
 
 class ProvidersViewModel(application: Application) : AndroidViewModel(application) {
 

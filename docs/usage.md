@@ -6,7 +6,9 @@ This guide tracks `main`. Some features may not yet be in the signed APK.
 
 ## Background replies
 
-On Android 13+, Lumynoid asks for notification permission the first time you open chat with a provider configured. Allow it to see the in-progress reply notification. Replies still run if you decline; you can enable notifications later in Android's app settings.
+During setup, **Phone permissions** lets you turn on notifications, exact alarms and unrestricted battery use. Tap **Skip for now** to chat without them. Replies still run without notifications, but scheduled tasks stay paused without exact alarms. You can change these choices later in **Settings → Battery and autostart**.
+
+The next step, **Search the web**, lets you choose a search service and optional backups. You don’t need a search key for **Automatic**. After that, pick your AI provider, enter your API key and choose a model. **Connect and start** tests the connection before saving.
 
 ## Backup providers
 

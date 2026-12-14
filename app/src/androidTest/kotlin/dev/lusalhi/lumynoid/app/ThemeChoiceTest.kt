@@ -106,7 +106,7 @@ class ThemeChoiceTest {
             ThemeStepScreen(mode, { mode = it }, onBack = {}, onContinue = {})
         }
         await(app.getString(R.string.onboarding_theme_title))
-        await(app.getString(R.string.onboarding_step, 1))
+        await(app.getString(R.string.onboarding_step, 1, 6))
         await(app.getString(R.string.onboarding_theme_system_detail))
         val labels = ThemeMode.entries.map { app.getString(it.labelRes()) }
         val cards = labels.map { option(await(it)) }

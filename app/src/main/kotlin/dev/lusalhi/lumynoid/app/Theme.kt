@@ -228,8 +228,10 @@ internal object LumynoidTheme {
  * configuration, which carries the user's [ThemeMode] choice (System follows the phone).
  */
 @Composable
-internal fun LumynoidTheme(content: @Composable () -> Unit) {
-    val dark = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+internal fun LumynoidTheme(
+    dark: Boolean = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
+    content: @Composable () -> Unit,
+) {
     val tokens = if (dark) LumynoidColors.Dark else LumynoidColors.Light
     CompositionLocalProvider(LocalLumynoidColors provides tokens, LocalLumynoidDark provides dark) {
         MaterialTheme(

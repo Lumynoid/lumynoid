@@ -114,18 +114,7 @@ private fun Root(
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         viewModel.refreshNotificationPermission()
     }
-    LaunchedEffect(state.screen, state.providerConfigured) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            state.screen == Screen.CHAT && state.providerConfigured &&
-            context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            val prefs = context.getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, Context.MODE_PRIVATE)
-            if (!prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, false)) {
-                prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true).apply()
-                notificationPermission.launch(POST_NOTIFICATIONS)
-            }
-        }
-    }
+    // Onboarding offers notifications explicitly. Skipping it must not prompt again on entry to chat.
     LaunchedEffect(state.pendingScheduleNotificationRequest) {
         if (state.pendingScheduleNotificationRequest) {
             viewModel.consumeScheduleNotificationRequest()
@@ -191,7 +180,7 @@ private fun Root(
             // Share and Save of every file card and preview below find a file through the open chat's stored events (AD-33).
             val export = rememberArtifactExport { artifact -> artifact.publishedIndex(state.conversationId, state.events) }
             CompositionLocalProvider(LocalArtifactExport provides export) {
-                Screens(state, viewModel, providers, webSearchSettings, themeMode, onThemeMode)
+                Screens(state, viewModel, providers, webSearchSettings, themeMode, onThemeMode, requestOrOpenNotifications)
             }
         }
     }
@@ -215,6 +204,7 @@ internal fun Screens(
     webSearchSettings: WebSearchSettings,
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
+    onRequestNotifications: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -268,10 +258,14 @@ internal fun Screens(
                         providers,
                         canLeave = state.providerConfigured,
                         onLeave = viewModel::closeProvider,
-                        onFirstRunDone = viewModel::providerReady,
-                        themeMode = themeMode,
-                        onThemeMode = onThemeMode,
-                    )
+                    ) { form ->
+                        FirstRunFlow(
+                            form, providers, onFirstRunDone = viewModel::providerReady,
+                            themeMode = themeMode, onThemeMode = onThemeMode,
+                            phone = state, onRequestNotifications = onRequestNotifications,
+                            webSearchSettings = webSearchSettings,
+                        )
+                    }
                 }
                 Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS -> {
                     if (screen == Screen.CHAT) {
