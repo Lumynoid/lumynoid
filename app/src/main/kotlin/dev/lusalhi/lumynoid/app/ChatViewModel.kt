@@ -22,7 +22,12 @@ import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.ContinueTask
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
+import dev.lusalhi.lumynoid.core.MemoryChange
+import dev.lusalhi.lumynoid.core.MemoryFile
+import dev.lusalhi.lumynoid.core.MemoryFileState
+import dev.lusalhi.lumynoid.core.MemoryRefusal
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.ProjectMemory
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.ProjectToolRule
@@ -61,6 +66,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -94,6 +100,8 @@ data class ChatState(
     val conversationId: String? = null,
     val composerKey: String? = conversationId,
     val chatProjectName: String? = null,
+    /** The project the open chat belongs to, or will belong to when it is a draft; null for a plain chat. */
+    val chatProjectId: String? = null,
     /** Title of the open conversation; empty for a new or untitled one. */
     val title: String = "",
     /** Conversations with pending tasks cannot be deleted. Null until the runner is ready. */
@@ -240,6 +248,7 @@ class ChatViewModel internal constructor(
             conversationId = id,
             composerKey = chat.composerKey,
             chatProjectName = projects.firstOrNull { it.id == chatProjectId }?.name,
+            chatProjectId = chatProjectId,
             title = current?.title.orEmpty(),
             approvalDeadlines = buildMap {
                 for ((eventId, approval) in approvals) {
@@ -732,6 +741,88 @@ class ChatViewModel internal constructor(
 
     // Taken in the order the choices were tapped, so the last tap is the one that stays stored.
     private val ruleWrites = Mutex()
+
+    /** The two notes of one project as last read (AD-35); [files] is null when they could not be read. */
+    internal class MemoryView(val projectId: String, val files: ProjectMemory?)
+
+    private val memoryTick = MutableStateFlow(0)
+
+    /**
+     * What the open screen watches: the project whose notes it needs (the open chat's or the open project page's) with the screen and
+     * the chat, so going from the project page to a chat of the same project reads the notes again.
+     */
+    private data class Watch(val screen: Screen, val conversationId: String?, val projectId: String?)
+
+    private val watched = combine(screen, conversation, projectPageId, conversations) { screen, chat, page, all ->
+        when (screen) {
+            Screen.PROJECT -> Watch(screen, null, page)
+            Screen.CHAT -> Watch(screen, chat.id, all.firstOrNull { it.id == chat.id }?.projectId ?: chat.draftProjectId)
+            else -> Watch(screen, null, null)
+        }
+    }.distinctUntilChanged()
+
+    /**
+     * How many tool results the open chat's log holds: a new one may be a command that changed a note, which the result does not
+     * say, so the notes are read again after each.
+     */
+    private val toolResults = events.map { (_, list) -> list.count { it is TaskEvent.ToolResult } }.distinctUntilChanged()
+
+    /**
+     * The notes of the open chat's project or project page, read when the screen opens, when a tool result arrives, after
+     * an app write and when the app resumes (AD-35). The file decides: nothing here is remembered.
+     */
+    internal val projectMemory: StateFlow<MemoryView?> = combine(watched, memoryTick, toolResults) { watch, _, _ -> watch.projectId }
+        .mapLatest { id -> id?.let { MemoryView(it, readMemory(it)) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private suspend fun readMemory(projectId: String): ProjectMemory? = try {
+        graph.projectMemory.read(projectId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    internal fun refreshMemory() {
+        memoryTick.update { it + 1 }
+    }
+
+    /** Undo of an update the agent made: the file is written back only if it is still what the card wrote. */
+    internal fun undoMemory(projectId: String, change: MemoryChange) {
+        viewModelScope.launch {
+            val outcome = try {
+                undoMemoryChange(graph.projectMemory, projectId, change)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                MemoryOutcome.Refused(MemoryRefusal.FAILED)
+            }
+            refreshMemory()
+            val message = when (outcome) {
+                is MemoryOutcome.Saved -> R.string.memory_undone
+                is MemoryOutcome.Changed -> R.string.memory_undo_changed
+                is MemoryOutcome.Refused -> outcome.reason.reasonRes() ?: R.string.memory_undo_failed
+            }
+            Toast.makeText(getApplication(), message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Saves a note the user edited in the Memory tab, against the file as the editor opened it. */
+    internal fun saveMemory(
+        projectId: String, file: MemoryFile, draft: String, opened: MemoryFileState, onResult: (MemoryOutcome) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val outcome = try {
+                saveMemoryNote(graph.projectMemory, projectId, file, draft, opened)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                MemoryOutcome.Refused(MemoryRefusal.FAILED)
+            }
+            refreshMemory()
+            onResult(outcome)
+        }
+    }
 
     /** Stores the project's rule for [key], or with a null [effect] removes it so the tool asks again. The page shows what is stored. */
     internal fun setProjectRule(projectId: String, key: String, effect: ProjectRuleEffect?) {

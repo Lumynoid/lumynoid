@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.PermissionSource
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.RiskAssessment
@@ -75,6 +76,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_create_file" -> R.string.tool_create_file
     "shell_show_file" -> R.string.tool_show_file
     "shell_replace_file" -> R.string.tool_replace_file
+    MEMORY_UPDATE_CARD -> R.string.tool_memory_update
     // History only: tools removed in 9.11 whose rows old chats still hold.
     "shell_npm_install" -> R.string.tool_npm_install
     "shell_run_script" -> R.string.tool_run_script
@@ -280,7 +282,7 @@ internal fun activityStatus(row: ChatRow.Activity, runningTaskId: String?): Acti
 
 /** Every card key that [toolTitle] names. A new tool needs an entry in both. */
 internal val TOOL_CARD_KEYS = listOf(
-    "shell_read_file", "shell_create_file", "shell_replace_file", "shell_show_file",
+    "shell_read_file", "shell_create_file", "shell_replace_file", "shell_show_file", MEMORY_UPDATE_CARD,
     // History only: tools removed in 9.11 whose rows old chats still hold.
     "shell_npm_install", "shell_run_script",
     "runtime_setup", "runtime_probe",
@@ -311,6 +313,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     "shell_create_file" -> R.drawable.ic_lucide_file_plus
     "shell_replace_file" -> R.drawable.ic_lucide_pencil
     "shell_show_file" -> R.drawable.ic_lucide_eye
+    MEMORY_UPDATE_CARD -> R.drawable.ic_lucide_scroll_text
     // shell_npm_install and shell_run_script are history only (removed in 9.11).
     "shell_npm_install", "package_install", PACKAGE_CARD_INSTALL_WORKSPACE -> R.drawable.ic_lucide_package
     "shell_run_script", "package_run", SHELL_EXEC_CARD, SHELL_PROCESS_START_CARD -> R.drawable.ic_lucide_square_terminal
@@ -416,6 +419,8 @@ internal fun ActivityCard(
     conversationId: String?,
     runningTaskId: String?,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
+    /** The notes of the chat's project, for the Undo of an update of them (AD-35); null in a chat without a project. */
+    memory: MemoryUi? = null,
 ) {
     val outcome = row.outcome
     val description = row.call.description
@@ -495,6 +500,7 @@ internal fun ActivityCard(
                 val artifacts = remember(row, conversationId) { row.artifactIdentities(conversationId) }
                 for (artifact in artifacts) PreviewCard(artifact, onOpenArtifact)
             }
+            (outcome.effect as? MemoryChange)?.let { MemoryChangeBlock(it, memory) }
             // History only: shell_run_script was removed in 9.11; old rows keep their note.
             if (row.call.call.name == "shell_run_script" && outcome.artifacts.isEmpty()) {
                 NoteText(stringResource(R.string.tool_no_artifact))
@@ -709,6 +715,7 @@ internal fun ApprovalResolution.approvalLabelRes(projectRule: ProjectRuleEffect?
 @StringRes
 internal fun fieldLabel(key: String): Int = when (key) {
     "path" -> R.string.tool_field_path
+    "file" -> R.string.tool_field_path
     "input" -> R.string.tool_field_input // History only: shell_run_script (removed in 9.11).
     "output" -> R.string.tool_field_destination
     "package" -> R.string.tool_field_package

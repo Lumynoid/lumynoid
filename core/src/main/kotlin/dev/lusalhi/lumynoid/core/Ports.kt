@@ -468,6 +468,93 @@ interface SpillPort {
     suspend fun delete(scope: WorkspaceScope, conversationId: String)
 }
 
+/** The two files of a project's notes in its workspace (AD-35). Each is at most [ProjectMemoryLimits.NOTE_BYTES] when the app writes it. */
+enum class MemoryFile(val fileName: String) {
+    /** Lasting facts about the project. */
+    MEMORY("MEMORY.md"),
+
+    /** The state of the work. */
+    PROGRESS("PROGRESS.md"),
+    ;
+
+    companion object {
+        /** The file named [name] exactly, or null: no other name is a note. */
+        fun fromName(name: String): MemoryFile? = entries.firstOrNull { it.fileName == name }
+    }
+}
+
+object ProjectMemoryLimits {
+    /** The most UTF-8 bytes the app writes to a note, and the most of one that goes into a request. */
+    const val NOTE_BYTES = 16 * 1024
+
+    /** The most a note file may hold for the app to read it whole or write over it. */
+    const val FILE_BYTES = 256 * 1024
+}
+
+/** Why a note cannot be written, or read as notes. */
+enum class MemoryRefusal {
+    /** The new content is over [ProjectMemoryLimits.NOTE_BYTES] bytes. */
+    CONTENT_TOO_BIG,
+
+    /** The file is a link, a folder, has more than one hard link, or is not an ordinary file. */
+    NOT_REGULAR,
+    NOT_UTF8,
+
+    /** The file is over [ProjectMemoryLimits.FILE_BYTES] bytes. */
+    FILE_TOO_LARGE,
+    UNREADABLE,
+    PROJECT_UNAVAILABLE,
+    FAILED,
+}
+
+/** What one note file is, read at one moment (AD-35). */
+sealed interface MemoryFileState {
+    data object Absent : MemoryFileState
+
+    /** An ordinary UTF-8 file of at most [ProjectMemoryLimits.FILE_BYTES] bytes: its whole text, its size and the SHA-256 of its bytes. */
+    data class Present(val text: String, val sizeBytes: Long, val sha256: String) : MemoryFileState
+
+    /** An ordinary UTF-8 file over [ProjectMemoryLimits.FILE_BYTES] bytes: only its start, which counts as notes; it is never written. */
+    data class TooLarge(val sizeBytes: Long, val head: String) : MemoryFileState
+
+    /** A file that is no notes and is never written. [sha256] is set for an ordinary file within the limit that is not UTF-8. */
+    data class Unusable(val reason: MemoryRefusal, val sha256: String? = null) : MemoryFileState
+}
+
+/** Both note files of one project. */
+data class ProjectMemory(val memory: MemoryFileState, val progress: MemoryFileState) {
+    operator fun get(file: MemoryFile): MemoryFileState = if (file == MemoryFile.MEMORY) memory else progress
+}
+
+/** What a write to a note came to. */
+sealed interface MemoryWrite {
+    /** The file now holds the content (or is gone): [before] is what it held, null when it was absent; [sha256] is that of the new bytes, null when deleted. */
+    data class Written(val before: String?, val sha256: String?) : MemoryWrite
+
+    /** The file is not the version the writer saw. Nothing was written; [current] is what the file is now, read in the same step. */
+    data class Changed(val current: MemoryFileState) : MemoryWrite
+
+    /** Nothing was written, and the file is untouched. */
+    data class Refused(val reason: MemoryRefusal) : MemoryWrite
+}
+
+/**
+ * The only way the app reads and writes `MEMORY.md` and `PROGRESS.md` of a project's workspace (AD-35), implemented by `:userland`
+ * without the Linux runtime. The files are the only source of truth. A write is refused when the file is not the version the writer
+ * saw, so the agent, the Memory tab, Undo and the shell never overwrite each other unseen.
+ */
+interface ProjectMemoryPort {
+    /** Both files of [projectId], or null when the project is missing or being deleted. Creates nothing. Throws only for a broken store. */
+    suspend fun read(projectId: String): ProjectMemory?
+
+    /**
+     * Replaces [file] with [content], or deletes it when [content] is null. [expectedSha256] is the SHA-256 of the bytes the writer
+     * saw; null means the file must not exist. The project check, the version check and the write are one step, never through a
+     * link, and never recreate the workspace of a project that is being deleted.
+     */
+    suspend fun write(projectId: String, file: MemoryFile, content: String?, expectedSha256: String?): MemoryWrite
+}
+
 /** Day of week for [TaskSchedule.Weekly], persisted as snake_case `@SerialName` (AD-16, AD-19). */
 @Serializable
 enum class ScheduleDayOfWeek(val wireName: String) {

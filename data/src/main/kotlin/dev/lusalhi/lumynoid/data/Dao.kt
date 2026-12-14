@@ -31,6 +31,10 @@ internal interface LumynoidDao {
     @Query("SELECT EXISTS(SELECT 1 FROM project WHERE id = :id AND deleting = 0)")
     suspend fun isProjectActive(id: String): Boolean
 
+    /** The workspace of a project that exists and is not being deleted (AD-27, AD-35); null otherwise. */
+    @Query("SELECT workspace_id FROM project WHERE id = :id AND deleting = 0")
+    suspend fun activeWorkspaceId(id: String): String?
+
     @Query("SELECT id FROM conversation WHERE project_id = :projectId")
     suspend fun projectConversationIds(projectId: String): List<String>
 

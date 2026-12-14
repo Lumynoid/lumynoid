@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -220,6 +221,12 @@ internal fun Screens(
     val scope = rememberCoroutineScope()
     val processLog by viewModel.processLog.collectAsStateWithLifecycle()
     val projectRules by viewModel.projectRules.collectAsStateWithLifecycle()
+    val projectMemory by viewModel.projectMemory.collectAsStateWithLifecycle()
+    // The notes are read again whenever the app comes back: the shell may have changed them meanwhile (AD-35).
+    LifecycleResumeEffect(Unit) {
+        viewModel.refreshMemory()
+        onPauseOrDispose {}
+    }
     // Kept here, above the screen switch, so leaving the chat and coming back does not offer the same setup sheet again.
     var shownSetupSheets by rememberSaveable { mutableStateOf(ArrayList<String>()) }
     // Keeps the unsent draft while the action log or Web Search settings is open. Above the animated switch so the
@@ -325,6 +332,11 @@ internal fun Screens(
                                     }
                                 },
                                 onRemoveAttachment = viewModel::removeAttachment,
+                                memory = state.chatProjectId?.let { projectId ->
+                                    MemoryUi(projectMemory?.takeIf { it.projectId == projectId }?.files) { change ->
+                                        viewModel.undoMemory(projectId, change)
+                                    }
+                                },
                             )
                         }
                     } else if (screen == Screen.WEB_SEARCH_SETTINGS) {
@@ -404,6 +416,11 @@ internal fun Screens(
                             // Until the new project's rules are read, the flow still holds the last page's.
                             rules = projectRules?.takeIf { it.projectId == project.id }?.rules,
                             onSetRule = { key, effect -> viewModel.setProjectRule(project.id, key, effect) },
+                            memory = projectMemory?.takeIf { it.projectId == project.id }?.let { MemoryTabState(it.files) },
+                            onSaveMemory = { file, draft, opened, onResult ->
+                                viewModel.saveMemory(project.id, file, draft, opened, onResult)
+                            },
+                            onRefreshMemory = viewModel::refreshMemory,
                             onDeleteProject = { viewModel.deleteProject(project.id) },
                             onBack = viewModel::openConversations,
                         )

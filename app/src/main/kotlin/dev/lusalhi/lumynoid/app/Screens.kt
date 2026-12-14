@@ -168,6 +168,8 @@ internal fun ChatScreen(
     /** Opens the system photo picker, or the document picker for images only where there is none (AD-33). */
     onAttachPhotos: () -> Unit = {},
     onRemoveAttachment: (StagedAttachment) -> Unit = {},
+    /** The notes of the chat's project, for the Undo on the card of an update of them (AD-35); null in a plain chat. */
+    memory: MemoryUi? = null,
 ) {
     val colors = LumynoidTheme.colors
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
@@ -292,7 +294,7 @@ internal fun ChatScreen(
                                 is ChatRow.Event -> EventRow(row.event, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog)
                                 is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
                                 is ChatRow.ImagesLeftOut -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_images_left_out))
-                                is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact)
+                                is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact, memory)
                                 is ChatRow.LimitNotice -> CenteredNote(
                                     R.drawable.ic_lucide_gauge, stringResource(R.string.chat_limit_notice, row.event.limit),
                                 )

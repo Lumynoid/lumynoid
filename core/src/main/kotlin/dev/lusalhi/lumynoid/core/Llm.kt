@@ -141,11 +141,12 @@ data class ContextRequest(
     internal fun appendInstruction(message: LlmMessage) = assembler.appendNote(message)
     internal fun append(event: TaskEvent.ToolResult) = assembler.appendResult(event)
 
-    /** What the whole context of this request is in tokens, nothing left out (AD-31). */
-    internal fun estimate(): Int = assembler.estimate(this)
+    /** What the whole context of this request is in tokens, nothing left out but what the project notes' share of [window] cuts (AD-31). */
+    internal fun estimate(window: Int = Int.MAX_VALUE): Int = assembler.estimate(this, window)
 
     /** The size the context would have after [event]; the prompt itself is not changed. */
-    internal fun estimateAfter(event: TaskEvent.ContextCompacted): Int = assembler.estimateAfter(this, event)
+    internal fun estimateAfter(event: TaskEvent.ContextCompacted, window: Int = Int.MAX_VALUE): Int =
+        assembler.estimateAfter(this, event, window)
 
     /** Where the wait for the next compaction starts: the size the chat's last compaction left the context at. */
     internal val estimateAfterLastCompaction: Int? get() = assembler.estimateAfterLastCompaction

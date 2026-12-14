@@ -414,6 +414,46 @@
     <string name="tool_create_file">Create a workspace file</string>
     <string name="tool_show_file">Show a file</string>
     <string name="tool_replace_file">Replace a workspace file</string>
+    <string name="tool_memory_update">Update project notes</string>
+    <string name="memory_diff_unchanged">Nothing changed</string>
+    <string name="memory_diff_final_newline">Only the line break at the end changed</string>
+    <string name="memory_diff_empty">The file is empty</string>
+    <plurals name="memory_diff_gap">
+        <item quantity="one">%d unchanged line</item>
+        <item quantity="other">%d unchanged lines</item>
+    </plurals>
+    <plurals name="memory_diff_more">
+        <item quantity="one">%d more line is not shown</item>
+        <item quantity="other">%d more lines are not shown</item>
+    </plurals>
+    <string name="memory_undo_too_big">The earlier note was over 16 KiB, so it cannot be undone here.</string>
+    <string name="memory_refused_not_regular">This note is not an ordinary file (a link or a folder is in its place), so it cannot be changed here.</string>
+    <string name="memory_refused_utf8">This note is not valid UTF-8 text, so it cannot be changed here.</string>
+    <string name="memory_refused_large">This note is over 256 KiB, so it cannot be changed here.</string>
+    <string name="memory_refused_unreadable">This note could not be read, so it cannot be changed here.</string>
+    <string name="memory_refused_unavailable">The project is not available, so nothing was changed.</string>
+    <string name="memory_created">New file</string>
+    <string name="memory_undo">Undo</string>
+    <string name="memory_undone">Undone. The note is as it was before.</string>
+    <string name="memory_undo_changed">The note changed since, so nothing was undone.</string>
+    <string name="memory_undo_failed">Could not undo. Try again.</string>
+    <string name="memory_tab_chats">Chats</string>
+    <string name="memory_tab_memory">Memory</string>
+    <string name="memory_file_memory_title">MEMORY.md</string>
+    <string name="memory_file_memory_help">Lasting facts the AI keeps about this project. It reads them at the start of every task.</string>
+    <string name="memory_file_progress_title">PROGRESS.md</string>
+    <string name="memory_file_progress_help">Where the work stands. It goes with every task of this project.</string>
+    <string name="memory_file_empty">Nothing written yet.</string>
+    <string name="memory_file_size">%1$s / %2$s bytes</string>
+    <string name="memory_retry">Try again</string>
+    <string name="memory_unreadable">The notes could not be read. Try again.</string>
+
+    <string name="memory_editor_count">%1$s / %2$s bytes</string>
+    <string name="memory_editor_over_limit">Too long. A note can be at most 16 KiB.</string>
+    <string name="memory_editor_save_failed">Could not save the note. Try again.</string>
+    <string name="memory_editor_changed">The file changed after you opened it, so nothing was saved. Your text is still here.</string>
+    <string name="memory_editor_load_current">Load the current file</string>
+    <string name="memory_editor_label">Text</string>
     <!-- History only: titles of tools removed in 9.11 that old chats still show. -->
     <string name="tool_npm_install">Install the bundled npm package</string>
     <string name="tool_run_script">Run the built-in JSON formatter</string>

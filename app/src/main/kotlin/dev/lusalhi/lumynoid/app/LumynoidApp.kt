@@ -20,6 +20,7 @@ import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.ProjectMemoryPort
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.SchedulerPort
@@ -70,6 +71,12 @@ class AppGraph(private val application: Application) {
 
     /** Files of large tool outputs (AD-31): the runner writes them and deleting a chat removes them. */
     private val spills = UserlandRuntime.spills(application, io)
+
+    /**
+     * `MEMORY.md` and `PROGRESS.md` of projects (AD-35): the runner, the Memory tab and Undo all write through it. It needs no Linux
+     * runtime. [workspaceOf] reads the project's workspace while it is active, inside the workspace write lock.
+     */
+    internal val projectMemory: ProjectMemoryPort = UserlandRuntime.projectMemory(application, { id -> data.activeWorkspaceId(id) }, io)
 
     /** Where picked files wait until the message is accepted; this run's own folder (AD-33). */
     internal val attachmentStaging = AttachmentStaging(application.cacheDir)
@@ -299,6 +306,7 @@ class AppGraph(private val application: Application) {
             attachmentBlobs = data.attachmentBlobs,
             // Without the Linux runtime the model has no shell_read_file, so it gets no path to read.
             spills = spills.takeIf { userland != null },
+            projectMemory = projectMemory,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
     val runner: TaskRunner get() = runnerHandle.value

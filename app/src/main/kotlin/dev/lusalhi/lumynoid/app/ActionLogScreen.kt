@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolOutcome
@@ -317,6 +318,7 @@ private fun ActionDetail(
                             Text(stringResource(R.string.tool_no_result), style = MaterialTheme.typography.bodySmall, color = colors.text3)
                         } else {
                             OutcomeFields(outcome)
+                            (outcome.effect as? MemoryChange)?.let { MemoryChangeBlock(it, null) }
                             for (artifact in artifacts) PreviewCard(artifact, onOpenArtifact)
                         }
                     }

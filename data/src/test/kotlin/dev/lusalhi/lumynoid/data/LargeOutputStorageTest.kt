@@ -8,6 +8,7 @@ import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.LlmRequest
+import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
@@ -190,6 +191,47 @@ class LargeOutputStorageTest {
             assertEquals(1, blobs.size)
             assertEquals(big, repository.history(chat.id).last())
             assertEquals(big, repository.event(chat.id, "big"))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun aNoteChangeThatPushesTheEventOverTheLimitComesBackWholeFromTheLogAndFromOpeningIt() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val chat = chats(db.dao()).create("x")
+            val repository = RoomEventRepository(db.dao(), EventBlobStore(blobRoot))
+            repository.start(chat.id)
+            // 16 KiB before and after is far below the limit, so the result is made large with the many characters that JSON escapes.
+            val before = "\"\n".repeat(80_000)
+            val after = "\\\t".repeat(80_000)
+            val change = TaskEvent.ToolResult(
+                "note", "t", 3L, "call-note",
+                ToolOutcome("Saved.", succeeded = true, effect = MemoryChange("MEMORY.md", before, after)),
+            )
+            assertTrue(TaskEventJson.encode(change).length > 256 * 1024)
+            repository.append(chat.id, change)
+            assertEquals(1, blobs.size)
+            assertEquals(change, repository.history(chat.id).last())
+            assertEquals(change, repository.event(chat.id, "note"))
+            assertEquals(MemoryChange("MEMORY.md", before, after), (repository.event(chat.id, "note") as TaskEvent.ToolResult).outcome.effect)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun aProjectIsActiveForANoteWriteUntilItsDeletionStarts() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        try {
+            val projects = projects(db.dao(), chats(db.dao()))
+            val project = assertNotNull(projects.create("Notes"))
+            val dao = db.dao()
+            assertEquals(project.workspaceId, dao.activeWorkspaceId(project.id))
+            assertNull(dao.activeWorkspaceId("no-such-project"))
+            dao.markProjectDeleting(project.id)
+            assertNull(dao.activeWorkspaceId(project.id))
         } finally {
             db.close()
         }

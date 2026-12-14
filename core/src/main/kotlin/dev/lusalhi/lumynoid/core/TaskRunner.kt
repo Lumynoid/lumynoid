@@ -100,6 +100,8 @@ class TaskRunner(
     private val attachmentBlobs: AttachmentBlobPort? = null,
     /** Keeps large outputs in files the model can read (AD-31). Without it the model gets the excerpt and no path. */
     private val spills: SpillPort? = null,
+    /** The notes of projects (AD-35). Without it a project task has no notes and no `memory_update`. */
+    private val projectMemory: ProjectMemoryPort? = null,
 ) : ApprovalPort {
     /** A Skills-screen install of the plan its conversation staged. */
     private class SkillInstall(val planDigest: String)
@@ -124,6 +126,12 @@ class TaskRunner(
 
         /** What a provider's refusal showed about the pictures of a model; lasts until the task ends and is never saved (AD-33). */
         val modelImages = HashMap<ModelRef, ImageMode>()
+
+        /**
+         * The version of each note the task last saw (AD-35): the hash of what it read as it started, then of its own last write or
+         * of the file a refused update showed. Absent means the file must not exist. Read again when the task is rebuilt.
+         */
+        val memoryVersions = MemoryVersions()
 
         /** How often the model made each exact call in this task, so a reminder can follow the 3rd, 5th and 8th (AD-26). */
         val repeats = HashMap<String, Int>()
@@ -834,8 +842,16 @@ class TaskRunner(
      * for a call that would need a card, so `READ_ONLY` calls run under a block. A rule that cannot be read lets nothing run:
      * a fresh call asks, a call with its own card gets an error result.
      */
-    private suspend fun checkCall(task: Task, call: ToolCall, risk: RiskAssessment, resumed: WaitingApproval?, fresh: Boolean): Gate {
-        if (risk == RiskAssessment.DENIED) return Gate.Refuse(DENIED_TEXT)
+    private suspend fun checkCall(
+        task: Task,
+        call: ToolCall,
+        risk: RiskAssessment,
+        resumed: WaitingApproval?,
+        fresh: Boolean,
+        /** What the tool itself tells the model about a call it denies; the general text when it has none. */
+        deniedText: String? = null,
+    ): Gate {
+        if (risk == RiskAssessment.DENIED) return Gate.Refuse(deniedText ?: DENIED_TEXT)
         // The card's own block counts even when its rule could not be stored, and whatever the call has become since.
         if (resumed?.resolution?.isBlock == true) return Gate.Refuse(BLOCKED_TEXT)
         when (risk) {
@@ -1384,6 +1400,8 @@ class TaskRunner(
             }
 
             runToolRound(task, round, model, resumedApproval)?.let { return it }
+            // The round has ended: what its refused updates showed the model is the version the next request's writes are checked against.
+            task.memoryVersions.adoptWaiting()
             resumedApproval = null
             round = null
             toolTurn = true
@@ -1425,7 +1443,7 @@ class TaskRunner(
                 if (task.maxLlmCalls - task.llmCalls < MIN_CALLS_TO_COMPACT) break
                 ensureRunnable(task)
                 val window = windowOf(task)
-                val estimate = prompt.estimate()
+                val estimate = prompt.estimate(window)
                 if (!(forced && !applied)) {
                     if (estimate <= ContextBudget.threshold(window)) break
                     if (summaries == 0) {
@@ -1488,7 +1506,7 @@ class TaskRunner(
             ids.next(), task.taskId, clock.nowMillis(), text, plan.coveredTaskIds, plan.partialTaskId, plan.partialLastEventId,
             estimateBefore, estimateAfter = 0,
         )
-        val event = recorded.copy(estimateAfter = prompt.estimateAfter(recorded))
+        val event = recorded.copy(estimateAfter = prompt.estimateAfter(recorded, window))
         // A summary that leaves the context no smaller would only make it grow; nothing is recorded (the user message of a turn cut
         // between two rounds stays, so what the summary replaces is not simply what was sent).
         if (event.estimateAfter >= estimateBefore) return Summarized.FAILED
@@ -1505,6 +1523,8 @@ class TaskRunner(
         } catch (_: IOException) {
             return null
         }
+        // Read once here, so every request of the task and every card it waits on carry the same notes; a task a restart rebuilt reads again.
+        val notes = readNotes(task)
         val registry = registryFor(task)
         val history = events.history(task.request.conversationId)
         val prompt = ContextAssembler.capture(
@@ -1517,8 +1537,29 @@ class TaskRunner(
             canRunShell = SHELL_EXEC in registry,
             canInstallSkills = SKILL_INSTALL_PLAN in registry,
             images = readPictures(task, history),
+            notes = notes,
         ).copy(tools = registry.values.map { it.definition })
         return ModelTurn(prompt, registry)
+    }
+
+    /**
+     * The notes of the task's project (AD-35), also for a scheduled task, and the version of each file that `memory_update` checks its
+     * writes against. A project that is gone, a read that fails and a file that is no note give no notes and never fail the task: an
+     * update then finds the file changed and shows its content.
+     */
+    private suspend fun readNotes(task: Task): ProjectNotes? {
+        task.memoryVersions.reset()
+        val port = projectMemory ?: return null
+        val projectId = task.context.projectId ?: return null
+        val read = try {
+            port.read(projectId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        for (file in MemoryFile.entries) task.memoryVersions.seen(file, MemoryUpdateTool.versionOf(read[file]))
+        return ProjectNotes.of(read)
     }
 
     /**
@@ -1615,7 +1656,7 @@ class TaskRunner(
                     }
                     // The rule is read first: a block set while the card waited refuses the call, changed or not, and the
                     // approval must still be alive after that read.
-                    var checked = checkCall(task, call.call, risk, resumedHere, fresh = false)
+                    var checked = checkCall(task, call.call, risk, resumedHere, fresh = false, deniedText = tool.deniedText(call.args))
                     if (checked is Gate.Run) {
                         if (risk != approval.risk || call.describe() != approval.call) {
                             if (!restoredCard) return SliceResult.Failed(FailureReason.APPROVAL_CHANGED)
@@ -1632,7 +1673,7 @@ class TaskRunner(
                         return SliceResult.Failed(FailureReason.TOOL_DENIED)
                     }
                     // A backup search that no rule allows asks here, like the search before it; one a rule allows runs.
-                    checkCall(task, call.call, risk, null, fresh = model != null)
+                    checkCall(task, call.call, risk, null, fresh = model != null, deniedText = tool.deniedText(call.args))
                 }
                 when (gate) {
                     is Gate.Refuse -> refusal = gate.text
@@ -1745,12 +1786,20 @@ class TaskRunner(
      */
     private fun registryFor(task: Task): Map<String, ToolRegistry.Entry> {
         val snapshot = tools.snapshot(task.context, task.request)
-        val provided = snapshot.filterKeys { it != SKILL_INSTALL && it != SKILL_RUN }
-        val install = installTool(task) ?: return provided
-        // Sorted again with the runner's own tool in place, so the request and the prompt list one order.
-        return (provided + (SKILL_INSTALL to ToolRegistry.Entry(
-            ToolDefinition(install.name, install.description, install.inputSchema), install,
-        ))).sortedByName()
+        val provided = snapshot.filterKeys { it != SKILL_INSTALL && it != SKILL_RUN && it != MEMORY_UPDATE }
+        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task))
+        if (own.isEmpty()) return provided
+        // Sorted again with the runner's own tools in place, so the request and the prompt list one order.
+        return (provided + own.associate { it.name to ToolRegistry.Entry(ToolDefinition(it.name, it.description, it.inputSchema), it) })
+            .sortedByName()
+    }
+
+    /** `memory_update` only in the chats of a project and never in a scheduled run (AD-35); a scheduled run still gets the notes. */
+    private fun memoryTool(task: Task): Tool? {
+        val port = projectMemory ?: return null
+        val projectId = task.context.projectId ?: return null
+        if (task.request.origin is Origin.Scheduled || task.skill != null) return null
+        return MemoryUpdateTool(port, projectId, task.memoryVersions)
     }
 
     private fun installTool(task: Task): SkillInstallTool? {

@@ -130,7 +130,22 @@ data class ToolOutcome(
      * UTF-16 units. The whole output is then stored apart from the log's row (AD-19, AD-31).
      */
     val fullOutputChars: Int? = null,
+    /** What the call changed beyond its text, for the app's card and log (AD-6). Never sent to the model: only [output] is. */
+    val effect: ToolEffect? = null,
 )
+
+/** A change a tool made that the app shows and can undo. Only a tool of the app sets one. */
+@Serializable
+sealed interface ToolEffect
+
+/**
+ * A project note replaced, created or deleted by the agent (AD-35): the whole text before and after, so the card can show the
+ * difference and Undo can write the earlier text back. [file] is a [MemoryFile] name; [before] is null when the call created the
+ * file, [after] is null when it deleted it.
+ */
+@Serializable
+@SerialName("memory_change")
+data class MemoryChange(val file: String, val before: String?, val after: String?) : ToolEffect
 
 interface Tool {
     val name: String
@@ -143,6 +158,12 @@ interface Tool {
     /** Describe the action and its target for approval using the same state as [assess]. */
     fun describe(args: JsonObject): UiText
     suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome
+
+    /**
+     * The text the model gets when [assess] says [RiskAssessment.DENIED] for [args], or null for the runner's general one. No I/O:
+     * it is read where the call is checked, with the same state as [assess].
+     */
+    fun deniedText(args: JsonObject): String? = null
 }
 
 interface SearchAttemptTool : Tool {

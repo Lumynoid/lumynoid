@@ -11,7 +11,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal sealed interface ContextContributor {
-    class Pinned(val instructions: List<LlmMessage>, val prompt: BasePrompt.Setting = BasePrompt.Setting()) : ContextContributor
+    class Pinned(
+        val instructions: List<LlmMessage>,
+        val prompt: BasePrompt.Setting = BasePrompt.Setting(),
+        /** The project's notes as the task started with them (AD-35): data of the app, never a system message. */
+        val notes: ProjectNotes? = null,
+    ) : ContextContributor
 
     /** The ended turns before the running task, oldest first, and the running task itself, which is never trimmed (AD-13). */
     class Trimmable(val turns: List<ContextTurn>, val running: ContextTurn?) : ContextContributor
@@ -54,13 +59,17 @@ class ContextAssembler private constructor(
 
     internal fun appendNote(message: LlmMessage) = running().addNote(message)
 
-    /** The whole context of the running task as [request] would carry it, in tokens, with nothing left out (AD-31). */
-    internal fun estimate(request: ContextRequest): Int =
-        checkNotNull(assemble(request, Int.MAX_VALUE, null)) { "Nothing is left out, so the context always fits" }.estimatedTokens
+    /**
+     * The whole context of the running task as [request] would carry it, in tokens, with nothing left out (AD-31). Only the notes are
+     * cut, to the 25 % of [window] they may take (AD-13).
+     */
+    internal fun estimate(request: ContextRequest, window: Int = Int.MAX_VALUE): Int =
+        checkNotNull(assemble(request, Int.MAX_VALUE, null, noteWindow = window)) { "Nothing is left out, so the context always fits" }
+            .estimatedTokens
 
     /** The size of the context after [event], for a prompt that has not been changed yet. */
-    internal fun estimateAfter(request: ContextRequest, event: TaskEvent.ContextCompacted): Int =
-        ContextAssembler(pinned, history, event.applied()).estimate(request)
+    internal fun estimateAfter(request: ContextRequest, event: TaskEvent.ContextCompacted, window: Int = Int.MAX_VALUE): Int =
+        ContextAssembler(pinned, history, event.applied()).estimate(request, window)
 
     /** What the chat's last compaction left the context at, or null without one: where the wait for the next one starts. */
     internal val estimateAfterLastCompaction: Int? get() = compaction?.estimateAfter
@@ -92,10 +101,18 @@ class ContextAssembler private constructor(
         contextLimit: Int,
         transcript: ((LlmMessage) -> LlmMessage)?,
         imageMode: ImageMode = ImageMode.ALL,
+        /** The window the notes' 25 % is taken of: the one the request is fitted to, or the one an estimate is made for. */
+        noteWindow: Int = contextLimit,
     ): LlmRequest? {
         val budget = ContextBudget.requestChars(contextLimit)
         var remaining = budget
-        val current = currentMessages().forRequest(transcript)
+        val basePrompt = LlmMessage(Role.SYSTEM, BasePrompt.render(request.tools.map { it.name }, pinned.prompt))
+        // The system messages are never cut. The notes share 25 % of the window with them: MEMORY.md is cut first, then PROGRESS.md.
+        val systemChars = basePrompt.estimatedChars() + pinned.instructions.sumOf { it.estimatedChars() }
+        val notes = pinned.notes?.fit(ContextBudget.noteChars(noteWindow) - systemChars)
+        val memory = notes?.memoryMessage?.let { LlmMessage(Role.USER, it) }
+        // PROGRESS.md goes on the running message when the request is made, not into its turn, so history never has it (AD-13).
+        val current = currentMessages().forRequest(transcript).withProgress(notes?.progressBlock)
         val additionalResults = request.additionalResults.forRequest(transcript)
         // A tools-free adapter may embed structured tool data as literal JSON in the prompt.
         val measureToolHistoryAsText = request.tools.isEmpty() && transcript == null
@@ -104,8 +121,8 @@ class ContextAssembler private constructor(
         remaining -= request.tools.sumOf(ToolDefinition::estimatedChars)
         remaining -= pinned.instructions.sumOf { it.estimatedChars() }
         remaining -= request.instruction?.estimatedChars() ?: 0
-        val basePrompt = LlmMessage(Role.SYSTEM, BasePrompt.render(request.tools.map { it.name }, pinned.prompt))
         remaining -= basePrompt.estimatedChars()
+        remaining -= memory?.estimatedChars() ?: 0
         // The summary of the chat stands after the pinned messages, as data of the app (AD-8, AD-13).
         val summary = compaction?.let { Compaction.message(it.summary) }
         remaining -= summary?.estimatedChars() ?: 0
@@ -144,6 +161,7 @@ class ContextAssembler private constructor(
         val messages = buildList {
             add(basePrompt)
             addAll(pinned.instructions)
+            memory?.let { add(it) }
             summary?.let { add(it) }
             retained?.forEach { addAll(it) }
             addAll(currentWithReasoning)
@@ -345,13 +363,15 @@ class ContextAssembler private constructor(
             canInstallSkills: Boolean = false,
             /** The bytes of the pictures that were read, by blob ID. A picture that is not here is told by its path only (AD-33). */
             images: Map<String, ByteArray> = emptyMap(),
+            /** The project's notes, read once as the task starts (AD-35); null for a chat without notes. */
+            notes: ProjectNotes? = null,
         ): ContextRequest {
             val (earlier, current) = turnsOf(history, taskId, images)
             val snapshot = ContextAssembler(
                 ContextContributor.Pinned(buildList {
                     instructions?.takeIf { it.isNotBlank() }?.let { add(LlmMessage(Role.SYSTEM, it)) }
                     SkillIndex.message(skills, canRunShell, canInstallSkills)?.let { add(LlmMessage(Role.SYSTEM, it)) }
-                }, BasePrompt.Setting(origin, scope)),
+                }, BasePrompt.Setting(origin, scope), notes),
                 ContextContributor.Trimmable(earlier.filter { it.completed }, current),
                 // Only the last summary counts, and the log alone says what it covers, so a restart and a later task get the same (AD-31).
                 lastCompaction(history)?.applied(),
@@ -590,6 +610,17 @@ internal object LeftOutLine {
 
     fun of(paths: List<String>): String =
         paths.joinToString(", ", HEADER, FOOTER) { it.onOneLine() }
+}
+
+/**
+ * The running task's user message with [block] after it: the notes of `PROGRESS.md` (AD-35). When the message has pictures, the line
+ * for the ones that are left out goes before the sent-time line and the block, so both stay at the end.
+ */
+private fun List<LlmMessage>.withProgress(block: String?): List<LlmMessage> {
+    if (block == null || isEmpty() || first().role != Role.USER) return this
+    val message = first()
+    val tail = if (message.slots.isEmpty()) "" else message.tail + block
+    return listOf(message.copy(content = message.content + block, tail = tail)) + drop(1)
 }
 
 /** Marks every message the app writes to the model, so none can pass for the user's own words (AD-8, AD-13). */

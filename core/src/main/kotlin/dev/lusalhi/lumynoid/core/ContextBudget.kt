@@ -23,6 +23,9 @@ object ContextBudget {
     /** [requestTokens] in characters of the estimator. */
     fun requestChars(window: Int): Long = requestTokens(window).toLong() * CHARS_PER_TOKEN
 
+    /** What the system messages and the project notes may take together: 25 % of [window], in characters of the estimator (AD-13). */
+    fun noteChars(window: Int): Long = window.toLong() * 25 / 100 * CHARS_PER_TOKEN
+
     /** The smallest window whose [requestTokens] holds [estimatedTokens]; the inverse of [requestTokens]. */
     fun smallestWindowFor(estimatedTokens: Int): Int {
         val estimate = estimatedTokens.coerceAtLeast(1).toLong()

@@ -110,6 +110,9 @@ class LumynoidData(
     /** True while [id] exists and has not been marked deleting (AD-16, AD-27). */
     suspend fun isProjectActive(id: String): Boolean = database.dao().isProjectActive(id)
 
+    /** The workspace ID of project [id] while it exists and is not being deleted; null otherwise (AD-27, AD-35). */
+    suspend fun activeWorkspaceId(id: String): String? = database.dao().activeWorkspaceId(id)
+
     override fun close() = database.close()
 }
 

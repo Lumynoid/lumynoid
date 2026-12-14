@@ -1,6 +1,7 @@
 package dev.lusalhi.lumynoid.userland
 
 import dev.lusalhi.lumynoid.core.MediaTypes
+import dev.lusalhi.lumynoid.core.MemoryFile
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolArtifact
@@ -37,9 +38,17 @@ internal class CodingTools(
 ) {
     private val workspace = directories.operations
     private val lock = WorkspaceWriteLock.mutex
-    private val registered = Operation.entries.map(::CodingTool)
+    private val registered = Operation.entries.map { CodingTool(it, null) }
 
-    fun tools(): List<Tool> = registered
+    /**
+     * The file tools of a task. With [protection], creating or replacing `MEMORY.md` or `PROGRESS.md` in the workspace is denied
+     * with the protection's own text (AD-35); a read of them is not.
+     */
+    fun tools(protection: NoteProtection? = null): List<Tool> =
+        if (protection == null) registered else Operation.entries.map { CodingTool(it, protection) }
+
+    /** What a project task's file tools say when they deny a write to a note file. */
+    internal class NoteProtection(val deniedText: String)
 
     private enum class Operation(
         val toolName: String,
@@ -63,7 +72,7 @@ internal class CodingTools(
             "never the content.", RiskAssessment.READ_ONLY, "path"),
     }
 
-    private inner class CodingTool(private val operation: Operation) : Tool {
+    private inner class CodingTool(private val operation: Operation, private val protection: NoteProtection?) : Tool {
         override val name = operation.toolName
         override val workspaceNeed = WorkspaceNeed.ANY
         override val description = operation.description
@@ -92,7 +101,17 @@ internal class CodingTools(
             for ((key, minimum) in operation.integers) {
                 if (key in args && integerIn(args[key], minimum..Long.MAX_VALUE) == null) return RiskAssessment.DENIED
             }
+            if (isProtectedWrite(args)) return RiskAssessment.DENIED
             return operation.risk
+        }
+
+        override fun deniedText(args: JsonObject): String? = if (isProtectedWrite(args)) protection?.deniedText else null
+
+        private fun isProtectedWrite(args: JsonObject): Boolean {
+            if (protection == null || (operation != Operation.CREATE && operation != Operation.REPLACE)) return false
+            val path = (args["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
+            val components = CodingWorkspace.pathComponents(CodingWorkspace.relativePath(path)) ?: return false
+            return components.size == 1 && MemoryFile.fromName(components[0]) != null
         }
 
         override fun describe(args: JsonObject) = UiText(name, buildMap {
