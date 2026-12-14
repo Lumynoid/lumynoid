@@ -179,11 +179,11 @@ internal class CanvasShowTool : Tool {
         "Show an interactive page in the chat for something the user must see: a mock, a design or a visual explanation. For a " +
             "plain choice or a few short answers use form_show instead. html is one complete " +
             "HTML document of at most 24 KiB with its CSS and JavaScript inline. It runs offline: no URLs, no external files, " +
-            "images only as data: URIs. Make it fit a phone and follow prefers-color-scheme. To get an answer, list its values in " +
-            "expects and call lumynoid.postMessage(JSON.stringify({name: value})) each time the user changes something, with all " +
-            "values so far. The app shows them under the page with its own Send button, so do not draw one; the user can send " +
-            "once. Leave expects out when the page only explains. The answer arrives later as a new message: after this call, " +
-            "finish your reply and do not wait."
+            "images only as data: URIs. Make it fit a phone and follow prefers-color-scheme. A canvas is normally only looked at: " +
+            "leave expects out for a mock, a design or an explanation. Use expects only when the user must choose between things " +
+            "they have to see first, such as three designs side by side. Then list its values in expects and call " +
+            "lumynoid.postMessage(JSON.stringify({name: value})) each time the user changes something, with all values so far. " +
+            "The app shows them under the page with its own Send button, so do not draw one; the user can send once. The answer arrives later as a new message. After this call, finish your reply and do not wait."
     override val inputSchema = buildJsonObject {
         put("type", "object")
         put("properties", buildJsonObject {
@@ -197,7 +197,7 @@ internal class CanvasShowTool : Tool {
             })
             put("expects", buildJsonObject {
                 put("type", "array")
-                put("description", "The values the page may send, in the order the app shows them.")
+                put("description", "Only when the user must choose between things they see on the page: the values it may send, in the order the app shows them.")
                 put("maxItems", MAX_FIELDS)
                 put("items", buildJsonObject {
                     put("type", "object")
