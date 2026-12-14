@@ -72,7 +72,7 @@ internal fun canvasLines(answer: JsonObject): List<CanvasLine> = answer.map { (n
 internal fun canvasLines(text: String): List<CanvasLine>? =
     parseToolArguments(text)?.let(::canvasLines)
 
-private fun canvasValue(value: JsonElement): CanvasValue = when (value) {
+internal fun canvasValue(value: JsonElement): CanvasValue = when (value) {
     is JsonPrimitive -> when {
         !value.isString && (value.content == "true" || value.content == "false") -> CanvasValue.Flag(value.content == "true")
         value.content.isEmpty() -> CanvasValue.Empty

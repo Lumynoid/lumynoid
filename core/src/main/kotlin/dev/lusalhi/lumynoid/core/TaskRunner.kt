@@ -115,7 +115,7 @@ class TaskRunner(
     private val projectMemory: ProjectMemoryPort? = null,
     /** The goals of projects (AD-35). Without it there are no goals and no goal tools. */
     private val projectGoals: ProjectGoalPort? = null,
-    /** Whether this app can show canvases (AD-36). Without it there is no `canvas_show`. */
+    /** Whether this app can show canvases and forms (AD-36, AD-37). Without it there is no `canvas_show` and no `form_show`. */
     private val showsCanvases: Boolean = false,
     /**
      * Where [endGoalsForDeletion] waits for the cancelled rounds. A real dispatcher by default: the wait is for work on other
@@ -2121,14 +2121,19 @@ class TaskRunner(
             val modelCallId = if (failedSearch == null && model != null) original.call.id else null
             val reminder = if (modelCallId == null) null else repeatReminder(task, original.call)
             lateinit var result: TaskEvent.ToolResult
-            val canvas = if (call.tool is CanvasShowTool) outcome.effect as? CanvasShow else null
+            // What the runner's own tools show in the chat; the same effect from any other tool shows nothing.
+            val shownEffect = when (call.tool) {
+                is CanvasShowTool -> outcome.effect as? CanvasShow
+                is FormShowTool -> outcome.effect as? FormShow
+                else -> null
+            }
             val recorded = withContext(NonCancellable) {
                 // The action already ran: a Stop during the file write must not lose its record.
                 val spillPath = if (modelCallId == null) null else spill(task, call.call.id, outcome)
                 result = TaskEvent.ToolResult(
                     ids.next(), task.taskId, clock.nowMillis(), call.call.id,
-                    // The page is stored once, as its own event.
-                    if (canvas == null) outcome else outcome.copy(effect = null),
+                    // The page or the form is stored once, as its own event.
+                    if (shownEffect == null) outcome else outcome.copy(effect = null),
                     modelCallId = modelCallId,
                     viaConversationGrant = permission == PermissionSource.CONVERSATION,
                     permissionSource = permission,
@@ -2148,12 +2153,17 @@ class TaskRunner(
                         TaskEvent.ScheduleReported(ids.next(), task.taskId, clock.nowMillis(), report.outcome, report.summary),
                     )
                 }
-                // The result says a canvas is in the chat, so a canvas that could not be stored ends the task (AD-36).
-                if (canvas != null && !tryAppendAudit(
-                        task,
-                        TaskEvent.CanvasShown(ids.next(), task.taskId, clock.nowMillis(), canvas.title, canvas.html, canvas.expects),
+                // The result says a canvas or a form is in the chat, so one that could not be stored ends the task (AD-36, AD-37).
+                val shown = when (shownEffect) {
+                    is CanvasShow -> TaskEvent.CanvasShown(
+                        ids.next(), task.taskId, clock.nowMillis(), shownEffect.title, shownEffect.html, shownEffect.expects,
                     )
-                ) {
+                    is FormShow -> TaskEvent.FormShown(
+                        ids.next(), task.taskId, clock.nowMillis(), shownEffect.title, shownEffect.components, shownEffect.dataModel,
+                    )
+                    else -> null
+                }
+                if (shown != null && !tryAppendAudit(task, shown)) {
                     parkActiveTask(task)
                     retryTerminalAudit(task, failedEvent(task, FailureReason.SERVER))
                     return@withContext false
@@ -2210,7 +2220,7 @@ class TaskRunner(
     private fun registryFor(task: Task): Map<String, ToolRegistry.Entry> {
         val snapshot = tools.snapshot(task.context, task.request)
         val provided = snapshot.filterKeys { it !in RUNNER_TOOLS }
-        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task), scheduleReportTool(task), canvasTool(task)) + goalTools(task)
+        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task), scheduleReportTool(task), canvasTool(task), formTool(task)) + goalTools(task)
         if (own.isEmpty()) return provided
         // Sorted again with the runner's own tools in place, so the request and the prompt list one order.
         return (provided + own.associate { it.name to ToolRegistry.Entry(ToolDefinition(it.name, it.description, it.inputSchema), it) })
@@ -2236,7 +2246,7 @@ class TaskRunner(
         return when (task.request.origin) {
             is Origin.Scheduled -> emptyList()
             is Origin.Goal -> listOf(GoalUpdateTool())
-            Origin.User, is Origin.Continue, is Origin.Canvas -> listOf(GoalProposeTool(goals, projectId, task.request.conversationId))
+            Origin.User, is Origin.Continue, is Origin.Canvas, is Origin.Form -> listOf(GoalProposeTool(goals, projectId, task.request.conversationId))
         }
     }
 
@@ -2246,6 +2256,10 @@ class TaskRunner(
     /** `canvas_show` wherever the user may look at it: never in a scheduled run or a skill install (AD-36). A provider can never supply it. */
     private fun canvasTool(task: Task): Tool? =
         if (showsCanvases && task.request.origin !is Origin.Scheduled && task.skill == null) CanvasShowTool() else null
+
+    /** `form_show` wherever the user may look at it: never in a scheduled run or a skill install (AD-37). A provider can never supply it. */
+    private fun formTool(task: Task): Tool? =
+        if (showsCanvases && task.request.origin !is Origin.Scheduled && task.skill == null) FormShowTool() else null
 
     private fun installTool(task: Task): SkillInstallTool? {
         val plans = skillPlans ?: return null
@@ -2434,7 +2448,7 @@ class TaskRunner(
         const val SKILL_INSTALL_PLAN = "skill_install_plan"
 
         /** The tools only the runner supplies: a provider can never expose one of these names. */
-        val RUNNER_TOOLS = setOf(SKILL_INSTALL, SKILL_RUN, MEMORY_UPDATE, GOAL_PROPOSE, GOAL_UPDATE, SCHEDULE_REPORT, CANVAS_SHOW)
+        val RUNNER_TOOLS = setOf(SKILL_INSTALL, SKILL_RUN, MEMORY_UPDATE, GOAL_PROPOSE, GOAL_UPDATE, SCHEDULE_REPORT, CANVAS_SHOW, FORM_SHOW)
         const val GOAL_CAS_ATTEMPTS = 16
         private val IDLE_OR_LIMIT = setOf(GoalCause.NO_TOOL_CALLS, GoalCause.ROUND_LIMIT)
 

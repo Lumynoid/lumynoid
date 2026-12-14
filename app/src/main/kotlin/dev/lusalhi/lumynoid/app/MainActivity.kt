@@ -291,6 +291,7 @@ internal fun Screens(
                                 onOpenActionLog = viewModel::openActionLog,
                                 onOpenArtifact = openArtifact,
                                 onOpenCanvas = { canvasId -> context.startActivity(CanvasActivity.intent(context, canvasId)) },
+                                onSendForm = viewModel::sendForm,
                                 shownSetupSheetIds = shownSetupSheets,
                                 onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
                                 processLog = processLog,

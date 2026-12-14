@@ -1123,7 +1123,7 @@ private fun atLocal(local: LocalDateTime, zoneId: ZoneId, oldTriggerMillis: Long
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScheduleDatePickerDialog(initialUtcMillis: Long, onDismiss: () -> Unit, onConfirm: (Long) -> Unit) {
+internal fun ScheduleDatePickerDialog(initialUtcMillis: Long, onDismiss: () -> Unit, onConfirm: (Long) -> Unit) {
     val colors = LumynoidTheme.colors
     val state = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
     DatePickerDialog(
@@ -1180,7 +1180,7 @@ private fun ScheduleDatePickerDialog(initialUtcMillis: Long, onDismiss: () -> Un
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScheduleTimePickerDialog(
+internal fun ScheduleTimePickerDialog(
     initialHour: Int,
     initialMinute: Int,
     is24Hour: Boolean,

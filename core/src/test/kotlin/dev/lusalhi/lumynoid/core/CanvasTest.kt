@@ -350,6 +350,6 @@ class CanvasTest {
             names += rig.requests.first().tools.map { it.name }
             assertEquals(origin !is Origin.Scheduled, "Use canvas_show" in rig.requests.first().messages.first().content)
         }
-        assertEquals(listOf(listOf(CANVAS_SHOW), listOf(CANVAS_SHOW), listOf(CANVAS_SHOW), listOf(SCHEDULE_REPORT)), names)
+        assertEquals(listOf(listOf(CANVAS_SHOW, FORM_SHOW), listOf(CANVAS_SHOW, FORM_SHOW), listOf(CANVAS_SHOW, FORM_SHOW), listOf(SCHEDULE_REPORT)), names)
     }
 }

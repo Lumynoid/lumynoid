@@ -371,6 +371,8 @@ class WebBrowsingTest {
         ).single { it.name == "web_read" }.assess(JsonObject(mapOf("url" to JsonPrimitive("https://example.com/a"))))
         assertEquals(RiskAssessment.READ_ONLY, risk(Origin.User))
         assertEquals(RiskAssessment.EGRESS, risk(Origin.Canvas("c")))
+        // The same for the answer of a form (AD-37).
+        assertEquals(RiskAssessment.EGRESS, risk(Origin.Form("f")))
     }
 
     private fun request(input: String = "Find the atlas marker.") = TaskRequest(Origin.User, "chat", input)

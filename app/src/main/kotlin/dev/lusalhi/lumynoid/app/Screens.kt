@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
+import dev.lusalhi.lumynoid.core.CanvasSend
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
@@ -156,6 +157,8 @@ internal fun ChatScreen(
     onOpenArtifact: (ArtifactIdentity) -> Unit,
     /** Opens the page of a canvas, by the ID of its event (AD-36). */
     onOpenCanvas: (String) -> Unit = {},
+    /** Sends the answer of a form by the ID of its event and tells what became of it (AD-37). */
+    onSendForm: (String, String, (CanvasSend) -> Unit) -> Unit = { _, _, done -> done(CanvasSend.FAILED) },
     /** Approval ids whose setup sheet was already offered. The caller keeps them across screens. */
     shownSetupSheetIds: List<String> = emptyList(),
     onSetupSheetShown: (String) -> Unit = {},
@@ -306,9 +309,10 @@ internal fun ChatScreen(
                         ) {
                             when (row) {
                                 is ChatRow.Event -> EventRow(
-                                    row.event, row.canvasTitle, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog,
+                                    row.event, row.canvasTitle, row.form, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog,
                                 )
                                 is ChatRow.Canvas -> CanvasCard(row, onOpenCanvas)
+                                is ChatRow.Form -> FormCard(row, onSendForm)
                                 is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
                                 is ChatRow.ImagesLeftOut -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_images_left_out))
                                 is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact, memory)
@@ -728,6 +732,7 @@ private fun ChatMenu(
 private fun EventRow(
     event: TaskEvent,
     canvasTitle: String?,
+    form: TaskEvent.FormShown?,
     canOpenActionLog: Boolean,
     onOpenWebSearchSettings: () -> Unit,
     onOpenActionLog: () -> Unit,
@@ -740,6 +745,7 @@ private fun EventRow(
                 // The round's text is the app's own, with the goal in it: a small note, never a bubble the user seems to have written (AD-35).
                 is Origin.Goal -> CenteredNote(R.drawable.ic_lucide_rotate_cw, stringResource(R.string.chat_goal_round_note, origin.round))
                 is Origin.Canvas -> CanvasAnswerBubble(event, canvasTitle)
+                is Origin.Form -> FormAnswerBubble(event, form)
                 Origin.User, is Origin.Scheduled -> UserBubble(event.text, event.attachments.map { it.name })
             }
         is TaskEvent.AssistantMessage -> AssistantText(event.text)

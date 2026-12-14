@@ -82,7 +82,7 @@ object CanvasAnswer {
     private const val MAX_NUMBER_CHARS = 32
 }
 
-/** What became of an answer the user sent from a canvas. */
+/** What became of an answer the user sent from a canvas or a form. */
 enum class CanvasSend {
     SENT,
 
@@ -101,35 +101,59 @@ enum class CanvasSend {
 
 /**
  * Takes the answer of a canvas in the main process (AD-36). The caller names only a canvas: the conversation and the expected fields
- * come from the stored event. It can do one thing, [submit] a task, so an answer can never become an approval, a rule or a schedule.
- *
- * The run key is taken before the message is stored. When storing the message failed, or the process died in between, the key is
- * taken for an answer that does not exist: [release] frees it, so the next try is sent and not mistaken for a second answer.
+ * come from the stored event. It can do one thing, submit a task, so an answer can never become an approval, a rule or a schedule.
+ * The send-once logic is [AnswerGate]'s.
  */
 class CanvasAnswers(
     private val find: suspend (canvasId: String) -> StoredCanvas?,
+    release: suspend (runKey: String) -> Unit,
+    submit: suspend (request: TaskRequest, runKey: String) -> String?,
+) {
+    private val gate = AnswerGate(release, submit)
+
+    suspend fun send(canvasId: String, json: String): CanvasSend = gate.send(
+        canvasId, Origin.Canvas(canvasId), CanvasAnswer.runKey(canvasId), json,
+        find = { id ->
+            find(id)?.let { canvas ->
+                AnswerTarget(canvas.conversationId, canvas.answered) { text -> CanvasAnswer.clean(text, canvas.event.expects) }
+            }
+        },
+    )
+}
+
+/** What an answer needs to be sent: the conversation its form or canvas was stored in, whether it was answered, and the check of its text. */
+internal class AnswerTarget(val conversationId: String, val answered: Boolean, val clean: (String) -> JsonObject?)
+
+/**
+ * The send-once logic of the answers of canvases (AD-36) and forms (AD-37). The run key is taken before the message is stored. When
+ * storing the message failed, or the process died in between, the key is taken for an answer that does not exist: [release] frees it,
+ * so the next try is sent and not mistaken for a second answer.
+ */
+internal class AnswerGate(
     private val release: suspend (runKey: String) -> Unit,
     private val submit: suspend (request: TaskRequest, runKey: String) -> String?,
 ) {
     /** One answer at a time, so a key is never freed while another call is still storing its message. */
     private val sending = Mutex()
 
-    suspend fun send(canvasId: String, json: String): CanvasSend = try {
-        sending.withLock { sendOnce(canvasId, json) }
+    suspend fun send(
+        id: String,
+        origin: Origin,
+        runKey: String,
+        json: String,
+        find: suspend (id: String) -> AnswerTarget?,
+    ): CanvasSend = try {
+        sending.withLock {
+            val target = find(id) ?: return@withLock CanvasSend.GONE
+            if (target.answered) return@withLock CanvasSend.ALREADY_SENT
+            val answer = target.clean(json) ?: return@withLock CanvasSend.INVALID
+            release(runKey)
+            if (submit(TaskRequest(origin, target.conversationId, answer.toString()), runKey) == null) CanvasSend.ALREADY_SENT else CanvasSend.SENT
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         CanvasSend.FAILED
-    }
-
-    private suspend fun sendOnce(canvasId: String, json: String): CanvasSend {
-        val canvas = find(canvasId) ?: return CanvasSend.GONE
-        if (canvas.answered) return CanvasSend.ALREADY_SENT
-        val answer = CanvasAnswer.clean(json, canvas.event.expects) ?: return CanvasSend.INVALID
-        val request = TaskRequest(Origin.Canvas(canvasId), canvas.conversationId, answer.toString())
-        val runKey = CanvasAnswer.runKey(canvasId)
-        release(runKey)
-        return if (submit(request, runKey) == null) CanvasSend.ALREADY_SENT else CanvasSend.SENT
     }
 }
 
@@ -152,7 +176,8 @@ internal object CanvasLabel {
 internal class CanvasShowTool : Tool {
     override val name = CANVAS_SHOW
     override val description =
-        "Show an interactive page in the chat, to explain or compare something or to let the user choose. html is one complete " +
+        "Show an interactive page in the chat for something the user must see: a mock, a design or a visual explanation. For a " +
+            "plain choice or a few short answers use form_show instead. html is one complete " +
             "HTML document of at most 24 KiB with its CSS and JavaScript inline. It runs offline: no URLs, no external files, " +
             "images only as data: URIs. Make it fit a phone and follow prefers-color-scheme. To get an answer, list its values in " +
             "expects and call lumynoid.postMessage(JSON.stringify({name: value})) each time the user changes something, with all " +

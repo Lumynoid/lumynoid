@@ -9,6 +9,8 @@ import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.UiText
+import dev.lusalhi.lumynoid.core.parseToolArguments
+import kotlinx.serialization.json.JsonObject
 import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
 
 internal sealed interface ChatRow {
@@ -18,6 +20,8 @@ internal sealed interface ChatRow {
         val event: TaskEvent,
         /** For the answer of a canvas, the title of that canvas (AD-36). */
         val canvasTitle: String? = null,
+        /** For the answer of a form, that form (AD-37): the labels the user saw. */
+        val form: TaskEvent.FormShown? = null,
     ) : ChatRow {
         override val key get() = event.id
     }
@@ -25,6 +29,12 @@ internal sealed interface ChatRow {
     /** An interactive page the agent showed (AD-36); [answered] once the user sent its one answer. */
     data class Canvas(val event: TaskEvent.CanvasShown, val answered: Boolean = false) : ChatRow {
         override val key get() = event.id
+    }
+
+    /** A question the agent asked in the chat (AD-37); [answer] holds the values once the user sent the form's one answer. */
+    data class Form(val event: TaskEvent.FormShown, val answer: JsonObject? = null) : ChatRow {
+        override val key get() = event.id
+        val answered get() = answer != null
     }
 
     data class TextOnlyFallback(val assistantMessageId: String) : ChatRow {
@@ -94,6 +104,7 @@ internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): Lis
     val callRows = mutableMapOf<Pair<String, String>, Int>()
     val approvalRows = mutableMapOf<String, Int>()
     val canvasRows = mutableMapOf<String, Int>()
+    val formRows = mutableMapOf<String, Int>()
     val usage = mutableMapOf<String, UsageTotals>()
     for (event in events) {
         when (event) {
@@ -101,12 +112,19 @@ internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): Lis
                 val index = (event.origin as? Origin.Canvas)?.let { canvasRows[it.canvasId] }
                 val canvas = index?.let { get(it) as ChatRow.Canvas }
                 if (canvas != null) set(index, canvas.copy(answered = true))
-                add(ChatRow.Event(event, canvas?.event?.title))
+                val formIndex = (event.origin as? Origin.Form)?.let { formRows[it.formId] }
+                val form = formIndex?.let { get(it) as ChatRow.Form }
+                if (form != null) set(formIndex, form.copy(answer = parseToolArguments(event.text) ?: JsonObject(emptyMap())))
+                add(ChatRow.Event(event, canvas?.event?.title, form?.event))
             }
             is TaskEvent.ProviderSwitched -> add(ChatRow.Event(event))
             is TaskEvent.CanvasShown -> {
                 canvasRows[event.id] = size
                 add(ChatRow.Canvas(event))
+            }
+            is TaskEvent.FormShown -> {
+                formRows[event.id] = size
+                add(ChatRow.Form(event))
             }
             is TaskEvent.AssistantMessage -> {
                 if (event.textOnlyFallback) add(ChatRow.TextOnlyFallback(event.id))

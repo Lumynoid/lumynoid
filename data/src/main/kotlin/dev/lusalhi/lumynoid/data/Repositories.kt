@@ -12,6 +12,7 @@ import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
 import dev.lusalhi.lumynoid.core.EventRepository
+import dev.lusalhi.lumynoid.core.FormAnswer
 import dev.lusalhi.lumynoid.core.GoalCause
 import dev.lusalhi.lumynoid.core.GoalCreation
 import dev.lusalhi.lumynoid.core.GoalMove
@@ -33,6 +34,7 @@ import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.SpillPort
 import dev.lusalhi.lumynoid.core.StopReason
 import dev.lusalhi.lumynoid.core.StoredCanvas
+import dev.lusalhi.lumynoid.core.StoredForm
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
@@ -131,7 +133,7 @@ internal class RoomEventRepository(
             event is TaskEvent.ToolCallRejected || event is TaskEvent.ToolExecutionDenied ||
             event is TaskEvent.LlmRetry || event is TaskEvent.LlmUsage || event is TaskEvent.BudgetReached ||
             event is TaskEvent.ContextLimitAdjusted || event is TaskEvent.ContextCompacted ||
-            event is TaskEvent.ScheduleReported || event is TaskEvent.CanvasShown
+            event is TaskEvent.ScheduleReported || event is TaskEvent.CanvasShown || event is TaskEvent.FormShown
         ) {
             check(rowId != -1L) { "Cannot append required event to missing conversation: $conversationId" }
         }
@@ -167,6 +169,15 @@ internal class RoomEventRepository(
         // The key alone is no proof: it is taken before the message is stored.
         val answered = dao.firstEventsWithRunKey(CanvasAnswer.runKey(canvasId)).any { it.toEvent() is TaskEvent.UserMessage }
         return StoredCanvas(row.conversationId, event, answered)
+    }
+
+    /** The form [formId] with the conversation it was stored in, or null when no such form exists (AD-37). */
+    suspend fun form(formId: String): StoredForm? {
+        val row = dao.eventById(formId) ?: return null
+        val event = row.toEvent() as? TaskEvent.FormShown ?: return null
+        // The key alone is no proof: it is taken before the message is stored.
+        val answered = dao.firstEventsWithRunKey(FormAnswer.runKey(formId)).any { it.toEvent() is TaskEvent.UserMessage }
+        return StoredForm(row.conversationId, event, answered)
     }
 
     /** Frees [runKey] for another try. Only for a key whose task never got its message (AD-36). */

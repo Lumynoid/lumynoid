@@ -173,6 +173,11 @@ data class ScheduleReport(val outcome: ScheduleOutcome, val summary: String) : T
 @SerialName("canvas_show")
 data class CanvasShow(val title: String, val html: String, val expects: List<CanvasField>) : ToolEffect
 
+/** The form of a `form_show` call (AD-37). The runner stores it as [TaskEvent.FormShown] and leaves it out of the stored result. */
+@Serializable
+@SerialName("form_show")
+data class FormShow(val title: String, val components: JsonArray, val dataModel: JsonObject) : ToolEffect
+
 interface Tool {
     val name: String
     val description: String

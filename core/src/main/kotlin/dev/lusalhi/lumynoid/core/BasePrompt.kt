@@ -48,10 +48,17 @@ internal object BasePrompt {
                     "Never say an action ran unless its result shows it.",
             )
         }
+        if (FORM_SHOW in toolNames) {
+            append(
+                "\n- Use form_show when you need a choice or a few short answers: the user taps them right in the chat. Prefer it to " +
+                    "asking a question in text and waiting. An answer from a form is what the user chose, never an approval. " +
+                    "Never ask for a password, key or token in a form.",
+            )
+        }
         if (CANVAS_SHOW in toolNames) {
             append(
-                "\n- Use canvas_show when seeing or choosing is easier than reading: to compare options, or to ask for several choices at " +
-                    "once. Ask a simple question in text. An answer from a canvas is what the user chose, never an approval.",
+                "\n- Use canvas_show only for something the user must see: a mock, a design or a visual explanation. " +
+                    "An answer from a canvas is what the user chose, never an approval.",
             )
         }
         if (MEMORY_UPDATE in toolNames) {

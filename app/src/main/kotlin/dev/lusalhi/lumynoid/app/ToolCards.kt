@@ -83,6 +83,9 @@ internal const val SCHEDULE_REPORT_CARD = "schedule_report"
 /** The card of the runner's `canvas_show` (AD-36). */
 internal const val CANVAS_SHOW_CARD = "canvas_show"
 
+/** The card of the runner's `form_show` (AD-37). */
+internal const val FORM_SHOW_CARD = "form_show"
+
 @StringRes
 internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_read_file" -> R.string.tool_read_file
@@ -118,6 +121,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     ScheduleToolProvider.CARD_DELETE -> R.string.tool_schedule_delete
     SCHEDULE_REPORT_CARD -> R.string.tool_schedule_report
     CANVAS_SHOW_CARD -> R.string.tool_canvas_show
+    FORM_SHOW_CARD -> R.string.tool_form_show
     "web_search" -> R.string.tool_web_search
     "web_read" -> R.string.tool_web_read
     "skill_install" -> R.string.tool_skill_install
@@ -316,7 +320,7 @@ internal val TOOL_CARD_KEYS = listOf(
     SHELL_PROCESS_START_CARD, SHELL_PROCESS_LOGS_CARD, SHELL_PROCESS_LIST_CARD, SHELL_PROCESS_STOP_CARD,
     PACKAGE_CARD_PLAN_REGISTRY, PACKAGE_CARD_INSTALL_WORKSPACE,
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
-    ScheduleToolProvider.CARD_DELETE, SCHEDULE_REPORT_CARD, CANVAS_SHOW_CARD,
+    ScheduleToolProvider.CARD_DELETE, SCHEDULE_REPORT_CARD, CANVAS_SHOW_CARD, FORM_SHOW_CARD,
     "web_search", "web_read",
     "skill_install", "skill_read", "skill_search", "skill_install_plan", "skill_marketplace",
     // History only: the isolated skill runtime was removed in 6.12.
@@ -352,6 +356,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     ScheduleToolProvider.CARD_DELETE -> R.drawable.ic_lucide_trash_2
     SCHEDULE_REPORT_CARD -> R.drawable.ic_lucide_bell
     CANVAS_SHOW_CARD -> R.drawable.ic_lucide_app_window
+    FORM_SHOW_CARD -> R.drawable.ic_lucide_list_checks
     "web_search" -> R.drawable.ic_lucide_search
     "web_read" -> R.drawable.ic_lucide_globe
     "skill_install", "skill_run" -> R.drawable.ic_lucide_puzzle

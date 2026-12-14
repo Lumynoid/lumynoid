@@ -22,6 +22,7 @@ import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.SkillPlanPort
 import dev.lusalhi.lumynoid.core.SpillPort
 import dev.lusalhi.lumynoid.core.StoredCanvas
+import dev.lusalhi.lumynoid.core.StoredForm
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSettings
@@ -113,7 +114,10 @@ class LumynoidData(
     /** A shown canvas by its ID alone; its conversation is the one it was stored in (AD-36). Reads only. */
     suspend fun canvas(canvasId: String): StoredCanvas? = eventRepository.canvas(canvasId)
 
-    /** Frees the run key of a canvas answer whose message was never stored, so it can be sent again (AD-36). Main process only. */
+    /** A shown form by its ID alone; its conversation is the one it was stored in (AD-37). Reads only. */
+    suspend fun form(formId: String): StoredForm? = eventRepository.form(formId)
+
+    /** Frees the run key of a canvas answer whose message was never stored, so it can be sent again (AD-36, AD-37). Main process only. */
     suspend fun releaseRunKey(runKey: String) = eventRepository.releaseRunKey(runKey)
 
     /** True while [id] exists and has not been marked deleting (AD-16, AD-27). */

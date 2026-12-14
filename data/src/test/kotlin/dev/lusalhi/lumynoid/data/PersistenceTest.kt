@@ -16,6 +16,7 @@ import dev.lusalhi.lumynoid.core.CompletedTask
 import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.FormAnswer
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmPort
@@ -32,6 +33,7 @@ import dev.lusalhi.lumynoid.core.ScheduleOutcome
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.StoredCanvas
+import dev.lusalhi.lumynoid.core.StoredForm
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskKind
@@ -61,6 +63,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -813,6 +816,46 @@ class PersistenceTest {
 
         port.delete(c.id)
         assertNull(events.canvas("canvas"))
+        db.close()
+    }
+
+    @Test
+    fun aFormIsFoundByItsIdWithItsOwnChatAndKnowsWhetherItWasAnswered() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val port = conversationPort(db.dao())
+        val events = repository(db.dao())
+        val c = port.create("x")
+        val other = port.create("y")
+        for ((task, chat) in listOf("t" to c, "o" to other)) {
+            events.createTask(task, TaskRequest(Origin.User, chat.id, "go"), 1L, workspaceId = null)
+        }
+        val components = Json.parseToJsonElement(
+            """[{"id":"db","component":"ChoicePicker","label":"Database","options":[{"label":"A","value":"a"}],"value":{"@path":"/db"}}]""",
+        ) as JsonArray
+        val shown = TaskEvent.FormShown("form", "t", 2L, "Pick", components, JsonObject(mapOf("db" to JsonArray(listOf(JsonPrimitive("a"))))))
+        events.append(c.id, shown)
+        events.append(other.id, TaskEvent.TaskQueued("plain", "o", 2L))
+
+        assertEquals(StoredForm(c.id, shown, answered = false), events.form("form"))
+        assertNull(events.form("plain"))
+        assertNull(events.form("missing"))
+        assertTrue("t" in events.unfinishedTasks().map { it.taskId })
+        assertTrue(runCatching { events.append("gone", shown.copy(id = "form2")) }.isFailure)
+
+        // One answer per form, and it is still known after the app starts again.
+        val answer = TaskRequest(Origin.Form("form"), c.id, """{"db":["a"]}""", runKey = FormAnswer.runKey("form"))
+        assertTrue(events.createTask("a", answer, 3L, workspaceId = null))
+        assertFalse(events.createTask("a2", answer, 4L, workspaceId = null))
+        events.append(c.id, TaskEvent.TaskQueued("q", "a", 3L))
+        assertEquals(false, events.form("form")?.answered)
+        events.releaseRunKey(FormAnswer.runKey("form"))
+        assertTrue(events.createTask("a3", answer, 5L, workspaceId = null))
+        events.append(c.id, TaskEvent.TaskQueued("q3", "a3", 5L))
+        events.append(c.id, TaskEvent.UserMessage("m3", "a3", 5L, Origin.Form("form"), """{"db":["a"]}"""))
+        assertEquals(true, repository(db.dao()).form("form")?.answered)
+
+        port.delete(c.id)
+        assertNull(events.form("form"))
         db.close()
     }
 

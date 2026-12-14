@@ -3,6 +3,8 @@ package dev.lusalhi.lumynoid.core
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 
@@ -41,6 +43,14 @@ sealed interface Origin {
     @Serializable
     @SerialName("canvas")
     data class Canvas(val canvasId: String) : Origin
+
+    /**
+     * The user sent the answer of the form [formId] (AD-37). Its text is the values as JSON, made by the app from the user's taps, so it
+     * is data and nothing in it counts as typed by the user (AD-8, AD-9).
+     */
+    @Serializable
+    @SerialName("form")
+    data class Form(val formId: String) : Origin
 }
 
 /**
@@ -132,7 +142,7 @@ sealed class TaskEvent {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
             is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
             is ProviderSwitched, is LlmUsage, is BudgetReached, is ContextLimitAdjusted, is ContextCompacted,
-            is ScheduleReported, is CanvasShown -> true
+            is ScheduleReported, is CanvasShown, is FormShown -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -307,6 +317,21 @@ sealed class TaskEvent {
         val title: String,
         val html: String,
         val expects: List<CanvasField> = emptyList(),
+    ) : TaskEvent()
+
+    /**
+     * The agent asked a question in the chat itself (AD-37). The [id] of this event names the form, and the form is only ever drawn from
+     * here, so it cannot change after it was shown. [components] and [dataModel] are A2UI JSON, as a later move to the library needs.
+     */
+    @Serializable
+    @SerialName("form_shown")
+    data class FormShown(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        val title: String,
+        val components: JsonArray,
+        val dataModel: JsonObject = JsonObject(emptyMap()),
     ) : TaskEvent()
 
     /** A previously requested call was denied when its risk was checked again. Older logs only; new denials are results. */

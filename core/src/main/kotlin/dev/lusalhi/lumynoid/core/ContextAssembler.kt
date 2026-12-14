@@ -329,16 +329,22 @@ class ContextAssembler private constructor(
         /** The turns before [taskId] in order, with their events recorded, and the turn of [taskId]; user messages queued behind it are left out. */
         private fun turnsOf(history: List<TaskEvent>, taskId: String, images: Map<String, ByteArray>): Pair<List<ContextTurn>, ContextTurn> {
             val turns = linkedMapOf<String, ContextTurn>()
-            val canvasTitles = HashMap<String, String>()
+            // The titles of the canvases and forms shown so far, by event ID, for the label of their answers (AD-36, AD-37).
+            val shownTitles = HashMap<String, String>()
             var reachedCurrent = false
             for (event in history) {
                 if (event is TaskEvent.UserMessage) {
                     if (reachedCurrent) continue
-                    val canvasTitle = (event.origin as? Origin.Canvas)?.let { canvasTitles[it.canvasId] }
-                    turns.putIfAbsent(event.taskId, ContextTurn(event, images, canvasTitle))
+                    val answeredTitle = when (val origin = event.origin) {
+                        is Origin.Canvas -> shownTitles[origin.canvasId]
+                        is Origin.Form -> shownTitles[origin.formId]
+                        else -> null
+                    }
+                    turns.putIfAbsent(event.taskId, ContextTurn(event, images, answeredTitle))
                     reachedCurrent = event.taskId == taskId
                 } else {
-                    if (event is TaskEvent.CanvasShown) canvasTitles[event.id] = event.title
+                    if (event is TaskEvent.CanvasShown) shownTitles[event.id] = event.title
+                    if (event is TaskEvent.FormShown) shownTitles[event.id] = event.title
                     turns[event.taskId]?.record(event)
                 }
             }
@@ -390,8 +396,8 @@ class ContextAssembler private constructor(
 internal class ContextTurn(
     private val user: TaskEvent.UserMessage,
     private val images: Map<String, ByteArray> = emptyMap(),
-    /** The title of the canvas this turn's message answers (AD-36). */
-    private val canvasTitle: String? = null,
+    /** The title of the canvas or form this turn's message answers (AD-36, AD-37). */
+    private val answeredTitle: String? = null,
 ) {
     val taskId: String get() = user.taskId
 
@@ -425,7 +431,7 @@ internal class ContextTurn(
     private val userRendered: LlmMessage by lazy(LazyThreadSafetyMode.NONE) {
         val slots = slotsOf(user)
         val sent = SentLine.of(user)
-        val text = CanvasLabel.of(user, canvasTitle) + user.text + AttachmentLine.of(user) + sent
+        val text = CanvasLabel.of(user, answeredTitle) + FormAnswerLabel.of(user, answeredTitle) + user.text + AttachmentLine.of(user) + sent
         LlmMessage(Role.USER, text, slots = slots, tail = if (slots.isEmpty()) "" else sent)
     }
 

@@ -455,6 +455,7 @@
     <string name="tool_schedule_delete">Delete a scheduled task</string>
     <string name="tool_schedule_report">Report on this run</string>
     <string name="tool_canvas_show">Show a canvas</string>
+    <string name="tool_form_show">Ask in a form</string>
     <string name="tool_field_canvas_title">Title</string>
     <string name="tool_unknown">Tool action</string>
     <string name="tool_no_result">No result recorded</string>
@@ -681,6 +682,19 @@
     <string name="canvas_card_sent">Canvas · answer sent</string>
     <string name="canvas_from">From canvas</string>
     <string name="canvas_from_named">From canvas · %1$s</string>
+    <string name="form_asking">Lumynoid is asking</string>
+    <string name="form_send">Send</string>
+    <string name="form_sending">Sending…</string>
+    <string name="form_sent">Sent. A form can be answered once.</string>
+    <string name="form_not_sent">Not sent. Your choices are still here. Try again.</string>
+    <string name="form_gone">This form is no longer available.</string>
+    <string name="form_unreadable">This form cannot be shown.</string>
+    <string name="form_from">From form</string>
+    <string name="form_from_named">From form · %1$s</string>
+    <string name="form_error_number">Enter a number.</string>
+    <string name="form_error_range">Choose a value within the allowed range.</string>
+    <string name="form_choose">Choose</string>
+    <string name="form_type_hint">You can also type your answer in the chat instead.</string>
     <string name="canvas_value_empty">Empty</string>
     <string name="canvas_value_yes">Yes</string>
     <string name="canvas_value_no">No</string>
