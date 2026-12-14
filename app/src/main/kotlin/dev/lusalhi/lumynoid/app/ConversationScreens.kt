@@ -1,6 +1,13 @@
 package dev.lusalhi.lumynoid.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +29,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
@@ -317,38 +326,43 @@ internal fun ProjectScreen(
     onDeleteProject: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var editing by remember { mutableStateOf(false) }
-    var editingGoal by remember { mutableStateOf(false) }
-    var viewingRules by remember { mutableStateOf(false) }
-    var editingMemory by remember { mutableStateOf<Pair<MemoryFile, MemoryFileState>?>(null) }
+    var view by remember { mutableStateOf<ProjectView>(ProjectView.Overview) }
+    val showOverview = { view = ProjectView.Overview }
     // Here, not in the page: the editor replaces the page, and closing it must show the tab it was opened from.
     var memoryTab by rememberSaveable { mutableStateOf(false) }
-    if (editingMemory != null) {
-        val (file, opened) = checkNotNull(editingMemory)
-        MemoryEditor(
-            file, opened,
-            onSave = { draft, openedState, onResult -> onSaveMemory(file, draft, openedState, onResult) },
-            onClose = { editingMemory = null },
-        )
-    } else if (editingGoal) {
-        GoalEditor(
-            onStart = { text, onResult -> onStartGoal(text, onResult) },
-            onStarted = { editingGoal = false; onOpen(it.goal.conversationId) },
-            onClose = { editingGoal = false },
-        )
-    } else if (editing) {
-        InstructionsEditor(project.instructions, onSaveInstructions, onClose = { editing = false })
-    } else if (viewingRules) {
-        ProjectRulesScreen(project.name, rules, onSetRule, onBack = { viewingRules = false })
-    } else {
-        ProjectPage(
-            project, conversations, marks, deletingProjectIds, providerConfigured, onOpenProvider, onOpen, onNew,
-            onRename, onDelete, onEditInstructions = { editing = true }, ruleCount = rules?.size,
-            onOpenRules = { viewingRules = true }, memoryTab, onMemoryTab = { memoryTab = it }, memory, onRefreshMemory,
-            onEditMemory = { file, state -> editingMemory = file to state },
-            goal, onSetGoal = { editingGoal = true }, onResumeGoal, onStopGoal, onDeleteProject, onBack,
-        )
+    val chatList = rememberLazyListState()
+    AnimatedPages(view, depth = { if (it == ProjectView.Overview) 0 else 1 }) { shown ->
+        when (shown) {
+            is ProjectView.Memory -> MemoryEditor(
+                shown.file, shown.opened,
+                onSave = { draft, openedState, onResult -> onSaveMemory(shown.file, draft, openedState, onResult) },
+                onClose = showOverview,
+            )
+            ProjectView.Goal -> GoalEditor(
+                onStart = { text, onResult -> onStartGoal(text, onResult) },
+                onStarted = { showOverview(); onOpen(it.goal.conversationId) },
+                onClose = showOverview,
+            )
+            ProjectView.Instructions -> InstructionsEditor(project.instructions, onSaveInstructions, onClose = showOverview)
+            ProjectView.Rules -> ProjectRulesScreen(project.name, rules, onSetRule, onBack = showOverview)
+            ProjectView.Overview -> ProjectPage(
+                project, conversations, marks, deletingProjectIds, providerConfigured, onOpenProvider, onOpen, onNew,
+                onRename, onDelete, onEditInstructions = { view = ProjectView.Instructions }, ruleCount = rules?.size,
+                onOpenRules = { view = ProjectView.Rules }, chatList, memoryTab, onMemoryTab = { memoryTab = it }, memory, onRefreshMemory,
+                onEditMemory = { file, state -> view = ProjectView.Memory(file, state) },
+                goal, onSetGoal = { view = ProjectView.Goal }, onResumeGoal, onStopGoal, onDeleteProject, onBack,
+            )
+        }
     }
+}
+
+/** What the project screen shows: the project itself, or a page it opened. */
+private sealed interface ProjectView {
+    data object Overview : ProjectView
+    data object Instructions : ProjectView
+    data object Goal : ProjectView
+    data object Rules : ProjectView
+    data class Memory(val file: MemoryFile, val opened: MemoryFileState) : ProjectView
 }
 
 @Composable
@@ -366,6 +380,7 @@ private fun ProjectPage(
     onEditInstructions: () -> Unit,
     ruleCount: Int?,
     onOpenRules: () -> Unit,
+    chatList: LazyListState,
     memoryTab: Boolean,
     onMemoryTab: (Boolean) -> Unit,
     memory: MemoryTabState?,
@@ -443,69 +458,80 @@ private fun ProjectPage(
                 onSelect = onMemoryTab,
                 modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp),
             )
-            if (memoryTab) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                    MemoryTab(memory, onRefreshMemory, onEditMemory)
-                }
-            } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
-                item(key = "instructions") {
-                    AnimatedRow {
-                        InstructionsCard(project.instructions, Modifier.padding(horizontal = 20.dp), onClick = onEditInstructions)
+            AnimatedContent(
+                targetState = memoryTab,
+                modifier = Modifier.weight(1f),
+                transitionSpec = { tabTransition(forward = targetState) },
+                label = "project-tab",
+            ) { showMemory ->
+                if (showMemory) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                        MemoryTab(memory, onRefreshMemory, onEditMemory)
                     }
-                }
-                item(key = "goal") {
-                    AnimatedRow {
-                        GoalCard(
-                            goal, canStart = providerConfigured, onSet = onSetGoal, onResume = onResumeGoal, onStop = onStopGoal,
-                            onOpenChat = onOpen, modifier = Modifier.padding(horizontal = 20.dp).padding(top = 12.dp),
-                        )
-                    }
-                }
-                item(key = "rules") {
-                    AnimatedRow {
-                        SettingsRow(
-                            R.drawable.ic_lucide_shield_check, stringResource(R.string.project_rules_title),
-                            stringResource(R.string.project_rules_detail),
-                            onClick = onOpenRules,
-                            value = ruleCount?.takeIf { it > 0 }?.toString(), valueMono = true,
-                        )
-                    }
-                }
-                item(key = "label") {
-                    AnimatedRow {
-                        GroupLabel(
-                            stringResource(R.string.conversations_title),
-                            Modifier.padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 4.dp),
-                        )
-                    }
-                }
-                if (chats.isEmpty()) {
-                    item(key = "empty") {
+                } else LazyColumn(Modifier.fillMaxSize(), chatList, contentPadding = PaddingValues(bottom = 96.dp)) {
+                    item(key = "instructions") {
                         AnimatedRow {
-                            Text(
-                                stringResource(R.string.conversations_empty),
-                                Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                                style = MaterialTheme.typography.bodyMedium, color = colors.text3,
+                            InstructionsCard(project.instructions, Modifier.padding(horizontal = 20.dp), onClick = onEditInstructions)
+                        }
+                    }
+                    item(key = "goal") {
+                        AnimatedRow {
+                            GoalCard(
+                                goal, canStart = providerConfigured, onSet = onSetGoal, onResume = onResumeGoal, onStop = onStopGoal,
+                                onOpenChat = onOpen, modifier = Modifier.padding(horizontal = 20.dp).padding(top = 12.dp),
+                            )
+                        }
+                    }
+                    item(key = "rules") {
+                        AnimatedRow {
+                            SettingsRow(
+                                R.drawable.ic_lucide_shield_check, stringResource(R.string.project_rules_title),
+                                stringResource(R.string.project_rules_detail),
+                                onClick = onOpenRules,
+                                value = ruleCount?.takeIf { it > 0 }?.toString(), valueMono = true,
+                            )
+                        }
+                    }
+                    item(key = "label") {
+                        AnimatedRow {
+                            GroupLabel(
+                                stringResource(R.string.conversations_title),
+                                Modifier.padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 4.dp),
+                            )
+                        }
+                    }
+                    if (chats.isEmpty()) {
+                        item(key = "empty") {
+                            AnimatedRow {
+                                Text(
+                                    stringResource(R.string.conversations_empty),
+                                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                    style = MaterialTheme.typography.bodyMedium, color = colors.text3,
+                                )
+                            }
+                        }
+                    }
+                    items(chats, key = { it.id }) { c ->
+                        AnimatedRow {
+                            ConversationRow(
+                                conversation = c, projectName = null,
+                                waiting = c.id in marks.waitingIds, scheduled = c.id in marks.scheduledIds,
+                                reserveLeading = false, now = now, zone = zone,
+                                onOpen = { onOpen(c.id) }, onActions = { actions = c },
                             )
                         }
                     }
                 }
-                items(chats, key = { it.id }) { c ->
-                    AnimatedRow {
-                        ConversationRow(
-                            conversation = c, projectName = null,
-                            waiting = c.id in marks.waitingIds, scheduled = c.id in marks.scheduledIds,
-                            reserveLeading = false, now = now, zone = zone,
-                            onOpen = { onOpen(c.id) }, onActions = { actions = c },
-                        )
-                    }
-                }
             }
         }
-        if (!memoryTab) LumynoidFab(
-            stringResource(R.string.project_new_conversation), onNew,
-            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
-        )
+        AnimatedVisibility(
+            visible = !memoryTab,
+            modifier = Modifier.align(Alignment.BottomEnd),
+            enter = fadeIn(tween(LumynoidMotion.SHORT)) + scaleIn(LumynoidMotion.snappy(), initialScale = 0.8f),
+            exit = fadeOut(tween(LumynoidMotion.SHORT)) + scaleOut(tween(LumynoidMotion.SHORT), targetScale = 0.8f),
+        ) {
+            LumynoidFab(stringResource(R.string.project_new_conversation), onNew, Modifier.navigationBarsPadding().padding(20.dp))
+        }
     }
 
     ConversationDialogs(
@@ -551,11 +577,7 @@ private fun InstructionsCard(instructions: String, modifier: Modifier = Modifier
     val count = instructions.codePointCount(0, instructions.length)
     val number = remember { NumberFormat.getIntegerInstance() }
     Column(
-        modifier.fillMaxWidth()
-            .background(colors.bg, LumynoidShapes.card)
-            .border(1.dp, colors.border, LumynoidShapes.card)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(16.dp),
+        modifier.fillMaxWidth().cardButton(LumynoidShapes.card, colors.border, onClick).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,11 +1,13 @@
 package dev.lusalhi.lumynoid.app
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,16 +22,19 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
@@ -87,35 +93,48 @@ internal fun Modifier.pressScale(interactionSource: InteractionSource, pressedSc
     }
 }
 
+/** How long a view takes to fade away before the next one fades in over it, so their texts never mix. */
+private const val FADE_AWAY = 90
+
+private val fadeAway = fadeOut(tween(FADE_AWAY, easing = LinearEasing))
+private val fadeNext = fadeIn(tween(LumynoidMotion.MEDIUM - FADE_AWAY, delayMillis = FADE_AWAY, easing = LumynoidMotion.StandardEasing))
+
+private fun <T> slide(): FiniteAnimationSpec<T> = tween(LumynoidMotion.LONG, easing = LumynoidMotion.EnterEasing)
+
 /**
  * Push/pop between two levels of the app: a deeper [targetDepth] slides in from the end, a shallower one from the
  * start, and two screens on the same level fade through each other with a small zoom.
  */
 internal fun <S> AnimatedContentTransitionScope<S>.depthTransition(initialDepth: Int, targetDepth: Int): ContentTransform {
     val transform = when {
-        initialDepth < 0 || targetDepth < 0 ->
-            fadeIn(tween(LumynoidMotion.MEDIUM, easing = LumynoidMotion.EnterEasing)) togetherWith
-                fadeOut(tween(LumynoidMotion.SHORT, easing = LumynoidMotion.ExitEasing))
+        initialDepth < 0 || targetDepth < 0 -> fadeNext togetherWith fadeAway
         targetDepth > initialDepth ->
-            (slideInHorizontally(tween(LumynoidMotion.LONG, easing = LumynoidMotion.EnterEasing)) { it / 4 } +
-                fadeIn(tween(LumynoidMotion.MEDIUM, delayMillis = 40, easing = LumynoidMotion.EnterEasing))) togetherWith
-                (slideOutHorizontally(tween(LumynoidMotion.LONG, easing = LumynoidMotion.EnterEasing)) { -it / 10 } +
-                    fadeOut(tween(LumynoidMotion.SHORT, easing = LumynoidMotion.ExitEasing)))
+            (slideInHorizontally(slide()) { it / 4 } + fadeNext) togetherWith (slideOutHorizontally(slide()) { -it / 10 } + fadeAway)
         targetDepth < initialDepth ->
-            (slideInHorizontally(tween(LumynoidMotion.LONG, easing = LumynoidMotion.EnterEasing)) { -it / 4 } +
-                fadeIn(tween(LumynoidMotion.MEDIUM, delayMillis = 40, easing = LumynoidMotion.EnterEasing))) togetherWith
-                (slideOutHorizontally(tween(LumynoidMotion.LONG, easing = LumynoidMotion.EnterEasing)) { it / 10 } +
-                    fadeOut(tween(LumynoidMotion.SHORT, easing = LumynoidMotion.ExitEasing)))
+            (slideInHorizontally(slide()) { -it / 4 } + fadeNext) togetherWith (slideOutHorizontally(slide()) { it / 10 } + fadeAway)
         else ->
-            (fadeIn(tween(LumynoidMotion.MEDIUM, delayMillis = 60, easing = LumynoidMotion.EnterEasing)) +
-                scaleIn(tween(LumynoidMotion.LONG, easing = LumynoidMotion.EnterEasing), initialScale = 0.96f)) togetherWith
-                (fadeOut(tween(LumynoidMotion.SHORT, easing = LumynoidMotion.ExitEasing)) +
-                    scaleOut(tween(LumynoidMotion.SHORT, easing = LumynoidMotion.ExitEasing), targetScale = 1.02f))
+            (scaleIn(slide(), initialScale = 0.96f) + fadeNext) togetherWith
+                (scaleOut(tween(FADE_AWAY, easing = LumynoidMotion.ExitEasing), targetScale = 1.02f) + fadeAway)
     }
-    // The entering screen is drawn on top, so the leaving one never covers it while both are on screen.
-    return transform.apply { targetContentZIndex = targetDepth.toFloat() }
-        .using(SizeTransform(clip = false))
+    // No z-index: the entering screen is then always the top one, also on the way back.
+    return transform.using(SizeTransform(clip = false))
 }
+
+/** The pages of one screen, sliding as the app's screens do. A page that leaves keeps the [target] it was opened with, so it stays whole. */
+@Composable
+internal fun <T> AnimatedPages(target: T, depth: (T) -> Int, content: @Composable (T) -> Unit) {
+    AnimatedContent(
+        targetState = target,
+        modifier = Modifier.fillMaxSize(),
+        transitionSpec = { depthTransition(depth(initialState), depth(targetState)) },
+        label = "page",
+    ) { page ->
+        Box(Modifier.fillMaxSize().background(LumynoidTheme.colors.bg).blockTouches()) { content(page) }
+    }
+}
+
+/** For the opaque ground of a page: a touch on an empty spot stays here and does not reach the page that is leaving below it. */
+internal fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {}
 
 /** Expands a details block open and closed instead of snapping it. */
 @Composable
@@ -128,6 +147,23 @@ internal fun ColumnScope.ExpandableSection(visible: Boolean, content: @Composabl
             fadeOut(tween(LumynoidMotion.SHORT)),
     ) { content() }
 }
+
+/** [ExpandableSection] for something that can be gone: open while [value] is not null, and closing with the last value it had. */
+@Composable
+internal fun <T : Any> ColumnScope.ExpandableStrip(value: T?, content: @Composable (T) -> Unit) {
+    var last by remember { mutableStateOf(value) }
+    if (value != null && value != last) last = value
+    ExpandableSection(visible = value != null) { last?.let { content(it) } }
+}
+
+/** Switches between two tabs of a screen: a shorter slide than between screens, to the side the tab is on. */
+internal fun <S> AnimatedContentTransitionScope<S>.tabTransition(forward: Boolean): ContentTransform =
+    (slideInHorizontally(slide()) { if (forward) it / 10 else -it / 10 } + fadeNext) togetherWith fadeAway using SizeTransform(clip = false)
+
+/** Swaps a block for one of another height in place: the old one fades out while the height moves to the new one. */
+internal fun <S> AnimatedContentTransitionScope<S>.swapTransition(): ContentTransform =
+    fadeIn(tween(LumynoidMotion.MEDIUM, delayMillis = 60)) togetherWith fadeOut(tween(LumynoidMotion.SHORT)) using
+        SizeTransform { _, _ -> LumynoidMotion.standard() }
 
 /**
  * Plays [content] in once when it first enters the composition: a short rise and fade, optionally after [delayMillis]

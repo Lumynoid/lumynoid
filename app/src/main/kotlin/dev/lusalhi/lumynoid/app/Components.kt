@@ -54,6 +54,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -104,6 +107,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.launch
 
 private val ButtonHeight = 48.dp
 private val ButtonPadding = PaddingValues(horizontal = 20.dp)
@@ -304,8 +308,14 @@ internal fun LumynoidCard(
 }
 
 /**
+ * Inside a [LumynoidBottomSheet]: slides the sheet away and then runs the action, which takes the sheet out of the composition. Without it
+ * a tap would make the sheet vanish, while a swipe makes it slide.
+ */
+internal val LocalCloseSheet = staticCompositionLocalOf<(then: () -> Unit) -> Unit> { { then -> then() } }
+
+/**
  * The shared bottom sheet: page colour, 24 dp top corners, a handle, 20 dp side padding. The content scrolls when it is
- * taller than the screen. Swiping down or pressing Back calls [onDismiss].
+ * taller than the screen. Swiping down or pressing Back calls [onDismiss]. Content that closes it uses [LocalCloseSheet].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -317,26 +327,41 @@ internal fun LumynoidBottomSheet(
 ) {
     val colors = LumynoidTheme.colors
     val dismissible by rememberUpdatedState(canDismiss)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || dismissible },
+    )
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    val close: (() -> Unit) -> Unit = { then ->
+        // Once: a second tap while the sheet slides away must not run the action again.
+        if (!closing) {
+            closing = true
+            scope.launch { sheetState.hide() }.invokeOnCompletion {
+                closing = false
+                then()
+            }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            confirmValueChange = { it != SheetValue.Hidden || dismissible },
-        ),
+        sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = colors.bg,
         contentColor = colors.text,
         tonalElevation = 0.dp,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderStrong) },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp),
-            content = content,
-        )
+        CompositionLocalProvider(LocalCloseSheet provides close) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp),
+                content = content,
+            )
+        }
     }
 }
 
@@ -483,7 +508,7 @@ internal fun SettingsRow(
     }
 }
 
-/** One action row in a bottom sheet: 20 dp icon, a title and an optional hint. Disabled rows turn text-3. */
+/** One action row in a bottom sheet: 20 dp icon, a title and an optional hint. A tap closes the sheet first. Disabled rows turn text-3. */
 @Composable
 internal fun SheetAction(
     @DrawableRes icon: Int,
@@ -495,8 +520,9 @@ internal fun SheetAction(
 ) {
     val colors = LumynoidTheme.colors
     val tint = if (enabled) color else colors.text3
+    val close = LocalCloseSheet.current
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 14.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) { close(onClick) }.padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -533,6 +559,7 @@ internal fun ActionsSheet(
  * The shared confirmation sheet for a risky change: a deletion, or the shell permission of a schedule. Trash icon (or the [icon] of
  * another change) and title, body, Cancel and a red confirm.
  * [error] shows under the body when the last attempt failed; [busy] blocks both buttons and dismissal.
+ * [confirmCloses] is false for a change that can fail: the sheet then stays until the caller takes it away.
  */
 @Composable
 internal fun ConfirmSheet(
@@ -543,12 +570,14 @@ internal fun ConfirmSheet(
     blockedHint: String? = null,
     error: String? = null,
     busy: Boolean = false,
+    confirmCloses: Boolean = true,
     @DrawableRes icon: Int = R.drawable.ic_lucide_trash_2,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = LumynoidTheme.colors
     LumynoidBottomSheet(onDismiss = onDismiss, canDismiss = !busy) {
+        val close = LocalCloseSheet.current
         Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 LucideIcon(icon, contentDescription = null, size = 22.dp, tint = colors.error)
@@ -562,8 +591,10 @@ internal fun ConfirmSheet(
             if (blockedHint != null) Text(blockedHint, style = MaterialTheme.typography.bodySmall, color = colors.text3)
             if (error != null) Text(error, style = MaterialTheme.typography.bodySmall, color = colors.error)
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SecondaryButton(stringResource(R.string.conversation_cancel), onDismiss, Modifier.weight(1f), enabled = !busy)
-                DangerButton(confirm, onConfirm, Modifier.weight(1f), enabled = canConfirm && !busy)
+                SecondaryButton(stringResource(R.string.conversation_cancel), { close(onDismiss) }, Modifier.weight(1f), enabled = !busy)
+                DangerButton(
+                    confirm, { if (confirmCloses) close(onConfirm) else onConfirm() }, Modifier.weight(1f), enabled = canConfirm && !busy,
+                )
             }
         }
     }
@@ -807,6 +838,17 @@ internal fun <T> LumynoidSegmented(
     }
 }
 
+/** For a bordered card that is one button: it presses in a little, and its ripple stays inside its corners. */
+@Composable
+internal fun Modifier.cardButton(shape: Shape, borderColor: Color, onClick: () -> Unit): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    return this
+        .pressScale(interaction, pressedScale = 0.98f)
+        .clip(shape)
+        .border(1.dp, borderColor, shape)
+        .clickable(interaction, LocalIndication.current, role = Role.Button, onClick = onClick)
+}
+
 /**
  * A bordered banner card that opens something: 18 dp [icon], a 14 sp medium title, a 13 sp body and a chevron.
  * The whole card is the button.
@@ -820,14 +862,10 @@ internal fun BannerCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = LumynoidTheme.colors
-    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier
             .fillMaxWidth()
-            .pressScale(interaction, pressedScale = 0.98f)
-            .clip(LumynoidShapes.card)
-            .border(1.dp, colors.borderStrong, LumynoidShapes.card)
-            .clickable(interactionSource = interaction, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
+            .cardButton(LumynoidShapes.card, colors.borderStrong, onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1068,6 +1106,7 @@ internal fun NameSheet(
         val focus = remember { FocusRequester() }
         // Runs after the sheet's own content is composed, so the requester is attached.
         LaunchedEffect(focus) { focus.requestFocus() }
+        val close = LocalCloseSheet.current
         Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 LucideIcon(icon, contentDescription = null, size = 20.dp, tint = colors.text)
@@ -1080,8 +1119,8 @@ internal fun NameSheet(
             if (helper != null) Text(helper, style = MaterialTheme.typography.bodyMedium, color = colors.text2)
             OnboardingField(label = label, value = name, onValueChange = { name = it }, modifier = Modifier.focusRequester(focus))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton(stringResource(R.string.conversation_cancel), onDismiss, Modifier.weight(1f))
-                PrimaryButton(confirm, { onConfirm(name) }, Modifier.weight(1f), enabled = name.isNotBlank())
+                SecondaryButton(stringResource(R.string.conversation_cancel), { close(onDismiss) }, Modifier.weight(1f))
+                PrimaryButton(confirm, { close { onConfirm(name) } }, Modifier.weight(1f), enabled = name.isNotBlank())
             }
         }
     }

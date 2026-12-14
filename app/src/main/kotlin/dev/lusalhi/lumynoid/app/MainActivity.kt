@@ -257,7 +257,7 @@ internal fun Screens(
         label = "screen",
     ) { screen ->
         // Opaque, so the two screens of a transition never show through each other.
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).blockTouches()) {
             when (screen) {
                 Screen.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()

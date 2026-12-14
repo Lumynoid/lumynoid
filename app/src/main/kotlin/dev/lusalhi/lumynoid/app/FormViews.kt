@@ -1,6 +1,13 @@
 package dev.lusalhi.lumynoid.app
 
 import android.text.format.DateFormat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +69,9 @@ import java.time.LocalTime
 import java.time.ZoneOffset
 import java.util.Locale
 
+/** The corners of the ripple of an option row. */
+private val OptionShape = RoundedCornerShape(10.dp)
+
 /** The spec of a stored form, or null when its JSON can no longer be read (AD-37). Everything on screen is drawn from this and nothing else. */
 internal fun formSpecOf(event: TaskEvent.FormShown): FormSpec? =
     (FormSpecs.read(event.components, event.dataModel) as? FormRead.Ok)?.spec
@@ -110,21 +120,28 @@ private fun FormBody(row: ChatRow.Form, spec: FormSpec, send: FormSendState?, on
             FormNodeView(node, values, enabled = !locked) { name, value -> saved = FormDraft.with(draft, name, value).toString() }
         }
     }
-    when {
-        answered -> InfoLine(R.drawable.ic_lucide_check, stringResource(R.string.form_sent))
-        gone -> InfoLine(R.drawable.ic_lucide_info, stringResource(R.string.form_gone))
-        else -> {
-            if (send == FormSendState.NOT_SENT) {
-                Text(stringResource(R.string.form_not_sent), style = MaterialTheme.typography.bodySmall, color = colors.error)
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
+    val closed = when {
+        answered -> FormSendState.SENT
+        gone -> FormSendState.GONE
+        else -> null
+    }
+    AnimatedContent(closed, transitionSpec = { swapTransition() }, label = "form-end") { end ->
+        when (end) {
+            FormSendState.SENT -> InfoLine(R.drawable.ic_lucide_check, stringResource(R.string.form_sent), Modifier.fillMaxWidth())
+            FormSendState.GONE -> InfoLine(R.drawable.ic_lucide_info, stringResource(R.string.form_gone), Modifier.fillMaxWidth())
+            else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (send == FormSendState.NOT_SENT) {
+                    Text(stringResource(R.string.form_not_sent), style = MaterialTheme.typography.bodySmall, color = colors.error)
+                }
                 PrimaryButton(
-                    text = stringResource(if (sending) R.string.form_sending else R.string.form_send),
+                    // Once it is sent, this end is fading away: it keeps the words it had.
+                    text = stringResource(if (sending || answered) R.string.form_sending else R.string.form_send),
                     onClick = { onSend(row.event.id, FormDraft.answer(spec, values).toString()) },
+                    modifier = Modifier.align(Alignment.End),
                     enabled = canSend,
                 )
+                Text(stringResource(R.string.form_type_hint), style = MaterialTheme.typography.bodySmall, color = colors.text3)
             }
-            Text(stringResource(R.string.form_type_hint), style = MaterialTheme.typography.bodySmall, color = colors.text3)
         }
     }
 }
@@ -167,6 +184,7 @@ private fun FormNodeView(node: FormNode, values: JsonObject, enabled: Boolean, o
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
+                    .clip(OptionShape)
                     .toggleable(on, enabled, Role.Checkbox) { onChange(node.name, JsonPrimitive(it)) },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -184,15 +202,17 @@ private fun FormNodeView(node: FormNode, values: JsonObject, enabled: Boolean, o
 private fun Mark(on: Boolean, round: Boolean) {
     val colors = LumynoidTheme.colors
     val shape = if (round) CircleShape else RoundedCornerShape(6.dp)
+    val fill by animateColorAsState(if (on) colors.signal else colors.bg, LumynoidMotion.standard(LumynoidMotion.SHORT), label = "mark-fill")
+    val edge by animateColorAsState(if (on) colors.signal else colors.borderStrong, LumynoidMotion.standard(LumynoidMotion.SHORT), label = "mark-edge")
     Box(
         Modifier
             .size(22.dp)
             .clip(shape)
-            .background(if (on) colors.signal else colors.bg)
-            .border(1.5.dp, if (on) colors.signal else colors.borderStrong, shape),
+            .background(fill)
+            .border(1.5.dp, edge, shape),
         contentAlignment = Alignment.Center,
     ) {
-        if (on) {
+        AnimatedVisibility(on, enter = fadeIn() + scaleIn(LumynoidMotion.snappy()), exit = fadeOut(tween(LumynoidMotion.SHORT))) {
             if (round) {
                 Box(Modifier.size(8.dp).background(colors.onSignal, CircleShape))
             } else {
@@ -222,12 +242,14 @@ private fun FormChoiceView(node: FormChoice, values: JsonObject, enabled: Boolea
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (option in node.options) {
                     val on = option.value in chosen
+                    val fill by animateColorAsState(if (on) colors.signal else colors.bg, LumynoidMotion.standard(), label = "chip-fill")
+                    val edge by animateColorAsState(if (on) colors.signal else colors.borderStrong, LumynoidMotion.standard(), label = "chip-edge")
                     Box(
                         Modifier
                             .heightIn(min = 40.dp)
                             .clip(CircleShape)
-                            .background(if (on) colors.signal else colors.bg)
-                            .border(1.dp, if (on) colors.signal else colors.borderStrong, CircleShape)
+                            .background(fill)
+                            .border(1.dp, edge, CircleShape)
                             .selectable(on, enabled, role) { pick(option.value) }
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
@@ -247,6 +269,7 @@ private fun FormChoiceView(node: FormChoice, values: JsonObject, enabled: Boolea
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
+                        .clip(OptionShape)
                         .selectable(on, enabled, role) { pick(option.value) },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),

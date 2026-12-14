@@ -222,6 +222,7 @@ private fun LinkDialog(url: String, platformHandler: UriHandler, onDismiss: () -
     var failed by remember(url) { mutableStateOf(false) }
     val domain = remember(url) { urlDomain(url) }
     LumynoidBottomSheet(onDismiss) {
+        val close = LocalCloseSheet.current
         Column(Modifier.padding(top = 10.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 LucideIcon(R.drawable.ic_lucide_external_link, contentDescription = null, size = 20.dp, tint = colors.text)
@@ -260,14 +261,14 @@ private fun LinkDialog(url: String, platformHandler: UriHandler, onDismiss: () -
                 Text(stringResource(R.string.link_helper), style = MaterialTheme.typography.bodyMedium, color = colors.text2)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SecondaryButton(stringResource(R.string.link_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
+                SecondaryButton(stringResource(R.string.link_cancel), onClick = { close(onDismiss) }, modifier = Modifier.weight(1f))
                 if (openable != null) {
                     PrimaryButton(
                         stringResource(R.string.link_open),
                         onClick = {
                             try {
                                 platformHandler.openUri(openable)
-                                onDismiss()
+                                close(onDismiss)
                             } catch (_: Exception) {
                                 failed = true
                             }
