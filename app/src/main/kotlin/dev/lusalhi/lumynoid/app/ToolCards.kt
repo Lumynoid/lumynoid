@@ -5,13 +5,17 @@ import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -23,7 +27,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -549,6 +556,29 @@ private fun NoteText(text: String) {
     Text(text, style = MaterialTheme.typography.labelSmall, color = LumynoidTheme.colors.text3)
 }
 
+/**
+ * A choice that also holds for later calls: outlined, so it reads as a button but stays quieter than Approve. A long label wraps,
+ * because it names how far the choice reaches, so icon and label start at the same place in every row.
+ */
+@Composable
+private fun StandingChoiceButton(text: String, blocks: Boolean, onClick: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    val interaction = remember { MutableInteractionSource() }
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).pressScale(interaction),
+        interactionSource = interaction,
+        shape = RoundedCornerShape(22.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = if (blocks) colors.error else colors.text),
+        border = BorderStroke(1.dp, colors.borderStrong),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        LucideIcon(if (blocks) R.drawable.ic_lucide_ban else R.drawable.ic_lucide_check, contentDescription = null, size = 16.dp)
+        Spacer(Modifier.size(10.dp))
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+    }
+}
+
 @Composable
 internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecision: (ApprovalDecision) -> Unit) {
     var now by remember(elapsedDeadline) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -622,15 +652,18 @@ internal fun ApprovalCard(row: ChatRow.Approval, elapsedDeadline: Long?, onDecis
                 }
                 // What more a card offers is decided by the runner and recorded with the request (AD-7).
                 val shellKey = ruleKeyOf(approval.call.call.name) == SHELL_RULE_KEY
-                for (decision in row.event.offered) {
-                    val label = extraDecisionRes(decision, shellKey) ?: continue
-                    TextAction(
-                        stringResource(label),
-                        onClick = { onDecision(decision) },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = if (decision == ApprovalDecision.BLOCK_FOR_PROJECT) colors.error else colors.text2,
-                        wrap = true,
-                    )
+                val standing = row.event.offered.mapNotNull { decision -> extraDecisionRes(decision, shellKey)?.let { decision to it } }
+                if (standing.isNotEmpty()) {
+                    HorizontalDivider(color = colors.border)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((decision, label) in standing) {
+                            StandingChoiceButton(
+                                stringResource(label),
+                                blocks = decision == ApprovalDecision.BLOCK_FOR_PROJECT,
+                                onClick = { onDecision(decision) },
+                            )
+                        }
+                    }
                 }
             }
         }
