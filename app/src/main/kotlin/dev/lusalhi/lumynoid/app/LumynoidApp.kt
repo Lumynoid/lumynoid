@@ -112,6 +112,8 @@ class AppGraph(private val application: Application) {
         // Only an existing runner can hold a grant; building one here would just give a fresh runner with none.
         revokeConversationGrant = { id -> if (runnerHandle.isInitialized()) runnerHandle.value.revokeConversationGrant(id) },
         io = io,
+        // A goal's running round is stopped and awaited before its chat or project is deleted (AD-35); the runner is built when needed.
+        endGoals = { ids -> runner.endGoalsForDeletion(ids) },
     )
 
     private val httpClient = HttpClient(OkHttp) {
@@ -283,6 +285,8 @@ class AppGraph(private val application: Application) {
             resolveWorkspace = data.conversations::workspace,
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
             projectRules = data.projects,
+            projectGoals = data.projects,
+            onGoalEnded = { goal -> scheduleResultNotifications.notifyGoalEnded(goal) },
             onTaskCompleted = { completed ->
                 val origin = completed.origin
                 if (origin is Origin.Scheduled) {

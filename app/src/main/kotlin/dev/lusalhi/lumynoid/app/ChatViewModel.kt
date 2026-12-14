@@ -26,7 +26,9 @@ import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.MemoryFile
 import dev.lusalhi.lumynoid.core.MemoryFileState
 import dev.lusalhi.lumynoid.core.MemoryRefusal
+import dev.lusalhi.lumynoid.core.GoalStart
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.ProjectGoal
 import dev.lusalhi.lumynoid.core.ProjectMemory
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
@@ -179,7 +181,10 @@ class ChatViewModel internal constructor(
     private val active = agent.runner.flatMapLatest { it?.active ?: flowOf(null) }
     // A notification can open the live approval before the activity binds to the service.
     private val approvals = agent.runner.flatMapLatest { it?.pendingApprovals ?: graph.runner.pendingApprovals }
-    private val pending = agent.runner.flatMapLatest { it?.pendingConversations ?: flowOf(null) }
+    // A chat whose only pending tasks are rounds of its goal can still be deleted: the deletion ends the goal first (AD-35).
+    private val pending = agent.runner.flatMapLatest { runner ->
+        if (runner == null) flowOf(null) else combine(runner.pendingConversations, runner.goalOnlyConversations) { all, goalOnly -> all?.minus(goalOnly) }
+    }
     private val grants = agent.runner.flatMapLatest { it?.conversationGrants ?: graph.runner.conversationGrants }
     private val ruleNotStored = agent.runner.flatMapLatest { it?.ruleNotStored ?: graph.runner.ruleNotStored }
 
@@ -774,6 +779,70 @@ class ChatViewModel internal constructor(
     internal val projectMemory: StateFlow<MemoryView?> = combine(watched, memoryTick, toolResults) { watch, _, _ -> watch.projectId }
         .mapLatest { id -> id?.let { MemoryView(it, readMemory(it)) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** The newest goal of one project as last read (AD-35); [goal] is null when it has none or cannot be read. */
+    internal class GoalView(val projectId: String, val goal: ProjectGoal?)
+
+    /** The goal of the open project page's or chat's project, kept current by the store (AD-35). */
+    internal val projectGoal: StateFlow<GoalView?> = watched.map { it.projectId }.distinctUntilChanged().flatMapLatest { id ->
+        if (id == null) {
+            flowOf<GoalView?>(null)
+        } else {
+            flow<GoalView?> {
+                emit(GoalView(id, null))
+                try {
+                    graph.data.projects.observeGoal(id).collect { emit(GoalView(id, it)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emit(GoalView(id, null))
+                }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private fun goalRunner(): TaskRunner = agent.runner.value ?: graph.runner
+
+    /** Starts a goal in a new chat of the project; [onResult] gets what came of it, or null when it failed (AD-35). */
+    internal fun startGoal(projectId: String, text: String, onResult: (GoalStart?) -> Unit) {
+        viewModelScope.launch {
+            val result = try {
+                goalRunner().startGoal(projectId, text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            onResult(result)
+        }
+    }
+
+    /** Resume of a paused or blocked goal: the next round starts at once, or the goal says why it did not (AD-35). */
+    internal fun resumeGoal(goalId: String) {
+        viewModelScope.launch {
+            val resumed = try {
+                goalRunner().resumeGoal(goalId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!resumed) Toast.makeText(getApplication(), R.string.project_goal_resume_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Stop goal: the goal ends and its round is cancelled; no later round runs (AD-35). */
+    internal fun stopGoal(goalId: String) {
+        viewModelScope.launch {
+            try {
+                goalRunner().stopGoal(goalId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(getApplication(), R.string.project_goal_stop_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     private suspend fun readMemory(projectId: String): ProjectMemory? = try {
         graph.projectMemory.read(projectId)

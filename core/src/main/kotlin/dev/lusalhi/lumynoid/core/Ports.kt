@@ -279,7 +279,150 @@ interface ProjectRulePort {
     suspend fun removeRule(projectId: String, ruleKey: String)
 }
 
-interface ProjectPort : ProjectRulePort {
+/** Where a project's goal stands (AD-35). The stored names never change. */
+@Serializable
+enum class GoalStatus(val wireName: String) {
+    /** The runner starts a round after each round, in the goal's chat. At most one goal of a project is active. */
+    @SerialName("active") ACTIVE("active"),
+
+    /** Stopped by a problem or by the user's Stop on a round; only the user's Resume goes on. */
+    @SerialName("paused") PAUSED("paused"),
+
+    /** The agent reported the goal reached. */
+    @SerialName("done") DONE("done"),
+
+    /** The agent reported it cannot go on, or kept answering without a tool; Resume is possible. */
+    @SerialName("blocked") BLOCKED("blocked"),
+
+    /** The user ended the goal, or a newer goal replaced it. */
+    @SerialName("stopped") STOPPED("stopped"),
+
+    /** All [ProjectGoals.MAX_ROUNDS] rounds were used. */
+    @SerialName("limit_reached") LIMIT_REACHED("limit_reached"),
+    ;
+
+    /** A goal in this status can still become active again. */
+    val isResumable: Boolean get() = this == PAUSED || this == BLOCKED
+
+    companion object {
+        /** Null for a name this build does not know. */
+        fun fromWireName(name: String?): GoalStatus? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/** Why a goal is not active any more, as far as the app knows; the agent's own words are [ProjectGoal.reason]. The stored names never change. */
+enum class GoalCause(val wireName: String) {
+    /** The agent called `goal_update`. */
+    AGENT_REPORT("agent_report"),
+
+    /** The user stopped the round with the chat's Stop. */
+    CANCELLED("cancelled"),
+    APPROVAL_DECLINED("approval_declined"),
+    APPROVAL_EXPIRED("approval_expired"),
+
+    /** The round ended in failure (a provider error, a limit, a broken store). */
+    TASK_FAILED("task_failed"),
+
+    /** The next round could not be admitted. */
+    NOT_STARTED("not_started"),
+
+    /** The app was closed or killed while the goal was active. */
+    APP_RESTARTED("app_restarted"),
+
+    /** Three rounds in a row made no tool call. */
+    NO_TOOL_CALLS("no_tool_calls"),
+    ROUND_LIMIT("round_limit"),
+
+    /** The user pressed Stop goal, or started another goal. */
+    USER_STOPPED("user_stopped"),
+    ;
+
+    companion object {
+        fun fromWireName(name: String?): GoalCause? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/**
+ * The goal of a project (AD-35). [round] is the number of the round that ran last or is queued or running now; a goal starts at 0.
+ * The rule of three rounds without a tool call counts only from [countFromRound], the round of the last start or resume, so a
+ * resumed goal gets three fresh rounds. [cause] and [reason] say why it is not active.
+ */
+data class ProjectGoal(
+    val id: String,
+    val projectId: String,
+    val text: String,
+    val conversationId: String,
+    val status: GoalStatus,
+    val round: Int,
+    val countFromRound: Int = 1,
+    val cause: GoalCause? = null,
+    /** What the agent said when it reported the goal done or blocked, at most [ProjectGoals.MAX_REASON_CHARS] characters. */
+    val reason: String? = null,
+)
+
+/** The next state of a goal in a compare-and-set (AD-35). A null [countFromRound] leaves it as it was. */
+data class GoalMove(
+    val status: GoalStatus,
+    val round: Int,
+    val cause: GoalCause? = null,
+    val reason: String? = null,
+    val countFromRound: Int? = null,
+)
+
+/** What creating a goal came to. */
+sealed interface GoalCreation {
+    data class Created(val goal: ProjectGoal) : GoalCreation
+
+    /** The project has an active goal already; nothing was stored. */
+    data object AlreadyActive : GoalCreation
+
+    /** The project or the chat is missing or being deleted, or the chat is not the project's; nothing was stored. */
+    data object Unavailable : GoalCreation
+}
+
+/** The goals of projects, read and written through here only (AD-5, AD-35). A project has at most one [GoalStatus.ACTIVE] goal. */
+interface ProjectGoalPort {
+    /** The newest goal of [projectId], or null while it has none. */
+    fun observeGoal(projectId: String): Flow<ProjectGoal?>
+
+    suspend fun goal(goalId: String): ProjectGoal?
+
+    /** Every goal that is [GoalStatus.ACTIVE], in any project. */
+    suspend fun activeGoals(): List<ProjectGoal>
+
+    /** The goals whose chat is one of [conversationIds]. */
+    suspend fun goalsOfConversations(conversationIds: Set<String>): List<ProjectGoal>
+
+    /**
+     * Stores a new active goal at round 0 in one step with these checks: the project exists and is not being deleted, it has no
+     * active goal, and a paused or blocked goal of it becomes [GoalStatus.STOPPED]. A null [conversationId] creates the goal's chat
+     * in the same step, titled from [text], so a refusal leaves no empty chat; otherwise the chat must exist and belong to the project.
+     */
+    suspend fun createGoal(projectId: String, text: String, conversationId: String?): GoalCreation
+
+    /**
+     * Compare-and-set: changes the goal only while it has [expectedStatus] and [expectedRound], and returns whether it did. A move
+     * to [GoalStatus.ACTIVE] from another status is refused while the project has another active goal.
+     */
+    suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean
+}
+
+/** The limits of goals (AD-35). */
+object ProjectGoals {
+    /** Rounds one goal may use; round 256 is the last. */
+    const val MAX_ROUNDS = 256
+
+    /** Rounds in a row without a tool call that block a goal. */
+    const val MAX_IDLE_ROUNDS = 3
+
+    /** The most Unicode code points of a goal's text. */
+    const val MAX_TEXT_CODE_POINTS = 2_000
+
+    /** The most characters of the reason in `goal_update`. */
+    const val MAX_REASON_CHARS = 1_000
+}
+
+interface ProjectPort : ProjectRulePort, ProjectGoalPort {
     /** Returns null for a blank name. */
     suspend fun create(name: String): Project?
     fun observeAll(): Flow<List<Project>>

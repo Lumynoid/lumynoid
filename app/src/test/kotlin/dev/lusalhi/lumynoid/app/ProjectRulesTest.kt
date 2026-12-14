@@ -23,7 +23,7 @@ class ProjectRulesTest {
             listOf(
                 "shell", "shell_replace_file", "shell_runtime_setup", "shell_package_plan", "shell_package_install",
                 "shell_package_remove", "web_search", "web_read", "skill_search", "skill_marketplace", "skill_install_plan",
-                "skill_install", "schedule_create", "schedule_update", "schedule_delete",
+                "skill_install", "schedule_create", "schedule_update", "schedule_delete", "goal_propose",
             ),
             RULE_TOOLS.map { it.key },
         )
@@ -49,13 +49,13 @@ class ProjectRulesTest {
             listOf(
                 ProjectToolRule("p", "web_search", ProjectRuleEffect.ALLOW, 1L),
                 ProjectToolRule("p", "skill_run", ProjectRuleEffect.BLOCK, 2L),
-                ProjectToolRule("p", "goal_propose", ProjectRuleEffect.ALLOW, 3L),
+                ProjectToolRule("p", "future_tool", ProjectRuleEffect.ALLOW, 3L),
             ),
         )
         assertEquals(ProjectRuleEffect.ALLOW, rows.single { it.key == "web_search" }.effect)
         assertEquals(RULE_TOOLS.size + 2, rows.size)
         // The unnamed ones come last, in key order, with their effect, so they can be removed.
-        assertEquals(listOf("goal_propose", "skill_run"), rows.takeLast(2).map { it.key })
+        assertEquals(listOf("future_tool", "skill_run"), rows.takeLast(2).map { it.key })
         assertEquals(listOf(ProjectRuleEffect.ALLOW, ProjectRuleEffect.BLOCK), rows.takeLast(2).map { it.effect })
         assertNull(rows.last().tool)
     }
@@ -127,5 +127,13 @@ class ProjectRulesTest {
         val store = Store().also { it.failRemove = true }
         assertFalse(storeProjectRule(store, "p", "shell", null))
         assertEquals(mapOf("shell" to ProjectRuleEffect.ALLOW), store.stored)
+    }
+
+    @Test
+    fun aGoalProposalCanOnlyAskOrBeBlockedBecauseItsCardAlwaysShows() {
+        assertEquals(listOf(null, ProjectRuleEffect.BLOCK), ruleChoices(canAllow = false))
+        assertEquals(listOf(null, ProjectRuleEffect.ALLOW, ProjectRuleEffect.BLOCK), ruleChoices(canAllow = true))
+        assertEquals(false, RULE_TOOLS.single { it.key == "goal_propose" }.canAllow)
+        assertTrue(RULE_TOOLS.filter { it.key != "goal_propose" }.all { it.canAllow })
     }
 }

@@ -147,6 +147,22 @@ sealed interface ToolEffect
 @SerialName("memory_change")
 data class MemoryChange(val file: String, val before: String?, val after: String?) : ToolEffect
 
+/**
+ * A goal the agent proposed and the user approved (AD-35): the goal is stored and active at round 0. The log of the ended task says
+ * which task starts round 1.
+ */
+@Serializable
+@SerialName("goal_created")
+data class GoalCreated(val goalId: String) : ToolEffect
+
+/**
+ * What the agent told with `goal_update` (AD-35): [status] is [GoalStatus.DONE] or [GoalStatus.BLOCKED]. The goal changes only
+ * once the round has ended, from this record.
+ */
+@Serializable
+@SerialName("goal_report")
+data class GoalReport(val status: GoalStatus, val reason: String) : ToolEffect
+
 interface Tool {
     val name: String
     val description: String

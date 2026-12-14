@@ -477,6 +477,28 @@ class MigrationTest {
     }
 
     @Test
+    fun v15AddsTheGoalsOfProjectsAndKeepsEveryProjectAndChat() = runTest {
+        helper.createDatabase(14).use { v14 ->
+            v14.execSQL("INSERT INTO project (id, name, workspace_id, instructions, deleting) VALUES ('p1', 'App', 'p1', '', 0)")
+            v14.execSQL("INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) VALUES ('c1', 1, 'T', 'p1', 0)")
+        }
+
+        helper.runMigrationsAndValidate(15, listOf(MIGRATION_14_15)).use { v15 ->
+            assertEquals(listOf(listOf<String?>("0")), v15.rows("SELECT COUNT(*) FROM project_goal"))
+            assertEquals(listOf(listOf<String?>("p1", "App")), v15.rows("SELECT id, name FROM project"))
+            assertEquals(listOf(listOf<String?>("c1", "p1")), v15.rows("SELECT id, project_id FROM conversation"))
+            v15.execSQL(
+                "INSERT INTO project_goal (id, project_id, conversation_id, text, status, round, count_from_round, cause, reason, created_at) " +
+                    "VALUES ('g1', 'p1', 'c1', 'Build it', 'active', 0, 1, NULL, NULL, 5)",
+            )
+            assertEquals(
+                listOf(listOf<String?>("g1", "active", "0", "1", null)),
+                v15.rows("SELECT id, status, round, count_from_round, cause FROM project_goal"),
+            )
+        }
+    }
+
+    @Test
     fun theCatalogOutputLimitSurvivesASaveAndACatalogWithNoWordAndNotANewConnection() = runTest {
         val db = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
             .setDriver(BundledSQLiteDriver())

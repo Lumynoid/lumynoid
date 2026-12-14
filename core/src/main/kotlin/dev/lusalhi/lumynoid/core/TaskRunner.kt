@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -102,6 +105,13 @@ class TaskRunner(
     private val spills: SpillPort? = null,
     /** The notes of projects (AD-35). Without it a project task has no notes and no `memory_update`. */
     private val projectMemory: ProjectMemoryPort? = null,
+    /** The goals of projects (AD-35). Without it there are no goals and no goal tools. */
+    private val projectGoals: ProjectGoalPort? = null,
+    /**
+     * Called once for each goal the runner moved out of [GoalStatus.ACTIVE] on its own, with the goal as it is now: done, blocked,
+     * at its limit, or paused by a problem or by the user's Stop on a round (AD-35). Never for the user's Stop goal.
+     */
+    private val onGoalEnded: suspend (ProjectGoal) -> Unit = {},
 ) : ApprovalPort {
     /** A Skills-screen install of the plan its conversation staged. */
     private class SkillInstall(val planDigest: String)
@@ -140,6 +150,10 @@ class TaskRunner(
         var approvalDeclined = false
         var job: Job? = null
         var waiting: WaitingApproval? = null
+
+        /** The goal this task created with `goal_propose` once the user approved it: the goal's round 1 starts when the task ends (AD-35). */
+        @Volatile
+        var proposedGoalId: String? = null
     }
 
     private class Work(val task: Task, val resumed: WaitingApproval? = null)
@@ -199,6 +213,8 @@ class TaskRunner(
     private val _active = MutableStateFlow<ActiveTask?>(null)
     private val _busy = MutableStateFlow(false)
     private val _pendingConversations = MutableStateFlow<Set<String>?>(null)
+    private val _goalOnlyConversations = MutableStateFlow<Set<String>>(emptySet())
+    private val _pendingTaskIds = MutableStateFlow<Set<String>>(emptySet())
 
     private val _pendingApprovals = MutableStateFlow<Map<String, PendingApproval>>(emptyMap())
 
@@ -226,6 +242,12 @@ class TaskRunner(
     val pendingConversations: StateFlow<Set<String>?> = _pendingConversations.asStateFlow()
 
     /**
+     * The pending conversations whose unfinished tasks are all rounds of a goal (AD-35). Such a chat can be deleted: the deletion
+     * stops the goal first. A chat with any other unfinished task is not in this set.
+     */
+    val goalOnlyConversations: StateFlow<Set<String>> = _goalOnlyConversations.asStateFlow()
+
+    /**
      * Approvals waiting for an answer, keyed by request event ID: the live ones, and the ones rebuilt from the log at start for a
      * task whose last event was an unanswered request that had not expired (AD-22). Any other historical request is never live.
      */
@@ -251,6 +273,8 @@ class TaskRunner(
                     // Startup housekeeping must never keep the queue from running.
                 }
                 recoverInterrupted()
+                // After the restored cards are in `tasks`, and before anything is admitted (AD-35).
+                sweepGoals()
             } finally {
                 // Restored tasks are in `tasks` by now, so they are pending conversations from the first moment they are visible.
                 synchronized(stateLock) { updatePending() }
@@ -438,6 +462,7 @@ class TaskRunner(
                 is TaskEvent.LlmUsage -> task.llmCalls = maxOf(task.llmCalls, event.callNumber)
                 is TaskEvent.LlmRetry -> task.repaired = true
                 is TaskEvent.BudgetReached -> task.budgetReached = true
+                is TaskEvent.ToolResult -> (event.outcome.effect as? GoalCreated)?.let { task.proposedGoalId = it.goalId }
                 is TaskEvent.ContextLimitAdjusted ->
                     task.modelLimits.merge(ModelRef(event.providerId, event.modelId), event.tokens, ::minOf)
                 is TaskEvent.ToolCallRequested -> if (!event.auditOnly) {
@@ -475,6 +500,9 @@ class TaskRunner(
 
     private fun updatePending() {
         _pendingConversations.value = tasks.values.mapTo(mutableSetOf()) { it.request.conversationId }
+        _goalOnlyConversations.value = tasks.values.groupBy { it.request.conversationId }
+            .filterValues { chatTasks -> chatTasks.all { it.request.origin is Origin.Goal } }.keys
+        _pendingTaskIds.value = tasks.keys.toSet()
         _busy.value = runnable > 0
     }
 
@@ -483,7 +511,7 @@ class TaskRunner(
 
     /** Records the task and its user message, queues it, and returns the task id. */
     suspend fun submit(request: TaskRequest): String =
-        checkNotNull(submitInternal(request)) { "Duplicate task runKey: ${request.runKey}" }
+        checkNotNull(submitInternal(request.notAGoalRound())) { "Duplicate task runKey: ${request.runKey}" }
 
     /**
      * Records the task with a durable deduplication [runKey] (AD-16), queues it, and returns the task id,
@@ -491,7 +519,13 @@ class TaskRunner(
      */
     suspend fun submit(request: TaskRequest, runKey: String): String? {
         require(runKey.isNotBlank()) { "The task runKey must not be blank" }
-        return submitInternal(request.copy(runKey = runKey))
+        return submitInternal(request.notAGoalRound().copy(runKey = runKey))
+    }
+
+    /** Only the runner starts the rounds of a goal (AD-35); no caller can submit one. */
+    private fun TaskRequest.notAGoalRound(): TaskRequest {
+        require(origin !is Origin.Goal) { "Only the runner starts the rounds of a goal" }
+        return this
     }
 
     private suspend fun submitInternal(request: TaskRequest): String? {
@@ -522,8 +556,11 @@ class TaskRunner(
             if (request.origin is Origin.Scheduled && !isScheduledRunActive(request.origin.scheduleId)) {
                 return@withLock null
             }
+            // A round is admitted only while its goal is active at exactly this round, checked here with the same gate Stop goal
+            // takes, so a round is either admitted before a stop and cancelled by it, or refused after it (AD-35).
+            if (request.origin is Origin.Goal && !isGoalRoundActive(request.origin)) return@withLock null
             val workspace = resolveWorkspace(request.conversationId)
-                ?: if (request.origin is Origin.Scheduled) {
+                ?: if (request.origin is Origin.Scheduled || request.origin is Origin.Goal) {
                     return@withLock null
                 } else {
                     error("Conversation workspace unavailable")
@@ -748,9 +785,11 @@ class TaskRunner(
             if (synchronized(stateLock) { task.job != null }) {
                 val cancelled = e is CancellationException || !currentCoroutineContext().isActive || isCancelled(task)
                 withContext(NonCancellable) {
+                    var stored = false
                     runCatching {
                         if (cancelled) {
                             recordCancellation(task)
+                            stored = true
                             notifyCompleted(
                                 CompletedTask(
                                     task.taskId, task.request.conversationId, task.request.origin,
@@ -764,6 +803,7 @@ class TaskRunner(
                                 FailureReason.SERVER
                             }
                             fail(task, reason)
+                            stored = true
                             notifyCompleted(
                                 CompletedTask(
                                     task.taskId, task.request.conversationId, task.request.origin,
@@ -773,6 +813,8 @@ class TaskRunner(
                             )
                         }
                     }
+                    // The end of the task could not be stored, so the goal step never ran: the goal must not stay active without a task.
+                    if (!stored) pauseGoalOfTask(task)
                 }
             }
         } finally {
@@ -814,8 +856,7 @@ class TaskRunner(
 
     /**
      * A call whose card must always show, whatever a rule says (AD-32): a schedule that may run shell commands, and a goal. The
-     * schedule tools refuse the `allow_shell` argument until story 13.4, and `goal_propose` does not exist yet, so this only holds
-     * the place.
+     * schedule tools refuse the `allow_shell` argument until story 13.4, so for now only `goal_propose` reaches the card here.
      */
     private fun alwaysAsksCard(call: ToolCall): Boolean {
         if (call.name == GOAL_PROPOSE) return true
@@ -1084,6 +1125,8 @@ class TaskRunner(
     }
 
     private suspend fun notifyCompleted(completed: CompletedTask) {
+        // First, so the next round is queued before `busy` can clear; every ended task passes here (AD-35).
+        goalStep(completed)
         try {
             onTaskCompleted(completed)
         } catch (e: CancellationException) {
@@ -1091,6 +1134,262 @@ class TaskRunner(
         } catch (_: Exception) {
             // A broken notification listener must never break the queue or keep the service busy.
         }
+    }
+
+
+    // ---- Goals (AD-35) ----
+
+    /** The goal [origin] belongs to is active at exactly this round. Called inside [admissionLock]. */
+    private suspend fun isGoalRoundActive(origin: Origin.Goal): Boolean {
+        val goal = projectGoals?.goal(origin.goalId) ?: return false
+        return goal.status == GoalStatus.ACTIVE && goal.round == origin.round
+    }
+
+    /** The goal and round an ended task stands for: a round of a goal, or the task that proposed one (round 0). Null for any other task. */
+    private fun goalOf(origin: Origin, taskId: String): Pair<String, Int>? {
+        if (origin is Origin.Goal) return origin.goalId to origin.round
+        val proposed = synchronized(stateLock) { tasks[taskId]?.proposedGoalId } ?: return null
+        return proposed to 0
+    }
+
+    /**
+     * What the end of a task means for its goal (AD-35): the one pure decision runs on the log, and the goal either moves on to the
+     * next round, which is queued here before the task counts as ended, or leaves active. Recovery only closes tasks, and a submit
+     * would wait for it: the start sweep pauses what a restart left. Never throws except to pass on a cancellation; a goal that
+     * cannot be handled is paused, so it does not stay active without a task.
+     */
+    private suspend fun goalStep(completed: CompletedTask) {
+        val goals = projectGoals ?: return
+        if (!recovered.isCompleted) return
+        val (goalId, round) = goalOf(completed.origin, completed.taskId) ?: return
+        try {
+            val goal = goals.goal(goalId)
+            // A stopped or moved-on goal is not touched: the round that ended was cancelled by it, or is not its current one.
+            if (goal == null || goal.status != GoalStatus.ACTIVE || goal.round != round) return
+            val log = events.history(completed.conversationId)
+            var step = GoalDecision.after(log, goal, completed.taskId)
+            if (step is GoalStep.Next && (completed.cancelled || completed.failureReason != null)) {
+                step = GoalStep.End(GoalStatus.PAUSED, GoalCause.TASK_FAILED)
+            }
+            when (step) {
+                GoalStep.Next -> startNextRound(goal)
+                is GoalStep.End -> {
+                    val move = GoalMove(step.status, goal.round, step.cause, step.reason)
+                    if (goals.transitionGoal(goal.id, GoalStatus.ACTIVE, goal.round, move)) announce(goal.id, step.cause)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            pauseGoal(goalId, round, GoalCause.TASK_FAILED)
+        }
+    }
+
+    /** Moves an active goal to its next round and queues that round. A round that cannot be queued pauses the goal. */
+    private suspend fun startNextRound(goal: ProjectGoal) {
+        val goals = projectGoals ?: return
+        val moved = try {
+            goals.transitionGoal(goal.id, GoalStatus.ACTIVE, goal.round, GoalMove(GoalStatus.ACTIVE, goal.round + 1))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            pauseGoal(goal.id, goal.round, GoalCause.NOT_STARTED)
+            return
+        }
+        // Stopped between the end of the round and now: nothing more runs.
+        if (moved) submitRound(goal.copy(round = goal.round + 1))
+    }
+
+    /**
+     * Queues round [goal]`.round`, which the goal is already active at. The run key and the admission predicate make it run once and
+     * only while the goal is active at this round. A round that is not admitted pauses the goal, unless the goal was stopped.
+     */
+    private suspend fun submitRound(goal: ProjectGoal) {
+        val request = TaskRequest(
+            Origin.Goal(goal.id, goal.round), goal.conversationId, GoalRound.text(goal.text, goal.round),
+            runKey = GoalRound.runKey(goal.id, goal.round),
+        )
+        val admitted = try {
+            submitInternal(request) != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        if (!admitted) pauseGoal(goal.id, goal.round, GoalCause.NOT_STARTED)
+    }
+
+    /** Pauses the goal if it is still active at [round]. Returns whether it did; never throws except to pass on a cancellation. */
+    private suspend fun pauseGoal(goalId: String, round: Int, cause: GoalCause): Boolean {
+        val goals = projectGoals ?: return false
+        return try {
+            val moved = goals.transitionGoal(goalId, GoalStatus.ACTIVE, round, GoalMove(GoalStatus.PAUSED, round, cause))
+            if (moved) announce(goalId, cause)
+            moved
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** The task ended and its end could not be stored, so no goal step ran: its goal is paused (AD-35). */
+    private suspend fun pauseGoalOfTask(task: Task) {
+        val (goalId, round) = goalOf(task.request.origin, task.taskId) ?: return
+        pauseGoal(goalId, round, GoalCause.TASK_FAILED)
+    }
+
+    /** Tells the app that the goal ended on its own, once, unless the user did it. */
+    private suspend fun announce(goalId: String, cause: GoalCause) {
+        if (cause == GoalCause.CANCELLED || cause == GoalCause.USER_STOPPED) return
+        try {
+            projectGoals?.goal(goalId)?.let { onGoalEnded(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A broken listener must never break the queue.
+        }
+    }
+
+    /** At start, after the cards a restart rebuilt are known: an active goal whose task did not come back is paused (AD-35). */
+    private suspend fun sweepGoals() {
+        val goals = projectGoals ?: return
+        try {
+            for (goal in goals.activeGoals()) {
+                val alive = synchronized(stateLock) {
+                    tasks.values.any { task ->
+                        val origin = task.request.origin
+                        (origin is Origin.Goal && origin.goalId == goal.id && origin.round == goal.round) || task.proposedGoalId == goal.id
+                    }
+                }
+                if (!alive) pauseGoal(goal.id, goal.round, GoalCause.APP_RESTARTED)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The goals stay as they are; Resume and Stop goal still work.
+        }
+    }
+
+    /**
+     * Starts a goal in a new chat of [projectId] and queues its first round at once (AD-35). The goal and its chat are stored in
+     * one step, so a refusal leaves no chat behind. If the first round cannot be queued the goal is paused, and Resume goes on.
+     */
+    suspend fun startGoal(projectId: String, text: String): GoalStart {
+        val goals = checkNotNull(projectGoals) { "Goals unavailable" }
+        val clean = text.trim()
+        if (clean.isEmpty() || clean.codePointCount(0, clean.length) > ProjectGoals.MAX_TEXT_CODE_POINTS) return GoalStart.Unavailable
+        recovered.await()
+        // The goal is stored and its round queued, or the caller is not cancelled halfway between the two.
+        return withContext(NonCancellable) {
+            when (val created = goals.createGoal(projectId, clean, null)) {
+                GoalCreation.AlreadyActive -> GoalStart.AlreadyActive
+                GoalCreation.Unavailable -> GoalStart.Unavailable
+                is GoalCreation.Created -> {
+                    startNextRound(created.goal)
+                    GoalStart.Started(readGoalOrNull(created.goal.id) ?: created.goal)
+                }
+            }
+        }
+    }
+
+    /** The goal as stored now, or null when it is gone or cannot be read: a caller that already acted must not fail on a re-read. */
+    private suspend fun readGoalOrNull(goalId: String): ProjectGoal? =
+        try {
+            projectGoals?.goal(goalId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
+    /**
+     * Resumes a paused or blocked goal with the next round number, and counts rounds without a tool call afresh from it (AD-35).
+     * Returns whether the goal is active now. A goal that has used all its rounds becomes [GoalStatus.LIMIT_REACHED] instead.
+     */
+    suspend fun resumeGoal(goalId: String): Boolean {
+        val goals = checkNotNull(projectGoals) { "Goals unavailable" }
+        recovered.await()
+        return withContext(NonCancellable) {
+            repeat(GOAL_CAS_ATTEMPTS) {
+                val goal = goals.goal(goalId) ?: return@withContext false
+                if (!goal.status.isResumable) return@withContext false
+                if (goal.round >= ProjectGoals.MAX_ROUNDS) {
+                    goals.transitionGoal(goal.id, goal.status, goal.round, GoalMove(GoalStatus.LIMIT_REACHED, goal.round, GoalCause.ROUND_LIMIT))
+                    return@withContext false
+                }
+                val next = goal.round + 1
+                val move = GoalMove(GoalStatus.ACTIVE, next, countFromRound = next)
+                if (goals.transitionGoal(goal.id, goal.status, goal.round, move)) {
+                    submitRound(goal.copy(status = GoalStatus.ACTIVE, round = next, countFromRound = next, cause = null, reason = null))
+                    return@withContext readGoalOrNull(goal.id)?.status == GoalStatus.ACTIVE
+                }
+            }
+            false
+        }
+    }
+
+    /**
+     * Ends the goal for good and cancels its tasks (AD-35). The change and the cancel happen inside [admissionLock], the gate
+     * every round passes to be admitted: a round is either admitted before it and cancelled by it, or refused after it. Returns
+     * whether the goal is [GoalStatus.STOPPED] now; a finished goal stays as it is.
+     */
+    suspend fun stopGoal(goalId: String): Boolean {
+        val goals = checkNotNull(projectGoals) { "Goals unavailable" }
+        recovered.await()
+        return withContext(NonCancellable) { admissionLock.withLock { stopWithinGate(goals, goalId) } }
+    }
+
+    /** Called with [admissionLock] held. The goal may move on between the read and the change, so it is read again until the change holds. */
+    private suspend fun stopWithinGate(goals: ProjectGoalPort, goalId: String): Boolean {
+        repeat(GOAL_CAS_ATTEMPTS) {
+            val goal = goals.goal(goalId) ?: return false
+            if (goal.status == GoalStatus.STOPPED) return true
+            if (goal.status == GoalStatus.DONE || goal.status == GoalStatus.LIMIT_REACHED) return false
+            val move = GoalMove(GoalStatus.STOPPED, goal.round, GoalCause.USER_STOPPED)
+            if (goals.transitionGoal(goal.id, goal.status, goal.round, move)) {
+                cancelGoalTasks(goal.id)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun cancelGoalTasks(goalId: String) {
+        val ids = synchronized(stateLock) {
+            tasks.values.filter { (it.request.origin as? Origin.Goal)?.goalId == goalId || it.proposedGoalId == goalId }.map { it.taskId }
+        }
+        ids.forEach(::cancel)
+    }
+
+    /**
+     * Before a chat or a project is deleted (AD-35): ends the goals of [conversationIds] and cancels their rounds, then waits,
+     * outside [admissionLock], until those tasks are gone. Returns false and changes nothing when any other kind of task is pending
+     * in these chats: the deletion refuses then. The deletion itself still checks again under its own gate.
+     */
+    suspend fun endGoalsForDeletion(conversationIds: Set<String>): Boolean {
+        val goals = projectGoals ?: return true
+        if (conversationIds.isEmpty()) return true
+        recovered.await()
+        val ending = withContext(NonCancellable) {
+            admissionLock.withLock {
+                val pending = synchronized(stateLock) { tasks.values.filter { it.request.conversationId in conversationIds } }
+                if (pending.any { it.request.origin !is Origin.Goal }) return@withLock null
+                for (goal in goals.goalsOfConversations(conversationIds)) {
+                    if (goal.status == GoalStatus.ACTIVE) stopWithinGate(goals, goal.id)
+                }
+                // A round of a goal that is not active any more is on its way out; it is cancelled too, so nothing waits long.
+                pending.forEach { cancel(it.taskId) }
+                pending.mapTo(HashSet()) { it.taskId }
+            }
+        } ?: return false
+        if (ending.isNotEmpty()) {
+            // The real clock: the wait is for work on other threads (stores, tools), which a skipped virtual clock would cut short.
+            withContext(Dispatchers.Default) {
+                withTimeoutOrNull(GOAL_END_WAIT_MS) { _pendingTaskIds.first { pending -> ending.none { it in pending } } }
+            }
+        }
+        return true
     }
 
     private class ToolFragments {
@@ -1709,6 +2008,8 @@ class TaskRunner(
                     ToolOutcome(CHANGED_TEXT, succeeded = false)
                 }
             }
+            // The goal exists from here on, whether or not this record is stored: its round 1 follows when the task ends (AD-35).
+            if (call.tool is GoalProposeTool) (outcome.effect as? GoalCreated)?.let { task.proposedGoalId = it.goalId }
             // Only a search that really ran and failed moves on to its backups; a refused call is just an error result.
             val failedSearch = if (refusal == null && outcome.succeeded == false && !round.backupsLost) {
                 original.tool as? FallbackTool
@@ -1786,8 +2087,10 @@ class TaskRunner(
      */
     private fun registryFor(task: Task): Map<String, ToolRegistry.Entry> {
         val snapshot = tools.snapshot(task.context, task.request)
-        val provided = snapshot.filterKeys { it != SKILL_INSTALL && it != SKILL_RUN && it != MEMORY_UPDATE }
-        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task))
+        val provided = snapshot.filterKeys {
+            it != SKILL_INSTALL && it != SKILL_RUN && it != MEMORY_UPDATE && it != GOAL_PROPOSE && it != GOAL_UPDATE
+        }
+        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task)) + goalTools(task)
         if (own.isEmpty()) return provided
         // Sorted again with the runner's own tools in place, so the request and the prompt list one order.
         return (provided + own.associate { it.name to ToolRegistry.Entry(ToolDefinition(it.name, it.description, it.inputSchema), it) })
@@ -1800,6 +2103,21 @@ class TaskRunner(
         val projectId = task.context.projectId ?: return null
         if (task.request.origin is Origin.Scheduled || task.skill != null) return null
         return MemoryUpdateTool(port, projectId, task.memoryVersions)
+    }
+
+    /**
+     * `goal_propose` in the chats of a project that the user writes in, and `goal_update` in the rounds of a goal; never in a
+     * scheduled run, a plain chat or a skill install (AD-35). A provider can never supply either.
+     */
+    private fun goalTools(task: Task): List<Tool> {
+        val goals = projectGoals ?: return emptyList()
+        val projectId = task.context.projectId ?: return emptyList()
+        if (task.skill != null) return emptyList()
+        return when (task.request.origin) {
+            is Origin.Scheduled -> emptyList()
+            is Origin.Goal -> listOf(GoalUpdateTool())
+            Origin.User, is Origin.Continue -> listOf(GoalProposeTool(goals, projectId, task.request.conversationId))
+        }
     }
 
     private fun installTool(task: Task): SkillInstallTool? {
@@ -1987,7 +2305,10 @@ class TaskRunner(
         const val SKILL_INSTALL = SkillInstallTool.NAME
         const val SKILL_RUN = "skill_run"
         const val SKILL_INSTALL_PLAN = "skill_install_plan"
-        const val GOAL_PROPOSE = "goal_propose"
+        const val GOAL_CAS_ATTEMPTS = 16
+
+        /** How long a deletion waits for the rounds of a stopped goal to end; the deletion then checks again and refuses if one is left. */
+        const val GOAL_END_WAIT_MS = 30_000L
         const val SCHEDULE_CREATE = "schedule_create"
         const val SCHEDULE_UPDATE = "schedule_update"
         val GRANTABLE_TOOLS = setOf(SHELL_EXEC, SHELL_PROCESS_START)

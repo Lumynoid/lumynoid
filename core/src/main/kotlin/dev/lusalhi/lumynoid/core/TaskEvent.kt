@@ -21,6 +21,14 @@ sealed interface Origin {
     @Serializable
     @SerialName("continue")
     data class Continue(val taskId: String) : Origin
+
+    /**
+     * Round [round] of the project goal [goalId] (AD-35). Only the runner starts one, and its text is the app's, so it is never
+     * something the user typed (AD-9, AD-21).
+     */
+    @Serializable
+    @SerialName("goal")
+    data class Goal(val goalId: String, val round: Int) : Origin
 }
 
 /**

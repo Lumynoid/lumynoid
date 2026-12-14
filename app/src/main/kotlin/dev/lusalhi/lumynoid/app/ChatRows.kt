@@ -80,7 +80,7 @@ internal sealed interface ChatRow {
 }
 
 /** Preserve request positions as results arrive. Neither Markdown nor tool output is parsed as UI. */
-internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
+internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): List<ChatRow> = buildList {
     val callRows = mutableMapOf<Pair<String, String>, Int>()
     val approvalRows = mutableMapOf<String, Int>()
     val usage = mutableMapOf<String, UsageTotals>()
@@ -133,7 +133,8 @@ internal fun chatRows(events: List<TaskEvent>): List<ChatRow> = buildList {
             else -> Unit
         }
     }
-    continueOffer(events)?.let { add(ChatRow.Continue(it)) }
+    // While the goal of the chat works, the next round starts by itself, so there is nothing to continue by hand (AD-35).
+    if (!goalActive) continueOffer(events)?.let { add(ChatRow.Continue(it)) }
 }
 
 /**

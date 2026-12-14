@@ -11,10 +11,15 @@ import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
 import dev.lusalhi.lumynoid.core.EventRepository
+import dev.lusalhi.lumynoid.core.GoalCause
+import dev.lusalhi.lumynoid.core.GoalCreation
+import dev.lusalhi.lumynoid.core.GoalMove
+import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.ModelProfile
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
+import dev.lusalhi.lumynoid.core.ProjectGoal
 import dev.lusalhi.lumynoid.core.ProjectPort
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.ProjectToolRule
@@ -228,6 +233,8 @@ internal class RoomProjectPort(
     private val processes: () -> BackgroundProcessPort = { EmptyBackgroundProcessPort },
     private val clock: Clock = SystemClock,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Ends the goals of these chats and waits for their rounds, outside the admission gate (AD-35). Called before a deletion. */
+    private val endGoals: suspend (Set<String>) -> Unit = {},
 ) : ProjectPort {
     private val cleaning = ConcurrentHashMap.newKeySet<String>()
 
@@ -260,9 +267,53 @@ internal class RoomProjectPort(
 
     override suspend fun removeRule(projectId: String, ruleKey: String) = dao.deleteToolRule(projectId, ruleKey)
 
+    override fun observeGoal(projectId: String): Flow<ProjectGoal?> = dao.observeLatestGoal(projectId).map { it?.toGoal() }
+
+    override suspend fun goal(goalId: String): ProjectGoal? = dao.goal(goalId)?.toGoal()
+
+    override suspend fun activeGoals(): List<ProjectGoal> = dao.activeGoals().mapNotNull { it.toGoal() }
+
+    override suspend fun goalsOfConversations(conversationIds: Set<String>): List<ProjectGoal> =
+        if (conversationIds.isEmpty()) emptyList() else dao.goalsOfConversations(conversationIds.toList()).mapNotNull { it.toGoal() }
+
+    override suspend fun createGoal(projectId: String, text: String, conversationId: String?): GoalCreation {
+        val now = clock.nowMillis()
+        val goalId = ids.next()
+        val chatId = conversationId ?: ids.next()
+        val newChat = if (conversationId == null) ConversationEntity(chatId, now, ConversationTitle.from(text), projectId) else null
+        val entity = ProjectGoalEntity(
+            goalId, projectId, chatId, text, GoalStatus.ACTIVE.wireName, round = 0, countFromRound = 1,
+            cause = null, reason = null, createdAt = now,
+        )
+        // Inside the admission gate, like any new chat of a project: a project being deleted is refused, never half filled.
+        var result = GoalCreateResult.UNAVAILABLE
+        withLifecycle { result = dao.createGoalAtomically(entity, newChat) }
+        return when (result) {
+            GoalCreateResult.CREATED -> GoalCreation.Created(entity.toGoal()!!)
+            GoalCreateResult.ACTIVE_EXISTS -> GoalCreation.AlreadyActive
+            GoalCreateResult.UNAVAILABLE -> GoalCreation.Unavailable
+        }
+    }
+
+    override suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean =
+        dao.transitionGoalAtomically(
+            goalId, expectedStatus.wireName, expectedRound,
+            next.status.wireName, next.round, next.cause?.wireName, next.reason, next.countFromRound,
+        )
+
+    private fun ProjectGoalEntity.toGoal(): ProjectGoal? {
+        val parsed = GoalStatus.fromWireName(status) ?: return null
+        return ProjectGoal(
+            id, projectId, text, conversationId, parsed, round, countFromRound,
+            GoalCause.entries.firstOrNull { it.wireName == cause }, reason,
+        )
+    }
+
     override suspend fun delete(id: String): Boolean {
         if (!cleaning.add(id)) return false
         try {
+            // A running goal round is stopped and awaited here, outside the gate; a chat with any other pending task is refused below.
+            endGoals(dao.projectConversationIds(id).toSet())
             var target: ProjectEntity? = null
             var busy = false
             var members = emptyList<String>()
@@ -335,6 +386,8 @@ internal class RoomConversationPort(
     /** Ends the chat's shell grant (AD-29). Must not build the runner: a fresh runner has no grants to end. */
     private val revokeConversationGrant: (String) -> Unit = {},
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Ends the goal of the chat and waits for its round, outside the admission gate (AD-35). Called before a deletion. */
+    private val endGoals: suspend (Set<String>) -> Unit = {},
 ) : ConversationPort {
 
     private val legacyAdoption = Mutex()
@@ -388,6 +441,7 @@ internal class RoomConversationPort(
      * submissions out through the data deletion. A busy gate or a failure lifts the refusal again.
      */
     override suspend fun delete(id: String): Boolean {
+        endGoals(setOf(id))
         val port = processPort(processes, io)
         var deletable = true
         var blocked = false

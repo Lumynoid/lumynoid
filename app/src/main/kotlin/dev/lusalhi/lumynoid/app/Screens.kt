@@ -83,7 +83,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.ProjectGoal
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.StagedAttachment
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -168,6 +170,10 @@ internal fun ChatScreen(
     /** Opens the system photo picker, or the document picker for images only where there is none (AD-33). */
     onAttachPhotos: () -> Unit = {},
     onRemoveAttachment: (StagedAttachment) -> Unit = {},
+    /** The goal of the open chat's project when this chat is the goal's chat (AD-35); null otherwise. */
+    goal: ProjectGoal? = null,
+    onStopGoal: (String) -> Unit = {},
+    onResumeGoal: (String) -> Unit = {},
     /** The notes of the chat's project, for the Undo on the card of an update of them (AD-35); null in a plain chat. */
     memory: MemoryUi? = null,
 ) {
@@ -177,7 +183,8 @@ internal fun ChatScreen(
     var sending by remember(draftState) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val liveText = state.live?.text.orEmpty()
-    val rows = remember(state.events) { chatRows(state.events) }
+    val goalActive = goal?.status == GoalStatus.ACTIVE
+    val rows = remember(state.events, goalActive) { chatRows(state.events, goalActive) }
     val itemCount = rows.size + if (state.live != null) 1 else 0
     val focus = state.approvalFocus
     val focusIndex = remember(rows, focus) { if (focus == null) -1 else rows.indexOfFirst { it.key == focus.eventId } }
@@ -337,6 +344,7 @@ internal fun ChatScreen(
         if (strip != null) ProcessStripRow(strip, onClick = { showProcesses = true })
         // Below the process strip when both show. Only while the grant is active (AD-29).
         if (state.shellGrant) ShellGrantStrip(onRevoke = onRevokeShellGrant)
+        if (goal != null) GoalStrip(goal, onStop = { onStopGoal(goal.id) }, onResume = { onResumeGoal(goal.id) })
         if (!state.providerConfigured) {
             // An empty chat already shows the prompt and its button above.
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
@@ -714,8 +722,12 @@ private fun EventRow(
     when (event) {
         // The Continue text is the app's own, so it is a small note and never a bubble the user seems to have written.
         is TaskEvent.UserMessage ->
-            if (event.origin is Origin.Continue) CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_continued_note))
-            else UserBubble(event.text, event.attachments.map { it.name })
+            when (val origin = event.origin) {
+                is Origin.Continue -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_continued_note))
+                // The round's text is the app's own, with the goal in it: a small note, never a bubble the user seems to have written (AD-35).
+                is Origin.Goal -> CenteredNote(R.drawable.ic_lucide_rotate_cw, stringResource(R.string.chat_goal_round_note, origin.round))
+                else -> UserBubble(event.text, event.attachments.map { it.name })
+            }
         is TaskEvent.AssistantMessage -> AssistantText(event.text)
         is TaskEvent.ToolCallRequested -> AssistantText(event.assistantText)
         is TaskEvent.ProviderSwitched -> CenteredNote(

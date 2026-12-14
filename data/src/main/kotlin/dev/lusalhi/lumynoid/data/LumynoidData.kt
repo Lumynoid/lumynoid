@@ -55,6 +55,8 @@ class LumynoidData(
     revokeConversationGrant: (String) -> Unit = {},
     /** Where file, secret and preference work runs; the app passes its one value down. */
     io: CoroutineDispatcher = Dispatchers.IO,
+    /** Ends the goals of chats about to be deleted and awaits their rounds, outside the admission gate (AD-35). */
+    endGoals: suspend (Set<String>) -> Unit = {},
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val database: LumynoidDatabase =
@@ -76,11 +78,11 @@ class LumynoidData(
     )
     private val conversationRepository = RoomConversationPort(
         database.dao(), ids, clock, blobs, withLifecycle, deleteWhenIdle, chatWorkspaces, spills, skillStore::deletePlan, processes,
-        revokeConversationGrant, io,
+        revokeConversationGrant, io, endGoals,
     )
     val conversations: ConversationPort = conversationRepository
     val projects: ProjectPort = RoomProjectPort(
-        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes, clock, io,
+        database.dao(), ids, conversationRepository, withLifecycle, deleteWorkspace, deleteProjectSchedules, processes, clock, io, endGoals,
     )
     val providerConfigs: ProviderConfigStore = RoomProviderConfigStore(database.dao())
     val scheduledTasks: ScheduledTaskStore = RoomScheduledTaskStore(database.dao())
