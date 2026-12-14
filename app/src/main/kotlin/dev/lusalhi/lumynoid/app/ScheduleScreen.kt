@@ -329,7 +329,7 @@ private fun ScheduleList(
     deletingId?.let { id -> schedules.firstOrNull { it.id == id } }?.let { task ->
         var deleting by remember(task.id) { mutableStateOf(false) }
         var errorRes by remember(task.id) { mutableStateOf<Int?>(null) }
-        DeleteSheet(
+        ConfirmSheet(
             title = stringResource(R.string.schedule_delete_title),
             body = stringResource(R.string.schedule_delete_body),
             confirm = stringResource(R.string.schedule_delete),
@@ -337,7 +337,7 @@ private fun ScheduleList(
             error = errorRes?.let { stringResource(it) },
             busy = deleting,
             onConfirm = {
-                if (deleting) return@DeleteSheet
+                if (deleting) return@ConfirmSheet
                 deleting = true
                 errorRes = null
                 onDeleteSchedule(task.id) { result ->
@@ -395,7 +395,7 @@ private fun ShellPermissionSheet(
     busy: Boolean = false,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-) = DeleteSheet(
+) = ConfirmSheet(
     title = stringResource(if (allow) R.string.schedule_shell_allow_title else R.string.schedule_shell_ask_title),
     body = stringResource(if (allow) R.string.schedule_shell_allow_body else R.string.schedule_shell_ask_body),
     confirm = stringResource(if (allow) R.string.schedule_shell_allow_confirm else R.string.schedule_shell_ask_confirm),

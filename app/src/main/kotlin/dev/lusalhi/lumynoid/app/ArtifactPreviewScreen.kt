@@ -103,7 +103,7 @@ private sealed interface TextPreview {
     class Text(val content: String) : TextPreview
 }
 
-/** The most text the preview shows, the same limit the file tools read (AD-18). */
+/** The most text the preview shows: the largest file the file tools write (AD-18). */
 internal const val TEXT_PREVIEW_LIMIT = 256 * 1024
 
 /** Text types, and a file of unknown type, are tried as UTF-8 text; a type that is known to be something else is not. */

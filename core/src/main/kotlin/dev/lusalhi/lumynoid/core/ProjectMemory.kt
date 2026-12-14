@@ -8,8 +8,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.nio.charset.CharacterCodingException
-import java.util.Locale
 
 /** The name of the agent's tool for the project notes (AD-35). */
 internal const val MEMORY_UPDATE = "memory_update"
@@ -100,12 +98,13 @@ internal object ProjectMemoryText {
 
     /** The first [shown] characters of the note, whole code points, and the marker when that is not the whole file. */
     private fun shownText(note: NoteText, shown: Int): String {
-        val text = cutChars(note.text, shown)
+        val text = note.text.cutChars(shown)
         val bytes = text.encodeToByteArray().size.toLong()
         return if (bytes >= note.sizeBytes) text else text + marker(bytes, note.sizeBytes)
     }
 
-    private fun marker(shown: Long, full: Long) = "\n[The file was cut here: it has ${count(full)} bytes and the first ${count(shown)} are shown.]"
+    private fun marker(shown: Long, full: Long) =
+        "\n[The file was cut here: it has ${countText(full)} bytes and the first ${countText(shown)} are shown.]"
 
     /** The current content of a file for the model, cut like a note, or the words for a file that is not one (AD-35). */
     fun current(state: MemoryFileState): String = when (state) {
@@ -113,14 +112,6 @@ internal object ProjectMemoryText {
         is MemoryFileState.Present -> shownText(NoteText(cutBytes(state.text, ProjectMemoryLimits.NOTE_BYTES), state.sizeBytes), Int.MAX_VALUE)
         is MemoryFileState.TooLarge -> shownText(NoteText(cutBytes(state.head, ProjectMemoryLimits.NOTE_BYTES), state.sizeBytes), Int.MAX_VALUE)
         is MemoryFileState.Unusable -> "The file is not a readable text file now."
-    }
-
-    /** At most [maxChars] characters of [text], never half of a surrogate pair. */
-    fun cutChars(text: String, maxChars: Int): String {
-        if (text.length <= maxChars) return text
-        var end = maxChars.coerceAtLeast(0)
-        if (end in 1 until text.length && text[end - 1].isHighSurrogate()) end--
-        return text.substring(0, end)
     }
 
     /** The longest start of [text] of at most [maxBytes] UTF-8 bytes, whole characters. */
@@ -143,9 +134,6 @@ internal object ProjectMemoryText {
         }
         return text.substring(0, index)
     }
-
-    /** The same digits on every device. */
-    private fun count(value: Long): String = String.format(Locale.ROOT, "%,d", value)
 }
 
 /**
@@ -229,7 +217,7 @@ internal class MemoryUpdateTool(
     override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
         val file = fileOf(args)
         val content = contentOf(args)
-        if (file == null || content == null || problem(args) != null) return ToolOutcome(DENIED_NOW, succeeded = false)
+        if (file == null || content == null || problem(args) != null) return ToolOutcome(ARGUMENTS_DO_NOT_FIT, succeeded = false)
         // Once the file is written, the result must be recorded: a Stop during the write does not lose it.
         val result = withContext(NonCancellable) {
             try {
@@ -272,25 +260,20 @@ internal class MemoryUpdateTool(
     }
 
     private fun fileOf(args: JsonObject): MemoryFile? =
-        (args["file"] as? JsonPrimitive)?.takeIf { it.isString }?.let { MemoryFile.fromName(it.content) }
+        args["file"].stringOrNull()?.let(MemoryFile::fromName)
 
-    private fun contentOf(args: JsonObject): String? = (args["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    private fun contentOf(args: JsonObject): String? = args["content"].stringOrNull()
 
     /** Why [args] are not a valid call, or null. */
     private fun problem(args: JsonObject): String? {
         if (args.keys != setOf("file", "content")) return "the arguments must be exactly file and content."
         if (fileOf(args) == null) return "file must be MEMORY.md or PROGRESS.md."
-        val bytes = try {
-            contentOf(args)?.encodeToByteArray(throwOnInvalidSequence = true)
-        } catch (_: CharacterCodingException) {
-            return "content is not valid text."
-        } ?: return "content must be a string."
+        val content = contentOf(args) ?: return "content must be a string."
+        val bytes = content.utf8OrNull() ?: return "content is not valid text."
         return if (bytes.size > ProjectMemoryLimits.NOTE_BYTES) "content is over 16 KiB." else null
     }
 
     companion object {
-        private const val DENIED_NOW = "This call was not run: its arguments do not fit this tool."
-
         /** The version of a file that no write can match, for a file that is no note: it must be seen again before it is written. */
         private const val NEVER = "unusable"
 

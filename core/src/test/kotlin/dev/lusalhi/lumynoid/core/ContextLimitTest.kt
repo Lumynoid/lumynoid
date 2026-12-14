@@ -50,11 +50,11 @@ class ContextLimitTest {
         // The estimate is what the request holds, and it is the same whatever window it was fitted to, while nothing is left out.
         assertEquals(fitted.estimatedTokens, assertNotNull(request.fit(1_000_000)).estimatedTokens)
         assertTrue(fitted.estimatedTokens in 50_000..52_000, "${fitted.estimatedTokens}")
-        val smallest = ContextAssembler.smallestLimitFor(fitted.estimatedTokens)
+        val smallest = ContextBudget.smallestWindowFor(fitted.estimatedTokens)
         assertEquals(fitted.messages, assertNotNull(request.fit(smallest)).messages)
         // One token less and something older no longer fits.
         assertTrue(assertNotNull(request.fit(smallest - 1)).messages.size < fitted.messages.size)
-        assertEquals(58_192, ContextAssembler.smallestLimitFor(50_000))
+        assertEquals(58_192, ContextBudget.smallestWindowFor(50_000))
     }
 
     @Test

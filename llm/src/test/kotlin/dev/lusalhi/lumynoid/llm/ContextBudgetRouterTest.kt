@@ -2,7 +2,6 @@ package dev.lusalhi.lumynoid.llm
 
 import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.ContextBudget
-import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelListResult

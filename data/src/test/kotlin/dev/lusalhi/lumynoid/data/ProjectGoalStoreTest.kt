@@ -14,7 +14,6 @@ import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.TaskSchedule
-import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
 import dev.lusalhi.lumynoid.core.UuidV7

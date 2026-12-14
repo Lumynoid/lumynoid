@@ -4,7 +4,6 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.util.Locale
 
 /** The sizes of what a model gets of a large tool result (AD-31). */
 object ToolOutputLimits {
@@ -29,7 +28,10 @@ internal val ToolOutcome.isLargeText: Boolean
 fun TaskEvent.ToolResult.withExcerpt(): TaskEvent.ToolResult =
     if (outcome.isLargeText) copy(outcome = TruncationPolicy.excerpt(outcome)) else this
 
-/** Applied only while projecting tool results into model context, before prompt sizing. */
+/**
+ * The shortening of tool results for the model (AD-31). [forModel] runs while results are projected into the model's context, before
+ * prompt sizing; [excerpt] is also what the log's row keeps of a large output.
+ */
 internal object TruncationPolicy {
     private const val SOURCE_LABEL = "Source URL: "
     private const val NOT_SAVED = "[The full output was not saved in a file.]"
@@ -53,7 +55,8 @@ internal object TruncationPolicy {
         if (full.splitsPairAt(tail)) tail++
         val shown = buildString {
             append(full, 0, head)
-            append("\n[... ").append(count(tail - head)).append(" of ").append(count(full.length)).append(" characters left out ...]\n")
+            append("\n[... ").append(countText((tail - head).toLong())).append(" of ").append(countText(full.length.toLong()))
+            append(" characters left out ...]\n")
             append(full, tail, full.length)
         }
         return outcome.copy(output = shown, fullOutputChars = full.length)
@@ -84,7 +87,7 @@ internal object TruncationPolicy {
         } catch (_: SerializationException) {
             return output
         }
-        val content = (fields["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return output
+        val content = fields["content"].stringOrNull() ?: return output
         val bytes = content.encodeToByteArray()
         if (bytes.size <= ToolOutputLimits.FILE_READ_BYTES) return output
         var end = ToolOutputLimits.FILE_READ_BYTES
@@ -99,7 +102,4 @@ internal object TruncationPolicy {
     }
 
     private fun String.splitsPairAt(index: Int): Boolean = Character.isSurrogatePair(this[index - 1], this[index])
-
-    /** The same digits on every device, so the text never depends on the phone's language. */
-    private fun count(value: Int): String = String.format(Locale.ROOT, "%,d", value)
 }

@@ -525,12 +525,12 @@ internal fun ActionsSheet(
 }
 
 /**
- * The shared confirmation sheet for deleting something: trash icon and title, body, Cancel and a red confirm. Another risky
- * change passes its own [icon].
+ * The shared confirmation sheet for a risky change: a deletion, or the shell permission of a schedule. Trash icon (or the [icon] of
+ * another change) and title, body, Cancel and a red confirm.
  * [error] shows under the body when the last attempt failed; [busy] blocks both buttons and dismissal.
  */
 @Composable
-internal fun DeleteSheet(
+internal fun ConfirmSheet(
     title: String,
     body: String,
     confirm: String,

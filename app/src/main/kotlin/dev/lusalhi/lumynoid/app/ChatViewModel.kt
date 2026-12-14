@@ -472,7 +472,7 @@ class ChatViewModel internal constructor(
     }
 
     internal fun openResultNotification() {
-        val notifications = graph.scheduleResultNotifications
+        val notifications = graph.taskResultNotifications
         val conversationId = notifications.openedConversationId ?: return
         notifications.openedConversationId = null
         viewModelScope.launch {

@@ -265,7 +265,7 @@ internal fun ConversationsScreen(
         )
     }
     deletingProjectId?.let { id -> projects.firstOrNull { it.id == id && !it.deleting } }?.let { project ->
-        DeleteSheet(
+        ConfirmSheet(
             title = stringResource(R.string.project_delete_title, project.name),
             body = stringResource(R.string.project_delete_body),
             confirm = stringResource(R.string.project_delete),
@@ -516,7 +516,7 @@ private fun ProjectPage(
         onRename = onRename, onDelete = onDelete,
     )
     if (deleting) {
-        DeleteSheet(
+        ConfirmSheet(
             title = stringResource(R.string.project_delete_title, project.name),
             body = stringResource(R.string.project_delete_body),
             confirm = stringResource(R.string.project_delete),
@@ -776,7 +776,7 @@ private fun ConversationDialogs(
     }
     deletingId?.let { id -> conversations.firstOrNull { it.id == id } }?.let { c ->
         val blockedBySchedule = c.id in marks.scheduledIds
-        DeleteSheet(
+        ConfirmSheet(
             title = stringResource(R.string.conversation_delete_title),
             body = stringResource(
                 when {

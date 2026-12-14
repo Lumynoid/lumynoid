@@ -222,7 +222,7 @@ class AppGraph(private val application: Application) {
     }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val approvalNotifications = ApprovalNotifications(application, ::scheduleNotificationTitle)
-    internal val scheduleResultNotifications = ScheduleResultNotifications(application)
+    internal val taskResultNotifications = TaskResultNotifications(application)
     private val scheduleOnboardingLock = Any()
     private val scheduleOnboardingPrefs by lazy {
         application.getSharedPreferences(SCHEDULE_ONBOARDING_PREFS, Context.MODE_PRIVATE)
@@ -287,11 +287,11 @@ class AppGraph(private val application: Application) {
             instructionsForWorkspace = data.projects::instructionsForWorkspace,
             projectRules = data.projects,
             projectGoals = data.projects,
-            onGoalEnded = { goal -> scheduleResultNotifications.notifyGoalEnded(goal) },
+            onGoalEnded = { goal -> taskResultNotifications.notifyGoalEnded(goal) },
             onTaskCompleted = { completed ->
                 val origin = completed.origin
                 if (origin is Origin.Scheduled) {
-                    scheduleResultNotifications.notifyCompleted(
+                    taskResultNotifications.notifyCompleted(
                         completed,
                         scheduleNotificationTitle(origin.scheduleId),
                     )

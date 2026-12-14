@@ -123,6 +123,10 @@ sealed class TaskEvent {
     abstract val taskId: String
     abstract val at: Long
 
+    /** The task of this event is over: it finished, failed or was cancelled. */
+    val isEnd: Boolean
+        get() = this is TaskFinished || this is TaskFailed || this is TaskCancelled
+
     val needsRecovery: Boolean
         get() = when (this) {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
@@ -395,6 +399,9 @@ sealed class TaskEvent {
     ) : TaskEvent() {
         /** The user blocked the tool in the project on this card (AD-32). */
         val isBlock: Boolean get() = decision == ApprovalResolution.DENIED && projectRule == ProjectRuleEffect.BLOCK
+
+        /** The user declined the call with a plain No: unlike a block, it ends the task. */
+        val isDecline: Boolean get() = decision == ApprovalResolution.DENIED && !isBlock
     }
 
     @Serializable

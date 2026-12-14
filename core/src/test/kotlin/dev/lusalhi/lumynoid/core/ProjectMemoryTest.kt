@@ -124,8 +124,8 @@ class ProjectNotesContextTest {
         assertEquals("a😀", ProjectMemoryText.cutBytes("a😀b", 5))
         assertEquals("a", ProjectMemoryText.cutBytes("a😀b", 4))
         assertEquals("é", ProjectMemoryText.cutBytes("éé", 3))
-        assertEquals("a", ProjectMemoryText.cutChars("a😀", 2))
-        assertEquals("a😀", ProjectMemoryText.cutChars("a😀", 3))
+        assertEquals("a", "a😀".cutChars(2))
+        assertEquals("a😀", "a😀".cutChars(3))
     }
 
     @Test

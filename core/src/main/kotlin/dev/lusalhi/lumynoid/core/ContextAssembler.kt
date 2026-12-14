@@ -303,9 +303,6 @@ class ContextAssembler private constructor(
         /** The limit of a model with no known one, and the most a limit that is not the user's can be (AD-30). */
         const val DEFAULT_CONTEXT_LIMIT = 400_000
 
-        /** The smallest context limit a request estimated at [estimatedTokens] still fits; the inverse of the `W - O` fit above. */
-        fun smallestLimitFor(estimatedTokens: Int): Int = ContextBudget.smallestWindowFor(estimatedTokens)
-
         /** The last compaction of the chat: what the model sees of the older part of it (AD-31). */
         private fun lastCompaction(history: List<TaskEvent>): TaskEvent.ContextCompacted? =
             history.lastOrNull { it is TaskEvent.ContextCompacted } as? TaskEvent.ContextCompacted

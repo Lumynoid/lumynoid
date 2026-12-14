@@ -320,7 +320,7 @@ internal class RoomProjectPort(
         val parsed = GoalStatus.fromWireName(status) ?: return null
         return ProjectGoal(
             id, projectId, text, conversationId, parsed, round, countFromRound,
-            GoalCause.entries.firstOrNull { it.wireName == cause }, reason,
+            GoalCause.fromWireName(cause), reason,
         )
     }
 

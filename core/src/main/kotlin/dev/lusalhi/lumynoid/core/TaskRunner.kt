@@ -1383,7 +1383,7 @@ class TaskRunner(
     suspend fun startGoal(projectId: String, text: String): GoalStart {
         val goals = checkNotNull(projectGoals) { "Goals unavailable" }
         val clean = text.trim()
-        if (clean.isEmpty() || clean.codePointCount(0, clean.length) > ProjectGoals.MAX_TEXT_CODE_POINTS) return GoalStart.Unavailable
+        if (clean.isEmpty() || ProjectGoals.isOverLimit(clean)) return GoalStart.Unavailable
         recovered.await()
         // The goal is stored and its round queued, or the caller is not cancelled halfway between the two.
         return withContext(NonCancellable) {
@@ -1726,7 +1726,7 @@ class TaskRunner(
         var resumed = waiting?.continuation
         if (waiting != null) {
             val resolution = waiting.resolution
-            val declined = resolution?.decision == ApprovalResolution.DENIED && !resolution.isBlock
+            val declined = resolution?.isDecline == true
             if (resolveWorkspace(task.request.conversationId) != task.workspace) {
                 return SliceResult.Failed(if (declined) FailureReason.APPROVAL_DENIED else FailureReason.TOOL_DENIED)
             }
@@ -1755,8 +1755,7 @@ class TaskRunner(
                 val failure = (reply.terminal as? LlmChunk.Failed)?.error
                 // The router ran out of calls during this reply: the task gets its last answer, not a failure (AD-26).
                 if (failure == LlmError.BudgetExhausted) return finalReply(task, prompt)
-                val refusedAsTooLong = failure is LlmError.ContextOverflow || failure == LlmError.ContextLimitExceeded
-                if (refusedAsTooLong && !compactedAfterRefusal && reply.text.isEmpty() && reply.fragments == null) {
+                if (failure.isTooLong && !compactedAfterRefusal && reply.text.isEmpty() && reply.fragments == null) {
                     compactedAfterRefusal = true
                     // Nothing was streamed. Whatever the router already tried, one summary may make the request fit (AD-30, AD-31).
                     if (compact(task, prompt, forced = true)) continue
@@ -1897,8 +1896,7 @@ class TaskRunner(
         val reply = readReply(task, plan.request, instruction, attempts = task.maxLlmCalls - task.llmCalls - 1, streams = false)
         val failure = (reply.terminal as? LlmChunk.Failed)?.error
         if (failure != null) {
-            val refusedAsTooLong = failure is LlmError.ContextOverflow || failure == LlmError.ContextLimitExceeded
-            return if (refusedAsTooLong && windowOf(task) < window) Summarized.REFUSED_AS_TOO_LONG else Summarized.FAILED
+            return if (failure.isTooLong && windowOf(task) < window) Summarized.REFUSED_AS_TOO_LONG else Summarized.FAILED
         }
         val done = reply.terminal as? LlmChunk.Done ?: return Summarized.FAILED
         if (reply.text.isBlank()) return Summarized.FAILED
@@ -2206,15 +2204,12 @@ class TaskRunner(
         call.name + "\u0000" + (parseToolArguments(call.argsJson)?.canonical() ?: call.argsJson)
 
     /**
-     * No skill runtime exists, and `skill_install` is the runner's own (AD-21): a provider can never expose either name. The
-     * runner's install tool is built for this task's conversation, so it only ever sees that conversation's plan.
+     * No skill runtime exists, and the tools of [RUNNER_TOOLS] are the runner's own (AD-21): a provider can never expose one of
+     * their names. The runner's install tool is built for this task's conversation, so it only ever sees that conversation's plan.
      */
     private fun registryFor(task: Task): Map<String, ToolRegistry.Entry> {
         val snapshot = tools.snapshot(task.context, task.request)
-        val provided = snapshot.filterKeys {
-            it != SKILL_INSTALL && it != SKILL_RUN && it != MEMORY_UPDATE && it != GOAL_PROPOSE && it != GOAL_UPDATE &&
-                it != SCHEDULE_REPORT && it != CANVAS_SHOW
-        }
+        val provided = snapshot.filterKeys { it !in RUNNER_TOOLS }
         val own = listOfNotNull<Tool>(installTool(task), memoryTool(task), scheduleReportTool(task), canvasTool(task)) + goalTools(task)
         if (own.isEmpty()) return provided
         // Sorted again with the runner's own tools in place, so the request and the prompt list one order.
@@ -2437,6 +2432,9 @@ class TaskRunner(
         const val SKILL_INSTALL = SkillInstallTool.NAME
         const val SKILL_RUN = "skill_run"
         const val SKILL_INSTALL_PLAN = "skill_install_plan"
+
+        /** The tools only the runner supplies: a provider can never expose one of these names. */
+        val RUNNER_TOOLS = setOf(SKILL_INSTALL, SKILL_RUN, MEMORY_UPDATE, GOAL_PROPOSE, GOAL_UPDATE, SCHEDULE_REPORT, CANVAS_SHOW)
         const val GOAL_CAS_ATTEMPTS = 16
         private val IDLE_OR_LIMIT = setOf(GoalCause.NO_TOOL_CALLS, GoalCause.ROUND_LIMIT)
 
@@ -2493,6 +2491,10 @@ class TaskRunner(
         )
     }
 }
+
+/** The provider refused the request as too long: it said so, or the request did not fit the limit the router knows (AD-30). */
+private val LlmError?.isTooLong: Boolean
+    get() = this is LlmError.ContextOverflow || this == LlmError.ContextLimitExceeded
 
 /** The arguments with every object's keys in order, so the same call in another key order compares equal. */
 private fun JsonElement.canonical(): String = when (this) {

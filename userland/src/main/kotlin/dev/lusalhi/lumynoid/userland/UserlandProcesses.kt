@@ -63,6 +63,9 @@ internal fun readLimited(input: InputStream, limit: OutputLimit): String {
 
 internal fun Byte.isUtf8Continuation() = toInt() and 0xC0 == 0x80
 
+/** The most bytes of a UTF-8 character after its first. */
+internal const val MAX_CONTINUATION = 3
+
 /** [length], less a final character of [bytes] that is cut off before its last byte. */
 internal fun completeUtf8Length(bytes: ByteArray, length: Int): Int {
     var lead = length - 1

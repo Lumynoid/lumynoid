@@ -198,7 +198,7 @@ internal fun goalStartFailureRes(result: GoalStart?): Int? = when (result) {
 /** True when [draft] may be started: some text and at most the limit, counted in code points. */
 internal fun goalDraftValid(draft: String): Boolean {
     val clean = draft.trim()
-    return clean.isNotEmpty() && clean.codePointCount(0, clean.length) <= ProjectGoals.MAX_TEXT_CODE_POINTS
+    return clean.isNotEmpty() && !ProjectGoals.isOverLimit(clean)
 }
 
 /** The full-screen goal editor. Start stays disabled over the limit; the editor stays open with the reason when the goal cannot start. */
@@ -212,8 +212,9 @@ internal fun GoalEditor(
     var draft by remember { mutableStateOf("") }
     var starting by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Int?>(null) }
-    val count = draft.trim().let { it.codePointCount(0, it.length) }
-    val overLimit = count > ProjectGoals.MAX_TEXT_CODE_POINTS
+    val clean = draft.trim()
+    val count = clean.codePointCount(0, clean.length)
+    val overLimit = ProjectGoals.isOverLimit(clean)
     BackHandler(enabled = !starting, onBack = onClose)
 
     Column(

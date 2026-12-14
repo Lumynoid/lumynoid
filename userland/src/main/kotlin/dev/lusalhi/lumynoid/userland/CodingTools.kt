@@ -109,7 +109,7 @@ internal class CodingTools(
 
         private fun isProtectedWrite(args: JsonObject): Boolean {
             if (protection == null || (operation != Operation.CREATE && operation != Operation.REPLACE)) return false
-            val path = (args["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
+            val path = args["path"]?.stringOrNull() ?: return false
             val components = CodingWorkspace.pathComponents(CodingWorkspace.relativePath(path)) ?: return false
             return components.size == 1 && MemoryFile.fromName(components[0]) != null
         }
@@ -120,8 +120,8 @@ internal class CodingTools(
             }
             for (key in operation.integers.keys) (args[key] as? JsonPrimitive)?.let { put(key, JsonPrimitive(it.content)) }
             // A refused path stays as the model wrote it, so the log shows what was asked.
-            val path = (args["path"] as? JsonPrimitive)?.takeIf { it.isString && valid("path", it.content) }
-            if (path != null) put("path", JsonPrimitive(CodingWorkspace.relativePath(path.content)))
+            val path = args["path"]?.stringOrNull()?.takeIf { valid("path", it) }
+            if (path != null) put("path", JsonPrimitive(CodingWorkspace.relativePath(path)))
         })
 
         override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
@@ -231,9 +231,6 @@ internal class CodingTools(
         const val LIMIT = "limit"
 
         const val MAX_READ = ToolOutputLimits.FILE_READ_BYTES.toLong()
-
-        /** The most bytes of a UTF-8 character after its first. */
-        const val MAX_CONTINUATION = 3
 
         val SHA256 = Regex("[0-9a-fA-F]{64}")
 

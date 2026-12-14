@@ -8,7 +8,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.nio.charset.CharacterCodingException
 
 /** The name of the agent's tool that proposes a project goal (AD-35). */
 internal const val GOAL_PROPOSE = "goal_propose"
@@ -69,7 +68,7 @@ internal object GoalDecision {
         if (own.any { it is TaskEvent.TaskCancelled }) return GoalStep.End(GoalStatus.PAUSED, GoalCause.CANCELLED)
         val resolutions = own.filterIsInstance<TaskEvent.ApprovalResolved>()
         // A block on a card refuses one call and the task goes on; only a plain decline pauses the goal.
-        if (resolutions.any { it.decision == ApprovalResolution.DENIED && !it.isBlock }) {
+        if (resolutions.any { it.isDecline }) {
             return GoalStep.End(GoalStatus.PAUSED, GoalCause.APPROVAL_DECLINED)
         }
         if (resolutions.any { it.decision == ApprovalResolution.EXPIRED }) {
@@ -148,7 +147,7 @@ internal class GoalProposeTool(
 
     override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
         val text = textOf(args)
-        if (text == null || problem(args) != null) return ToolOutcome(DENIED_NOW, succeeded = false)
+        if (text == null || problem(args) != null) return ToolOutcome(ARGUMENTS_DO_NOT_FIT, succeeded = false)
         // Once the goal is stored the result must be recorded, so a Stop during the write does not lose it.
         val created = withContext(NonCancellable) {
             try {
@@ -175,22 +174,14 @@ internal class GoalProposeTool(
         }
     }
 
-    private fun textOf(args: JsonObject): String? = (args["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+    private fun textOf(args: JsonObject): String? = args["text"].stringOrNull()?.trim()
 
     private fun problem(args: JsonObject): String? {
         if (args.keys != setOf("text")) return "the arguments must be exactly text."
         val text = textOf(args) ?: return "text must be a string."
-        try {
-            text.encodeToByteArray(throwOnInvalidSequence = true)
-        } catch (_: CharacterCodingException) {
-            return "text is not valid text."
-        }
+        if (text.utf8OrNull() == null) return "text is not valid text."
         if (text.isEmpty()) return "text is empty."
-        return if (text.codePointCount(0, text.length) > ProjectGoals.MAX_TEXT_CODE_POINTS) "text is too long." else null
-    }
-
-    private companion object {
-        const val DENIED_NOW = "This call was not run: its arguments do not fit this tool."
+        return if (ProjectGoals.isOverLimit(text)) "text is too long." else null
     }
 }
 
@@ -237,30 +228,26 @@ internal class GoalUpdateTool : Tool {
     override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
         val status = statusOf(args)
         val reason = reasonOf(args)
-        if (status == null || reason == null || problem(args) != null) return ToolOutcome(DENIED_NOW, succeeded = false)
+        if (status == null || reason == null || problem(args) != null) return ToolOutcome(ARGUMENTS_DO_NOT_FIT, succeeded = false)
         return ToolOutcome(
             "Recorded: the goal will be marked ${status.wireName} when this round ends. Write your final answer for this round now.",
             succeeded = true, effect = GoalReport(status, reason),
         )
     }
 
-    private fun statusOf(args: JsonObject): GoalStatus? = when ((args["status"] as? JsonPrimitive)?.takeIf { it.isString }?.content) {
+    private fun statusOf(args: JsonObject): GoalStatus? = when (args["status"].stringOrNull()) {
         DONE -> GoalStatus.DONE
         BLOCKED -> GoalStatus.BLOCKED
         else -> null
     }
 
-    private fun reasonOf(args: JsonObject): String? = (args["reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    private fun reasonOf(args: JsonObject): String? = args["reason"].stringOrNull()
 
     private fun problem(args: JsonObject): String? {
         if (args.keys != setOf("status", "reason")) return "the arguments must be exactly status and reason."
         if (statusOf(args) == null) return "status must be done or blocked."
         val reason = reasonOf(args) ?: return "reason must be a string."
-        try {
-            reason.encodeToByteArray(throwOnInvalidSequence = true)
-        } catch (_: CharacterCodingException) {
-            return "reason is not valid text."
-        }
+        if (reason.utf8OrNull() == null) return "reason is not valid text."
         if (reason.isBlank()) return "reason is empty."
         return if (reason.length > ProjectGoals.MAX_REASON_CHARS) "reason is too long." else null
     }
@@ -268,6 +255,5 @@ internal class GoalUpdateTool : Tool {
     private companion object {
         const val DONE = "done"
         const val BLOCKED = "blocked"
-        const val DENIED_NOW = "This call was not run: its arguments do not fit this tool."
     }
 }

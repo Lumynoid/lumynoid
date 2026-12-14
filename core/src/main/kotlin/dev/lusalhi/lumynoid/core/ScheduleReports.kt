@@ -7,7 +7,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.nio.charset.CharacterCodingException
 
 /** The name of the agent's tool that says what a scheduled run found, in scheduled runs only (AD-34). */
 internal const val SCHEDULE_REPORT = "schedule_report"
@@ -64,9 +63,7 @@ object ScheduleRuns {
                 failureReason = (end as? TaskEvent.TaskFailed)?.reason,
                 cancelled = end is TaskEvent.TaskCancelled,
                 // As the runner counts it: a Block on a card refuses one call and is not a decline.
-                approvalDeclined = own.any {
-                    it is TaskEvent.ApprovalResolved && it.decision == ApprovalResolution.DENIED && !it.isBlock
-                },
+                approvalDeclined = own.any { it is TaskEvent.ApprovalResolved && it.isDecline },
                 silent = isSilent(log, end.taskId),
             ),
             report = own.filterIsInstance<TaskEvent.ScheduleReported>().lastOrNull(),
@@ -85,9 +82,6 @@ object ScheduleRuns {
     }
 
     private val TaskEvent.UserMessage.scheduleId: String? get() = (origin as? Origin.Scheduled)?.scheduleId
-
-    private val TaskEvent.isEnd: Boolean
-        get() = this is TaskEvent.TaskFinished || this is TaskEvent.TaskFailed || this is TaskEvent.TaskCancelled
 }
 
 /**
@@ -133,7 +127,7 @@ internal class ScheduleReportTool : Tool {
         val outcome = outcomeOf(args)
         val summary = summaryOf(args)
         if (outcome == null || summary == null || problem(args) != null) {
-            return ToolOutcome("This call was not run: its arguments do not fit this tool.", succeeded = false)
+            return ToolOutcome(ARGUMENTS_DO_NOT_FIT, succeeded = false)
         }
         return ToolOutcome(
             "Recorded: ${outcome.wireName}. Write your final answer now.", succeeded = true, effect = ScheduleReport(outcome, summary),
@@ -141,21 +135,17 @@ internal class ScheduleReportTool : Tool {
     }
 
     private fun outcomeOf(args: JsonObject): ScheduleOutcome? {
-        val name = (args["outcome"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val name = args["outcome"].stringOrNull()
         return ScheduleOutcome.entries.firstOrNull { it.wireName == name }
     }
 
-    private fun summaryOf(args: JsonObject): String? = (args["summary"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+    private fun summaryOf(args: JsonObject): String? = args["summary"].stringOrNull()?.trim()
 
     private fun problem(args: JsonObject): String? {
         if (args.keys != setOf("outcome", "summary")) return "the arguments must be exactly outcome and summary."
         if (outcomeOf(args) == null) return "outcome must be changed, unchanged or action_needed."
         val summary = summaryOf(args) ?: return "summary must be a string."
-        try {
-            summary.encodeToByteArray(throwOnInvalidSequence = true)
-        } catch (_: CharacterCodingException) {
-            return "summary is not valid text."
-        }
+        if (summary.utf8OrNull() == null) return "summary is not valid text."
         if (summary.isEmpty()) return "summary is empty."
         return if (summary.length > MAX_SUMMARY_CHARS) "summary is too long." else null
     }

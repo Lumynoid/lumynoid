@@ -1,7 +1,6 @@
 package dev.lusalhi.lumynoid.app
 
 import android.app.Activity
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -151,8 +150,8 @@ internal fun goalNotificationTitleRes(status: GoalStatus): Int = when (status) {
 internal fun goalNotificationBody(goal: ProjectGoal): String? =
     (goal.reason?.takeIf { it.isNotBlank() } ?: goal.text).let(::resultPreview).takeIf { it.isNotBlank() }
 
-/** Posts `task_result` notifications for completed scheduled tasks and hands off the target chat in-process (AD-10). */
-internal class ScheduleResultNotifications(private val context: Context) {
+/** Posts `task_result` notifications for completed scheduled tasks and ended goals, and hands off the target chat in-process (AD-10). */
+internal class TaskResultNotifications(private val context: Context) {
     private val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
 
     @Volatile
@@ -171,56 +170,6 @@ internal class ScheduleResultNotifications(private val context: Context) {
     /** Posts nothing for a run that found nothing new (AD-34); its result is in the conversation and under Scheduled tasks. */
     fun notifyCompleted(completed: CompletedTask, title: String? = null) {
         if (completed.origin !is Origin.Scheduled || completed.silent) return
-        createChannel()
-        if (!manager.areNotificationsEnabled()) return
-        if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
-        val notification = buildNotification(completed, title)
-        try {
-            manager.notify(completed.taskId, NOTIFICATION_ID, notification)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Could not post scheduled task result notification", e)
-        }
-    }
-
-    /** One notification when a goal is done, blocked, paused by a problem or at its limit; a tap opens the goal's chat (AD-35). */
-    fun notifyGoalEnded(goal: ProjectGoal) {
-        if (goal.status == GoalStatus.ACTIVE || goal.status == GoalStatus.STOPPED) return
-        createChannel()
-        if (!manager.areNotificationsEnabled()) return
-        if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
-        val intent = Intent(context, ResultLinkActivity::class.java)
-            .setIdentifier("goal:${goal.id}")
-            .putExtra(EXTRA_CONVERSATION_ID, goal.conversationId)
-        val open = PendingIntent.getActivity(
-            context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val body = goalNotificationBody(goal) ?: context.getString(R.string.notification_goal_open)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_task)
-            .setContentTitle(context.getString(goalNotificationTitleRes(goal.status)))
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setAutoCancel(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setContentIntent(open)
-            .build()
-        try {
-            manager.notify("goal:${goal.id}", NOTIFICATION_ID, notification)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Could not post goal notification", e)
-        }
-    }
-
-    private fun buildNotification(completed: CompletedTask, title: String?): Notification {
-        val intent = Intent(context, ResultLinkActivity::class.java)
-            .setIdentifier(completed.taskId)
-            .putExtra(EXTRA_CONVERSATION_ID, completed.conversationId)
-        val open = PendingIntent.getActivity(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
         val kind = scheduleResultKind(completed)
         val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
         val contentTitle = if (cleanTitle != null) {
@@ -232,21 +181,47 @@ internal class ScheduleResultNotifications(private val context: Context) {
             is ScheduleResultBody.Preview -> resolved.text
             is ScheduleResultBody.Resource -> context.getString(resolved.resId)
         }
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        post(completed.taskId, completed.conversationId, contentTitle, body)
+    }
+
+    /** One notification when a goal is done, blocked, paused by a problem or at its limit; a tap opens the goal's chat (AD-35). */
+    fun notifyGoalEnded(goal: ProjectGoal) {
+        if (goal.status == GoalStatus.ACTIVE || goal.status == GoalStatus.STOPPED) return
+        val body = goalNotificationBody(goal) ?: context.getString(R.string.notification_goal_open)
+        post("goal:${goal.id}", goal.conversationId, context.getString(goalNotificationTitleRes(goal.status)), body)
+    }
+
+    /** Posts one notification unless notifications or this channel are off. [tag] tells it from the others and names its intent. */
+    private fun post(tag: String, conversationId: String, title: String, body: String) {
+        createChannel()
+        if (!manager.areNotificationsEnabled()) return
+        if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
+        val intent = Intent(context, ResultLinkActivity::class.java)
+            .setIdentifier(tag)
+            .putExtra(EXTRA_CONVERSATION_ID, conversationId)
+        val open = PendingIntent.getActivity(
+            context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_task)
-            .setContentTitle(contentTitle)
+            .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .build()
+        try {
+            manager.notify(tag, NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Could not post task result notification", e)
+        }
     }
 
     companion object {
         const val CHANNEL_ID = "task_result"
         const val NOTIFICATION_ID = 3
-        private const val TAG = "ScheduleResultNotif"
+        private const val TAG = "TaskResultNotif"
     }
 }
 
@@ -257,7 +232,7 @@ class ResultLinkActivity : Activity() {
         val conversationId = intent.getStringExtra(EXTRA_CONVERSATION_ID)
         if (!conversationId.isNullOrBlank()) {
             val graph = (application as LumynoidApp).graph
-            graph.scheduleResultNotifications.openedConversationId = conversationId
+            graph.taskResultNotifications.openedConversationId = conversationId
         }
         startActivity(
             Intent(this, MainActivity::class.java)

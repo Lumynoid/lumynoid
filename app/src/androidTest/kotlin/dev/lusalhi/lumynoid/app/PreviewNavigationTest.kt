@@ -124,9 +124,15 @@ class PreviewNavigationTest {
                 clipboard.clearPrimaryClip()
             }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            await("Log")
-            tap("Log")
-            await(app.getString(R.string.action_log_title))
+            tap(app.getString(R.string.chat_more))
+            tap(app.getString(R.string.action_log_title))
+            // The menu item has the same label, so wait for the subtitle only the log screen shows.
+            await(
+                app.getString(
+                    R.string.action_log_subtitle, "Offline preview fixture",
+                    app.resources.getQuantityString(R.plurals.action_log_count, 1, 1),
+                ),
+            )
             tap(app.getString(R.string.tool_create_file))
             await(app.getString(R.string.tool_field_output))
             tap("index.html")

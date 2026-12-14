@@ -24,8 +24,9 @@ import java.nio.file.attribute.BasicFileAttributes
 internal const val CODING_FILE_LIMIT = 256 * 1024
 
 /**
- * The one lock of every write the app makes into a workspace on its own (the file tools, the attachments and the files of large
- * outputs), so a name checked free is still free when it is taken. It cannot hold back a program a command started.
+ * The one lock of every write the app makes into a workspace on its own (the file tools, the attachments, the files of large
+ * outputs, the project notes) and of deleting a project's workspace, so a name checked free is still free when it is taken. It
+ * cannot hold back a program a command started.
  */
 internal object WorkspaceWriteLock {
     val mutex = Mutex()

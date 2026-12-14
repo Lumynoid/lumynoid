@@ -165,8 +165,7 @@ internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): Lis
 internal fun continueOffer(events: List<TaskEvent>): String? {
     val last = events.lastOrNull { it is TaskEvent.UserMessage }?.taskId ?: return null
     val ofTask = events.filter { it.taskId == last }
-    val ended = ofTask.any { it is TaskEvent.TaskFinished || it is TaskEvent.TaskFailed || it is TaskEvent.TaskCancelled }
-    return last.takeIf { ended && ofTask.any { it is TaskEvent.BudgetReached } }
+    return last.takeIf { ofTask.any { it.isEnd } && ofTask.any { it is TaskEvent.BudgetReached } }
 }
 
 /** Why a requested call never produced a result of its own. */

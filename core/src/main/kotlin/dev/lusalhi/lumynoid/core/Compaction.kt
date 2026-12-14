@@ -45,8 +45,6 @@ internal object Compaction {
     fun clip(text: String, limitTokens: Int): String {
         val limit = limitTokens.toLong() * ContextBudget.CHARS_PER_TOKEN
         if (text.length <= limit) return text
-        var end = limit.toInt()
-        if (end > 0 && text[end - 1].isHighSurrogate()) end--
-        return text.substring(0, end).trimEnd() + CUT_NOTE
+        return text.cutChars(limit.toInt()).trimEnd() + CUT_NOTE
     }
 }

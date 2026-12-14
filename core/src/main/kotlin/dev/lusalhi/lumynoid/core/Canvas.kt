@@ -11,7 +11,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.nio.charset.CharacterCodingException
 import kotlin.coroutines.cancellation.CancellationException
 
 /** The name of the agent's tool that shows an interactive page in the chat (AD-36). */
@@ -76,7 +75,7 @@ object CanvasAnswer {
     }
 
     private fun cleanText(value: JsonElement): JsonPrimitive? =
-        (value as? JsonPrimitive)?.takeIf { it.isString }?.let { JsonPrimitive(it.content.withoutHidden().ifBlank { "" }) }
+        value.stringOrNull()?.let { JsonPrimitive(it.withoutHidden().ifBlank { "" }) }
 
     private fun literal(value: JsonElement): JsonPrimitive? = (value as? JsonPrimitive)?.takeIf { !it.isString }
 
@@ -214,7 +213,7 @@ internal class CanvasShowTool : Tool {
 
     override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
         val canvas = read(args) as? Read.Canvas
-            ?: return ToolOutcome("This call was not run: its arguments do not fit this tool.", succeeded = false)
+            ?: return ToolOutcome(ARGUMENTS_DO_NOT_FIT, succeeded = false)
         val next = if (canvas.effect.expects.isEmpty()) {
             "It cannot send anything back."
         } else {
@@ -235,16 +234,12 @@ internal class CanvasShowTool : Tool {
         if (!args.keys.containsAll(setOf("title", "html")) || args.keys.any { it !in setOf("title", "html", "expects") }) {
             return Read.Problem("the arguments must be title, html and, if needed, expects.")
         }
-        val title = args["title"].text()?.trim() ?: return Read.Problem("title must be a string.")
+        val title = args["title"].stringOrNull()?.trim() ?: return Read.Problem("title must be a string.")
         if (title.isEmpty() || title.length > MAX_TITLE_CHARS || !title.isPlainLine()) {
             return Read.Problem("title must be one line of 1 to $MAX_TITLE_CHARS characters.")
         }
-        val html = args["html"].text() ?: return Read.Problem("html must be a string.")
-        val bytes = try {
-            html.encodeToByteArray(throwOnInvalidSequence = true).size
-        } catch (_: CharacterCodingException) {
-            return Read.Problem("html is not valid text.")
-        }
+        val html = args["html"].stringOrNull() ?: return Read.Problem("html must be a string.")
+        val bytes = html.utf8OrNull()?.size ?: return Read.Problem("html is not valid text.")
         if (html.isBlank()) return Read.Problem("html is empty.")
         if (bytes > MAX_HTML_BYTES) return Read.Problem("html is $bytes bytes, over the limit of $MAX_HTML_BYTES (24 KiB).")
         val list = args["expects"] ?: return Read.Canvas(CanvasShow(title, html, emptyList()))
@@ -266,18 +261,16 @@ internal class CanvasShowTool : Tool {
 
     private fun field(item: JsonElement): CanvasField? {
         if (item !is JsonObject || item.keys.any { it !in setOf("name", "type", "options") }) return null
-        val name = item["name"].text()?.takeIf(FIELD_NAME::matches) ?: return null
-        val type = item["type"].text().let { wire -> CanvasFieldType.entries.firstOrNull { it.wireName == wire } } ?: return null
+        val name = item["name"].stringOrNull()?.takeIf(FIELD_NAME::matches) ?: return null
+        val type = item["type"].stringOrNull().let { wire -> CanvasFieldType.entries.firstOrNull { it.wireName == wire } } ?: return null
         val given = item["options"] ?: JsonArray(emptyList())
-        val options = (given as? JsonArray)?.map { it.text() ?: return null } ?: return null
+        val options = (given as? JsonArray)?.map { it.stringOrNull() ?: return null } ?: return null
         if (type != CanvasFieldType.ENUM) return if (options.isEmpty()) CanvasField(name, type) else null
         if (options.size !in 1..MAX_OPTIONS || options.distinct().size < options.size) return null
         // An option with a hidden character could never be chosen: the answer is cleaned before it is compared.
         if (options.any { it.isBlank() || it.length > MAX_OPTION_CHARS || !it.isPlainLine() }) return null
         return CanvasField(name, type, options)
     }
-
-    private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private fun String.isPlainLine() = '\n' !in this && '\t' !in this && withoutHidden() == this
 

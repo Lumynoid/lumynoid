@@ -119,7 +119,7 @@ internal class ProjectMemoryFiles(
                 return MemoryFileState.Unusable(MemoryRefusal.NOT_REGULAR)
             }
             val size = attributes.size()
-            if (size > CODING_FILE_LIMIT) {
+            if (size > ProjectMemoryLimits.FILE_BYTES) {
                 val part = workspace.readPart(path, 0, ProjectMemoryLimits.NOTE_BYTES, MAX_CONTINUATION)
                 val head = part.bytes.copyOf(completeUtf8Length(part.bytes, part.bytes.size))
                 return try {
@@ -139,10 +139,5 @@ internal class ProjectMemoryFiles(
         } catch (_: CodingReject) {
             return MemoryFileState.Unusable(MemoryRefusal.UNREADABLE)
         }
-    }
-
-    private companion object {
-        /** The most bytes of a UTF-8 character after its first. */
-        const val MAX_CONTINUATION = 3
     }
 }

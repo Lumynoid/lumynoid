@@ -151,7 +151,7 @@ internal fun SkillsScreen(
         }
     }
     removing?.let { id ->
-        DeleteSheet(
+        ConfirmSheet(
             title = stringResource(R.string.skills_remove_title, id),
             body = stringResource(R.string.skills_remove_body),
             confirm = stringResource(R.string.skills_remove),

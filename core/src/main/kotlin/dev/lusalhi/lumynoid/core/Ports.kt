@@ -418,6 +418,9 @@ object ProjectGoals {
     /** The most Unicode code points of a goal's text. */
     const val MAX_TEXT_CODE_POINTS = 2_000
 
+    /** True when [text] has more than [MAX_TEXT_CODE_POINTS] code points. The caller trims it first and says what to do about it. */
+    fun isOverLimit(text: String): Boolean = text.codePointCount(0, text.length) > MAX_TEXT_CODE_POINTS
+
     /** The most characters of the reason in `goal_update`. */
     const val MAX_REASON_CHARS = 1_000
 }

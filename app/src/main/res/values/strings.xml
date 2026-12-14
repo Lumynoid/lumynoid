@@ -337,8 +337,6 @@
     <string name="provider_save">Save</string>
     <string name="provider_cancel">Cancel</string>
     <string name="provider_back">Back</string>
-    <string name="provider_key_hint">You can create a key in your %1$s account, in its API keys section.</string>
-    <string name="provider_key_hint_custom">Paste the API key your provider gave you.</string>
     <string name="provider_connect">Connect and start</string>
     <string name="provider_save_anyway">Save anyway</string>
     <string name="provider_missing_base_url">Enter the base URL.</string>
