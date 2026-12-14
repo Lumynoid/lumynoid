@@ -144,6 +144,12 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier) {
             markdownState = state,
             colors = markdownColor(text = textColor, codeBackground = tokens.fill, inlineCodeBackground = tokens.fill),
             typography = markdownTypography(
+                h1 = headingStyle(22, 28),
+                h2 = headingStyle(20, 26),
+                h3 = headingStyle(18, 24),
+                h4 = headingStyle(16, 24),
+                h5 = headingStyle(16, 24),
+                h6 = headingStyle(16, 24),
                 textLink = TextLinkStyles(style = linkStyle),
                 code = LumynoidTheme.mono.copy(fontSize = 12.5.sp, lineHeight = 19.sp),
                 inlineCode = MaterialTheme.typography.bodyLarge.copy(
@@ -161,6 +167,11 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier) {
         LinkDialog(url = url, platformHandler = platformHandler, onDismiss = { pendingUrl = null })
     }
 }
+
+/** A heading in a reply: a step above its body text. The library's own sizes, up to 57 sp, are made for whole pages. */
+@Composable
+private fun headingStyle(size: Int, lineHeight: Int): TextStyle =
+    MaterialTheme.typography.bodyLarge.copy(fontSize = size.sp, lineHeight = lineHeight.sp, fontWeight = FontWeight.SemiBold)
 
 /** The library cuts the last content line off a fence that has no closing ```, so the end is found here. */
 @Composable
