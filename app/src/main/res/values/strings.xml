@@ -691,8 +691,11 @@
     <string name="form_unreadable">This form cannot be shown.</string>
     <string name="form_from">From form</string>
     <string name="form_from_named">From form · %1$s</string>
-    <string name="form_error_number">Enter a number.</string>
-    <string name="form_error_range">Choose a value within the allowed range.</string>
+    <string name="form_error_number">Enter a number without a thousands separator, such as 25000 or 2.5.</string>
+    <string name="form_error_between">Choose a value from %1$s to %2$s.</string>
+    <string name="form_error_min">Choose %1$s or later.</string>
+    <string name="form_error_max">Choose %1$s or earlier.</string>
+    <string name="form_clear">Clear</string>
     <string name="form_choose">Choose</string>
     <string name="form_type_hint">You can also type your answer in the chat instead.</string>
     <string name="canvas_value_empty">Empty</string>

@@ -1,5 +1,6 @@
 package dev.lusalhi.lumynoid.app
 
+import dev.lusalhi.lumynoid.core.CanvasSend
 import dev.lusalhi.lumynoid.core.FormAnswer
 import dev.lusalhi.lumynoid.core.FormChoice
 import dev.lusalhi.lumynoid.core.FormCheck
@@ -18,6 +19,23 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
+/** Where the send of a form's answer stands. The view model keeps it, so it outlives the row and a rotation. */
+internal enum class FormSendState {
+    SENDING,
+    SENT,
+    GONE,
+    NOT_SENT,
+    ;
+
+    companion object {
+        fun of(result: CanvasSend): FormSendState = when (result) {
+            CanvasSend.SENT, CanvasSend.ALREADY_SENT -> SENT
+            CanvasSend.GONE -> GONE
+            CanvasSend.INVALID, CanvasSend.FAILED -> NOT_SENT
+        }
+    }
+}
+
 /** What is wrong with the value of one input, as the form says it under the field. */
 internal enum class FormFieldError { NUMBER, RANGE }
 
@@ -27,6 +45,9 @@ internal enum class FormFieldError { NUMBER, RANGE }
  * boxes nobody touched cannot be sent (AD-37).
  */
 internal object FormDraft {
+    /** `1,000` or `25.000`: a thousand to one reader and a decimal to another, so the user has to write it without the separator. */
+    private val MAYBE_THOUSANDS = Regex("""[+-]?[1-9]\d{0,2}[.,]\d{3}""")
+
     /** The values the form starts with. */
     fun initial(spec: FormSpec): JsonObject = JsonObject(
         buildMap {
@@ -67,7 +88,13 @@ internal object FormDraft {
         val text = (draft[input.name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
         if (text.isEmpty()) return null
         return when (input) {
-            is FormTextField -> if (input.kind == FormTextKind.NUMBER && text.asFormNumber() == null) FormFieldError.NUMBER else null
+            is FormTextField -> when {
+                input.kind != FormTextKind.NUMBER -> null
+                text.asFormNumber() == null -> FormFieldError.NUMBER
+                // A value the form started with has a point by its format, so it can only be a decimal.
+                MAYBE_THOUSANDS.matches(text) && text != input.initial -> FormFieldError.NUMBER
+                else -> null
+            }
             is FormDateTime -> if (FormDates.problem(text, input) != null) FormFieldError.RANGE else null
             else -> null
         }

@@ -482,3 +482,13 @@ private class ChunkedOutput(private val text: String, private val ends: IntArray
 }
 
 internal const val OUTPUT_CHUNK_CHARS = 4_096
+
+/**
+ * The index of the form the user is being asked to fill in, or -1: the last one, not answered and with no later message of the user.
+ * The chat keeps its place there, so a reply that is still being written does not move the fields.
+ */
+internal fun openFormIndex(rows: List<ChatRow>): Int {
+    val index = rows.indexOfLast { it is ChatRow.Form || it is ChatRow.Event && it.event is TaskEvent.UserMessage }
+    val form = rows.getOrNull(index) as? ChatRow.Form
+    return if (form != null && !form.answered) index else -1
+}

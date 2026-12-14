@@ -346,7 +346,12 @@ object FormSpecs {
                     is JsonObject -> {
                         val value = option["value"].stringOrNull()
                             ?: refuse("${c.named}: every option needs a value (a string).")
-                        FormOption(line(c, "option label", option["label"].stringOrNull() ?: value), line(c, "option value", value))
+                        val optionLabel = when (val label = option["label"]) {
+                            null, JsonNull -> value
+                            else -> label.stringOrNull()
+                                ?: refuse("${c.named}: an option label must be a plain string. Bindings with @path or @call are not available.")
+                        }
+                        FormOption(line(c, "option label", optionLabel), line(c, "option value", value))
                     }
                     else -> option.stringOrNull()?.let { FormOption(line(c, "option", it), it) }
                         ?: refuse("${c.named}: every option must be {\"label\": ..., \"value\": ...}.")
@@ -389,13 +394,18 @@ object FormSpecs {
         }
 
         private fun dateTime(c: Raw, name: String, label: String, preset: JsonElement?): FormDateTime {
-            fun flag(key: String): Boolean? = (c.json[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.let { it == "true" }
+            fun given(key: String): JsonElement? = c.json[key]?.takeIf { it != JsonNull }
+            fun flag(key: String): Boolean? {
+                val given = given(key) ?: return null
+                return (given as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: refuse("${c.named}: $key must be true or false.")
+            }
             val time = flag("enableTime") == true
             val date = flag("enableDate") ?: !time
             if (!date && !time) refuse("${c.named}: enableDate and enableTime are both off.")
             fun bound(key: String): String? {
-                val value = c.json[key].stringOrNull() ?: return null
-                if (!FormDates.fits(value, date, time)) {
+                val given = given(key) ?: return null
+                val value = given.stringOrNull()
+                if (value == null || !FormDates.fits(value, date, time)) {
                     refuse("${c.named}: $key must be ${format(date, time)}.")
                 }
                 return value

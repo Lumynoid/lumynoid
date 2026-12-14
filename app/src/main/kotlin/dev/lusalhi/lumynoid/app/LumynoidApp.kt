@@ -17,9 +17,11 @@ import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
 import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.CanvasAnswers
+import dev.lusalhi.lumynoid.core.CanvasSend
 import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
+import dev.lusalhi.lumynoid.core.FormAnswers
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectMemoryPort
 import dev.lusalhi.lumynoid.core.ProviderAdminPort
@@ -48,6 +50,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -322,6 +325,17 @@ class AppGraph(private val application: Application) {
     internal val canvasAnswers: CanvasAnswers by lazy {
         CanvasAnswers(find = data::canvas, release = data::releaseRunKey, submit = { request, runKey -> runner.submit(request, runKey) })
     }
+
+    private val formAnswers: FormAnswers by lazy {
+        FormAnswers(find = data::form, release = data::releaseRunKey, submit = { request, runKey -> runner.submit(request, runKey) })
+    }
+
+    /**
+     * Sends the answer of a form (AD-37). It runs in the scope of the process: leaving the screen must not stop it between storing the
+     * message and queuing its task.
+     */
+    internal suspend fun sendForm(formId: String, json: String): CanvasSend =
+        agentScope.async { formAnswers.send(formId, json) }.await()
 
     private suspend fun scheduleNotificationTitle(scheduleId: String): String? = try {
         data.scheduledTasks.get(scheduleId)?.prompt?.let(ConversationTitle::from)

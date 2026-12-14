@@ -19,7 +19,6 @@ import dev.lusalhi.lumynoid.core.AttachmentLimits
 import dev.lusalhi.lumynoid.core.StagedAttachment
 import dev.lusalhi.lumynoid.core.BackgroundProcess
 import dev.lusalhi.lumynoid.core.BackgroundProcessPort
-import dev.lusalhi.lumynoid.core.CanvasSend
 import dev.lusalhi.lumynoid.core.ContinueTask
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.LiveAnswer
@@ -27,7 +26,6 @@ import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.MemoryFile
 import dev.lusalhi.lumynoid.core.MemoryFileState
 import dev.lusalhi.lumynoid.core.MemoryRefusal
-import dev.lusalhi.lumynoid.core.FormAnswers
 import dev.lusalhi.lumynoid.core.GoalStart
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
@@ -64,6 +62,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
@@ -1270,18 +1269,24 @@ class ChatViewModel internal constructor(
         viewModelScope.launch(graph.io) { runCatching { graph.attachmentStaging.delete(file) } }
     }
 
-    /** Sends the answer of the form [formId] and tells what became of it. The conversation comes from the form's stored event (AD-37). */
-    fun sendForm(formId: String, json: String, onResult: (CanvasSend) -> Unit) {
-        viewModelScope.launch { onResult(formAnswers.send(formId, json)) }
-    }
+    /** Where the send of each form stands, by form ID. A form nobody sent has no entry. */
+    private val _formSends = MutableStateFlow<Map<String, FormSendState>>(emptyMap())
+    internal val formSends: StateFlow<Map<String, FormSendState>> = _formSends.asStateFlow()
 
-    /** One instance, so its lock keeps two taps on Send from storing two answers. */
-    private val formAnswers by lazy {
-        FormAnswers(
-            find = graph.data::form,
-            release = graph.data::releaseRunKey,
-            submit = { request, runKey -> agent.runner.filterNotNull().first().submit(request, runKey) },
-        )
+    /** Sends the answer of the form [formId]; [formSends] tells what became of it. The conversation comes from the form's stored event (AD-37). */
+    fun sendForm(formId: String, json: String) {
+        if (_formSends.value[formId] == FormSendState.SENDING) return
+        // Without a provider no turn could run, and the one answer would be used up.
+        if (!providerConfigured.value) {
+            _formSends.update { it + (formId to FormSendState.NOT_SENT) }
+            return
+        }
+        _formSends.update { it + (formId to FormSendState.SENDING) }
+        viewModelScope.launch {
+            agent.runner.filterNotNull().first()
+            val result = graph.sendForm(formId, json)
+            _formSends.update { it + (formId to FormSendState.of(result)) }
+        }
     }
 
     /** The Continue button: a new task that starts from the one that stopped at its limit. A double tap finds the run key taken. */

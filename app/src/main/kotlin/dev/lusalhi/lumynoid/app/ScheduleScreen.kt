@@ -88,8 +88,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
@@ -1012,7 +1010,7 @@ private fun ScheduleTimingFields(
         when (selectedKind) {
             ScheduleKind.ONCE -> {
                 val date = remember(selectedDateTime) {
-                    selectedDateTime.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.getDefault()))
+                    Formatters.formatDate(selectedDateTime.toLocalDate())
                 }
                 PickerField(
                     label = stringResource(R.string.schedule_date_label),

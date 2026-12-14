@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.format.DateFormat
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -29,11 +30,14 @@ internal object Formatters {
     }
 
     internal fun formatDateTime(dateTime: ZonedDateTime, is24Hour: Boolean, locale: Locale): String {
-        val date = dateTime.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+        val date = formatDate(dateTime.toLocalDate(), locale)
         val timePattern = if (is24Hour) "HH:mm" else "h:mm a"
         val time = dateTime.format(DateTimeFormatter.ofPattern(timePattern, locale))
         return "$date · $time"
     }
+
+    fun formatDate(date: LocalDate, locale: Locale = Locale.getDefault()): String =
+        date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
 
     fun formatTime(context: Context, hour: Int, minute: Int): String =
         formatTime(hour, minute, DateFormat.is24HourFormat(context), Locale.getDefault())

@@ -1,5 +1,7 @@
 package dev.lusalhi.lumynoid.app
 
+import dev.lusalhi.lumynoid.core.CanvasSend
+import dev.lusalhi.lumynoid.core.FormDateTime
 import dev.lusalhi.lumynoid.core.FormRead
 import dev.lusalhi.lumynoid.core.FormSpec
 import dev.lusalhi.lumynoid.core.FormSpecs
@@ -15,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /** The form rows of the chat, the draft behind Send and the labels of an answer (AD-37). */
 class FormUiTest {
@@ -106,20 +109,64 @@ class FormUiTest {
 
     @Test
     fun anAnswerIsShownUnderTheLabelsOfTheForm() {
-        val lines = formLines(spec, """{"db":["pg"],"tags":["b","r"],"people":"2","agree":true}""")
+        val lines = formLines(spec, """{"db":["pg"],"tags":["b","r"],"people":"2","agree":true,"when":"2026-12-14"}""", false, Locale.US)
         assertEquals(
             listOf(
                 CanvasLine("Database", CanvasValue.Text("Postgres")),
                 CanvasLine("Extras", CanvasValue.Text("• Backup\n• Replica")),
                 CanvasLine("People", CanvasValue.Text("2")),
                 CanvasLine("I agree", CanvasValue.Flag(true)),
+                CanvasLine("When", CanvasValue.Text("Dec 14, 2026")),
             ),
             lines,
         )
-        assertNull(formLines(spec, "not json"))
+        assertNull(formLines(spec, "not json", false, Locale.US))
         // Without the form the stored names are all there is.
-        assertEquals(listOf("db"), formLines(null, """{"db":["pg"]}""")?.map { it.name })
-        assertEquals(spec, formSpecOf(shown)?.let { spec }) // the form is read from its stored event
+        assertEquals(listOf("db"), formLines(null, """{"db":["pg"]}""", false, Locale.US)?.map { it.name })
+        // The form is read from its stored event.
+        assertEquals(spec.nodes, formSpecOf(shown)?.nodes)
+        assertEquals(spec.inputs, formSpecOf(shown)?.inputs)
+    }
+
+    @Test
+    fun datesAreShownAsTheUserReadsThem() {
+        fun field(date: Boolean, time: Boolean) = FormDateTime("d", "d", "D", date, time)
+        assertEquals("Dec 14, 2026 · 9:05 AM", formDateText(field(true, true), "2026-12-14T09:05", false, Locale.US))
+        assertEquals("21:30", formDateText(field(false, true), "21:30", true, Locale.US))
+        assertEquals("soon", formDateText(field(true, false), "soon", true, Locale.US))
+    }
+
+    @Test
+    fun aNumberThatMayHaveAThousandsSeparatorIsNotSent() {
+        val people = spec.inputs[3]
+        for (unclear in listOf("1,000", "1.000", "25.000", "-25,000")) {
+            val typed = draft("people" to "\"$unclear\"")
+            assertEquals(unclear, FormFieldError.NUMBER, FormDraft.error(people, typed))
+            assertFalse(canSend(typed))
+        }
+        for (clear in listOf("1000", "12,5", "0.125", "1.25", "1.0005")) assertNull(clear, FormDraft.error(people, draft("people" to "\"$clear\"")))
+        // A number the form started with is a decimal, not a thousand.
+        val preset = (FormSpecs.read(components, Json.parseToJsonElement("""{"people":"3.141"}""")) as FormRead.Ok).spec
+        assertTrue(FormDraft.canSend(preset, FormDraft.initial(preset)))
+    }
+
+    @Test
+    fun theChatStaysAtAFormUntilItIsAnsweredOrTypedPast() {
+        val typed = TaskEvent.UserMessage("u", "t", 1L, Origin.User, "set up")
+        val reply = TaskEvent.AssistantMessage("a", "t", 3L, "Pick one above.")
+        fun index(vararg events: TaskEvent) = openFormIndex(chatRows(events.toList()))
+        assertEquals(-1, index(typed, reply))
+        assertEquals(1, index(typed, shown, reply))
+        assertEquals(-1, index(typed, shown, reply, TaskEvent.UserMessage("u2", "t2", 4L, Origin.Form("f"), """{"db":["pg"]}""")))
+        assertEquals(-1, index(typed, shown, reply, TaskEvent.UserMessage("u2", "t2", 4L, Origin.User, "Postgres")))
+    }
+
+    @Test
+    fun everySendResultHasAState() {
+        assertEquals(FormSendState.SENT, FormSendState.of(CanvasSend.ALREADY_SENT))
+        assertEquals(FormSendState.GONE, FormSendState.of(CanvasSend.GONE))
+        assertEquals(FormSendState.NOT_SENT, FormSendState.of(CanvasSend.INVALID))
+        assertEquals(FormSendState.NOT_SENT, FormSendState.of(CanvasSend.FAILED))
     }
 
     @Test

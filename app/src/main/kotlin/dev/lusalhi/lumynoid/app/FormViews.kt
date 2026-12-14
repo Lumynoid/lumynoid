@@ -38,11 +38,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import dev.lusalhi.lumynoid.core.CanvasSend
 import dev.lusalhi.lumynoid.core.FormCheck
 import dev.lusalhi.lumynoid.core.FormChoice
 import dev.lusalhi.lumynoid.core.FormColumn
 import dev.lusalhi.lumynoid.core.FormDateTime
+import dev.lusalhi.lumynoid.core.FormDates
 import dev.lusalhi.lumynoid.core.FormNode
 import dev.lusalhi.lumynoid.core.FormRead
 import dev.lusalhi.lumynoid.core.FormSpec
@@ -58,9 +58,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.Locale
 
 /** The spec of a stored form, or null when its JSON can no longer be read (AD-37). Everything on screen is drawn from this and nothing else. */
@@ -72,7 +71,7 @@ internal fun formSpecOf(event: TaskEvent.FormShown): FormSpec? =
  * wrote is plain text inside native controls. The user sends it once with the app's Send; unsent choices survive scrolling and rotation.
  */
 @Composable
-internal fun FormCard(row: ChatRow.Form, onSend: (String, String, (CanvasSend) -> Unit) -> Unit) {
+internal fun FormCard(row: ChatRow.Form, send: FormSendState?, onSend: (formId: String, json: String) -> Unit) {
     val colors = LumynoidTheme.colors
     val shape = LumynoidShapes.card
     val spec = remember(row.event) { formSpecOf(row.event) }
@@ -88,21 +87,20 @@ internal fun FormCard(row: ChatRow.Form, onSend: (String, String, (CanvasSend) -
         if (spec == null) {
             InfoLine(R.drawable.ic_lucide_info, stringResource(R.string.form_unreadable))
         } else {
-            FormBody(row, spec, onSend)
+            FormBody(row, spec, send, onSend)
         }
     }
 }
 
 @Composable
-private fun FormBody(row: ChatRow.Form, spec: FormSpec, onSend: (String, String, (CanvasSend) -> Unit) -> Unit) {
+private fun FormBody(row: ChatRow.Form, spec: FormSpec, send: FormSendState?, onSend: (formId: String, json: String) -> Unit) {
     val colors = LumynoidTheme.colors
     // Saved as text: the draft is kept while the row is scrolled away and across a rotation.
     var saved by rememberSaveable(row.event.id) { mutableStateOf(FormDraft.initial(spec).toString()) }
     val draft = remember(saved) { FormDraft.decode(saved) }
-    var sending by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<CanvasSend?>(null) }
-    val answered = row.answered || result == CanvasSend.SENT || result == CanvasSend.ALREADY_SENT
-    val gone = result == CanvasSend.GONE
+    val sending = send == FormSendState.SENDING
+    val answered = row.answered || send == FormSendState.SENT
+    val gone = send == FormSendState.GONE
     val locked = answered || gone || sending
     val values = row.answer ?: draft
     val canSend = !locked && FormDraft.canSend(spec, values)
@@ -116,20 +114,13 @@ private fun FormBody(row: ChatRow.Form, spec: FormSpec, onSend: (String, String,
         answered -> InfoLine(R.drawable.ic_lucide_check, stringResource(R.string.form_sent))
         gone -> InfoLine(R.drawable.ic_lucide_info, stringResource(R.string.form_gone))
         else -> {
-            if (result == CanvasSend.FAILED || result == CanvasSend.INVALID) {
+            if (send == FormSendState.NOT_SENT) {
                 Text(stringResource(R.string.form_not_sent), style = MaterialTheme.typography.bodySmall, color = colors.error)
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
                 PrimaryButton(
                     text = stringResource(if (sending) R.string.form_sending else R.string.form_send),
-                    onClick = {
-                        sending = true
-                        result = null
-                        onSend(row.event.id, FormDraft.answer(spec, values).toString()) {
-                            sending = false
-                            result = it
-                        }
-                    },
+                    onClick = { onSend(row.event.id, FormDraft.answer(spec, values).toString()) },
                     enabled = canSend,
                 )
             }
@@ -275,8 +266,8 @@ private fun FormChoiceView(node: FormChoice, values: JsonObject, enabled: Boolea
 
 @Composable
 private fun FormDateTimeView(node: FormDateTime, values: JsonObject, enabled: Boolean, onChange: (String, JsonElement?) -> Unit) {
-    val colors = LumynoidTheme.colors
     val context = LocalContext.current
+    val is24Hour = DateFormat.is24HourFormat(context)
     val value = FormDraft.text(values, node.name)
     // 0: closed, 1: the date dialog, 2: the time dialog. A date picked first waits for its time.
     var step by rememberSaveable { mutableIntStateOf(0) }
@@ -306,7 +297,7 @@ private fun FormDateTimeView(node: FormDateTime, values: JsonObject, enabled: Bo
         ScheduleTimePickerDialog(
             initialHour = valueTime?.substringBefore(':')?.toIntOrNull() ?: 9,
             initialMinute = valueTime?.substringAfter(':')?.toIntOrNull() ?: 0,
-            is24Hour = DateFormat.is24HourFormat(context),
+            is24Hour = is24Hour,
             onDismiss = { step = 0 },
             onConfirm = { hour, minute ->
                 step = 0
@@ -315,13 +306,15 @@ private fun FormDateTimeView(node: FormDateTime, values: JsonObject, enabled: Bo
             },
         )
     }
-    val shown = if (value.isEmpty()) {
-        stringResource(R.string.form_choose)
-    } else {
-        listOfNotNull(
-            valueDate?.let { runCatching { LocalDate.parse(it).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.getDefault())) }.getOrNull() },
-            valueTime?.let { Formatters.formatTime(context, it.substringBefore(':').toInt(), it.substringAfter(':').toInt()) },
-        ).joinToString(" · ").ifEmpty { value }
+    fun readable(text: String) = formDateText(node, text, is24Hour, Locale.getDefault())
+    val shown = if (value.isEmpty()) stringResource(R.string.form_choose) else readable(value)
+    val min = node.min?.let(::readable)
+    val max = node.max?.let(::readable)
+    val errorText = when {
+        FormDraft.error(node, values) == null -> null
+        min != null && max != null -> stringResource(R.string.form_error_between, min, max)
+        min != null -> stringResource(R.string.form_error_min, min)
+        else -> stringResource(R.string.form_error_max, max.orEmpty())
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PickerField(
@@ -330,11 +323,22 @@ private fun FormDateTimeView(node: FormDateTime, values: JsonObject, enabled: Bo
             value = shown,
             onClick = { step = if (node.date) 1 else 2 },
             enabled = enabled,
+            errorText = errorText,
         )
-        if (FormDraft.error(node, values) != null) {
-            Text(stringResource(R.string.form_error_range), style = MaterialTheme.typography.labelSmall, color = colors.error)
-        }
+        if (enabled && value.isNotEmpty()) SmallPill(stringResource(R.string.form_clear), onClick = { onChange(node.name, null) })
     }
+}
+
+/** [value] of a date field as the user reads it, or as it is when it is not in the field's format. */
+internal fun formDateText(field: FormDateTime, value: String, is24Hour: Boolean, locale: Locale): String {
+    if (!FormDates.fits(value, field.date, field.time)) return value
+    val date = if (field.date) Formatters.formatDate(LocalDate.parse(value.substringBefore('T')), locale) else null
+    val time = if (field.time) {
+        LocalTime.parse(value.substringAfter('T')).let { Formatters.formatTime(it.hour, it.minute, is24Hour, locale) }
+    } else {
+        null
+    }
+    return listOfNotNull(date, time).joinToString(" · ")
 }
 
 /** An answer the user sent from a form: labelled, so it never looks like something they typed (AD-23, AD-37). It shows the labels the form had. */
@@ -352,19 +356,23 @@ internal fun FormAnswerBubble(event: TaskEvent.UserMessage, form: TaskEvent.Form
                         color = colors.text3,
                     )
                 }
-                val lines = remember(event.id, form) { formLines(form?.let(::formSpecOf), event.text) }
+                val is24Hour = DateFormat.is24HourFormat(LocalContext.current)
+                val lines = remember(event.id, form, is24Hour) { formLines(form?.let(::formSpecOf), event.text, is24Hour, Locale.getDefault()) }
                 if (lines == null) Text(event.text, style = MaterialTheme.typography.bodyLarge) else CanvasLines(lines)
             }
         }
     }
 }
 
-/** The values of a stored form answer under the labels of the form: the label of an input, and the labels of the options chosen. */
-internal fun formLines(spec: FormSpec?, text: String): List<CanvasLine>? {
+/** The values of a stored form answer as the form showed them: the labels of its inputs and of the options chosen, and readable dates. */
+internal fun formLines(spec: FormSpec?, text: String, is24Hour: Boolean, locale: Locale): List<CanvasLine>? {
     val answer = parseToolArguments(text) ?: return null
     if (spec == null) return canvasLines(answer)
     return spec.inputs.mapNotNull { input ->
         val value = answer[input.name] ?: return@mapNotNull null
+        if (input is FormDateTime && value is JsonPrimitive) {
+            return@mapNotNull CanvasLine(input.label, CanvasValue.Text(formDateText(input, value.content, is24Hour, locale)))
+        }
         if (input !is FormChoice) return@mapNotNull CanvasLine(input.label, canvasValue(value))
         val labels = (value as? JsonArray).orEmpty().map { item ->
             val chosen = (item as? JsonPrimitive)?.content

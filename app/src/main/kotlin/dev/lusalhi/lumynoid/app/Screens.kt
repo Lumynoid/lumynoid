@@ -82,7 +82,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
-import dev.lusalhi.lumynoid.core.CanvasSend
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
@@ -157,8 +156,9 @@ internal fun ChatScreen(
     onOpenArtifact: (ArtifactIdentity) -> Unit,
     /** Opens the page of a canvas, by the ID of its event (AD-36). */
     onOpenCanvas: (String) -> Unit = {},
-    /** Sends the answer of a form by the ID of its event and tells what became of it (AD-37). */
-    onSendForm: (String, String, (CanvasSend) -> Unit) -> Unit = { _, _, done -> done(CanvasSend.FAILED) },
+    /** Sends the answer of a form by the ID of its event (AD-37); [formSends] tells what became of it. */
+    onSendForm: (formId: String, json: String) -> Unit = { _, _ -> },
+    formSends: Map<String, FormSendState> = emptyMap(),
     /** Approval ids whose setup sheet was already offered. The caller keeps them across screens. */
     shownSetupSheetIds: List<String> = emptyList(),
     onSetupSheetShown: (String) -> Unit = {},
@@ -243,8 +243,12 @@ internal fun ChatScreen(
             listState.scrollToItem(focusIndex)
         }
     }
-    LaunchedEffect(state.conversationId, itemCount, liveText.length, focus) {
-        if (focus == null && itemCount > 0) listState.scrollToItem(itemCount - 1)
+    val openFormIndex = remember(rows) { openFormIndex(rows) }
+    LaunchedEffect(state.conversationId, rows.getOrNull(openFormIndex)?.key, focus) {
+        if (focus == null && openFormIndex >= 0) listState.scrollToItem(openFormIndex)
+    }
+    LaunchedEffect(state.conversationId, itemCount, liveText.length, focus, openFormIndex) {
+        if (focus == null && itemCount > 0 && openFormIndex < 0) listState.scrollToItem(itemCount - 1)
     }
     // A card is saved a moment before it can be answered, and only then shows its buttons: follow that growth too.
     val openCard = rows.lastOrNull { it is ChatRow.Approval && it.canDecide(state.approvalDeadlines[it.event.id], now) }?.key
@@ -312,7 +316,7 @@ internal fun ChatScreen(
                                     row.event, row.canvasTitle, row.form, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog,
                                 )
                                 is ChatRow.Canvas -> CanvasCard(row, onOpenCanvas)
-                                is ChatRow.Form -> FormCard(row, onSendForm)
+                                is ChatRow.Form -> FormCard(row, formSends[row.event.id], onSendForm)
                                 is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
                                 is ChatRow.ImagesLeftOut -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_images_left_out))
                                 is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact, memory)

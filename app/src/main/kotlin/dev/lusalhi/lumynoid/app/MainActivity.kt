@@ -210,6 +210,7 @@ internal fun Screens(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val processLog by viewModel.processLog.collectAsStateWithLifecycle()
+    val formSends by viewModel.formSends.collectAsStateWithLifecycle()
     val scheduleRuns by viewModel.scheduleRuns.collectAsStateWithLifecycle()
     val projectRules by viewModel.projectRules.collectAsStateWithLifecycle()
     val projectMemory by viewModel.projectMemory.collectAsStateWithLifecycle()
@@ -292,6 +293,7 @@ internal fun Screens(
                                 onOpenArtifact = openArtifact,
                                 onOpenCanvas = { canvasId -> context.startActivity(CanvasActivity.intent(context, canvasId)) },
                                 onSendForm = viewModel::sendForm,
+                                formSends = formSends,
                                 shownSetupSheetIds = shownSetupSheets,
                                 onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
                                 processLog = processLog,

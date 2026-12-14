@@ -851,6 +851,7 @@ internal fun PickerField(
     modifier: Modifier = Modifier,
     trailingText: String? = null,
     enabled: Boolean = true,
+    errorText: String? = null,
 ) {
     val colors = LumynoidTheme.colors
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -860,8 +861,9 @@ internal fun PickerField(
                 .fillMaxWidth()
                 .height(52.dp)
                 .clip(LumynoidShapes.card)
-                .border(1.dp, colors.borderStrong, LumynoidShapes.card)
+                .border(1.dp, if (errorText == null) colors.borderStrong else colors.error, LumynoidShapes.card)
                 .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+                .then(if (errorText != null) Modifier.semantics { error(errorText) } else Modifier)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -879,6 +881,7 @@ internal fun PickerField(
                 Text(trailingText, style = MaterialTheme.typography.bodySmall, color = colors.text3, maxLines = 1)
             }
         }
+        if (errorText != null) Text(errorText, style = MaterialTheme.typography.labelSmall, color = colors.error)
     }
 }
 

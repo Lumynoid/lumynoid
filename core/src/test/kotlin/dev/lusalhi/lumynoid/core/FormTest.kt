@@ -105,6 +105,8 @@ class FormTest {
         assertIs<FormRead.Ok>(read("""[{"id":"c","component":"CheckBox","label":"C","value":{"path":"/c"}}]"""))
         // A2UI asks for no label on a picker or a date field; the name stands in.
         assertEquals("p", (spec("""[{"id":"p","component":"ChoicePicker","options":["a"],"value":{"@path":"/p"}}]""").inputs.single()).label)
+        val withTime = spec("""[{"id":"d","component":"DateTimeInput","enableDate":true,"enableTime":"true","min":null,"value":{"@path":"/d"}}]""")
+        assertEquals(true, (withTime.inputs.single() as FormDateTime).time)
         // A picker is single choice unless it says otherwise, as in A2UI.
         assertEquals(true, (spec(picker.replace("mutuallyExclusive", "multipleSelection").let { "[$it]" }).inputs.single() as FormChoice).multiple)
         assertEquals(false, (spec("""[{"id":"p","component":"ChoicePicker","label":"P","options":["a","b"],"value":{"@path":"/p"}}]""").inputs.single() as FormChoice).multiple)
@@ -144,6 +146,9 @@ class FormTest {
             """[{"id":"a","component":"TextField","label":{"@path":"/x"},"value":{"@path":"/a"}}]""" to "label",
             """[{"id":"a","component":"ChoicePicker","label":"A","value":{"@path":"/a"}}]""" to "options",
             """[{"id":"a","component":"ChoicePicker","label":"A","options":[],"value":{"@path":"/a"}}]""" to "options",
+            """[{"id":"a","component":"ChoicePicker","label":"A","options":[{"label":{"@path":"/x"},"value":"v"}],"value":{"@path":"/a"}}]""" to "option label",
+            """[{"id":"a","component":"DateTimeInput","label":"A","min":{"@path":"/x"},"value":{"@path":"/a"}}]""" to "min",
+            """[{"id":"a","component":"DateTimeInput","label":"A","enableTime":{"@path":"/x"},"value":{"@path":"/a"}}]""" to "enableTime",
             """[{"id":"a","component":"TextField","label":"A","variant":"obscured","value":{"@path":"/a"}}]""" to "passwords",
             """[{"id":"a","component":"TextField","label":"A","value":"literal"}]""" to "bound",
             """[{"id":"a","component":"TextField","label":"A","value":{"@path":"/a/b"}}]""" to "one level",
