@@ -101,8 +101,10 @@ internal fun FirstRunFlow(
             )
             OnboardingStep.SEARCH -> SearchStepScreen(webSearchSettings, back, forward)
             OnboardingStep.CHOOSE -> {
+                // Reads the form of now, not [form]: Compose sees every ::select as equal, so the rows keep the first one they got.
                 fun select(preset: ProviderPreset?) {
-                    if (step == target && preset?.id != form.presetId) viewModel.edit { it.forNewChoice(preset) }
+                    val current = viewModel.state.value.form ?: return
+                    if (step == target && preset?.id != current.presetId) viewModel.edit { it.forNewChoice(preset) }
                 }
                 ChooseProviderScreen(
                     form = form,
