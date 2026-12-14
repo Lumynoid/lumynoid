@@ -9,11 +9,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.scaleIn
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -750,37 +754,49 @@ internal fun <T> LumynoidSegmented(
     role: Role = Role.Tab,
 ) {
     val colors = LumynoidTheme.colors
-    Row(
-        modifier.fillMaxWidth().height(44.dp).background(colors.fill, LumynoidShapes.field).padding(3.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        for (option in options) {
-            val isSelected = option == selected
-            val segment by animateColorAsState(
-                if (isSelected) colors.bg else colors.bg.copy(alpha = 0f), LumynoidMotion.standard(), label = "segment",
-            )
-            val lift by animateDpAsState(if (isSelected) 1.dp else 0.dp, LumynoidMotion.standard(), label = "segment-lift")
-            val textColor by animateColorAsState(
-                if (isSelected) colors.text else colors.text2, LumynoidMotion.standard(), label = "segment-text",
-            )
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxSize()
-                    .shadow(lift, RoundedCornerShape(10.dp))
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(segment)
-                    .selectable(selected = isSelected, enabled = enabled, role = role) { onSelect(option) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label(option),
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                    ),
-                    color = textColor,
-                    maxLines = 1,
+    val gap = 3.dp
+    val segmentShape = RoundedCornerShape(10.dp)
+    // One opaque segment that slides. Fading a segment per option would show each shadow through its half-clear fill.
+    val position by animateFloatAsState(options.indexOf(selected).toFloat(), LumynoidMotion.standard(), label = "segment-position")
+    BoxWithConstraints(modifier.fillMaxWidth().height(44.dp).background(colors.fill, LumynoidShapes.field).padding(gap)) {
+        val step = (maxWidth + gap) / options.size
+        Box(
+            Modifier
+                .offset { IntOffset((step * position).roundToPx(), 0) }
+                .width(step - gap)
+                .fillMaxHeight()
+                .shadow(1.dp, segmentShape)
+                .background(colors.bg, segmentShape),
+        )
+        Row(Modifier.fillMaxSize().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            for (option in options) {
+                val isSelected = option == selected
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                val textColor by animateColorAsState(
+                    if (isSelected) colors.text else colors.text2, LumynoidMotion.standard(), label = "segment-text",
                 )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clip(segmentShape)
+                        .then(if (focused) Modifier.border(1.5.dp, colors.signal, segmentShape) else Modifier)
+                        // No ripple: it would grey the segment that just slid in. Keyboard focus gets a border instead.
+                        .selectable(
+                            selected = isSelected, interactionSource = interaction, indication = null, enabled = enabled, role = role,
+                        ) { onSelect(option) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label(option),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = textColor,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
