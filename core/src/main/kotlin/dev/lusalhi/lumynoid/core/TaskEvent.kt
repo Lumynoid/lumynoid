@@ -33,6 +33,14 @@ sealed interface Origin {
     @Serializable
     @SerialName("goal")
     data class Goal(val goalId: String, val round: Int) : Origin
+
+    /**
+     * The user sent the answer of the canvas [canvasId] (AD-36). Its text is the values as JSON: made by the canvas page and sent by the
+     * user's tap, so it is data and nothing in it counts as typed by the user (AD-8, AD-9).
+     */
+    @Serializable
+    @SerialName("canvas")
+    data class Canvas(val canvasId: String) : Origin
 }
 
 /**
@@ -120,7 +128,7 @@ sealed class TaskEvent {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
             is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
             is ProviderSwitched, is LlmUsage, is BudgetReached, is ContextLimitAdjusted, is ContextCompacted,
-            is ScheduleReported -> true
+            is ScheduleReported, is CanvasShown -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -280,6 +288,21 @@ sealed class TaskEvent {
         override val at: Long,
         val outcome: ScheduleOutcome,
         val summary: String,
+    ) : TaskEvent()
+
+    /**
+     * The agent showed an interactive page (AD-36). The [id] of this event names the canvas, and the page is only ever loaded from here,
+     * so it cannot change after it was shown. [expects] says what it may send back; empty for a page that only explains.
+     */
+    @Serializable
+    @SerialName("canvas_shown")
+    data class CanvasShown(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        val title: String,
+        val html: String,
+        val expects: List<CanvasField> = emptyList(),
     ) : TaskEvent()
 
     /** A previously requested call was denied when its risk was checked again. Older logs only; new denials are results. */

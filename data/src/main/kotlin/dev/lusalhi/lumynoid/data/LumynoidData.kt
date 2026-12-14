@@ -21,6 +21,7 @@ import dev.lusalhi.lumynoid.core.SkillCatalog
 import dev.lusalhi.lumynoid.core.SkillFolderPort
 import dev.lusalhi.lumynoid.core.SkillPlanPort
 import dev.lusalhi.lumynoid.core.SpillPort
+import dev.lusalhi.lumynoid.core.StoredCanvas
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSettings
@@ -108,6 +109,12 @@ class LumynoidData(
      * copy is missing the event has the excerpt, as [events] gives it.
      */
     suspend fun event(conversationId: String, eventId: String): TaskEvent? = eventRepository.event(conversationId, eventId)
+
+    /** A shown canvas by its ID alone; its conversation is the one it was stored in (AD-36). Reads only. */
+    suspend fun canvas(canvasId: String): StoredCanvas? = eventRepository.canvas(canvasId)
+
+    /** Frees the run key of a canvas answer whose message was never stored, so it can be sent again (AD-36). Main process only. */
+    suspend fun releaseRunKey(runKey: String) = eventRepository.releaseRunKey(runKey)
 
     /** True while [id] exists and has not been marked deleting (AD-16, AD-27). */
     suspend fun isProjectActive(id: String): Boolean = database.dao().isProjectActive(id)

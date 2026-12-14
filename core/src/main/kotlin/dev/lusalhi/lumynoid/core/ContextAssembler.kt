@@ -332,13 +332,16 @@ class ContextAssembler private constructor(
         /** The turns before [taskId] in order, with their events recorded, and the turn of [taskId]; user messages queued behind it are left out. */
         private fun turnsOf(history: List<TaskEvent>, taskId: String, images: Map<String, ByteArray>): Pair<List<ContextTurn>, ContextTurn> {
             val turns = linkedMapOf<String, ContextTurn>()
+            val canvasTitles = HashMap<String, String>()
             var reachedCurrent = false
             for (event in history) {
                 if (event is TaskEvent.UserMessage) {
                     if (reachedCurrent) continue
-                    turns.putIfAbsent(event.taskId, ContextTurn(event, images))
+                    val canvasTitle = (event.origin as? Origin.Canvas)?.let { canvasTitles[it.canvasId] }
+                    turns.putIfAbsent(event.taskId, ContextTurn(event, images, canvasTitle))
                     reachedCurrent = event.taskId == taskId
                 } else {
+                    if (event is TaskEvent.CanvasShown) canvasTitles[event.id] = event.title
                     turns[event.taskId]?.record(event)
                 }
             }
@@ -390,6 +393,8 @@ class ContextAssembler private constructor(
 internal class ContextTurn(
     private val user: TaskEvent.UserMessage,
     private val images: Map<String, ByteArray> = emptyMap(),
+    /** The title of the canvas this turn's message answers (AD-36). */
+    private val canvasTitle: String? = null,
 ) {
     val taskId: String get() = user.taskId
 
@@ -423,7 +428,8 @@ internal class ContextTurn(
     private val userRendered: LlmMessage by lazy(LazyThreadSafetyMode.NONE) {
         val slots = slotsOf(user)
         val sent = SentLine.of(user)
-        LlmMessage(Role.USER, user.text + AttachmentLine.of(user) + sent, slots = slots, tail = if (slots.isEmpty()) "" else sent)
+        val text = CanvasLabel.of(user, canvasTitle) + user.text + AttachmentLine.of(user) + sent
+        LlmMessage(Role.USER, text, slots = slots, tail = if (slots.isEmpty()) "" else sent)
     }
 
     /** App messages added before the first round; they are never covered. */

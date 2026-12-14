@@ -115,6 +115,8 @@ class TaskRunner(
     private val projectMemory: ProjectMemoryPort? = null,
     /** The goals of projects (AD-35). Without it there are no goals and no goal tools. */
     private val projectGoals: ProjectGoalPort? = null,
+    /** Whether this app can show canvases (AD-36). Without it there is no `canvas_show`. */
+    private val showsCanvases: Boolean = false,
     /**
      * Where [endGoalsForDeletion] waits for the cancelled rounds. A real dispatcher by default: the wait is for work on other
      * threads (stores, tools), which a skipped virtual clock would cut short.
@@ -2121,11 +2123,14 @@ class TaskRunner(
             val modelCallId = if (failedSearch == null && model != null) original.call.id else null
             val reminder = if (modelCallId == null) null else repeatReminder(task, original.call)
             lateinit var result: TaskEvent.ToolResult
+            val canvas = if (call.tool is CanvasShowTool) outcome.effect as? CanvasShow else null
             val recorded = withContext(NonCancellable) {
                 // The action already ran: a Stop during the file write must not lose its record.
                 val spillPath = if (modelCallId == null) null else spill(task, call.call.id, outcome)
                 result = TaskEvent.ToolResult(
-                    ids.next(), task.taskId, clock.nowMillis(), call.call.id, outcome,
+                    ids.next(), task.taskId, clock.nowMillis(), call.call.id,
+                    // The page is stored once, as its own event.
+                    if (canvas == null) outcome else outcome.copy(effect = null),
                     modelCallId = modelCallId,
                     viaConversationGrant = permission == PermissionSource.CONVERSATION,
                     permissionSource = permission,
@@ -2144,6 +2149,16 @@ class TaskRunner(
                         task,
                         TaskEvent.ScheduleReported(ids.next(), task.taskId, clock.nowMillis(), report.outcome, report.summary),
                     )
+                }
+                // The result says a canvas is in the chat, so a canvas that could not be stored ends the task (AD-36).
+                if (canvas != null && !tryAppendAudit(
+                        task,
+                        TaskEvent.CanvasShown(ids.next(), task.taskId, clock.nowMillis(), canvas.title, canvas.html, canvas.expects),
+                    )
+                ) {
+                    parkActiveTask(task)
+                    retryTerminalAudit(task, failedEvent(task, FailureReason.SERVER))
+                    return@withContext false
                 }
                 true
             }
@@ -2198,9 +2213,9 @@ class TaskRunner(
         val snapshot = tools.snapshot(task.context, task.request)
         val provided = snapshot.filterKeys {
             it != SKILL_INSTALL && it != SKILL_RUN && it != MEMORY_UPDATE && it != GOAL_PROPOSE && it != GOAL_UPDATE &&
-                it != SCHEDULE_REPORT
+                it != SCHEDULE_REPORT && it != CANVAS_SHOW
         }
-        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task), scheduleReportTool(task)) + goalTools(task)
+        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task), scheduleReportTool(task), canvasTool(task)) + goalTools(task)
         if (own.isEmpty()) return provided
         // Sorted again with the runner's own tools in place, so the request and the prompt list one order.
         return (provided + own.associate { it.name to ToolRegistry.Entry(ToolDefinition(it.name, it.description, it.inputSchema), it) })
@@ -2226,12 +2241,16 @@ class TaskRunner(
         return when (task.request.origin) {
             is Origin.Scheduled -> emptyList()
             is Origin.Goal -> listOf(GoalUpdateTool())
-            Origin.User, is Origin.Continue -> listOf(GoalProposeTool(goals, projectId, task.request.conversationId))
+            Origin.User, is Origin.Continue, is Origin.Canvas -> listOf(GoalProposeTool(goals, projectId, task.request.conversationId))
         }
     }
 
     /** `schedule_report` in scheduled runs and nowhere else (AD-34). A provider can never supply it. */
     private fun scheduleReportTool(task: Task): Tool? = if (task.request.origin is Origin.Scheduled) ScheduleReportTool() else null
+
+    /** `canvas_show` wherever the user may look at it: never in a scheduled run or a skill install (AD-36). A provider can never supply it. */
+    private fun canvasTool(task: Task): Tool? =
+        if (showsCanvases && task.request.origin !is Origin.Scheduled && task.skill == null) CanvasShowTool() else null
 
     private fun installTool(task: Task): SkillInstallTool? {
         val plans = skillPlans ?: return null

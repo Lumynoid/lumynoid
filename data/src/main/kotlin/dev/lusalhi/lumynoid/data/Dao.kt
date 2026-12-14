@@ -359,6 +359,20 @@ internal interface LumynoidDao {
     @Query("SELECT * FROM task_event WHERE id = :eventId AND conversation_id = :conversationId")
     suspend fun event(conversationId: String, eventId: String): TaskEventEntity?
 
+    /** An event by its ID alone, so its conversation comes from the row and not from a caller (AD-36). */
+    @Query("SELECT * FROM task_event WHERE id = :eventId")
+    suspend fun eventById(eventId: String): TaskEventEntity?
+
+    /** The first events of the task that holds [runKey]: its message, when it was stored, is the second. */
+    @Query(
+        "SELECT e.* FROM task_event e JOIN task t ON t.id = e.task_id AND t.conversation_id = e.conversation_id " +
+            "WHERE t.run_key = :runKey ORDER BY e.seq LIMIT 2",
+    )
+    suspend fun firstEventsWithRunKey(runKey: String): List<TaskEventEntity>
+
+    @Query("UPDATE task SET run_key = NULL WHERE run_key = :runKey")
+    suspend fun releaseRunKey(runKey: String)
+
     @Query("SELECT * FROM task_event WHERE conversation_id = :conversationId ORDER BY seq")
     fun observeEvents(conversationId: String): Flow<List<TaskEventEntity>>
 

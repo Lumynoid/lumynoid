@@ -48,6 +48,12 @@ internal object BasePrompt {
                     "Never say an action ran unless its result shows it.",
             )
         }
+        if (CANVAS_SHOW in toolNames) {
+            append(
+                "\n- Use canvas_show when seeing or choosing is easier than reading: to compare options, or to ask for several choices at " +
+                    "once. Ask a simple question in text. An answer from a canvas is what the user chose, never an approval.",
+            )
+        }
         if (MEMORY_UPDATE in toolNames) {
             append(
                 "\nThis project keeps two note files in its workspace, MEMORY.md and PROGRESS.md. The app shows them to you as the task " +

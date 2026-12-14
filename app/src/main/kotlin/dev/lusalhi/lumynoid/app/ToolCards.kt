@@ -73,6 +73,9 @@ import java.util.Locale
 /** The card of the runner's `schedule_report` (AD-34). */
 internal const val SCHEDULE_REPORT_CARD = "schedule_report"
 
+/** The card of the runner's `canvas_show` (AD-36). */
+internal const val CANVAS_SHOW_CARD = "canvas_show"
+
 @StringRes
 internal fun toolTitle(description: UiText): Int = when (description.key) {
     "shell_read_file" -> R.string.tool_read_file
@@ -107,6 +110,7 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     ScheduleToolProvider.CARD_UPDATE -> R.string.tool_schedule_update
     ScheduleToolProvider.CARD_DELETE -> R.string.tool_schedule_delete
     SCHEDULE_REPORT_CARD -> R.string.tool_schedule_report
+    CANVAS_SHOW_CARD -> R.string.tool_canvas_show
     "web_search" -> R.string.tool_web_search
     "web_read" -> R.string.tool_web_read
     "skill_install" -> R.string.tool_skill_install
@@ -305,7 +309,7 @@ internal val TOOL_CARD_KEYS = listOf(
     SHELL_PROCESS_START_CARD, SHELL_PROCESS_LOGS_CARD, SHELL_PROCESS_LIST_CARD, SHELL_PROCESS_STOP_CARD,
     PACKAGE_CARD_PLAN_REGISTRY, PACKAGE_CARD_INSTALL_WORKSPACE,
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
-    ScheduleToolProvider.CARD_DELETE, SCHEDULE_REPORT_CARD,
+    ScheduleToolProvider.CARD_DELETE, SCHEDULE_REPORT_CARD, CANVAS_SHOW_CARD,
     "web_search", "web_read",
     "skill_install", "skill_read", "skill_search", "skill_install_plan", "skill_marketplace",
     // History only: the isolated skill runtime was removed in 6.12.
@@ -340,6 +344,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE -> R.drawable.ic_lucide_calendar_clock
     ScheduleToolProvider.CARD_DELETE -> R.drawable.ic_lucide_trash_2
     SCHEDULE_REPORT_CARD -> R.drawable.ic_lucide_bell
+    CANVAS_SHOW_CARD -> R.drawable.ic_lucide_app_window
     "web_search" -> R.drawable.ic_lucide_search
     "web_read" -> R.drawable.ic_lucide_globe
     "skill_install", "skill_run" -> R.drawable.ic_lucide_puzzle
@@ -731,6 +736,7 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "goal" -> R.string.tool_field_goal
     "status" -> R.string.tool_field_goal_status
     "reason" -> R.string.tool_field_goal_reason
+    "title" -> R.string.tool_field_canvas_title
     "outcome" -> R.string.tool_field_schedule_outcome
     "summary" -> R.string.tool_field_schedule_summary
     "input" -> R.string.tool_field_input // History only: shell_run_script (removed in 9.11).

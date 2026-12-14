@@ -118,7 +118,7 @@ class ArtifactHtmlActivity : ComponentActivity() {
 
 // Older or incompatible Android builds may not enforce the manifest permission at process level.
 // Do not initialize a WebView if its host can create Internet sockets.
-private fun networkSocketsDenied(): Boolean =
+internal fun networkSocketsDenied(): Boolean =
     socketDenied(OsConstants.AF_INET) && socketDenied(OsConstants.AF_INET6)
 
 private fun socketDenied(family: Int): Boolean {

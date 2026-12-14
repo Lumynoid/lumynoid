@@ -187,7 +187,12 @@ internal fun ArtifactTextDialog(artifact: ArtifactIdentity, index: Int, onClose:
  * The X is labelled "Close" for screen readers.
  */
 @Composable
-internal fun PreviewTopBar(path: String, onClose: () -> Unit, action: @Composable () -> Unit = {}) {
+internal fun PreviewTopBar(
+    path: String,
+    onClose: () -> Unit,
+    title: Int = R.string.preview_title,
+    action: @Composable () -> Unit = {},
+) {
     val colors = LumynoidTheme.colors
     Row(
         Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 8.dp),
@@ -195,7 +200,7 @@ internal fun PreviewTopBar(path: String, onClose: () -> Unit, action: @Composabl
     ) {
         LumynoidIconButton(R.drawable.ic_lucide_x, stringResource(R.string.preview_close), onClose, iconSize = 22.dp)
         Column(Modifier.weight(1f).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(stringResource(R.string.preview_title), style = MaterialTheme.typography.titleLarge, color = colors.text)
+            Text(stringResource(title), style = MaterialTheme.typography.titleLarge, color = colors.text)
             Text(
                 path,
                 style = LumynoidTheme.mono.copy(fontSize = 12.sp),

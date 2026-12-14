@@ -211,13 +211,15 @@ class CrashReportTest {
         val doc = parse("src/main/AndroidManifest.xml")
         val providers = doc.getElementsByTagName("provider")
         val all = (0 until providers.length).map { providers.item(it) as Element }
-        // The only other provider is the nonexported answer of the local server preview (AD-29).
-        assertEquals(listOf(".LumynoidFileProvider", ".ServerPreviewProvider"), all.map { it.getAttribute("android:name") })
-        val preview = all[1]
-        assertEquals("\${applicationId}.serverpreview", preview.getAttribute("android:authorities"))
-        assertEquals("false", preview.getAttribute("android:exported"))
-        assertEquals("", preview.getAttribute("android:process"))
-        assertEquals("", preview.getAttribute("android:grantUriPermissions"))
+        // The only other providers are nonexported: the local server preview (AD-29) and the answer of a canvas (AD-36).
+        val internal = mapOf(".ServerPreviewProvider" to "\${applicationId}.serverpreview", ".CanvasAnswerProvider" to "\${applicationId}.canvas")
+        assertEquals(listOf(".LumynoidFileProvider") + internal.keys, all.map { it.getAttribute("android:name") })
+        for (provider in all.drop(1)) {
+            assertEquals(internal[provider.getAttribute("android:name")], provider.getAttribute("android:authorities"))
+            assertEquals("false", provider.getAttribute("android:exported"))
+            assertEquals("", provider.getAttribute("android:process"))
+            assertEquals("", provider.getAttribute("android:grantUriPermissions"))
+        }
         val p = all[0]
         // Never the AndroidX base class: AndroidX says declaring it directly crashes on some devices.
         assertEquals(".LumynoidFileProvider", p.getAttribute("android:name"))

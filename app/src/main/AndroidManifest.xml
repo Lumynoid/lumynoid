@@ -36,6 +36,13 @@
             android:process=":preview" />
 
         <activity
+            android:name=".CanvasActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
+            android:exported="false"
+            android:process=":preview"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".ServerPreviewActivity"
             android:exported="false"
             android:process=":serverpreview" />
@@ -90,6 +97,12 @@
         <provider
             android:name=".ServerPreviewProvider"
             android:authorities="${applicationId}.serverpreview"
+            android:exported="false" />
+
+        <!-- Takes one thing, from :preview, in the main process: the answer of a canvas (AD-36). -->
+        <provider
+            android:name=".CanvasAnswerProvider"
+            android:authorities="${applicationId}.canvas"
             android:exported="false" />
 
         <service

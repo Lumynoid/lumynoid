@@ -7,6 +7,9 @@ import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.Attachment
+import dev.lusalhi.lumynoid.core.CanvasAnswer
+import dev.lusalhi.lumynoid.core.CanvasField
+import dev.lusalhi.lumynoid.core.CanvasFieldType
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.CompletedTask
@@ -28,6 +31,7 @@ import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
 import dev.lusalhi.lumynoid.core.ScheduleOutcome
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SecretRef
+import dev.lusalhi.lumynoid.core.StoredCanvas
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskKind
@@ -769,6 +773,47 @@ class PersistenceTest {
         assertEquals(listOf(message, result, reached), events.history(c.id))
         // The notice is not terminal: a task that stops after it is still unfinished for recovery.
         assertEquals(listOf("t"), events.unfinishedTasks().map { it.taskId })
+        db.close()
+    }
+
+    @Test
+    fun aCanvasIsFoundByItsIdWithItsOwnChatAndKnowsWhetherItWasAnswered() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val port = conversationPort(db.dao())
+        val events = repository(db.dao())
+        val c = port.create("x")
+        val other = port.create("y")
+        for ((task, chat) in listOf("t" to c, "o" to other)) {
+            events.createTask(task, TaskRequest(Origin.User, chat.id, "go"), 1L, workspaceId = null)
+        }
+        val expects = listOf(CanvasField("plan", CanvasFieldType.ENUM, listOf("A", "B")))
+        val shown = TaskEvent.CanvasShown("canvas", "t", 2L, "Plans", "<p>" + "x".repeat(24_000) + "</p>", expects)
+        events.append(c.id, shown)
+        events.append(other.id, TaskEvent.TaskQueued("plain", "o", 2L))
+
+        assertEquals(StoredCanvas(c.id, shown, answered = false), events.canvas("canvas"))
+        assertNull(events.canvas("plain"))
+        assertNull(events.canvas("missing"))
+        assertTrue("t" in events.unfinishedTasks().map { it.taskId })
+        assertTrue(runCatching { events.append("gone", shown.copy(id = "canvas2")) }.isFailure)
+
+        // One answer per canvas, and it is still known after the app starts again.
+        val answer = TaskRequest(Origin.Canvas("canvas"), c.id, "{}", runKey = CanvasAnswer.runKey("canvas"))
+        assertTrue(events.createTask("a", answer, 3L, workspaceId = null))
+        assertFalse(events.createTask("a2", answer, 4L, workspaceId = null))
+        // Every character is escaped twice in the row, the most an answer can take.
+        val largest = "{" + "\\\"".repeat(CanvasAnswer.MAX_BYTES / 2) + "}"
+        // The key without its message is no answer; freeing it lets the next try through.
+        events.append(c.id, TaskEvent.TaskQueued("q", "a", 3L))
+        assertEquals(false, events.canvas("canvas")?.answered)
+        events.releaseRunKey(CanvasAnswer.runKey("canvas"))
+        assertTrue(events.createTask("a3", answer, 5L, workspaceId = null))
+        events.append(c.id, TaskEvent.TaskQueued("q3", "a3", 5L))
+        events.append(c.id, TaskEvent.UserMessage("m3", "a3", 5L, Origin.Canvas("canvas"), largest))
+        assertEquals(true, repository(db.dao()).canvas("canvas")?.answered)
+
+        port.delete(c.id)
+        assertNull(events.canvas("canvas"))
         db.close()
     }
 

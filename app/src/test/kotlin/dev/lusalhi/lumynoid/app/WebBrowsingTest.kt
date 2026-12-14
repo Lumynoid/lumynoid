@@ -21,13 +21,16 @@ import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.Origin
+import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
 import dev.lusalhi.lumynoid.core.TaskKind
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.TaskRunner
+import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolRegistry
+import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.UnfinishedTask
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
@@ -38,6 +41,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Dns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -355,6 +360,17 @@ class WebBrowsingTest {
         val addresses = listOf(public, InetAddress.getByName("2606:4700::1111"))
         assertEquals(addresses, PublicDns(Dns { addresses }).lookup("public.example"))
         assertThrows(IOException::class.java) { runBlocking { PublicWebTransport().get("http://127.0.0.1/") } }
+    }
+
+    /** A canvas page could put any link in its answer, so only a link in a message the user typed is free to read (AD-9, AD-36). */
+    @Test
+    fun aLinkInACanvasAnswerStillNeedsACard() {
+        val fixture = WebFixture()
+        fun risk(origin: Origin) = fixture.tools.tools(
+            ToolTask(ToolContext("t", "chat"), TaskRequest(origin, "chat", "{\"link\":\"https://example.com/a\"}")),
+        ).single { it.name == "web_read" }.assess(JsonObject(mapOf("url" to JsonPrimitive("https://example.com/a"))))
+        assertEquals(RiskAssessment.READ_ONLY, risk(Origin.User))
+        assertEquals(RiskAssessment.EGRESS, risk(Origin.Canvas("c")))
     }
 
     private fun request(input: String = "Find the atlas marker.") = TaskRequest(Origin.User, "chat", input)

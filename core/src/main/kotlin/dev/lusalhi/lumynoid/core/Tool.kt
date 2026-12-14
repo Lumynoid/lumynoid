@@ -168,6 +168,11 @@ data class GoalReport(val status: GoalStatus, val reason: String) : ToolEffect
 @SerialName("schedule_report")
 data class ScheduleReport(val outcome: ScheduleOutcome, val summary: String) : ToolEffect
 
+/** The page of a `canvas_show` call (AD-36). The runner stores it as [TaskEvent.CanvasShown] and leaves it out of the stored result. */
+@Serializable
+@SerialName("canvas_show")
+data class CanvasShow(val title: String, val html: String, val expects: List<CanvasField>) : ToolEffect
+
 interface Tool {
     val name: String
     val description: String

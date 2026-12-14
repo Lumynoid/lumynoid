@@ -16,6 +16,7 @@ import dev.lusalhi.lumynoid.app.web.PublicWebTransport
 import dev.lusalhi.lumynoid.app.web.WebTools
 import dev.lusalhi.lumynoid.app.web.configuredWebSearchRoutes
 import dev.lusalhi.lumynoid.core.BackgroundProcessPort
+import dev.lusalhi.lumynoid.core.CanvasAnswers
 import dev.lusalhi.lumynoid.core.CatchUpRun
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.EmptyBackgroundProcessPort
@@ -312,9 +313,15 @@ class AppGraph(private val application: Application) {
             // Without the Linux runtime the model has no shell_read_file, so it gets no path to read.
             spills = spills.takeIf { userland != null },
             projectMemory = projectMemory,
+            showsCanvases = true,
         ).also { approvalNotifications.observe(it, agentScope) }
     }
     val runner: TaskRunner get() = runnerHandle.value
+
+    /** Where [CanvasAnswerProvider] hands over the answer of a canvas (AD-36). Main process only: it submits to the runner. */
+    internal val canvasAnswers: CanvasAnswers by lazy {
+        CanvasAnswers(find = data::canvas, release = data::releaseRunKey, submit = { request, runKey -> runner.submit(request, runKey) })
+    }
 
     private suspend fun scheduleNotificationTitle(scheduleId: String): String? = try {
         data.scheduledTasks.get(scheduleId)?.prompt?.let(ConversationTitle::from)

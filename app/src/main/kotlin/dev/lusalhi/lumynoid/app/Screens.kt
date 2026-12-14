@@ -154,6 +154,8 @@ internal fun ChatScreen(
     onApprovalDecision: (String, ApprovalDecision) -> Unit,
     onOpenActionLog: () -> Unit,
     onOpenArtifact: (ArtifactIdentity) -> Unit,
+    /** Opens the page of a canvas, by the ID of its event (AD-36). */
+    onOpenCanvas: (String) -> Unit = {},
     /** Approval ids whose setup sheet was already offered. The caller keeps them across screens. */
     shownSetupSheetIds: List<String> = emptyList(),
     onSetupSheetShown: (String) -> Unit = {},
@@ -298,7 +300,10 @@ internal fun ChatScreen(
                             ),
                         ) {
                             when (row) {
-                                is ChatRow.Event -> EventRow(row.event, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog)
+                                is ChatRow.Event -> EventRow(
+                                    row.event, row.canvasTitle, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog,
+                                )
+                                is ChatRow.Canvas -> CanvasCard(row, onOpenCanvas)
                                 is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
                                 is ChatRow.ImagesLeftOut -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_images_left_out))
                                 is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact, memory)
@@ -716,6 +721,7 @@ private fun ChatMenu(
 @Composable
 private fun EventRow(
     event: TaskEvent,
+    canvasTitle: String?,
     canOpenActionLog: Boolean,
     onOpenWebSearchSettings: () -> Unit,
     onOpenActionLog: () -> Unit,
@@ -727,7 +733,8 @@ private fun EventRow(
                 is Origin.Continue -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_continued_note))
                 // The round's text is the app's own, with the goal in it: a small note, never a bubble the user seems to have written (AD-35).
                 is Origin.Goal -> CenteredNote(R.drawable.ic_lucide_rotate_cw, stringResource(R.string.chat_goal_round_note, origin.round))
-                else -> UserBubble(event.text, event.attachments.map { it.name })
+                is Origin.Canvas -> CanvasAnswerBubble(event, canvasTitle)
+                Origin.User, is Origin.Scheduled -> UserBubble(event.text, event.attachments.map { it.name })
             }
         is TaskEvent.AssistantMessage -> AssistantText(event.text)
         is TaskEvent.ToolCallRequested -> AssistantText(event.assistantText)

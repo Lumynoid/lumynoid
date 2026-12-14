@@ -290,6 +290,7 @@ internal fun Screens(
                                 onApprovalDecision = viewModel::resolveApproval,
                                 onOpenActionLog = viewModel::openActionLog,
                                 onOpenArtifact = openArtifact,
+                                onOpenCanvas = { canvasId -> context.startActivity(CanvasActivity.intent(context, canvasId)) },
                                 shownSetupSheetIds = shownSetupSheets,
                                 onSetupSheetShown = { id -> shownSetupSheets = ArrayList(shownSetupSheets + id) },
                                 processLog = processLog,

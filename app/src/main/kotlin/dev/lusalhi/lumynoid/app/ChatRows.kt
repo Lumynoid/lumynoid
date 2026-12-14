@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app
 
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.PermissionSource
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -13,7 +14,16 @@ import dev.lusalhi.lumynoid.scheduler.ScheduleToolProvider
 internal sealed interface ChatRow {
     val key: String
 
-    data class Event(val event: TaskEvent) : ChatRow {
+    data class Event(
+        val event: TaskEvent,
+        /** For the answer of a canvas, the title of that canvas (AD-36). */
+        val canvasTitle: String? = null,
+    ) : ChatRow {
+        override val key get() = event.id
+    }
+
+    /** An interactive page the agent showed (AD-36); [answered] once the user sent its one answer. */
+    data class Canvas(val event: TaskEvent.CanvasShown, val answered: Boolean = false) : ChatRow {
         override val key get() = event.id
     }
 
@@ -83,10 +93,21 @@ internal sealed interface ChatRow {
 internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): List<ChatRow> = buildList {
     val callRows = mutableMapOf<Pair<String, String>, Int>()
     val approvalRows = mutableMapOf<String, Int>()
+    val canvasRows = mutableMapOf<String, Int>()
     val usage = mutableMapOf<String, UsageTotals>()
     for (event in events) {
         when (event) {
-            is TaskEvent.UserMessage, is TaskEvent.ProviderSwitched -> add(ChatRow.Event(event))
+            is TaskEvent.UserMessage -> {
+                val index = (event.origin as? Origin.Canvas)?.let { canvasRows[it.canvasId] }
+                val canvas = index?.let { get(it) as ChatRow.Canvas }
+                if (canvas != null) set(index, canvas.copy(answered = true))
+                add(ChatRow.Event(event, canvas?.event?.title))
+            }
+            is TaskEvent.ProviderSwitched -> add(ChatRow.Event(event))
+            is TaskEvent.CanvasShown -> {
+                canvasRows[event.id] = size
+                add(ChatRow.Canvas(event))
+            }
             is TaskEvent.AssistantMessage -> {
                 if (event.textOnlyFallback) add(ChatRow.TextOnlyFallback(event.id))
                 if (event.imagesLeftOut) add(ChatRow.ImagesLeftOut(event.id))

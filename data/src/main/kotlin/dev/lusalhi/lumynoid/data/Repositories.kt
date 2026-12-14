@@ -3,6 +3,7 @@ package dev.lusalhi.lumynoid.data
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.BackgroundProcessPort
 import dev.lusalhi.lumynoid.core.BackupModel
+import dev.lusalhi.lumynoid.core.CanvasAnswer
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.ConversationPort
@@ -31,6 +32,7 @@ import dev.lusalhi.lumynoid.core.ScheduledTaskStore
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.SpillPort
 import dev.lusalhi.lumynoid.core.StopReason
+import dev.lusalhi.lumynoid.core.StoredCanvas
 import dev.lusalhi.lumynoid.core.SystemClock
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskEventJson
@@ -129,7 +131,7 @@ internal class RoomEventRepository(
             event is TaskEvent.ToolCallRejected || event is TaskEvent.ToolExecutionDenied ||
             event is TaskEvent.LlmRetry || event is TaskEvent.LlmUsage || event is TaskEvent.BudgetReached ||
             event is TaskEvent.ContextLimitAdjusted || event is TaskEvent.ContextCompacted ||
-            event is TaskEvent.ScheduleReported
+            event is TaskEvent.ScheduleReported || event is TaskEvent.CanvasShown
         ) {
             check(rowId != -1L) { "Cannot append required event to missing conversation: $conversationId" }
         }
@@ -157,6 +159,18 @@ internal class RoomEventRepository(
         if (event !is TaskEvent.ToolResult || event.outcome.fullOutputChars == null) return event
         return row.wholeEvent() ?: event
     }
+
+    /** The canvas [canvasId] with the conversation it was stored in, or null when no such canvas exists (AD-36). */
+    suspend fun canvas(canvasId: String): StoredCanvas? {
+        val row = dao.eventById(canvasId) ?: return null
+        val event = row.toEvent() as? TaskEvent.CanvasShown ?: return null
+        // The key alone is no proof: it is taken before the message is stored.
+        val answered = dao.firstEventsWithRunKey(CanvasAnswer.runKey(canvasId)).any { it.toEvent() is TaskEvent.UserMessage }
+        return StoredCanvas(row.conversationId, event, answered)
+    }
+
+    /** Frees [runKey] for another try. Only for a key whose task never got its message (AD-36). */
+    suspend fun releaseRunKey(runKey: String) = dao.releaseRunKey(runKey)
 
     private suspend fun TaskEventEntity.wholeEvent(): TaskEvent? = try {
         withContext(io) { ExcerptRow.blobOf(payload)?.let { readBlob(it, TOOL_RESULT) } }
