@@ -588,6 +588,45 @@ class ScheduleSupportTest {
     }
 
     @Test
+    fun turningTheShellPermissionOnCountsOnlyOnceConfirmed() {
+        val off = ShellPermissionChoice(stored = false)
+        assertFalse(off.shown)
+        assertNull(off.toSave)
+
+        val asking = off.switched(true)
+        assertTrue(asking.confirming)
+        assertFalse(asking.shown)
+        // Nothing is saved as allowed while the sheet is open, or after Cancel or Back.
+        assertNull(asking.toSave)
+        assertEquals(off, asking.dismissed())
+
+        val on = asking.confirmed()
+        assertTrue(on.shown)
+        assertEquals(true, on.toSave)
+        assertFalse(on.confirming)
+        // A confirmation that was not asked for changes nothing.
+        assertEquals(off, off.confirmed())
+
+        // Turning it off needs no confirmation.
+        val offAgain = on.switched(false)
+        assertFalse(offAgain.shown)
+        assertEquals(false, offAgain.toSave)
+        assertEquals(offAgain, offAgain.switched(true).dismissed())
+    }
+
+    @Test
+    fun anUntouchedFormKeepsTheStoredShellPermission() {
+        val open = ShellPermissionChoice(stored = true)
+        assertTrue(open.shown)
+        assertNull(open.toSave)
+        // It was taken away elsewhere while the form was open: the form shows that, and a save does not bring it back.
+        val changed = open.copy(stored = false)
+        assertFalse(changed.shown)
+        assertNull(changed.toSave)
+        assertEquals(false, open.switched(false).toSave)
+    }
+
+    @Test
     fun scheduleDayOfWeekWireNameRoundTripsAndRejectsInvalidValues() {
         assertEquals(
             listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"),

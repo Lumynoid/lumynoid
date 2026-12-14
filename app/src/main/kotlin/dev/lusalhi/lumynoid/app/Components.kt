@@ -525,7 +525,8 @@ internal fun ActionsSheet(
 }
 
 /**
- * The shared confirmation sheet for deleting something: trash icon and title, body, Cancel and a red confirm.
+ * The shared confirmation sheet for deleting something: trash icon and title, body, Cancel and a red confirm. Another risky
+ * change passes its own [icon].
  * [error] shows under the body when the last attempt failed; [busy] blocks both buttons and dismissal.
  */
 @Composable
@@ -537,6 +538,7 @@ internal fun DeleteSheet(
     blockedHint: String? = null,
     error: String? = null,
     busy: Boolean = false,
+    @DrawableRes icon: Int = R.drawable.ic_lucide_trash_2,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -544,7 +546,7 @@ internal fun DeleteSheet(
     LumynoidBottomSheet(onDismiss = onDismiss, canDismiss = !busy) {
         Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LucideIcon(R.drawable.ic_lucide_trash_2, contentDescription = null, size = 22.dp, tint = colors.error)
+                LucideIcon(icon, contentDescription = null, size = 22.dp, tint = colors.error)
                 Text(
                     title, Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),

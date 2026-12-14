@@ -35,6 +35,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -43,6 +44,7 @@ class ScheduleManagerTest {
     private class FakeStore : ScheduledTaskStore {
         val rows = MutableStateFlow<Map<String, ScheduledTask>>(emptyMap())
         var onInsert: (suspend (ScheduledTask) -> Unit)? = null
+        var onUpdateDetails: (suspend () -> Unit)? = null
         var onUpdateEnabled: (suspend (String, Boolean, Long?) -> Unit)? = null
         var onDelete: (suspend (String) -> Unit)? = null
         var yieldOnDelete: Boolean = false
@@ -92,8 +94,10 @@ class ScheduleManagerTest {
             schedule: TaskSchedule,
             enabled: Boolean,
             nextFireAtMillis: Long?,
+            allowShell: Boolean,
         ): Boolean {
             if (yieldOnUpdate) yield()
+            onUpdateDetails?.invoke()
             val existing = rows.value[id] ?: return false
             rows.value = rows.value + (
                 id to existing.copy(
@@ -101,8 +105,15 @@ class ScheduleManagerTest {
                     schedule = schedule,
                     enabled = enabled,
                     nextFireAtMillis = nextFireAtMillis,
+                    allowShell = allowShell,
                 )
             )
+            return true
+        }
+
+        override suspend fun updateAllowShell(id: String, allowShell: Boolean): Boolean {
+            val existing = rows.value[id] ?: return false
+            rows.value = rows.value + (id to existing.copy(allowShell = allowShell))
             return true
         }
 
@@ -819,7 +830,7 @@ class ScheduleManagerTest {
 
         val newSchedule = TaskSchedule.Weekly(setOf(ScheduleDayOfWeek.THURSDAY), 14, 30, "UTC")
         val updated = assertIs<ScheduleUpdateResult.Updated>(
-            mgr.update(created.id, "  Updated prompt  ", newSchedule),
+            mgr.update(created.id, "  Updated prompt  ", newSchedule, allowShell = null),
         ).task
 
         val expectedNext = millis(2026, 12, 3, 14, 30, "UTC")
@@ -832,6 +843,89 @@ class ScheduleManagerTest {
         assertEquals(expectedNext, updated.nextFireAtMillis)
         assertEquals(updated, store.get(created.id))
         assertEquals(listOf(created.id to expectedNext), alarms.armed)
+    }
+
+    @Test
+    fun theShellPermissionIsStoredWithANewScheduleAndOffUnlessAsked() = runTest {
+        val store = FakeStore()
+        val mgr = manager(store = store)
+        val plain = assertIs<ScheduleCreateResult.Created>(mgr.create("A", TaskSchedule.Daily(9, 0, "UTC"))).task
+        val granted = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("B", TaskSchedule.Once(61_000L, "UTC"), allowShell = true),
+        ).task
+        assertFalse(assertNotNull(store.get(plain.id)).allowShell)
+        assertTrue(assertNotNull(store.get(granted.id)).allowShell)
+        // Firing keeps the permission, though a schedule that runs once is switched off as it fires.
+        mgr.onAlarmFired(granted.id, 61_000L)
+        val fired = assertNotNull(store.get(granted.id))
+        assertTrue(fired.allowShell)
+        assertFalse(fired.enabled)
+    }
+
+    @Test
+    fun setAllowShellChangesOnlyThePermissionAndLeavesTheAlarmAlone() = runTest {
+        val store = FakeStore()
+        val alarms = FakeAlarms(allowed = true)
+        val active = mutableSetOf("proj-a")
+        val mgr = manager(store = store, alarms = alarms, isProjectActive = { it in active })
+        val created = assertIs<ScheduleCreateResult.Created>(
+            mgr.create("A", TaskSchedule.Daily(9, 0, "UTC"), projectId = "proj-a"),
+        ).task
+        alarms.armed.clear()
+
+        for (allow in listOf(true, false, true)) {
+            val updated = assertIs<ScheduleUpdateResult.Updated>(mgr.setAllowShell(created.id, allow)).task
+            assertEquals(created.copy(allowShell = allow), updated)
+            assertEquals(updated, store.get(created.id))
+        }
+        assertTrue(alarms.armed.isEmpty())
+        assertTrue(alarms.cancelled.isEmpty())
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.setAllowShell("missing", true))
+        active.clear()
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.setAllowShell(created.id, false))
+        assertTrue(assertNotNull(store.get(created.id)).allowShell)
+    }
+
+    @Test
+    fun updateWritesThePermissionWithTheRestAndNullKeepsWhatIsStored() = runTest {
+        val store = FakeStore()
+        val mgr = manager(store = store)
+        val daily = TaskSchedule.Daily(9, 0, "UTC")
+        val id = assertIs<ScheduleCreateResult.Created>(mgr.create("A", daily)).task.id
+        suspend fun update(allowShell: Boolean?, enabled: Boolean? = null) {
+            assertIs<ScheduleUpdateResult.Updated>(mgr.update(id, "A", daily, allowShell, enabled))
+        }
+        update(true)
+        assertTrue(assertNotNull(store.get(id)).allowShell)
+        update(null, enabled = false)
+        assertNotNull(store.get(id)).let { assertTrue(it.allowShell); assertFalse(it.enabled) }
+        update(null)
+        assertFalse(assertNotNull(store.get(id)).enabled)
+        // The permission was taken away while an untouched form was open: its save does not bring it back.
+        mgr.setAllowShell(id, false)
+        update(null, enabled = true)
+        assertNotNull(store.get(id)).let { assertFalse(it.allowShell); assertTrue(it.enabled); assertNotNull(it.nextFireAtMillis) }
+    }
+
+    @Test
+    fun anUpdateThatIsRefusedOrFailsToSaveChangesNothingAndRestoresTheAlarm() = runTest {
+        val store = FakeStore()
+        val alarms = FakeAlarms(allowed = true)
+        val mgr = manager(store = store, alarms = alarms)
+        val daily = TaskSchedule.Daily(9, 0, "UTC")
+        val before = assertIs<ScheduleCreateResult.Created>(mgr.create("A", daily)).task
+
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(before.id, "B", TaskSchedule.Once(1L, "UTC"), true, false))
+        assertEquals(before, store.get(before.id))
+        assertTrue(alarms.cancelled.isEmpty())
+
+        store.onUpdateDetails = { throw IllegalStateException("disk full") }
+        for (enabled in listOf(true, false)) {
+            alarms.armed.clear()
+            assertFailsWith<IllegalStateException> { mgr.update(before.id, "B", TaskSchedule.Daily(10, 0, "UTC"), true, enabled) }
+            assertEquals(before, store.get(before.id))
+            assertEquals(before.id to before.nextFireAtMillis, alarms.armed.last())
+        }
     }
 
     @Test
@@ -852,7 +946,7 @@ class ScheduleManagerTest {
 
         val newSchedule = TaskSchedule.Daily(11, 15, "UTC")
         val updated = assertIs<ScheduleUpdateResult.Updated>(
-            mgr.update(created.id, "Edited while off", newSchedule),
+            mgr.update(created.id, "Edited while off", newSchedule, allowShell = null),
         ).task
 
         assertEquals("Edited while off", updated.prompt)
@@ -875,7 +969,7 @@ class ScheduleManagerTest {
 
         assertEquals(
             ScheduleUpdateResult.NotFound,
-            mgr.update("missing-id", "Prompt", TaskSchedule.Daily(9, 0, "UTC")),
+            mgr.update("missing-id", "Prompt", TaskSchedule.Daily(9, 0, "UTC"), allowShell = null),
         )
 
         val created = assertIs<ScheduleCreateResult.Created>(
@@ -885,18 +979,18 @@ class ScheduleManagerTest {
         alarms.cancelled.clear()
 
         // Invalid inputs leave store and alarms untouched.
-        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "   ", TaskSchedule.Daily(10, 0, "UTC")))
-        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Once(now, "UTC")))
-        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Daily(25, 0, "UTC")))
-        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Daily(10, 0, "No/Zone")))
-        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Weekly(emptySet(), 10, 0, "UTC")))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "   ", TaskSchedule.Daily(10, 0, "UTC"), allowShell = null))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Once(now, "UTC"), allowShell = null))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Daily(25, 0, "UTC"), allowShell = null))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Daily(10, 0, "No/Zone"), allowShell = null))
+        assertEquals(ScheduleUpdateResult.InvalidInput, mgr.update(created.id, "Ok", TaskSchedule.Weekly(emptySet(), 10, 0, "UTC"), allowShell = null))
         assertEquals(created, store.get(created.id))
         assertTrue(alarms.armed.isEmpty())
 
         // Exact alarm denied when enabled saves paused, cancels old alarm, and arms nothing.
         alarms.allowed = false
         val pausedOnDeny = assertIs<ScheduleUpdateResult.Updated>(
-            mgr.update(created.id, "Changed while denied", TaskSchedule.Daily(10, 0, "UTC")),
+            mgr.update(created.id, "Changed while denied", TaskSchedule.Daily(10, 0, "UTC"), allowShell = null),
         )
         assertTrue(pausedOnDeny.pausedForPermission)
         assertTrue(pausedOnDeny.task.enabled)
@@ -912,7 +1006,7 @@ class ScheduleManagerTest {
         alarms.throwSecurityOnSchedule = true
         alarms.cancelled.clear()
         val pausedOnSec = assertIs<ScheduleUpdateResult.Updated>(
-            mgr.update(created.id, "Changed on SecurityException", TaskSchedule.Daily(11, 0, "UTC")),
+            mgr.update(created.id, "Changed on SecurityException", TaskSchedule.Daily(11, 0, "UTC"), allowShell = null),
         )
         assertTrue(pausedOnSec.pausedForPermission)
         assertTrue(pausedOnSec.task.enabled)
@@ -1061,7 +1155,7 @@ class ScheduleManagerTest {
             enteredSubmit.await()
 
             val updated = assertIs<ScheduleUpdateResult.Updated>(
-                mgr.update(once.id, "Rescheduled once", TaskSchedule.Once(newerFire, "UTC")),
+                mgr.update(once.id, "Rescheduled once", TaskSchedule.Once(newerFire, "UTC"), allowShell = null),
             ).task
             assertEquals(newerFire, updated.nextFireAtMillis)
 
@@ -1233,7 +1327,7 @@ class ScheduleManagerTest {
 
         // update, setEnabled, and delete cancel stale alarms and reject without mutating store or re-arming.
         store.onDelete = { error("store.delete must not run for DELETING project") }
-        assertEquals(ScheduleUpdateResult.NotFound, mgr.update(aDaily.id, "Edited", TaskSchedule.Daily(12, 0, "UTC")))
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.update(aDaily.id, "Edited", TaskSchedule.Daily(12, 0, "UTC"), allowShell = null))
         assertEquals(ScheduleUpdateResult.NotFound, mgr.setEnabled(aDaily.id, false))
         assertEquals(ScheduleUpdateResult.NotFound, mgr.setEnabled(aDaily.id, true))
         assertFalse(mgr.delete(aDaily.id))
@@ -1395,7 +1489,7 @@ class ScheduleManagerTest {
         assertTrue(submissions.isEmpty())
         assertEquals(listOf(nullProjTask.id, staleProjTask.id), alarms.cancelled)
 
-        assertEquals(ScheduleUpdateResult.NotFound, mgr.update(nullProjTask.id, "Edit", TaskSchedule.Daily(11, 0, "UTC")))
+        assertEquals(ScheduleUpdateResult.NotFound, mgr.update(nullProjTask.id, "Edit", TaskSchedule.Daily(11, 0, "UTC"), allowShell = null))
         assertEquals(ScheduleUpdateResult.NotFound, mgr.setEnabled(staleProjTask.id, true))
         assertFalse(mgr.delete(nullProjTask.id))
         assertTrue(alarms.armed.isEmpty())

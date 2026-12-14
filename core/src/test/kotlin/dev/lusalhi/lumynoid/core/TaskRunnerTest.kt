@@ -207,7 +207,7 @@ class TaskRunnerTest {
     }
 
     @Test
-    fun aScheduledTaskSnapshotHidesTheScheduleToolsTheShellExecAndEveryShellProcessTool() {
+    fun aScheduledTaskSnapshotHidesTheScheduleToolsAndEveryShellProcessToolButKeepsShellExec() {
         fun tool(name: String) = FixtureTool(name, workspaceNeed = WorkspaceNeed.ANY) { _, _ -> error("Tools must not execute during registration") }
         val names = listOf(
             "shell_exec", "shell_process_start", "shell_process_logs", "shell_process_list", "shell_process_stop",
@@ -217,7 +217,7 @@ class TaskRunnerTest {
         val scratch = ToolContext("task", "chat", WorkspaceScope.ChatScratch("chat"))
         assertEquals(names.toSet(), registry.snapshot(scratch, TaskRequest(Origin.User, "chat", "")).keys)
         assertEquals(
-            setOf("shell_package_plan", "shell_read_file"),
+            setOf("shell_exec", "shell_package_plan", "shell_read_file"),
             registry.snapshot(scratch, TaskRequest(Origin.Scheduled("schedule"), "chat", "")).keys,
         )
     }
@@ -3205,12 +3205,13 @@ class TaskRunnerTest {
         assertEquals(setOf("conv-1"), rig.runner.conversationGrants.value)
         val shellRuns = rig.ran.size
 
-        // The registry hides the shell tools from a scheduled task (AD-29); even if the model names one, nothing runs.
+        // The permission of the chat belongs to the user's own tasks: the scheduled run gets shell_exec, but asks for it (AD-34).
         rig.requests.clear()
         val scheduled = rig.runner.submit(TaskRequest(Origin.Scheduled("sched-1"), "conv-1", "scheduled", runKey = "run-1"))
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(shellRuns, rig.ran.size)
-        assertTrue(rig.requests.all { sent -> sent.tools.none { it.name == "shell_exec" || it.name == "shell_process_start" } })
+        assertTrue(rig.requests.all { sent -> sent.tools.any { it.name == "shell_exec" } && sent.tools.none { it.name == "shell_process_start" } })
+        assertEquals(1, rig.approvalRequests().count { it.taskId == scheduled })
         assertTrue(rig.approvalRequests().none { it.taskId == scheduled && it.conversationGrantOffered })
         assertTrue(rig.results().none { it.taskId == scheduled && it.viaConversationGrant })
     }

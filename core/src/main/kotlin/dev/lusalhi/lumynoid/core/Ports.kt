@@ -764,6 +764,8 @@ data class ScheduledTask(
     val enabled: Boolean = true,
     val nextFireAtMillis: Long? = null,
     val createdAt: Long,
+    /** The user let this schedule run any `shell_exec` command without a card (AD-34). Independent of [enabled]. */
+    val allowShell: Boolean = false,
 )
 
 /**
@@ -802,7 +804,10 @@ interface ScheduledTaskStore {
         schedule: TaskSchedule,
         enabled: Boolean,
         nextFireAtMillis: Long?,
+        allowShell: Boolean,
     ): Boolean
+
+    suspend fun updateAllowShell(id: String, allowShell: Boolean): Boolean
 
     suspend fun delete(id: String): Boolean
 }
@@ -833,12 +838,25 @@ interface SchedulerPort {
         prompt: String,
         schedule: TaskSchedule,
         projectId: String? = null,
+        allowShell: Boolean = false,
     ): ScheduleCreateResult
 
+    /**
+     * Replaces the text, the timing, the shell permission and the enabled state in one write (AD-34). A null [allowShell] or
+     * [enabled] keeps what is stored at that moment. Anything but [ScheduleUpdateResult.Updated] changed nothing.
+     */
     suspend fun update(
         id: String,
         prompt: String,
         schedule: TaskSchedule,
+        allowShell: Boolean?,
+        enabled: Boolean? = null,
+    ): ScheduleUpdateResult
+
+    /** Changes only the shell permission, after the user confirmed it on the Schedules screen (AD-34). The alarm stays as it is. */
+    suspend fun setAllowShell(
+        id: String,
+        allowShell: Boolean,
     ): ScheduleUpdateResult
 
     suspend fun setEnabled(

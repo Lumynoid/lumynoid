@@ -175,6 +175,11 @@ internal val MIGRATION_14_15 = Migration(14, 15) { connection ->
     connection.execSQL("CREATE INDEX IF NOT EXISTS `index_project_goal_conversation_id` ON `project_goal` (`conversation_id`)")
 }
 
+/** v16 adds the shell permission of schedules (AD-34). No stored schedule has it: only the user turns it on. */
+internal val MIGRATION_15_16 = Migration(15, 16) { connection ->
+    connection.execSQL("ALTER TABLE `scheduled_task` ADD COLUMN `allow_shell` INTEGER NOT NULL DEFAULT 0")
+}
+
 /**
  * Opens the database with a rollback journal that Room pairs with `synchronous = FULL`, not with its default WAL and
  * `synchronous = NORMAL`. After a power loss WAL with NORMAL can lose a committed `ApprovalResolved` while the approved command
@@ -188,5 +193,5 @@ internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): Ro
     addMigrations(
         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
+        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
     )

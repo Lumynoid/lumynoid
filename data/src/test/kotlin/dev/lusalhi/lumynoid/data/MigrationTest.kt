@@ -499,6 +499,30 @@ class MigrationTest {
     }
 
     @Test
+    fun v16GivesNoStoredScheduleTheShellPermissionAndKeepsItsRunThatWaits() = runTest {
+        val origin = """{"type":"scheduled","scheduleId":"s"}"""
+        helper.createDatabase(15).use { v15 ->
+            v15.execSQL("INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) VALUES ('c1', 1, 'T', NULL, 0)")
+            v15.execSQL(
+                "INSERT INTO scheduled_task (id, prompt, schedule_json, conversation_id, project_id, enabled, next_fire_at_millis, created_at) " +
+                    "VALUES ('s', 'Check', '{}', 'c1', NULL, 1, 9, 2)",
+            )
+            v15.execSQL("INSERT INTO task (id, conversation_id, origin, created_at, run_key) VALUES ('t', 'c1', '$origin', 3, 's:1')")
+        }
+
+        helper.runMigrationsAndValidate(16, listOf(MIGRATION_15_16)).use { v16 ->
+            assertEquals(
+                listOf(listOf<String?>("s", "Check", "{}", "c1", null, "1", "9", "2", "0")),
+                v16.rows(
+                    "SELECT id, prompt, schedule_json, conversation_id, project_id, enabled, next_fire_at_millis, created_at, allow_shell " +
+                        "FROM scheduled_task",
+                ),
+            )
+            assertEquals(listOf(listOf<String?>("t", origin, "s:1")), v16.rows("SELECT id, origin, run_key FROM task"))
+        }
+    }
+
+    @Test
     fun theCatalogOutputLimitSurvivesASaveAndACatalogWithNoWordAndNotANewConnection() = runTest {
         val db = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
             .setDriver(BundledSQLiteDriver())

@@ -13,9 +13,13 @@ sealed interface Origin {
     @SerialName("user")
     data object User : Origin
 
+    /**
+     * A run of the schedule [scheduleId]. [allowShell] is the schedule's shell permission as the runner read it when it admitted the
+     * run (AD-34): only the runner sets it, and it counts only while the schedule still has the permission.
+     */
     @Serializable
     @SerialName("scheduled")
-    data class Scheduled(val scheduleId: String) : Origin
+    data class Scheduled(val scheduleId: String, val allowShell: Boolean = false) : Origin
 
     /** The user tapped Continue on the ended task [taskId], which had reached its call limit (AD-26). */
     @Serializable
@@ -77,7 +81,7 @@ enum class FailureReason {
     @SerialName("skill_catalog_unreadable") SKILL_CATALOG_UNREADABLE,
 }
 
-/** Why a call ran without a card of its own (AD-7). [SCHEDULE] is reserved for a schedule's shell permission (AD-34). */
+/** Why a call ran without a card of its own (AD-7). [SCHEDULE] is a schedule's shell permission (AD-34). */
 @Serializable
 enum class PermissionSource {
     @SerialName("conversation") CONVERSATION,

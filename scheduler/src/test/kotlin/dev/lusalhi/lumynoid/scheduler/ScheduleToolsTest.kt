@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -97,6 +99,7 @@ class ScheduleToolsTest {
             schedule: TaskSchedule,
             enabled: Boolean,
             nextFireAtMillis: Long?,
+            allowShell: Boolean,
         ): Boolean {
             val existing = rows.value[id] ?: return false
             rows.value = rows.value + (
@@ -105,8 +108,15 @@ class ScheduleToolsTest {
                     schedule = schedule,
                     enabled = enabled,
                     nextFireAtMillis = nextFireAtMillis,
+                    allowShell = allowShell,
                 )
             )
+            return true
+        }
+
+        override suspend fun updateAllowShell(id: String, allowShell: Boolean): Boolean {
+            val existing = rows.value[id] ?: return false
+            rows.value = rows.value + (id to existing.copy(allowShell = allowShell))
             return true
         }
 
@@ -246,6 +256,7 @@ class ScheduleToolsTest {
         val createArgs = buildJsonObject {
             put("prompt", fullPrompt)
             put("kind", "once")
+            put("allow_shell", true)
             put("trigger_at_millis", targetMillis)
             put("zone_id", "Asia/Jakarta")
         }
@@ -291,6 +302,7 @@ class ScheduleToolsTest {
         assertEquals(JsonPrimitive("once"), approval.call.description.args["kind"])
         assertEquals(JsonPrimitive(targetMillis), approval.call.description.args["triggerAtMillis"])
         assertEquals(JsonPrimitive("Asia/Jakarta"), approval.call.description.args["zoneId"])
+        assertEquals(JsonPrimitive(true), approval.call.description.args["allowShell"])
         assertTrue(store.rows.value.isEmpty())
         assertTrue(alarms.armed.isEmpty())
 
@@ -325,6 +337,7 @@ class ScheduleToolsTest {
         val createArgs = buildJsonObject {
             put("prompt", "Check Project A status daily")
             put("kind", "daily")
+            put("allow_shell", false)
             put("hour", 9)
             put("minute", 15)
         }
@@ -458,6 +471,7 @@ class ScheduleToolsTest {
             put("schedule_id", id)
             put("prompt", "Updated prompt")
             put("kind", "weekly")
+            put("allow_shell", false)
             put("hour", 14)
             put("minute", 45)
             put("days", JsonArray(listOf(JsonPrimitive("monday"), JsonPrimitive("wednesday"))))
@@ -526,6 +540,7 @@ class ScheduleToolsTest {
                             put("schedule_id", "sched-1")
                             put("prompt", "Full updated weekly prompt")
                             put("kind", "weekly")
+                            put("allow_shell", false)
                             put("hour", 16)
                             put("minute", 5)
                             put("days", JsonArray(listOf(JsonPrimitive("friday"), JsonPrimitive("monday"))))
@@ -630,19 +645,19 @@ class ScheduleToolsTest {
         val delete = tools.getValue("schedule_delete")
 
         val invalidCreateArgs = listOf(
-            buildJsonObject { put("prompt", "   "); put("kind", "daily"); put("hour", 9); put("minute", 0) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "hourly"); put("hour", 9); put("minute", 0) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("hour", 24); put("minute", 0) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("hour", 9); put("minute", 60) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("hour", "9"); put("minute", 0) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "weekly"); put("hour", 9); put("minute", 0); put("days", JsonArray(emptyList())) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "weekly"); put("hour", 9); put("minute", 0); put("days", JsonArray(listOf(JsonPrimitive("funday")))) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "once"); put("trigger_at_millis", 0L) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "once"); put("trigger_at_millis", "1800000000000") },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "once"); put("trigger_at_millis", 1800000000000.5) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "once"); put("trigger_at_millis", now + 60_000L); put("hour", 9) },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("hour", 9); put("minute", 0); put("zone_id", "Not/A_Zone") },
-            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("hour", 9); put("minute", 0); put("project_id", "proj-b") },
+            buildJsonObject { put("prompt", "   "); put("kind", "daily"); put("allow_shell", false); put("hour", 9); put("minute", 0) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "hourly"); put("allow_shell", false); put("hour", 9); put("minute", 0) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("allow_shell", false); put("hour", 24); put("minute", 0) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("allow_shell", false); put("hour", 9); put("minute", 60) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("allow_shell", false); put("hour", "9"); put("minute", 0) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "weekly"); put("allow_shell", false); put("hour", 9); put("minute", 0); put("days", JsonArray(emptyList())) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "weekly"); put("allow_shell", false); put("hour", 9); put("minute", 0); put("days", JsonArray(listOf(JsonPrimitive("funday")))) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "once"); put("allow_shell", false); put("trigger_at_millis", 0L) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "once"); put("allow_shell", false); put("trigger_at_millis", "1800000000000") },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "once"); put("allow_shell", false); put("trigger_at_millis", 1800000000000.5) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "once"); put("allow_shell", false); put("trigger_at_millis", now + 60_000L); put("hour", 9) },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("allow_shell", false); put("hour", 9); put("minute", 0); put("zone_id", "Not/A_Zone") },
+            buildJsonObject { put("prompt", "Ok"); put("kind", "daily"); put("allow_shell", false); put("hour", 9); put("minute", 0); put("project_id", "proj-b") },
         )
         for (bad in invalidCreateArgs) {
             assertEquals(RiskAssessment.DENIED, create.assess(bad), "Expected DENIED for $bad")
@@ -652,7 +667,7 @@ class ScheduleToolsTest {
         assertEquals(RiskAssessment.DENIED, list.assess(buildJsonObject { put("project_id", "proj-a") }))
         assertEquals(
             RiskAssessment.DENIED,
-            update.assess(buildJsonObject { put("prompt", "No id"); put("kind", "daily"); put("hour", 9); put("minute", 0) }),
+            update.assess(buildJsonObject { put("prompt", "No id"); put("kind", "daily"); put("allow_shell", false); put("hour", 9); put("minute", 0) }),
         )
         assertEquals(
             RiskAssessment.DENIED,
@@ -661,6 +676,7 @@ class ScheduleToolsTest {
                     put("schedule_id", "sched-1")
                     put("prompt", "Bad enabled")
                     put("kind", "daily")
+                    put("allow_shell", false)
                     put("hour", 9)
                     put("minute", 0)
                     put("enabled", "true")
@@ -674,6 +690,7 @@ class ScheduleToolsTest {
                     put("schedule_id", "sched-1")
                     put("prompt", "Extra project")
                     put("kind", "daily")
+                    put("allow_shell", false)
                     put("hour", 9)
                     put("minute", 0)
                     put("project_id", "proj-b")
@@ -691,6 +708,7 @@ class ScheduleToolsTest {
         val pastOnceArgs = buildJsonObject {
             put("prompt", "Too late")
             put("kind", "once")
+            put("allow_shell", false)
             put("trigger_at_millis", now - 60_000L)
             put("zone_id", "UTC")
         }
@@ -711,6 +729,7 @@ class ScheduleToolsTest {
                             argumentsFragment = buildJsonObject {
                                 put("prompt", "Injected")
                                 put("kind", "daily")
+                                put("allow_shell", false)
                                 put("hour", 9)
                                 put("minute", 0)
                                 put("project_id", "proj-b")
@@ -814,6 +833,7 @@ class ScheduleToolsTest {
                         buildJsonObject {
                             put("prompt", "Should not save")
                             put("kind", "daily")
+                            put("allow_shell", false)
                             put("hour", 9)
                             put("minute", 0)
                         },
@@ -843,7 +863,7 @@ class ScheduleToolsTest {
     }
 
     @Test
-    fun updateEnabledScheduleWithEnabledFalseDisablesFirstWithoutArmingEvenWhenPermissionRevokedAndRollsBackOnInvalidInput() = runTest {
+    fun updateEnabledScheduleWithEnabledFalseNeverArmsEvenWhenPermissionRevokedAndInvalidInputChangesNothing() = runTest {
         val store = FakeStore()
         val conversations = FakeConversations()
         val alarms = FakeAlarms(allowed = true)
@@ -875,6 +895,7 @@ class ScheduleToolsTest {
                 put("schedule_id", first.id)
                 put("prompt", "Paused while allowed")
                 put("kind", "daily")
+                put("allow_shell", false)
                 put("hour", 11)
                 put("minute", 30)
                 put("enabled", false)
@@ -903,6 +924,7 @@ class ScheduleToolsTest {
                 put("schedule_id", second.id)
                 put("prompt", "Paused while revoked")
                 put("kind", "weekly")
+                put("allow_shell", false)
                 put("hour", 14)
                 put("minute", 15)
                 put("days", JsonArray(listOf(JsonPrimitive("tuesday"))))
@@ -919,27 +941,28 @@ class ScheduleToolsTest {
         assertFalse(storedSecond.enabled)
         assertNull(storedSecond.nextFireAtMillis)
 
-        // 3. Invalid update (past Once timestamp) rolls back enabled = true.
+        // 3. Invalid update (past Once timestamp) changes nothing: not the row, not the alarm.
         alarms.allowed = true
         val third = assertIs<ScheduleCreateResult.Created>(
             manager.create("Third prompt", TaskSchedule.Daily(12, 0, "UTC"), projectId = null),
         ).task
         alarms.armed.clear()
-        val failedRollback = updateTool.execute(
+        alarms.cancelled.clear()
+        val refused = updateTool.execute(
             buildJsonObject {
                 put("schedule_id", third.id)
                 put("prompt", "Invalid past once")
                 put("kind", "once")
+                put("allow_shell", false)
                 put("trigger_at_millis", now - 60_000L)
                 put("enabled", false)
             },
             ctx,
         )
-        assertEquals(false, failedRollback.succeeded)
-        val storedThird = assertNotNull(store.get(third.id))
-        assertTrue(storedThird.enabled)
-        assertEquals("Third prompt", storedThird.prompt)
-        assertEquals(1, alarms.armed.size)
+        assertEquals(false, refused.succeeded)
+        assertEquals(third, store.get(third.id))
+        assertTrue(alarms.armed.isEmpty())
+        assertTrue(alarms.cancelled.isEmpty())
     }
 
     @Test
@@ -973,6 +996,7 @@ class ScheduleToolsTest {
             buildJsonObject {
                 put("prompt", "Morning briefing")
                 put("kind", "daily")
+                put("allow_shell", false)
                 put("hour", 9)
                 put("minute", 0)
             },
@@ -1004,6 +1028,7 @@ class ScheduleToolsTest {
                 put("schedule_id", scheduleId)
                 put("prompt", "Updated briefing")
                 put("kind", "daily")
+                put("allow_shell", false)
                 put("hour", 10)
                 put("minute", 30)
                 put("enabled", true)
@@ -1060,11 +1085,106 @@ class ScheduleToolsTest {
         val args = buildJsonObject {
             put("prompt", "Daily check")
             put("kind", "daily")
+            put("allow_shell", false)
             put("hour", 9)
             put("minute", 0)
         }
         assertEquals(RiskAssessment.PERSISTENT, create.assess(args))
         assertEquals(true, create.execute(args, ctx).succeeded)
         assertNull(store.observeAll().first().single().projectId)
+    }
+
+    /** A real manager and its schedule tools for one plain chat. */
+    private class ToolSetup(val store: FakeStore, val manager: ScheduleManager, val tools: Map<String, Tool>, val context: ToolContext)
+
+    private fun toolSetup(): ToolSetup {
+        val store = FakeStore()
+        val now = millis(2026, 12, 1, 8, 0, "UTC")
+        var seq = 1
+        val manager = ScheduleManager(
+            store = store,
+            conversations = FakeConversations(),
+            alarms = FakeAlarms(allowed = true),
+            submitScheduled = { _, _ -> "t" },
+            clock = Clock { now },
+            ids = IdGenerator { "sched-${seq++}" },
+            systemZone = { ZoneId.of("UTC") },
+        )
+        val context = ToolContext("t1", "c-plain", WorkspaceScope.ChatScratch("c-plain"))
+        val tools = ScheduleToolProvider(manager) { ZoneId.of("UTC") }
+            .tools(ToolTask(context, TaskRequest(Origin.User, context.conversationId, "")))
+        return ToolSetup(store, manager, tools.associateBy { it.name }, context)
+    }
+
+    private fun dailyArgs(scheduleId: String? = null, allowShell: JsonElement?) = buildJsonObject {
+        scheduleId?.let { put("schedule_id", it) }
+        put("prompt", "Back up the notes")
+        put("kind", "daily")
+        put("hour", 9)
+        put("minute", 0)
+        allowShell?.let { put("allow_shell", it) }
+    }
+
+    @Test
+    fun allowShellIsRequiredAsAJsonBooleanAndTheModelIsToldSoWhenItIsNot() = runTest {
+        val setup = toolSetup()
+        val existing = assertIs<ScheduleCreateResult.Created>(setup.manager.create("Old", TaskSchedule.Daily(8, 0, "UTC"))).task
+        val bad = listOf(
+            null, JsonNull, JsonPrimitive("true"), JsonPrimitive("false"), JsonPrimitive(1), JsonPrimitive(0),
+            JsonArray(listOf(JsonPrimitive(true))), JsonObject(emptyMap()),
+        )
+        for ((name, id) in listOf("schedule_create" to null, "schedule_update" to existing.id)) {
+            val tool = setup.tools.getValue(name)
+            val required = tool.inputSchema.getValue("required").jsonArray.map { it.jsonPrimitive.content }
+            assertTrue("allow_shell" in required)
+            assertEquals(
+                JsonPrimitive("boolean"),
+                tool.inputSchema.getValue("properties").jsonObject.getValue("allow_shell").jsonObject["type"],
+            )
+            for (value in bad) {
+                val args = dailyArgs(id, value)
+                assertEquals(RiskAssessment.DENIED, tool.assess(args), "$name $value")
+                assertTrue("allow_shell is required" in assertNotNull(tool.deniedText(args)), "$name $value")
+                assertNull(tool.describe(args).args[ScheduleToolProvider.UI_ALLOW_SHELL])
+                assertEquals(false, tool.execute(args, setup.context).succeeded)
+            }
+            for (value in listOf(true, false)) {
+                val args = dailyArgs(id, JsonPrimitive(value))
+                assertEquals(RiskAssessment.PERSISTENT, tool.assess(args))
+                assertNull(tool.deniedText(args))
+                assertEquals(JsonPrimitive(value), tool.describe(args).args[ScheduleToolProvider.UI_ALLOW_SHELL])
+            }
+        }
+        assertEquals(listOf(existing), setup.store.rows.value.values.toList())
+    }
+
+    @Test
+    fun anApprovedCallStoresAllowShellAndTheListShowsIt() = runTest {
+        val setup = toolSetup()
+        suspend fun run(name: String, args: JsonObject) =
+            Json.parseToJsonElement(setup.tools.getValue(name).execute(args, setup.context).also { assertEquals(true, it.succeeded) }.output).jsonObject
+
+        val created = run("schedule_create", dailyArgs(allowShell = JsonPrimitive(true)))
+        assertEquals(JsonPrimitive(true), created["allow_shell"])
+        val id = created.getValue("schedule_id").jsonPrimitive.content
+        assertTrue(assertNotNull(setup.store.get(id)).allowShell)
+        val listed = run("schedule_list", JsonObject(emptyMap())).getValue("schedules").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(true), listed["allow_shell"])
+
+        assertEquals(JsonPrimitive(false), run("schedule_update", dailyArgs(id, JsonPrimitive(false)))["allow_shell"])
+        assertFalse(assertNotNull(setup.store.get(id)).allowShell)
+
+        // An approved update whose time has passed changes neither the text nor the permission.
+        val before = setup.store.get(id)
+        val past = buildJsonObject {
+            put("schedule_id", id)
+            put("prompt", "Something else")
+            put("kind", "once")
+            put("trigger_at_millis", 5L)
+            put("allow_shell", true)
+            put("enabled", false)
+        }
+        assertEquals(false, setup.tools.getValue("schedule_update").execute(past, setup.context).succeeded)
+        assertEquals(before, setup.store.get(id))
     }
 }

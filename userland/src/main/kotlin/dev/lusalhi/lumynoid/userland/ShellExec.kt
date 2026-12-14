@@ -132,8 +132,8 @@ internal fun workingFolderProblem(directories: WorkspaceDirectories, scope: Work
 /**
  * `shell_exec`: one bash command line (`bash --noprofile --norc -c <command>`) in the packages that every chat and project
  * share (AD-28, AD-29), with this task's workspace at /workspace: the project's, or a plain chat's own scratch workspace
- * (AD-27). The command text is never parsed or filtered by the app: every call needs its own approval card that shows it in
- * full, and that card is the control (C8).
+ * (AD-27). The command text is never parsed or filtered by the app: the control is the approval card, which shows it in full, or
+ * the owner's own permission for the chat, the project or the schedule (AD-7, C8).
  */
 internal class ShellExecTool(
     private val scope: WorkspaceScope,
@@ -156,7 +156,7 @@ internal class ShellExecTool(
             "workspace. The command waits for the end and returns the exit code and the output. Of a long " +
             "output you get the start and the end, and the path of a file with all of it (the middle of output over 1 MiB is cut). " +
             "/tmp is private to this task and may be emptied between calls: keep files you need in /workspace. Scripts and servers you start must listen on 127.0.0.1. " +
-            NO_TERMINAL_NOTE + "Every call needs the owner's approval."
+            NO_TERMINAL_NOTE + "The owner approves each call on a card, unless the owner already allowed commands here."
     override val inputSchema = buildJsonObject {
         put("type", "object")
         put("properties", buildJsonObject {

@@ -580,6 +580,9 @@
     <string name="tool_field_schedule_zone">Time zone</string>
     <string name="tool_field_schedule_id">Schedule ID</string>
     <string name="tool_field_schedule_enabled">Status</string>
+    <string name="tool_field_schedule_shell">Shell commands</string>
+    <string name="tool_schedule_shell_allowed">Runs any command without asking you, also while the app is closed. Commands are not isolated, and web pages or files the task reads can influence them.</string>
+    <string name="tool_schedule_shell_asks">Asks you before each command</string>
     <string name="tool_schedule_timing_once">Once · %1$s</string>
     <string name="tool_schedule_status_enabled">Enabled</string>
     <string name="tool_schedule_status_disabled">Disabled</string>
@@ -603,6 +606,7 @@
     <string name="action_log_allowed">You allowed it</string>
     <string name="action_log_via_grant">Ran without a card: commands are allowed in this chat</string>
     <string name="action_log_via_project_rule">Ran without a card: always allowed in this project</string>
+    <string name="action_log_via_schedule">Ran without a card: this schedule may run commands without asking</string>
     <string name="action_log_empty">No actions recorded in this conversation yet.</string>
     <string name="action_notice_finished">Task finished.</string>
     <string name="action_notice_budget_reached">The task reached its limit of %1$d AI calls.</string>
@@ -686,6 +690,17 @@
     <string name="schedule_target_project">Project: %1$s</string>
     <string name="schedule_target_unavailable">Project unavailable</string>
     <string name="schedule_project_unavailable">That project is no longer available. Choose another target and try again.</string>
+    <string name="schedule_shell_label">Run commands without asking</string>
+    <string name="schedule_shell_help">When off, you approve each shell command on a card and the run waits for you. When on, this task runs any command by itself.</string>
+    <string name="schedule_shell_allow_title">Let this task run any command without asking?</string>
+    <string name="schedule_shell_allow_body">Its runs will use any shell command without a card, also while the app is closed. Commands are not isolated: they can change or delete files, change the shared packages and use the network. Web pages and files the task reads can influence which commands it runs. A project’s Block still applies, and Log shows every command.</string>
+    <string name="schedule_shell_allow_confirm">Allow commands</string>
+    <string name="schedule_shell_ask_action">Ask before each command</string>
+    <string name="schedule_shell_ask_title">Ask before each command again?</string>
+    <string name="schedule_shell_ask_body">From the next command on, this task waits for your approval each time. This also applies to a run that is working now.</string>
+    <string name="schedule_shell_ask_confirm">Ask again</string>
+    <string name="schedule_shell_failed">Could not save this change. The permission is as it was. Try again.</string>
+    <string name="schedule_meta_shell">Runs commands without asking</string>
     <string name="schedule_save">Save</string>
     <string name="schedule_edit">Edit</string>
     <string name="schedule_edit_title">Edit scheduled task</string>

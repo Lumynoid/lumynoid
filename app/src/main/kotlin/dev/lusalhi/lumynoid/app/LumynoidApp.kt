@@ -302,6 +302,7 @@ class AppGraph(private val application: Application) {
                     (task.projectId?.let { data.isProjectActive(it) } ?: true) &&
                     data.conversations.workspace(task.conversationId) != null
             },
+            storedSchedule = data.scheduledTasks::get,
             skillCatalog = data.skills,
             skillPlans = data.skillPlans,
             beforeAdmission = ::sweepChatWorkspaces,

@@ -207,10 +207,10 @@ class UserlandToolsTest {
         )
         assertEquals(expected, registry(chat("chat-a")))
         assertEquals(expected, registry(context))
-        // A scheduled run from a plain chat plans and installs only, in its result conversation's scratch.
+        // A scheduled run from a plain chat plans, installs and runs commands, in its result conversation's scratch.
         assertEquals(
             expected - setOf(
-                "shell_package_remove_plan", "shell_package_remove", "shell_exec",
+                "shell_package_remove_plan", "shell_package_remove",
                 "shell_process_start", "shell_process_logs", "shell_process_list", "shell_process_stop",
             ),
             registry(chat("result-chat"), Origin.Scheduled("schedule")),

@@ -302,7 +302,7 @@ internal interface LumynoidDao {
 
     @Query(
         "UPDATE scheduled_task SET prompt = :prompt, schedule_json = :scheduleJson, " +
-            "enabled = :enabled, next_fire_at_millis = :nextFireAtMillis WHERE id = :id",
+            "enabled = :enabled, next_fire_at_millis = :nextFireAtMillis, allow_shell = :allowShell WHERE id = :id",
     )
     suspend fun updateScheduledTaskDetails(
         id: String,
@@ -310,7 +310,11 @@ internal interface LumynoidDao {
         scheduleJson: String,
         enabled: Boolean,
         nextFireAtMillis: Long?,
+        allowShell: Boolean,
     ): Int
+
+    @Query("UPDATE scheduled_task SET allow_shell = :allowShell WHERE id = :id")
+    suspend fun updateScheduledTaskAllowShell(id: String, allowShell: Boolean): Int
 
     @Query("DELETE FROM scheduled_task WHERE id = :id")
     suspend fun deleteScheduledTask(id: String): Int

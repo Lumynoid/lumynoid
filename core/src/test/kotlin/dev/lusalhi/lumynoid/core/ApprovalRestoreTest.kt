@@ -183,6 +183,7 @@ private class RestartPhone(private val test: TestScope) {
     var attachments: AttachmentPort? = null
     var blobs: AttachmentBlobPort? = null
     var memory: ProjectMemoryPort? = null
+    val schedules = FakeSchedules()
 
     /** From this many requests on, the model's reply is a malformed tool call. */
     var malformedFrom = Int.MAX_VALUE
@@ -230,6 +231,7 @@ private class RestartPhone(private val test: TestScope) {
             attachmentPort = attachments,
             attachmentBlobs = blobs,
             projectMemory = memory,
+            storedSchedule = schedules::get,
         )
     }
 
@@ -1020,6 +1022,96 @@ class ApprovalRestoreTest {
         assertEquals(FailureReason.INTERRUPTED, assertIs<TaskEvent.TaskFailed>(phone.log.of("damaged").last()).reason)
         assertEquals(listOf("ar-scheduled"), runner.pendingApprovals.value.keys.toList())
         assertEquals(scheduled, runner.card().origin)
+    }
+
+    // The run keeps the shell permission it was admitted with; a card that waits is only ever answered by the user (AD-22, AD-34).
+    @Test
+    fun aScheduledRunAdmittedWithoutTheShellPermissionGetsTheSameCardBackAndStaysWithoutIt() = runTest {
+        val phone = RestartPhone(this).apply {
+            script = listOf(listOf(RestartPhone.exec("ls"), RestartPhone.exec("pwd")))
+            schedules.put("s1", allowShell = false, CONVERSATION)
+        }
+        val taskId = phone.start().submit(TaskRequest(Origin.Scheduled("s1"), CONVERSATION, "run"), "s1:1")!!
+        runCurrent()
+        val card = phone.log.all<TaskEvent.ApprovalRequested>(taskId).single()
+        phone.kill()
+        phone.schedules.allow("s1", true)
+
+        val runner = phone.start()
+        runCurrent()
+        assertEquals(card, runner.card().event)
+        assertEquals(Origin.Scheduled("s1"), runner.card().origin)
+        assertTrue(phone.commands().isEmpty())
+        assertTrue(runner.resolve(card.approval.id, ApprovalDecision.APPROVE))
+        assertFalse(runner.resolve(card.approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+        assertEquals(listOf("ls"), phone.commands())
+        assertEquals(2, phone.log.all<TaskEvent.ApprovalRequested>(taskId).size)
+        assertTrue(runner.resolve(runner.card().event.approval.id, ApprovalDecision.APPROVE))
+        runCurrent()
+        assertEquals(listOf("ls", "pwd"), phone.commands())
+        assertEquals(listOf(null, null), phone.log.all<TaskEvent.ToolResult>(taskId).map { it.source })
+    }
+
+    @Test
+    fun aScheduledRunAdmittedWithTheShellPermissionKeepsItAcrossARestartButABlockStillWins() = runTest {
+        for (block in listOf(false, true)) {
+            val rules = FakeRules()
+            val phone = RestartPhone(this).apply {
+                script = listOf(listOf(RestartPhone.exec("ls")), listOf(RestartPhone.exec("pwd")))
+                schedules.put("s1", allowShell = true, CONVERSATION)
+                this.rules = rules
+            }
+            // The rule cannot be read for the first command, so a run with the permission asks here.
+            rules.failReads = true
+            val taskId = phone.start().submit(TaskRequest(Origin.Scheduled("s1"), CONVERSATION, "run"), "s1:1")!!
+            runCurrent()
+            val card = phone.log.all<TaskEvent.ApprovalRequested>(taskId).single()
+            phone.kill()
+            rules.failReads = false
+            if (block) rules.put("proj-1", "shell", ProjectRuleEffect.BLOCK)
+
+            val runner = phone.start()
+            runCurrent()
+            // The permission that is on does not answer the card that waits.
+            assertEquals(card, runner.card().event)
+            assertEquals(Origin.Scheduled("s1", allowShell = true), runner.card().origin)
+            assertTrue(phone.commands().isEmpty())
+            assertTrue(runner.resolve(card.approval.id, ApprovalDecision.APPROVE))
+            runCurrent()
+
+            assertEquals(1, phone.log.all<TaskEvent.ApprovalRequested>(taskId).size)
+            assertEquals(if (block) emptyList() else listOf("ls", "pwd"), phone.commands())
+            assertEquals(
+                if (block) listOf(null, null) else listOf(null, PermissionSource.SCHEDULE),
+                phone.log.all<TaskEvent.ToolResult>(taskId).map { it.source },
+            )
+            assertIs<TaskEvent.TaskFinished>(phone.log.of(taskId).last())
+        }
+    }
+
+    @Test
+    fun aRestoredCommandThatChangedOrExpiredNeverRunsUnderThePermissionOfItsSchedule() = runTest {
+        val origin = Origin.Scheduled("s1", allowShell = true)
+        val changed = RestartPhone(this)
+        changed.schedules.put("s1", allowShell = true, CONVERSATION, prompt = "hello")
+        changed.tools = listOf(RestartExec("shell_exec", changed.ran, cardKey = "card.other"))
+        changed.log.seed("t", *events("t", origin = origin), origin = origin)
+        val changedRunner = changed.start()
+        runCurrent()
+        for (card in changedRunner.pendingApprovals.value.values.toList()) {
+            changedRunner.resolve(card.event.approval.id, ApprovalDecision.APPROVE)
+        }
+        runCurrent()
+        assertTrue(changed.ran.isEmpty())
+
+        val expired = RestartPhone(this)
+        expired.schedules.put("s1", allowShell = true, CONVERSATION, prompt = "hello")
+        expired.log.seed("t", *events("t", origin = origin, expiresAt = expired.wall), origin = origin)
+        expired.start()
+        runCurrent()
+        assertTrue(expired.ran.isEmpty())
+        assertEquals(FailureReason.APPROVAL_EXPIRED, assertIs<TaskEvent.TaskFailed>(expired.log.of("t").last()).reason)
     }
 
     @Test

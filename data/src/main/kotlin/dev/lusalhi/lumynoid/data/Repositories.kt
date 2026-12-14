@@ -604,6 +604,7 @@ internal class RoomScheduledTaskStore(private val dao: LumynoidDao) : ScheduledT
                 enabled = task.enabled,
                 nextFireAtMillis = task.nextFireAtMillis,
                 createdAt = task.createdAt,
+                allowShell = task.allowShell,
             ),
         )
     }
@@ -631,13 +632,18 @@ internal class RoomScheduledTaskStore(private val dao: LumynoidDao) : ScheduledT
         schedule: TaskSchedule,
         enabled: Boolean,
         nextFireAtMillis: Long?,
+        allowShell: Boolean,
     ): Boolean = dao.updateScheduledTaskDetails(
         id = id,
         prompt = prompt,
         scheduleJson = TaskScheduleJson.encode(schedule),
         enabled = enabled,
         nextFireAtMillis = nextFireAtMillis,
+        allowShell = allowShell,
     ) > 0
+
+    override suspend fun updateAllowShell(id: String, allowShell: Boolean): Boolean =
+        dao.updateScheduledTaskAllowShell(id, allowShell) > 0
 
     override suspend fun delete(id: String): Boolean = dao.deleteScheduledTask(id) > 0
 
@@ -650,5 +656,6 @@ internal class RoomScheduledTaskStore(private val dao: LumynoidDao) : ScheduledT
         enabled = enabled,
         nextFireAtMillis = nextFireAtMillis,
         createdAt = createdAt,
+        allowShell = allowShell,
     )
 }

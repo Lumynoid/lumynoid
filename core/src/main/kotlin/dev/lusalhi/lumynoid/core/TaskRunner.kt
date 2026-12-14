@@ -89,6 +89,11 @@ class TaskRunner(
     private val onTaskCompleted: suspend (CompletedTask) -> Unit = {},
     /** Checked inside [admissionLock] for [Origin.Scheduled] requests so deleted/disabled schedules never admit tasks (AD-16). */
     private val isScheduledRunActive: suspend (String) -> Boolean = { true },
+    /**
+     * The schedule as it is stored now, enabled or not, or null when it is gone (AD-34). The only source of a schedule's shell
+     * permission; without it every command of a scheduled run asks.
+     */
+    private val storedSchedule: suspend (String) -> ScheduledTask? = { null },
     private val skillCatalog: SkillCatalog? = null,
     /** Runs once before crash recovery and before any task is admitted, e.g. the scratch sweep (AD-27). Errors are ignored. */
     private val beforeAdmission: suspend () -> Unit = {},
@@ -556,13 +561,14 @@ class TaskRunner(
     }
 
     private suspend fun enqueue(
-        request: TaskRequest,
+        submitted: TaskRequest,
         limit: Int,
         skill: SkillInstall? = null,
     ): String? {
         recovered.await()
         val now = clock.nowMillis()
         val task = admissionLock.withLock {
+            val request = withScheduleGrant(submitted)
             if (request.origin is Origin.Scheduled && !isScheduledRunActive(request.origin.scheduleId)) {
                 return@withLock null
             }
@@ -583,6 +589,8 @@ class TaskRunner(
             }
             task
         } ?: return null
+        // As admitted: the task row and the user message must store the same origin, or a restored card is refused (AD-22).
+        val request = task.request
         // The files enter the workspace once the task counts as pending, which keeps the chat from being deleted under them (AD-27, AD-33).
         var placed = emptyList<PlacedAttachment>()
         // The pictures' copies are stored before the files move, and go with them when the message does not (AD-33).
@@ -853,7 +861,7 @@ class TaskRunner(
      * the project's rules (AD-32). Scheduled tasks never get the chat permission or Always allow, only Block. A Skills-screen
      * install gets nothing more, and neither does a project scope without an ID.
      */
-    private fun offeredDecisions(task: Task, call: ToolCall): List<ApprovalDecision> = buildList {
+    private suspend fun offeredDecisions(task: Task, call: ToolCall): List<ApprovalDecision> = buildList {
         add(ApprovalDecision.APPROVE)
         add(ApprovalDecision.DENY)
         if (task.skill != null) return@buildList
@@ -867,14 +875,47 @@ class TaskRunner(
     }
 
     /**
-     * A call whose card must always show, whatever a rule says (AD-32): a schedule that may run shell commands, and a goal. The
-     * schedule tools refuse the `allow_shell` argument until story 13.4, so for now only `goal_propose` reaches the card here.
+     * A call whose card must always show, whatever a rule says (AD-32, AD-34): a goal, a schedule that may run shell commands, and
+     * an update that takes that permission away, because only the user changes it.
      */
-    private fun alwaysAsksCard(call: ToolCall): Boolean {
+    private suspend fun alwaysAsksCard(call: ToolCall): Boolean {
         if (call.name == GOAL_PROPOSE) return true
         if (call.name != SCHEDULE_CREATE && call.name != SCHEDULE_UPDATE) return false
-        val allowShell = parseToolArguments(call.argsJson)?.get("allow_shell") ?: return false
-        return !(allowShell is JsonPrimitive && allowShell.content == "false")
+        val args = parseToolArguments(call.argsJson) ?: return true
+        val allowShell = args["allow_shell"] as? JsonPrimitive
+        if (allowShell == null || allowShell.isString || allowShell.content != "false") return true
+        if (call.name == SCHEDULE_CREATE) return false
+        val scheduleId = (args["schedule_id"] as? JsonPrimitive)?.content?.trim() ?: return true
+        return try {
+            storedSchedule(scheduleId)?.allowShell == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /** [request] with the shell permission its schedule has now; what the caller put there never counts (AD-34). */
+    private suspend fun withScheduleGrant(request: TaskRequest): TaskRequest {
+        val origin = request.origin as? Origin.Scheduled ?: return request
+        return request.copy(origin = origin.copy(allowShell = scheduleAllowsShell(origin.scheduleId, request)))
+    }
+
+    /**
+     * True while the schedule lets the run of [request] use `shell_exec` without a card (AD-34): the permission is on and the
+     * schedule still has the text and the conversation of that run, so a run never uses what was allowed for another text. Whether
+     * the schedule is enabled does not matter, since one that runs once is switched off as it fires. A schedule that is gone or cannot
+     * be read allows nothing.
+     */
+    private suspend fun scheduleAllowsShell(scheduleId: String, request: TaskRequest): Boolean {
+        val schedule = try {
+            storedSchedule(scheduleId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        return schedule.allowShell && schedule.prompt == request.input && schedule.conversationId == request.conversationId
     }
 
     /** What the one check decided about a call (AD-7). */
@@ -891,9 +932,9 @@ class TaskRunner(
 
     /**
      * The one check of every call, fresh or resumed (AD-7): `DENIED`, then the project's `BLOCK`, then this call's own card,
-     * then the project's `ALLOW` or the chat permission, then the risk class. The rule is read now, never remembered, and only
-     * for a call that would need a card, so `READ_ONLY` calls run under a block. A rule that cannot be read lets nothing run:
-     * a fresh call asks, a call with its own card gets an error result.
+     * then the schedule's shell permission, the project's `ALLOW` or the chat permission, then the risk class. The rule is read
+     * now, never remembered, and only for a call that would need a card, so `READ_ONLY` calls run under a block. A rule that
+     * cannot be read lets nothing run: a fresh call asks, a call with its own card gets an error result.
      */
     private suspend fun checkCall(
         task: Task,
@@ -927,6 +968,13 @@ class TaskRunner(
         if (resumed != null) return Gate.Run()
         // Fresh calls of a model round only: audit-only rounds keep their cards.
         if (!fresh) return Gate.Ask
+        val origin = task.request.origin
+        // Both must be on: the permission as the run was admitted, and the schedule's permission now (AD-34).
+        if (origin is Origin.Scheduled && origin.allowShell && call.name == SHELL_EXEC &&
+            scheduleAllowsShell(origin.scheduleId, task.request)
+        ) {
+            return Gate.Run(PermissionSource.SCHEDULE)
+        }
         val offered = offeredDecisions(task, call)
         if (rule == ProjectRuleEffect.ALLOW && ApprovalDecision.APPROVE_FOR_PROJECT in offered) {
             return Gate.Run(PermissionSource.PROJECT_RULE)

@@ -255,7 +255,7 @@ class ActionLogTest {
         assertEquals(R.string.action_log_via_project_rule, permissionNoteRes(row.source))
         assertEquals(R.string.action_log_via_grant, permissionNoteRes(PermissionSource.CONVERSATION))
         assertNull(permissionNoteRes(null))
-        assertNull(permissionNoteRes(PermissionSource.SCHEDULE))
+        assertEquals(R.string.action_log_via_schedule, permissionNoteRes(PermissionSource.SCHEDULE))
     }
 
     @Test

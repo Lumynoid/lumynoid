@@ -476,16 +476,16 @@ internal class PackagePlans(
 
     /**
      * The package tools of a project chat or of a plain chat, which works in its own scratch workspace (AD-27); empty without a
-     * valid scope (a pending legacy chat). [interactive] is false for scheduled tasks, which never get the shell, background process or removal tools:
-     * each command and each removal needs the owner in the chat.
+     * valid scope (a pending legacy chat). [interactive] is false for scheduled tasks, which get `shell_exec` (the runner
+     * asks for each command unless the owner let that schedule run them, AD-34) but never the background process or removal tools.
      */
     fun tools(context: ToolContext, interactive: Boolean = true): List<Tool> {
         val scope = context.scope?.takeIf { WorkspaceDirectories.isValid(it, needProject = true) } ?: return emptyList()
         // The base rootfs a first plan needs comes from shell_runtime_setup ([SETUP_REQUIRED]); there is no second setup tool.
         val tools = listOf(PlanTool(scope), InstallTool(scope))
-        if (!interactive) return tools
-        val removal = listOf(RemovePlanTool(scope), RemoveTool(scope))
         val shell = shellGuest?.let { ShellExecTool(scope, this, directories, it, redact, skillCopies, shellTemp, io) }
+        if (!interactive) return tools + listOfNotNull(shell)
+        val removal = listOf(RemovePlanTool(scope), RemoveTool(scope))
         val processes = background?.let { BackgroundProcessTools.create(scope, this, directories, it, redact, io) }.orEmpty()
         return tools + removal + listOfNotNull(shell) + processes
     }

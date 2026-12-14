@@ -114,6 +114,8 @@ internal data class ScheduledTaskEntity(
     @ColumnInfo(defaultValue = "1") val enabled: Boolean = true,
     @ColumnInfo(name = "next_fire_at_millis") val nextFireAtMillis: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
+    /** The schedule may run any shell command without a card; only the user turns it on (AD-34). */
+    @ColumnInfo(name = "allow_shell", defaultValue = "0") val allowShell: Boolean = false,
 )
 
 /** One row per [dev.lusalhi.lumynoid.core.TaskEvent]; `payload` is the versioned JSON (AD-19). */

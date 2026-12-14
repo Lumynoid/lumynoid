@@ -180,7 +180,7 @@ internal fun callFieldItems(description: UiText, keys: Iterable<String>): List<F
     }
 }
 
-/** The face of a schedule card: id, timing, status and the full task text, which is never cut. */
+/** The face of a schedule card: id, timing, status, what commands may do, and the full task text, which is never cut. */
 @Composable
 internal fun scheduleItems(summary: ScheduleCardSummary): List<FieldItem> = buildList {
     summary.scheduleId?.let { add(FieldItem(stringResource(R.string.tool_field_schedule_id), it)) }
@@ -192,6 +192,9 @@ internal fun scheduleItems(summary: ScheduleCardSummary): List<FieldItem> = buil
                 stringResource(if (it) R.string.tool_schedule_status_enabled else R.string.tool_schedule_status_disabled),
             ),
         )
+    }
+    summary.allowShell?.let {
+        add(FieldItem(stringResource(R.string.tool_field_schedule_shell), stringResource(scheduleShellRes(it))))
     }
     summary.prompt?.let { add(FieldItem(stringResource(R.string.tool_field_schedule_prompt), it)) }
 }

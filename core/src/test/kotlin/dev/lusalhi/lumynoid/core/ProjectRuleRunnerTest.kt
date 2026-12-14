@@ -82,11 +82,39 @@ internal class FakeRules : ProjectRulePort {
     }
 }
 
+/** The schedules as they are stored now, which the runner reads at admission and before every command (AD-34). */
+internal class FakeSchedules {
+    val rows = linkedMapOf<String, ScheduledTask>()
+    var failReads = false
+
+    fun put(
+        id: String,
+        allowShell: Boolean,
+        conversationId: String,
+        prompt: String = "run",
+        enabled: Boolean = true,
+    ) {
+        rows[id] = ScheduledTask(
+            id, prompt, TaskSchedule.Daily(9, 0, "UTC"), conversationId, enabled = enabled, createdAt = 1L, allowShell = allowShell,
+        )
+    }
+
+    fun allow(id: String, allowShell: Boolean) {
+        rows[id] = rows.getValue(id).copy(allowShell = allowShell)
+    }
+
+    fun get(id: String): ScheduledTask? {
+        if (failReads) throw IOException("read failed")
+        return rows[id]
+    }
+}
+
 private class CardTool(
     override val name: String,
     private val risk: RiskAssessment = RiskAssessment.DESTRUCTIVE,
     private val ran: MutableList<String>,
     private val failWith: Exception? = null,
+    private val onRun: () -> Unit = {},
 ) : Tool {
     override val description = "A tool"
     override val inputSchema = JsonObject(emptyMap())
@@ -96,6 +124,7 @@ private class CardTool(
     override suspend fun execute(args: JsonObject, context: ToolContext): ToolOutcome {
         failWith?.let { throw it }
         ran += "$name@${context.conversationId}"
+        onRun()
         return ToolOutcome("ran $name", succeeded = true)
     }
 }
@@ -174,6 +203,7 @@ class ProjectRuleRunnerTest {
         },
         rules: FakeRules = FakeRules(),
         withRules: Boolean = true,
+        schedules: FakeSchedules = FakeSchedules(),
         elapsed: () -> Long = { System.nanoTime() / 1_000_000L },
     ): Rig {
         val ran = mutableListOf<String>()
@@ -196,6 +226,7 @@ class ProjectRuleRunnerTest {
             resolveWorkspace = { workspaces[it] },
             projectRules = rules.takeIf { withRules },
             elapsedMillis = elapsed,
+            storedSchedule = schedules::get,
         )
         val notStored = mutableListOf<RuleNotStored>()
         scope.launch { runner.ruleNotStored.collect { notStored += it } }
@@ -302,6 +333,202 @@ class ProjectRuleRunnerTest {
         runCurrent()
         assertTrue(rig.cards().isEmpty())
         assertEquals(listOf("schedule_create@a1"), rig.ran)
+    }
+
+    @Test
+    fun anUpdateThatTakesTheShellPermissionOfAScheduleAwayAsksWhateverTheRuleSays() = runnerTest { scope ->
+        suspend fun updated(allowShell: String, stored: FakeSchedules): Rig {
+            val rules = FakeRules().also { it.put("proj-a", "schedule_update", ProjectRuleEffect.ALLOW) }
+            val call = "schedule_update" to """{"schedule_id":"s1","allow_shell":$allowShell}"""
+            val rig = rig(scope, listOf(call), rules = rules, schedules = stored, tools = { ran ->
+                listOf(CardTool("schedule_update", RiskAssessment.PERSISTENT, ran))
+            })
+            rig.runner.submit(user("a1"))
+            runCurrent()
+            return rig
+        }
+        fun stored(allowShell: Boolean) = FakeSchedules().also { it.put("s1", allowShell, "a1") }
+
+        val asks = listOf(
+            updated("false", stored(allowShell = true)),
+            updated("true", stored(allowShell = true)),
+            updated("true", stored(allowShell = false)),
+            updated("\"false\"", stored(allowShell = false)),
+            updated("false", stored(allowShell = false).also { it.failReads = true }),
+        )
+        for (rig in asks) {
+            assertTrue(rig.ran.isEmpty())
+            assertEquals(
+                listOf(ApprovalDecision.APPROVE, ApprovalDecision.DENY, ApprovalDecision.BLOCK_FOR_PROJECT),
+                rig.cards().single().offered,
+            )
+        }
+        // Nothing about the permission changes here, so the rule counts.
+        val unchanged = updated("false", stored(allowShell = false))
+        assertTrue(unchanged.cards().isEmpty())
+        assertEquals(listOf("schedule_update@a1"), unchanged.ran)
+    }
+
+    // ---- A schedule's own shell permission (AD-34) ----
+
+    private fun scheduled(conversation: String, id: String = "s1", input: String = "run", claimed: Boolean = false) =
+        TaskRequest(Origin.Scheduled(id, allowShell = claimed), conversation, input)
+
+    private fun Rig.admittedOrigin(taskId: String) =
+        log.all<TaskEvent.UserMessage>().single { it.taskId == taskId }.origin
+
+    @Test
+    fun aScheduleWithTheShellPermissionRunsItsCommandsWithoutACardInAProjectAndInAPlainChat() = runnerTest { scope ->
+        for (conversation in listOf("a1", "plain")) {
+            // One that runs once is already switched off when its run starts, so being enabled does not matter.
+            for (enabled in listOf(true, false)) {
+                val schedules = FakeSchedules().also { it.put("s1", true, conversation, enabled = enabled) }
+                val rig = rig(scope, listOf(SHELL, SHELL), schedules = schedules)
+                val task = rig.runner.submit(scheduled(conversation), "k1")!!
+                runCurrent()
+                assertTrue(rig.cards().isEmpty())
+                assertEquals(listOf("shell_exec@$conversation", "shell_exec@$conversation"), rig.ran)
+                assertEquals(listOf(PermissionSource.SCHEDULE, PermissionSource.SCHEDULE), rig.results().map { it.permissionSource })
+                assertTrue(rig.results().none { it.viaConversationGrant })
+                assertEquals(Origin.Scheduled("s1", allowShell = true), rig.admittedOrigin(task))
+                assertIs<TaskEvent.TaskFinished>(rig.log.state.value.last())
+                assertEquals(1, rig.log.all<TaskEvent.TaskQueued>().size)
+            }
+        }
+    }
+
+    @Test
+    fun aScheduleWithoutAUsableShellPermissionAsksForEveryCommandWhateverTheCallerClaims() = runnerTest { scope ->
+        val unusable = mapOf(
+            "off" to FakeSchedules().also { it.put("s1", false, "a1") },
+            "another text" to FakeSchedules().also { it.put("s1", true, "a1", prompt = "something else") },
+            "another chat" to FakeSchedules().also { it.put("s1", true, "a2") },
+            "only another schedule has it" to FakeSchedules().also { it.put("s2", true, "a1") },
+            "unreadable" to FakeSchedules().also { it.put("s1", true, "a1"); it.failReads = true },
+        )
+        for ((why, schedules) in unusable) {
+            val rig = rig(scope, listOf(SHELL, SHELL), schedules = schedules)
+            val task = rig.runner.submit(scheduled("a1", claimed = true), "k1")!!
+            runCurrent()
+            assertEquals(Origin.Scheduled("s1"), rig.admittedOrigin(task), why)
+            assertEquals(1, rig.cards().size, why)
+            assertTrue(rig.ran.isEmpty(), why)
+            assertTrue(answer(rig, ApprovalDecision.APPROVE), why)
+            assertEquals(1, rig.ran.size, why)
+            assertEquals(2, rig.cards().size, why)
+            assertTrue(answer(rig, ApprovalDecision.APPROVE, index = 1), why)
+            assertEquals(listOf(null, null), rig.results().map { it.source }, why)
+        }
+    }
+
+    @Test
+    fun thePermissionOfAScheduleReachesNoOtherToolAndNoOtherTask() = runnerTest { scope ->
+        val schedules = FakeSchedules().also { it.put("s1", true, "a1", prompt = "go") }
+        for (tool in listOf("web_post", "shell_other_write")) {
+            val rig = rig(scope, listOf(tool to "{}"), schedules = schedules)
+            rig.runner.submit(scheduled("a1", input = "go"), "k1")
+            runCurrent()
+            assertEquals(1, rig.cards().size, tool)
+            assertTrue(rig.ran.isEmpty(), tool)
+        }
+        // A background process is not part of it: the run never gets the tool.
+        val process = rig(scope, listOf("shell_process_start" to "{}"), schedules = schedules)
+        process.runner.submit(scheduled("a1", input = "go"), "k1")
+        runCurrent()
+        assertTrue(process.ran.isEmpty())
+        assertTrue(process.requests.first().tools.none { it.name == "shell_process_start" })
+        // The user's own message in the same chat with the same text asks as always.
+        val own = rig(scope, listOf(SHELL), schedules = schedules)
+        own.runner.submit(user("a1"))
+        runCurrent()
+        assertEquals(1, own.cards().size)
+        assertTrue(own.ran.isEmpty())
+    }
+
+    @Test
+    fun takingThePermissionAwayCountsFromTheNextCommandAndGivingItBackAnswersNoWaitingCard() = runnerTest { scope ->
+        val schedules = FakeSchedules().also { it.put("s1", true, "a1") }
+        val rig = rig(scope, listOf(SHELL, SHELL), schedules = schedules, tools = { ran ->
+            listOf(CardTool("shell_exec", ran = ran, onRun = { schedules.allow("s1", false) }))
+        })
+        rig.runner.submit(scheduled("a1"), "k1")
+        runCurrent()
+        assertEquals(1, rig.ran.size)
+        assertEquals(1, rig.cards().size)
+
+        schedules.allow("s1", true)
+        runCurrent()
+        assertEquals(1, rig.ran.size)
+        assertEquals(1, rig.runner.pendingApprovals.value.size)
+        assertTrue(answer(rig, ApprovalDecision.APPROVE))
+        assertEquals(listOf(PermissionSource.SCHEDULE, null), rig.results().map { it.permissionSource })
+    }
+
+    @Test
+    fun aRunThatStartedWithoutThePermissionKeepsAskingAfterItIsTurnedOnUntilTheNextRun() = runnerTest { scope ->
+        val schedules = FakeSchedules().also { it.put("s1", false, "a1") }
+        val rig = rig(scope, listOf(SHELL, SHELL), schedules = schedules)
+        rig.runner.submit(scheduled("a1"), "k1")
+        runCurrent()
+        schedules.allow("s1", true)
+        runCurrent()
+        assertTrue(rig.ran.isEmpty())
+        assertTrue(answer(rig, ApprovalDecision.APPROVE))
+        assertEquals(2, rig.cards().size)
+        assertEquals(1, rig.ran.size)
+        assertTrue(answer(rig, ApprovalDecision.DENY, index = 1))
+
+        rig.runner.submit(scheduled("a1"), "k2")
+        runCurrent()
+        assertEquals(2, rig.cards().size)
+        assertEquals(3, rig.ran.size)
+    }
+
+    @Test
+    fun aScheduleThatIsDeletedOrEditedDuringItsRunAsksForTheNextCommand() = runnerTest { scope ->
+        val changes = mapOf<String, (FakeSchedules) -> Unit>(
+            "deleted" to { it.rows.clear() },
+            "edited" to { it.put("s1", true, "a1", prompt = "another task") },
+            "unreadable" to { it.failReads = true },
+        )
+        for ((why, change) in changes) {
+            val schedules = FakeSchedules().also { it.put("s1", true, "a1") }
+            val rig = rig(scope, listOf(SHELL, SHELL), schedules = schedules, tools = { ran ->
+                listOf(CardTool("shell_exec", ran = ran, onRun = { change(schedules) }))
+            })
+            rig.runner.submit(scheduled("a1"), "k1")
+            runCurrent()
+            assertEquals(1, rig.ran.size, why)
+            assertEquals(1, rig.cards().size, why)
+        }
+    }
+
+    @Test
+    fun aDeniedCallAndABlockWinOverThePermissionOfASchedule() = runnerTest { scope ->
+        val schedules = FakeSchedules().also { it.put("s1", true, "a1") }
+        val blocked = rig(
+            scope, listOf(SHELL), schedules = schedules,
+            rules = FakeRules().also { it.put("proj-a", "shell", ProjectRuleEffect.BLOCK) },
+        )
+        blocked.runner.submit(scheduled("a1"), "k1")
+        val denied = rig(scope, listOf(SHELL), schedules = schedules, tools = { ran ->
+            listOf(CardTool("shell_exec", RiskAssessment.DENIED, ran))
+        })
+        denied.runner.submit(scheduled("a1"), "k1")
+        runCurrent()
+        assertTrue("blocked this tool" in blocked.results().single().outcome.output)
+        for (rig in listOf(blocked, denied)) {
+            assertTrue(rig.cards().isEmpty())
+            assertTrue(rig.ran.isEmpty())
+            assertEquals(false, rig.results().single().outcome.succeeded)
+            assertNull(rig.results().single().source)
+        }
+        // A rule that cannot be read might be a block, so the command asks.
+        val unreadable = rig(scope, listOf(SHELL), schedules = schedules, rules = FakeRules().also { it.failReads = true })
+        unreadable.runner.submit(scheduled("a1"), "k1")
+        runCurrent()
+        assertEquals(1, unreadable.cards().size)
+        assertTrue(unreadable.ran.isEmpty())
     }
 
     // ---- Always allow ----
@@ -824,6 +1051,16 @@ class ProjectRuleRunnerTest {
             """{"type":"tool_result","id":"y","taskId":"t","at":3,"callId":"c","outcome":{"output":"ok"}}""",
         )
         assertNull(assertIs<TaskEvent.ToolResult>(ordinary).source)
+    }
+
+    @Test
+    fun aScheduledOriginFromBeforeThePermissionHasNone() {
+        val old = TaskEventJson.decode(
+            """{"type":"user_message","id":"u","taskId":"t","at":1,"origin":{"type":"scheduled","scheduleId":"s1"},"text":"run"}""",
+        )
+        assertEquals(Origin.Scheduled("s1", allowShell = false), assertIs<TaskEvent.UserMessage>(old).origin)
+        val granted = TaskEvent.UserMessage("u", "t", 1L, Origin.Scheduled("s1", allowShell = true), "run")
+        assertEquals(granted, TaskEventJson.decode(TaskEventJson.encode(granted)))
     }
 
     @Test

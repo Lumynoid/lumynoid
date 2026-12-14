@@ -1265,6 +1265,7 @@ class PersistenceTest {
                 schedule = updatedSchedule,
                 enabled = false,
                 nextFireAtMillis = null,
+                allowShell = true,
             ),
         )
         assertFalse(
@@ -1274,8 +1275,10 @@ class PersistenceTest {
                 schedule = updatedSchedule,
                 enabled = false,
                 nextFireAtMillis = null,
+                allowShell = true,
             ),
         )
+        assertFalse(store.updateAllowShell("missing-schedule", true))
         // Missing or deleting projects reject member chat creation (ProjectUnavailable boundary).
         assertFailsWith<IllegalStateException> { conversations.create("Ghost", "no-such-project") }
         val deletingProject = assertNotNull(projects.create("Deleting Project"))
@@ -1309,9 +1312,16 @@ class PersistenceTest {
                     schedule = updatedSchedule,
                     enabled = false,
                     nextFireAtMillis = null,
+                    allowShell = true,
                 ),
                 persisted,
             )
+            // The shell permission changes alone, and nothing else of the row with it (AD-34).
+            assertTrue(reopenedStore.updateAllowShell(projectSchedule.id, false))
+            assertEquals(persisted.copy(allowShell = false), reopenedStore.get(projectSchedule.id))
+            assertTrue(reopenedStore.delete(projectSchedule.id))
+            reopenedStore.insert(persisted)
+            assertEquals(persisted, reopenedStore.get(projectSchedule.id))
             assertEquals(projectA.id, persisted.projectId)
             assertEquals(projectChat.id, persisted.conversationId)
 

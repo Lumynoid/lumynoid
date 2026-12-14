@@ -88,6 +88,7 @@ class ScheduleManager(
         prompt: String,
         schedule: TaskSchedule,
         projectId: String?,
+        allowShell: Boolean,
     ): ScheduleCreateResult {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) return ScheduleCreateResult.InvalidInput
@@ -113,6 +114,7 @@ class ScheduleManager(
             enabled = true,
             nextFireAtMillis = fireAtMillis,
             createdAt = now,
+            allowShell = allowShell,
         )
         var result: ScheduleCreateResult? = null
         try {
@@ -169,6 +171,8 @@ class ScheduleManager(
         id: String,
         prompt: String,
         schedule: TaskSchedule,
+        allowShell: Boolean?,
+        enabled: Boolean?,
     ): ScheduleUpdateResult = withLifecycleAndRearmLock {
         val existing = store.get(id) ?: return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
         if (!isTargetActive(existing)) {
@@ -180,53 +184,42 @@ class ScheduleManager(
         val now = clock.nowMillis()
         val computedNextFire = ScheduleCalculator.nextFireAt(schedule, now)
             ?: return@withLifecycleAndRearmLock ScheduleUpdateResult.InvalidInput
-        if (existing.enabled) {
-            val armed = tryArmOrCancel(existing.id, computedNextFire)
-            val persistedNextFire = if (armed) computedNextFire else null
-            val persisted = try {
-                store.updateDetails(
-                    id = existing.id,
-                    prompt = cleanPrompt,
-                    schedule = schedule,
-                    enabled = true,
-                    nextFireAtMillis = persistedNextFire,
-                )
-            } catch (e: Throwable) {
-                withContext(NonCancellable) { rollbackAlarm(existing) }
-                throw e
-            }
-            if (!persisted) {
-                alarms.cancel(existing.id)
-                return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
-            }
-            ScheduleUpdateResult.Updated(
-                task = existing.copy(
-                    prompt = cleanPrompt,
-                    schedule = schedule,
-                    enabled = true,
-                    nextFireAtMillis = persistedNextFire,
-                ),
-                pausedForPermission = !armed,
+        val enable = enabled ?: existing.enabled
+        val armed = enable && tryArmOrCancel(existing.id, computedNextFire)
+        if (!enable && existing.enabled) alarms.cancel(existing.id)
+        val updated = existing.copy(
+            prompt = cleanPrompt,
+            schedule = schedule,
+            enabled = enable,
+            nextFireAtMillis = if (armed) computedNextFire else null,
+            allowShell = allowShell ?: existing.allowShell,
+        )
+        val persisted = try {
+            store.updateDetails(
+                id = updated.id,
+                prompt = updated.prompt,
+                schedule = updated.schedule,
+                enabled = updated.enabled,
+                nextFireAtMillis = updated.nextFireAtMillis,
+                allowShell = updated.allowShell,
             )
-        } else {
-            val persisted = store.updateDetails(
-                id = existing.id,
-                prompt = cleanPrompt,
-                schedule = schedule,
-                enabled = false,
-                nextFireAtMillis = null,
-            )
-            if (!persisted) return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
-            ScheduleUpdateResult.Updated(
-                task = existing.copy(
-                    prompt = cleanPrompt,
-                    schedule = schedule,
-                    enabled = false,
-                    nextFireAtMillis = null,
-                ),
-                pausedForPermission = false,
-            )
+        } catch (e: Throwable) {
+            withContext(NonCancellable) { rollbackAlarm(existing) }
+            throw e
         }
+        if (!persisted) {
+            alarms.cancel(existing.id)
+            return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
+        }
+        ScheduleUpdateResult.Updated(updated, pausedForPermission = enable && !armed)
+    }
+
+    override suspend fun setAllowShell(id: String, allowShell: Boolean): ScheduleUpdateResult = withLifecycleAndRearmLock {
+        val existing = store.get(id) ?: return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
+        if (!isTargetActive(existing) || !store.updateAllowShell(existing.id, allowShell)) {
+            return@withLifecycleAndRearmLock ScheduleUpdateResult.NotFound
+        }
+        ScheduleUpdateResult.Updated(existing.copy(allowShell = allowShell))
     }
 
     override suspend fun setEnabled(id: String, enabled: Boolean): ScheduleUpdateResult = withLifecycleAndRearmLock {

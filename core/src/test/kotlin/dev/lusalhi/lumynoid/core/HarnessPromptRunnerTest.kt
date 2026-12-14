@@ -225,7 +225,7 @@ class HarnessPromptRunnerTest {
     }
 
     @Test
-    fun aScheduledTaskIsOfferedNoShellOrScheduleToolsAndIsToldNobodyIsWatching() = runnerTest { scope ->
+    fun aScheduledTaskIsOfferedShellExecButNoProcessOrScheduleToolsAndIsToldNobodyIsWatching() = runnerTest { scope ->
         val log = Log()
         val seen = mutableListOf<LlmRequest>()
         val llm = LlmPort { sent -> seen += sent; flowOf(LlmChunk.TextDelta("ok"), LlmChunk.Done()) }
@@ -238,10 +238,11 @@ class HarnessPromptRunnerTest {
         advanceUntilIdle()
 
         val scheduled = seen[0]
-        assertEquals(listOf("shell_read_file", "web_search"), scheduled.tools.map { it.name })
+        assertEquals(listOf("shell_exec", "shell_read_file", "web_search"), scheduled.tools.map { it.name }.sorted())
         val prompt = scheduled.messages.first().content
         assertTrue("This is a scheduled run and the user is not watching." in prompt)
-        assertFalse("shell_exec" in prompt || "schedule_create" in prompt || "/workspace" in prompt, prompt)
+        assertTrue("shell_exec" in prompt && "/workspace" in prompt, prompt)
+        assertFalse("shell_process_start" in prompt || "schedule_create" in prompt, prompt)
         assertTrue("shell_exec" in seen[1].messages.first().content)
     }
 

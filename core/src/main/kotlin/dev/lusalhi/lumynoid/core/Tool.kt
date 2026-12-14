@@ -10,7 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.regex.Pattern
 
-/** The `shell_exec` tool's name, shared by the tool registry (hidden from scheduled tasks) and the task runner (grants, skill index). */
+/** The `shell_exec` tool's name, shared by the task runner's permissions and the base prompt. */
 internal const val SHELL_EXEC = "shell_exec"
 
 /** The `shell_process_start` tool's name; it shares the shell rule key with [SHELL_EXEC] (AD-32). */
@@ -228,8 +228,8 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
                         WorkspaceNeed.PROJECT -> context.scope !is WorkspaceScope.Project
                         WorkspaceNeed.ANY -> context.scope == null
                     }
-                    // Scheduled tasks never get the schedule tools or the free shell (AD-6, AD-29): every command needs the owner.
-                    if (scopeMissing || (!interactive && (name.startsWith(SCHEDULE_PREFIX) || name == SHELL_EXEC || name.startsWith(SHELL_PROCESS_PREFIX)))) {
+                    // Scheduled tasks never get the schedule tools or background processes; of the shell they get only `shell_exec` (AD-34).
+                    if (scopeMissing || (!interactive && (name.startsWith(SCHEDULE_PREFIX) || name.startsWith(SHELL_PROCESS_PREFIX)))) {
                         val hidden = hiddenNames ?: HashSet<String>().also { hiddenNames = it }
                         hidden.add(name)
                         continue

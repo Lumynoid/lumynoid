@@ -654,9 +654,9 @@ class ShellExecTest {
                 ),
                 plans.tools(context).map { it.name },
             )
-            // Scheduled tasks get neither the shell tool nor the removal tools.
+            // Scheduled tasks get the shell tool, which asks unless the schedule may run commands (AD-34), but not the removal tools.
             assertEquals(
-                listOf("shell_package_plan", "shell_package_install"),
+                listOf("shell_package_plan", "shell_package_install", "shell_exec"),
                 plans.tools(context, interactive = false).map { it.name },
             )
             assertEquals(WorkspaceNeed.ANY, plans.tools(context).last().workspaceNeed)
@@ -668,7 +668,7 @@ class ShellExecTest {
             plans(withRun = false).tools(context()).map { it.name },
         )
         val description = tool(plans).description
-        assertTrue(description, "127.0.0.1" in description && "approval" in description)
+        assertTrue(description, "127.0.0.1" in description && "owner approves each call" in description)
         assertTrue(description, "no interactive terminal" in description && "redirections inside the command still work" in description)
     }
 

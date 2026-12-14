@@ -204,7 +204,7 @@ class ToolCardsTest {
         assertEquals(R.string.tool_unknown, toolTitle(UiText("card.schedule.future_unknown")))
 
         val scheduleFieldKeys = listOf(
-            "prompt", "kind", "triggerAtMillis", "hour", "minute", "days", "zoneId", "scheduleId", "enabled",
+            "prompt", "kind", "triggerAtMillis", "hour", "minute", "days", "zoneId", "scheduleId", "enabled", "allowShell",
         )
         for (key in scheduleFieldKeys) {
             assertNotEquals("Missing label for $key", 0, fieldLabel(key))
@@ -284,16 +284,23 @@ class ToolCardsTest {
                 "hour" to JsonPrimitive(9),
                 "minute" to JsonPrimitive(5),
                 "enabled" to JsonPrimitive(false),
+                "allowShell" to JsonPrimitive(true),
             ),
         )
         val dailySummary = summarize(dailyUpdate, is24Hour = true)!!
+        assertEquals(true, dailySummary.allowShell)
+        assertEquals(R.string.tool_schedule_shell_allowed, scheduleShellRes(true))
+        assertEquals(R.string.tool_schedule_shell_asks, scheduleShellRes(false))
+        // Only a JSON boolean says what commands may do; a card from before the permission says nothing.
+        assertNull(once24.allowShell)
+        assertNull(summarize(UiText(ScheduleToolProvider.CARD_CREATE, mapOf("prompt" to JsonPrimitive("x"), "allowShell" to JsonPrimitive("true"))), true)!!.allowShell)
         assertEquals("sched-42", dailySummary.scheduleId)
         assertEquals("Daily standup notes", dailySummary.prompt)
         assertEquals("Daily · 09:05", dailySummary.timing)
         assertEquals(false, dailySummary.enabled)
         assertEquals("Daily · 09:05 · Daily standup notes", scheduleEntrySummary(dailySummary))
         assertEquals(
-            setOf("scheduleId", "prompt", "enabled", "kind", "triggerAtMillis", "hour", "minute", "days", "zoneId"),
+            setOf("scheduleId", "prompt", "enabled", "allowShell", "kind", "triggerAtMillis", "hour", "minute", "days", "zoneId"),
             dailySummary.excludedCallFieldKeys(),
         )
 

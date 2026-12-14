@@ -58,11 +58,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,9 +104,15 @@ internal fun ScheduleScreen(
     setupStepsDone: Int,
     onOpenProvider: () -> Unit,
     onOpenReliabilityGuide: () -> Unit,
-    onCreateSchedule: (prompt: String, schedule: TaskSchedule, projectId: String?, onResult: (ScheduleCreateResult?) -> Unit) -> Unit,
-    onUpdateSchedule: (id: String, prompt: String, schedule: TaskSchedule, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
+    onCreateSchedule: (
+        prompt: String, schedule: TaskSchedule, projectId: String?, allowShell: Boolean, onResult: (ScheduleCreateResult?) -> Unit,
+    ) -> Unit,
+    /** A null `allowShell` keeps the stored permission. */
+    onUpdateSchedule: (
+        id: String, prompt: String, schedule: TaskSchedule, allowShell: Boolean?, onResult: (ScheduleUpdateResult?) -> Unit,
+    ) -> Unit,
     onToggleSchedule: (id: String, enabled: Boolean, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
+    onSetAllowShell: (id: String, allowShell: Boolean, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
     onDeleteSchedule: (id: String, onResult: (Boolean?) -> Unit) -> Unit,
     onOpenConversation: (String) -> Unit,
     onBack: () -> Unit,
@@ -117,8 +125,8 @@ internal fun ScheduleScreen(
         ScheduleFormScreen(
             task = null,
             projects = projects,
-            onSave = { prompt, schedule, projectId, onResult ->
-                onCreateSchedule(prompt, schedule, projectId) { result ->
+            onSave = { prompt, schedule, projectId, allowShell, onResult ->
+                onCreateSchedule(prompt, schedule, projectId, allowShell == true) { result ->
                     if (result is ScheduleCreateResult.Created && result.pausedForPermission) {
                         Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
                     }
@@ -139,8 +147,8 @@ internal fun ScheduleScreen(
         ScheduleFormScreen(
             task = task,
             projects = projects,
-            onSave = { prompt, schedule, _, onResult ->
-                onUpdateSchedule(task.id, prompt, schedule) { result ->
+            onSave = { prompt, schedule, _, allowShell, onResult ->
+                onUpdateSchedule(task.id, prompt, schedule, allowShell) { result ->
                     when (result) {
                         is ScheduleUpdateResult.Updated -> if (result.pausedForPermission) {
                             Toast.makeText(context, R.string.schedule_saved_paused, Toast.LENGTH_LONG).show()
@@ -168,6 +176,7 @@ internal fun ScheduleScreen(
         onNew = { form = NEW_TASK },
         onEdit = { form = it },
         onToggleSchedule = onToggleSchedule,
+        onSetAllowShell = onSetAllowShell,
         onDeleteSchedule = onDeleteSchedule,
         onOpenConversation = onOpenConversation,
         onBack = onBack,
@@ -202,6 +211,7 @@ private fun ScheduleList(
     onNew: () -> Unit,
     onEdit: (String) -> Unit,
     onToggleSchedule: (id: String, enabled: Boolean, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
+    onSetAllowShell: (id: String, allowShell: Boolean, onResult: (ScheduleUpdateResult?) -> Unit) -> Unit,
     onDeleteSchedule: (id: String, onResult: (Boolean?) -> Unit) -> Unit,
     onOpenConversation: (String) -> Unit,
     onBack: () -> Unit,
@@ -212,6 +222,7 @@ private fun ScheduleList(
     var togglingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var actionsId by remember { mutableStateOf<String?>(null) }
     var deletingId by remember { mutableStateOf<String?>(null) }
+    var shellChange by remember { mutableStateOf<ShellChange?>(null) }
     val stepsLeft = phoneStepsLeft(setupStepsDone)
 
     BackHandler(onBack = onBack)
@@ -298,6 +309,11 @@ private fun ScheduleList(
                     R.drawable.ic_lucide_pencil, stringResource(R.string.schedule_edit), null, colors.text, true,
                 ) { actionsId = null; onEdit(task.id) }
                 SheetAction(
+                    R.drawable.ic_lucide_square_terminal,
+                    stringResource(if (task.allowShell) R.string.schedule_shell_ask_action else R.string.schedule_shell_label),
+                    null, colors.text, true,
+                ) { actionsId = null; shellChange = ShellChange(task.id, allow = !task.allowShell) }
+                SheetAction(
                     R.drawable.ic_lucide_trash_2, stringResource(R.string.schedule_delete), null, colors.error, true,
                 ) { actionsId = null; deletingId = task.id }
             }
@@ -333,6 +349,71 @@ private fun ScheduleList(
             onDismiss = { deletingId = null },
         )
     }
+
+    shellChange?.let { change ->
+        var saving by remember(change) { mutableStateOf(false) }
+        var failed by remember(change) { mutableStateOf(false) }
+        ShellPermissionSheet(
+            allow = change.allow,
+            error = if (failed) stringResource(R.string.schedule_shell_failed) else null,
+            busy = saving,
+            onConfirm = {
+                if (saving) return@ShellPermissionSheet
+                saving = true
+                failed = false
+                onSetAllowShell(change.scheduleId, change.allow) { result ->
+                    saving = false
+                    when (result) {
+                        is ScheduleUpdateResult.Updated -> shellChange = null
+                        ScheduleUpdateResult.NotFound -> {
+                            Toast.makeText(context, R.string.schedule_not_found, Toast.LENGTH_SHORT).show()
+                            shellChange = null
+                        }
+                        ScheduleUpdateResult.InvalidInput, null -> failed = true
+                    }
+                }
+            },
+            onDismiss = { shellChange = null },
+        )
+    }
+}
+
+/** The shell permission the user asked to change in the list; nothing is saved before the sheet is confirmed. */
+private data class ShellChange(val scheduleId: String, val allow: Boolean)
+
+/** Says what the change means and saves nothing itself (AD-34). */
+@Composable
+private fun ShellPermissionSheet(
+    allow: Boolean,
+    error: String? = null,
+    busy: Boolean = false,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) = DeleteSheet(
+    title = stringResource(if (allow) R.string.schedule_shell_allow_title else R.string.schedule_shell_ask_title),
+    body = stringResource(if (allow) R.string.schedule_shell_allow_body else R.string.schedule_shell_ask_body),
+    confirm = stringResource(if (allow) R.string.schedule_shell_allow_confirm else R.string.schedule_shell_ask_confirm),
+    canConfirm = true,
+    error = error,
+    busy = busy,
+    icon = R.drawable.ic_lucide_square_terminal,
+    onConfirm = onConfirm,
+    onDismiss = onDismiss,
+)
+
+/**
+ * The shell permission switch of the form. [stored] is what the schedule has now and [chosen] what the user settled on in this form,
+ * null while untouched. Turning it on counts only once confirmed; until then [confirming] is true and the switch stays off.
+ */
+internal data class ShellPermissionChoice(val stored: Boolean, val chosen: Boolean? = null, val confirming: Boolean = false) {
+    val shown: Boolean get() = chosen ?: stored
+
+    /** What a save writes; null keeps what is stored, so an untouched form never brings back a permission that was taken away. */
+    val toSave: Boolean? get() = chosen
+
+    fun switched(on: Boolean) = if (on) copy(confirming = true) else copy(chosen = false, confirming = false)
+    fun confirmed() = if (confirming) copy(chosen = true, confirming = false) else this
+    fun dismissed() = copy(confirming = false)
 }
 
 internal sealed interface ScheduleTargetDisplay {
@@ -438,7 +519,8 @@ private fun ScheduledTaskRow(
 ) {
     val colors = LumynoidTheme.colors
     val meta = scheduleMeta(task, canScheduleExactAlarms)
-    val metaText = listOfNotNull(meta.text(task.schedule.zone), targetLabel).joinToString(" · ")
+    val shellLabel = if (task.allowShell) stringResource(R.string.schedule_meta_shell) else null
+    val metaText = listOfNotNull(meta.text(task.schedule.zone), targetLabel, shellLabel).joinToString(" · ")
     Column {
         Column(
             Modifier
@@ -545,7 +627,9 @@ internal fun dayShortLabelRes(day: ScheduleDayOfWeek): Int = when (day) {
 private fun ScheduleFormScreen(
     task: ScheduledTask?,
     projects: List<Project>,
-    onSave: (prompt: String, schedule: TaskSchedule, projectId: String?, onResult: (FormOutcome) -> Unit) -> Unit,
+    onSave: (
+        prompt: String, schedule: TaskSchedule, projectId: String?, allowShell: Boolean?, onResult: (FormOutcome) -> Unit,
+    ) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -566,6 +650,13 @@ private fun ScheduleFormScreen(
     var saving by remember(key) { mutableStateOf(false) }
     var error by remember(key) { mutableStateOf<ScheduleFormError?>(null) }
     var pickingProject by remember(key) { mutableStateOf(false) }
+    var chosenShell by rememberSaveable(key) { mutableStateOf<Boolean?>(null) }
+    var confirmingShell by remember(key) { mutableStateOf(false) }
+    val shell = ShellPermissionChoice(task?.allowShell == true, chosenShell, confirmingShell)
+    fun setShell(next: ShellPermissionChoice) {
+        chosenShell = next.chosen
+        confirmingShell = next.confirming
+    }
 
     if (task == null) {
         LaunchedEffect(activeProjects) {
@@ -658,6 +749,7 @@ private fun ScheduleFormScreen(
                     Text(stringResource(R.string.schedule_edit_target_note), style = MaterialTheme.typography.bodySmall, color = colors.text3)
                 }
             }
+            ShellPermissionRow(shell.shown, enabled = !saving) { on -> setShell(shell.switched(on)) }
             if (error != null) {
                 Text(
                     stringResource(
@@ -688,7 +780,7 @@ private fun ScheduleFormScreen(
                     weeklyDayMask = weeklyDayMask,
                     zoneId = zoneId,
                 )
-                onSave(prompt, schedule, selectedProjectId) { outcome ->
+                onSave(prompt, schedule, selectedProjectId, shell.toSave) { outcome ->
                     saving = false
                     when (outcome) {
                         FormOutcome.CLOSE -> onClose()
@@ -700,6 +792,14 @@ private fun ScheduleFormScreen(
             },
             enabled = !saving,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp).height(52.dp),
+        )
+    }
+
+    if (shell.confirming) {
+        ShellPermissionSheet(
+            allow = true,
+            onConfirm = { setShell(shell.confirmed()) },
+            onDismiss = { setShell(shell.dismissed()) },
         )
     }
 
@@ -761,6 +861,30 @@ private fun ScheduleKind.labelRes(): Int = when (this) {
 @Composable
 private fun FormLabel(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = LumynoidTheme.colors.text2)
+}
+
+/** The switch "Run commands without asking" with what it means; the whole row toggles it. */
+@Composable
+private fun ShellPermissionRow(checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val colors = LumynoidTheme.colors
+    Row(
+        Modifier.fillMaxWidth().toggleable(checked, enabled, Role.Switch, onValueChange = onCheckedChange).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                stringResource(R.string.schedule_shell_label),
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) colors.text else colors.text3,
+            )
+            Text(stringResource(R.string.schedule_shell_help), style = MaterialTheme.typography.bodySmall, color = colors.text3)
+        }
+        // The row carries the toggle semantics and focus; the pill only draws it.
+        Box(Modifier.clearAndSetSemantics {}.focusProperties { canFocus = false }) {
+            LumynoidSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        }
+    }
 }
 
 /** The project of the task: a bordered row that opens the project sheet, or plain text on an edit. */

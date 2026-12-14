@@ -14,9 +14,7 @@ import dev.lusalhi.lumynoid.core.ToolProvider
 import dev.lusalhi.lumynoid.core.ToolTask
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.isPaused
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -49,7 +47,7 @@ class ScheduleToolProvider(
         override val name: String = TOOL_CREATE
         override val description: String =
             "Create a scheduled task (once, daily, or weekly) in the current chat's scope. " +
-                "Requires user approval showing the full task prompt and schedule time."
+                "Requires user approval showing the full task prompt, the schedule time and allow_shell. " + ALLOW_SHELL_GUIDE
         override val inputSchema: JsonObject = buildScheduleSchema(includeScheduleId = false, includeEnabled = false)
 
         override fun assess(args: JsonObject): RiskAssessment =
@@ -58,6 +56,8 @@ class ScheduleToolProvider(
             } else {
                 RiskAssessment.DENIED
             }
+
+        override fun deniedText(args: JsonObject): String? = allowShellProblem(args)
 
         override fun describe(args: JsonObject): UiText =
             UiText(CARD_CREATE, describeScheduleArgs(args, includeScheduleId = false, includeEnabled = false))
@@ -69,7 +69,7 @@ class ScheduleToolProvider(
                 return ToolOutcome("Project scope is unavailable.", succeeded = false)
             }
             val schedule = spec.toTaskSchedule(spec.zoneId ?: systemZone().id)
-            return when (val result = scheduler.create(spec.prompt, schedule, projectId = context.projectId)) {
+            return when (val result = scheduler.create(spec.prompt, schedule, context.projectId, spec.allowShell)) {
                 is ScheduleCreateResult.Created ->
                     ToolOutcome(
                         scheduleJson(result.task, pausedForPermission = result.pausedForPermission).toString(),
@@ -135,8 +135,8 @@ class ScheduleToolProvider(
     private inner class ScheduleUpdateTool : Tool {
         override val name: String = TOOL_UPDATE
         override val description: String =
-            "Update an existing scheduled task's prompt, timing, or enabled state in the current chat's scope. " +
-                "Preserves its project scope and requires user approval."
+            "Update an existing scheduled task in the current chat's scope: send its complete prompt, timing and allow_shell, and " +
+                "optionally its enabled state. Preserves its project scope and requires user approval. " + ALLOW_SHELL_GUIDE
         override val inputSchema: JsonObject = buildScheduleSchema(includeScheduleId = true, includeEnabled = true)
 
         override fun assess(args: JsonObject): RiskAssessment =
@@ -145,6 +145,8 @@ class ScheduleToolProvider(
             } else {
                 RiskAssessment.DENIED
             }
+
+        override fun deniedText(args: JsonObject): String? = allowShellProblem(args)
 
         override fun describe(args: JsonObject): UiText =
             UiText(CARD_UPDATE, describeScheduleArgs(args, includeScheduleId = true, includeEnabled = true))
@@ -160,74 +162,30 @@ class ScheduleToolProvider(
             if (existing == null || existing.projectId != context.projectId) {
                 return ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
             }
-            val newSchedule = spec.toTaskSchedule(spec.zoneId ?: systemZone().id)
-            if (spec.enabled == false && existing.enabled) {
-                when (scheduler.setEnabled(scheduleId, false)) {
-                    is ScheduleUpdateResult.Updated -> Unit
-                    ScheduleUpdateResult.NotFound ->
-                        return ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
-                    ScheduleUpdateResult.InvalidInput ->
-                        return ToolOutcome(
-                            "Schedule could not be updated: invalid schedule or time is not in the future.",
-                            target = scheduleId,
-                            succeeded = false,
-                        )
-                }
-                return when (val result = scheduler.update(scheduleId, spec.prompt, newSchedule)) {
-                    is ScheduleUpdateResult.Updated ->
-                        ToolOutcome(
-                            scheduleJson(result.task, pausedForPermission = result.pausedForPermission).toString(),
-                            target = result.task.id,
-                            succeeded = true,
-                        )
-                    ScheduleUpdateResult.NotFound ->
-                        ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
-                    ScheduleUpdateResult.InvalidInput -> {
-                        withContext(NonCancellable) { runCatching { scheduler.setEnabled(scheduleId, true) } }
-                        ToolOutcome(
-                            "Schedule could not be updated: invalid schedule or time is not in the future.",
-                            target = scheduleId,
-                            succeeded = false,
-                        )
-                    }
-                }
-            }
-            val updateResult = when (val result = scheduler.update(scheduleId, spec.prompt, newSchedule)) {
-                is ScheduleUpdateResult.Updated -> result
+            // One write for everything the card showed, so a refused update leaves the schedule as it was.
+            val result = scheduler.update(
+                id = scheduleId,
+                prompt = spec.prompt,
+                schedule = spec.toTaskSchedule(spec.zoneId ?: systemZone().id),
+                allowShell = spec.allowShell,
+                enabled = spec.enabled,
+            )
+            return when (result) {
+                is ScheduleUpdateResult.Updated ->
+                    ToolOutcome(
+                        scheduleJson(result.task, pausedForPermission = result.pausedForPermission).toString(),
+                        target = result.task.id,
+                        succeeded = true,
+                    )
                 ScheduleUpdateResult.NotFound ->
-                    return ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
+                    ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
                 ScheduleUpdateResult.InvalidInput ->
-                    return ToolOutcome(
+                    ToolOutcome(
                         "Schedule could not be updated: invalid schedule or time is not in the future.",
                         target = scheduleId,
                         succeeded = false,
                     )
             }
-            val updated = updateResult.task
-            val requestedEnabled = spec.enabled
-            if (requestedEnabled != null && requestedEnabled != updated.enabled) {
-                return when (val toggle = scheduler.setEnabled(scheduleId, requestedEnabled)) {
-                    is ScheduleUpdateResult.Updated ->
-                        ToolOutcome(
-                            scheduleJson(toggle.task, pausedForPermission = toggle.pausedForPermission).toString(),
-                            target = toggle.task.id,
-                            succeeded = true,
-                        )
-                    ScheduleUpdateResult.NotFound ->
-                        ToolOutcome(NOT_FOUND_MESSAGE, target = scheduleId, succeeded = false)
-                    ScheduleUpdateResult.InvalidInput ->
-                        ToolOutcome(
-                            "Schedule updated, but could not be enabled: time is not in the future.",
-                            target = scheduleId,
-                            succeeded = false,
-                        )
-                }
-            }
-            return ToolOutcome(
-                scheduleJson(updated, pausedForPermission = updateResult.pausedForPermission).toString(),
-                target = updated.id,
-                succeeded = true,
-            )
         }
     }
 
@@ -289,6 +247,7 @@ class ScheduleToolProvider(
         val days: Set<ScheduleDayOfWeek>?,
         val zoneId: String?,
         val enabled: Boolean?,
+        val allowShell: Boolean,
     ) {
         fun toTaskSchedule(resolvedZoneId: String): TaskSchedule = when (kind) {
             KIND_ONCE -> TaskSchedule.Once(checkNotNull(triggerAtMillis), resolvedZoneId)
@@ -330,6 +289,7 @@ class ScheduleToolProvider(
         }
         val prompt = strictNonBlankString(args, ARG_PROMPT)?.trim() ?: return null
         val kind = strictNonBlankString(args, ARG_KIND) ?: return null
+        val allowShell = strictBoolean(args, ARG_ALLOW_SHELL) ?: return null
 
         val zoneField = parseOptionalZone(args)
         if (zoneField is OptionalField.Invalid) return null
@@ -347,6 +307,7 @@ class ScheduleToolProvider(
             if (requireScheduleId) add(ARG_SCHEDULE_ID)
             add(ARG_PROMPT)
             add(ARG_KIND)
+            add(ARG_ALLOW_SHELL)
             if (zoneId != null) add(ARG_ZONE_ID)
             if (enabled != null) add(ARG_ENABLED)
         }
@@ -367,6 +328,7 @@ class ScheduleToolProvider(
                     days = null,
                     zoneId = zoneId,
                     enabled = enabled,
+                    allowShell = allowShell,
                 )
             }
             KIND_DAILY -> {
@@ -385,6 +347,7 @@ class ScheduleToolProvider(
                     days = null,
                     zoneId = zoneId,
                     enabled = enabled,
+                    allowShell = allowShell,
                 )
             }
             KIND_WEEKLY -> {
@@ -405,6 +368,7 @@ class ScheduleToolProvider(
                     days = days,
                     zoneId = zoneId,
                     enabled = enabled,
+                    allowShell = allowShell,
                 )
             }
             else -> null
@@ -452,6 +416,7 @@ class ScheduleToolProvider(
                 put(UI_ENABLED, JsonPrimitive(enabled.value))
             }
         }
+        strictBoolean(args, ARG_ALLOW_SHELL)?.let { put(UI_ALLOW_SHELL, JsonPrimitive(it)) }
     }
 
     private fun parseOptionalZone(args: JsonObject): OptionalField<String> {
@@ -486,6 +451,7 @@ class ScheduleToolProvider(
         private const val ARG_DAYS = "days"
         private const val ARG_ZONE_ID = "zone_id"
         private const val ARG_ENABLED = "enabled"
+        private const val ARG_ALLOW_SHELL = "allow_shell"
 
         const val UI_SCHEDULE_ID = "scheduleId"
         const val UI_PROMPT = "prompt"
@@ -496,6 +462,7 @@ class ScheduleToolProvider(
         const val UI_DAYS = "days"
         const val UI_ZONE_ID = "zoneId"
         const val UI_ENABLED = "enabled"
+        const val UI_ALLOW_SHELL = "allowShell"
 
         private const val KIND_ONCE = "once"
         private const val KIND_DAILY = "daily"
@@ -503,6 +470,19 @@ class ScheduleToolProvider(
         private val VALID_KINDS = setOf(KIND_ONCE, KIND_DAILY, KIND_WEEKLY)
 
         private const val NOT_FOUND_MESSAGE = "Schedule not found."
+
+        private const val ALLOW_SHELL_GUIDE =
+            "A scheduled run can use shell_exec. With allow_shell false the user must approve each command on a card, so an " +
+                "unattended run waits there; with true the run uses any command without asking. Set it true only when the user " +
+                "asked for that; only the user can allow it, on the card."
+
+        private const val ALLOW_SHELL_REQUIRED =
+            "allow_shell is required and must be true or false (a JSON boolean, not text), so nothing was changed. Use false unless " +
+                "the user asked that this schedule may run commands without asking."
+
+        /** What a denied call hears when its `allow_shell` is missing or not a boolean; null when something else is wrong with it. */
+        private fun allowShellProblem(args: JsonObject): String? =
+            if (strictBoolean(args, ARG_ALLOW_SHELL) == null) ALLOW_SHELL_REQUIRED else null
 
         private fun strictNonBlankString(args: JsonObject, key: String): String? {
             val primitive = args[key] as? JsonPrimitive ?: return null
@@ -575,6 +555,7 @@ class ScheduleToolProvider(
                 }
             }
             put(ARG_ENABLED, task.enabled)
+            put(ARG_ALLOW_SHELL, task.allowShell)
             if (pausedForPermission) {
                 put("paused_for_exact_alarm_permission", true)
             } else {
@@ -635,6 +616,10 @@ class ScheduleToolProvider(
                     put("type", "string")
                     put("description", "Optional IANA time zone ID; defaults to the device time zone.")
                 })
+                put(ARG_ALLOW_SHELL, buildJsonObject {
+                    put("type", "boolean")
+                    put("description", "True lets every run of this schedule use any shell command without asking the user; false asks for each one.")
+                })
                 if (includeEnabled) {
                     put(ARG_ENABLED, buildJsonObject {
                         put("type", "boolean")
@@ -650,6 +635,7 @@ class ScheduleToolProvider(
                         if (includeScheduleId) add(JsonPrimitive(ARG_SCHEDULE_ID))
                         add(JsonPrimitive(ARG_PROMPT))
                         add(JsonPrimitive(ARG_KIND))
+                        add(JsonPrimitive(ARG_ALLOW_SHELL))
                     },
                 ),
             )

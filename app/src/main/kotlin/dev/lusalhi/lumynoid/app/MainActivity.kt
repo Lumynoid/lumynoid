@@ -388,6 +388,7 @@ internal fun Screens(
                     onCreateSchedule = viewModel::createSchedule,
                     onUpdateSchedule = viewModel::updateSchedule,
                     onToggleSchedule = viewModel::setScheduleEnabled,
+                    onSetAllowShell = viewModel::setScheduleAllowShell,
                     onDeleteSchedule = viewModel::deleteSchedule,
                     onOpenConversation = viewModel::openConversation,
                     onBack = viewModel::openConversations,

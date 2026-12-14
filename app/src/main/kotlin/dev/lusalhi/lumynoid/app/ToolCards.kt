@@ -123,6 +123,8 @@ internal data class ScheduleCardSummary(
     val timing: String?,
     val scheduleId: String?,
     val enabled: Boolean?,
+    /** Whether the schedule may run commands without asking once the call is done; null on a card from before it was told (AD-34). */
+    val allowShell: Boolean? = null,
 )
 
 internal fun isScheduleCard(description: UiText): Boolean =
@@ -187,20 +189,14 @@ internal fun scheduleCardSummary(
         formatWeekly = formatWeekly,
     )
     val scheduleId = description.args[ScheduleToolProvider.UI_SCHEDULE_ID]?.content?.takeIf { it.isNotEmpty() }
-    val enabled = description.args[ScheduleToolProvider.UI_ENABLED]?.let { primitive ->
-        if (!primitive.isString) {
-            when (primitive.content) {
-                "true" -> true
-                "false" -> false
-                else -> null
-            }
-        } else {
-            null
-        }
-    }
-    if (prompt == null && timing == null && scheduleId == null && enabled == null) return null
-    return ScheduleCardSummary(prompt = prompt, timing = timing, scheduleId = scheduleId, enabled = enabled)
+    val enabled = strictBoolean(description.args[ScheduleToolProvider.UI_ENABLED])
+    val allowShell = strictBoolean(description.args[ScheduleToolProvider.UI_ALLOW_SHELL])
+    if (prompt == null && timing == null && scheduleId == null && enabled == null && allowShell == null) return null
+    return ScheduleCardSummary(prompt = prompt, timing = timing, scheduleId = scheduleId, enabled = enabled, allowShell = allowShell)
 }
+
+/** A JSON boolean, never the text "true" or "false"; null for anything else. */
+private fun strictBoolean(value: JsonPrimitive?): Boolean? = value?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
 
 internal fun scheduleCardSummary(context: Context, description: UiText): ScheduleCardSummary? =
     scheduleCardSummary(
@@ -231,6 +227,7 @@ internal fun ScheduleCardSummary.excludedCallFieldKeys(): Set<String> = buildSet
     if (scheduleId != null) add(ScheduleToolProvider.UI_SCHEDULE_ID)
     if (prompt != null) add(ScheduleToolProvider.UI_PROMPT)
     if (enabled != null) add(ScheduleToolProvider.UI_ENABLED)
+    if (allowShell != null) add(ScheduleToolProvider.UI_ALLOW_SHELL)
     if (timing != null) {
         add(ScheduleToolProvider.UI_KIND)
         add(ScheduleToolProvider.UI_TRIGGER_AT_MILLIS)
@@ -240,6 +237,11 @@ internal fun ScheduleCardSummary.excludedCallFieldKeys(): Set<String> = buildSet
         add(ScheduleToolProvider.UI_ZONE_ID)
     }
 }
+
+/** What a schedule card says about commands: the full warning when they run without asking (AD-34). */
+@StringRes
+internal fun scheduleShellRes(allowShell: Boolean): Int =
+    if (allowShell) R.string.tool_schedule_shell_allowed else R.string.tool_schedule_shell_asks
 
 @Composable
 internal fun ScheduleSummaryBlock(summary: ScheduleCardSummary, selectablePrompt: Boolean = true) {
@@ -251,6 +253,7 @@ internal fun ScheduleSummaryBlock(summary: ScheduleCardSummary, selectablePrompt
             stringResource(if (enabled) R.string.tool_schedule_status_enabled else R.string.tool_schedule_status_disabled),
         )
     }
+    summary.allowShell?.let { ToolField(R.string.tool_field_schedule_shell, stringResource(scheduleShellRes(it))) }
     summary.prompt?.let { fullPrompt ->
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(stringResource(R.string.tool_field_schedule_prompt), style = MaterialTheme.typography.labelMedium)
@@ -387,8 +390,8 @@ internal fun extraDecisionRes(decision: ApprovalDecision, shellKey: Boolean): In
 internal fun permissionNoteRes(source: PermissionSource?): Int? = when (source) {
     PermissionSource.CONVERSATION -> R.string.action_log_via_grant
     PermissionSource.PROJECT_RULE -> R.string.action_log_via_project_rule
-    // Reserved for a schedule's shell permission (AD-34); no producer exists yet.
-    PermissionSource.SCHEDULE, null -> null
+    PermissionSource.SCHEDULE -> R.string.action_log_via_schedule
+    null -> null
 }
 
 /** The risk line under an approval's title; null for risks that have no plain-language phrase. */
@@ -794,6 +797,7 @@ internal fun fieldLabel(key: String): Int = when (key) {
     ScheduleToolProvider.UI_ZONE_ID -> R.string.tool_field_schedule_zone
     ScheduleToolProvider.UI_SCHEDULE_ID -> R.string.tool_field_schedule_id
     ScheduleToolProvider.UI_ENABLED -> R.string.tool_field_schedule_enabled
+    ScheduleToolProvider.UI_ALLOW_SHELL -> R.string.tool_field_schedule_shell
     else -> 0
 }
 

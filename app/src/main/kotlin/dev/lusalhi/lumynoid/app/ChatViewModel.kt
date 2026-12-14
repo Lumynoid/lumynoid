@@ -594,6 +594,7 @@ class ChatViewModel internal constructor(
         prompt: String,
         schedule: TaskSchedule,
         projectId: String?,
+        allowShell: Boolean,
         onResult: (ScheduleCreateResult?) -> Unit,
     ) {
         viewModelScope.launch {
@@ -602,6 +603,7 @@ class ChatViewModel internal constructor(
                     prompt = prompt,
                     schedule = schedule,
                     projectId = projectId,
+                    allowShell = allowShell,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -616,10 +618,12 @@ class ChatViewModel internal constructor(
         }
     }
 
+    /** A null [allowShell] keeps the schedule's stored shell permission. */
     fun updateSchedule(
         id: String,
         prompt: String,
         schedule: TaskSchedule,
+        allowShell: Boolean?,
         onResult: (ScheduleUpdateResult?) -> Unit,
     ) {
         viewModelScope.launch {
@@ -628,6 +632,7 @@ class ChatViewModel internal constructor(
                     id = id,
                     prompt = prompt,
                     schedule = schedule,
+                    allowShell = allowShell,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -662,6 +667,24 @@ class ChatViewModel internal constructor(
             refreshExactAlarmPermission(
                 forceReconcile = result is ScheduleUpdateResult.Updated && result.pausedForPermission,
             )
+            onResult(result)
+        }
+    }
+
+    /** Call it only after the user confirmed the change (AD-34); null in [onResult] means it could not be saved. */
+    fun setScheduleAllowShell(
+        id: String,
+        allowShell: Boolean,
+        onResult: (ScheduleUpdateResult?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                graph.scheduler.setAllowShell(id, allowShell)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             onResult(result)
         }
     }
