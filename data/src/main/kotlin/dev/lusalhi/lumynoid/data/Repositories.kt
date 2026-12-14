@@ -128,7 +128,8 @@ internal class RoomEventRepository(
             event is TaskEvent.ApprovalRequested || event is TaskEvent.ApprovalResolved ||
             event is TaskEvent.ToolCallRejected || event is TaskEvent.ToolExecutionDenied ||
             event is TaskEvent.LlmRetry || event is TaskEvent.LlmUsage || event is TaskEvent.BudgetReached ||
-            event is TaskEvent.ContextLimitAdjusted || event is TaskEvent.ContextCompacted
+            event is TaskEvent.ContextLimitAdjusted || event is TaskEvent.ContextCompacted ||
+            event is TaskEvent.ScheduleReported
         ) {
             check(rowId != -1L) { "Cannot append required event to missing conversation: $conversationId" }
         }

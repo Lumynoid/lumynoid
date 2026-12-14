@@ -2594,7 +2594,7 @@ class TaskRunnerTest {
         runner.submit(TaskRequest(Origin.Scheduled("s-1"), "conv-1", "run"), "s-1:9000")
         advanceUntilIdle()
 
-        assertEquals(listOf(listOf("web_lookup")), seenToolNames)
+        assertEquals(listOf(listOf("schedule_report", "web_lookup")), seenToolNames)
     }
 
     @Test
@@ -2770,7 +2770,7 @@ class TaskRunnerTest {
         advanceUntilIdle()
 
         assertEquals(0, toolExecuted)
-        assertEquals(listOf(listOf("shell_replace_file"), emptyList()), seenToolLists)
+        assertEquals(listOf(listOf("schedule_report", "shell_replace_file"), emptyList()), seenToolLists)
         assertEquals(
             listOf(
                 CompletedTask(

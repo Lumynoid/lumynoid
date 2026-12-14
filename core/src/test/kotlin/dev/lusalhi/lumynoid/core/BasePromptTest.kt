@@ -65,6 +65,14 @@ class BasePromptTest {
     }
 
     @Test
+    fun aRunThatCanReportIsToldToCompareWithItsLastResultAndWhenToStaySilent() {
+        val text = BasePrompt.render(listOf("schedule_report", "web_search"), scheduled)
+        assertTrue("compare what you found with the last result of this task in this chat and call schedule_report once" in text, text)
+        assertTrue("when you are not sure, use changed" in text)
+        assertFalse("schedule_report" in BasePrompt.render(listOf("web_search"), scheduled))
+    }
+
+    @Test
     fun holdsNoDateAndIsTheSameEveryTimeAndShort() {
         val first = BasePrompt.render(names, project)
         assertEquals(first, BasePrompt.render(names, project))

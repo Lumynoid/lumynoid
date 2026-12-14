@@ -411,7 +411,7 @@ class ScheduleToolsTest {
         val scheduledLlmRequest = llm.requests[2]
         val scheduledToolNames = scheduledLlmRequest.tools.map { it.name }.toSet()
         assertTrue("shell_read_file" in scheduledToolNames)
-        assertTrue(scheduledToolNames.none { it.startsWith("schedule_") })
+        assertEquals(setOf("schedule_report"), scheduledToolNames.filter { it.startsWith("schedule_") }.toSet())
         assertEquals(
             ToolContext(scheduledTaskId, saved.conversationId, WorkspaceScope.Project("ws-a", "proj-a")),
             workspaceTool.contexts.single(),
@@ -806,8 +806,8 @@ class ScheduleToolsTest {
         // Since 6.17 a plain chat works in its own scratch, so it gets the workspace tool like a project chat.
         assertEquals(expectedScheduleTools + "shell_read_file", llm.requests[0].tools.map { it.name }.toSet())
         assertEquals(expectedScheduleTools + "shell_read_file", llm.requests[1].tools.map { it.name }.toSet())
-        assertEquals(setOf("shell_read_file"), llm.requests[2].tools.map { it.name }.toSet())
-        assertEquals(setOf("shell_read_file"), llm.requests[3].tools.map { it.name }.toSet())
+        assertEquals(setOf("schedule_report", "shell_read_file"), llm.requests[2].tools.map { it.name }.toSet())
+        assertEquals(setOf("schedule_report", "shell_read_file"), llm.requests[3].tools.map { it.name }.toSet())
     }
 
     @Test

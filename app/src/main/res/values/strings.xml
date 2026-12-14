@@ -455,6 +455,7 @@
     <string name="tool_schedule_list">List scheduled tasks</string>
     <string name="tool_schedule_update">Update a scheduled task</string>
     <string name="tool_schedule_delete">Delete a scheduled task</string>
+    <string name="tool_schedule_report">Report on this run</string>
     <string name="tool_unknown">Tool action</string>
     <string name="tool_no_result">No result recorded</string>
     <string name="tool_unconfirmed">Result not confirmed</string>
@@ -778,7 +779,7 @@
     <string name="schedule_picker_switch_to_keyboard">Switch to typing the time</string>
     <string name="schedule_picker_switch_to_dial">Switch to the clock dial</string>
     <string name="schedule_info_conversation">Each run is added to this task’s own conversation</string>
-    <string name="schedule_info_notification">You get a notification with the result</string>
+    <string name="schedule_info_notification">You get a notification with the result, unless the AI reports that nothing changed</string>
     <string name="schedule_selected">Selected</string>
     <string name="schedule_when_once">Once · %1$s</string>
     <string name="schedule_when_daily">Every day · %1$s</string>
@@ -786,6 +787,21 @@
     <string name="schedule_meta_next">Next: %1$s</string>
     <string name="schedule_meta_runs_once">Runs once</string>
     <string name="schedule_meta_paused">Paused</string>
+    <string name="schedule_outcome_changed">Something changed</string>
+    <string name="schedule_outcome_unchanged">Nothing changed</string>
+    <string name="schedule_outcome_action_needed">Needs you</string>
+    <string name="schedule_run_last">Last run: %1$s</string>
+    <string name="schedule_run_finished">Finished</string>
+    <string name="schedule_run_declined">Declined</string>
+    <string name="schedule_run_expired">Approval expired</string>
+    <string name="schedule_run_failed">Failed</string>
+    <string name="schedule_run_stopped">Stopped</string>
+    <string name="schedule_run_notified">With notification</string>
+    <string name="schedule_run_silent">No notification</string>
+    <plurals name="schedule_run_commands">
+        <item quantity="one">%1$d command ran without asking</item>
+        <item quantity="other">%1$d commands ran without asking</item>
+    </plurals>
     <string name="schedule_setup_banner_title">Tasks may run late on this phone</string>
     <plurals name="schedule_setup_steps_left">
         <item quantity="one">%1$d of %2$d phone setup steps left</item>
@@ -813,6 +829,8 @@
 
     <string name="tool_goal_propose">Set a project goal</string>
     <string name="tool_goal_update">Report on the project goal</string>
+    <string name="tool_field_schedule_outcome">Outcome</string>
+    <string name="tool_field_schedule_summary">Summary</string>
     <string name="tool_field_goal">Goal</string>
     <string name="tool_field_goal_status">Status</string>
     <string name="tool_field_goal_reason">Reason</string>

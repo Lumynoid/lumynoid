@@ -11,6 +11,8 @@ import dev.lusalhi.lumynoid.core.PendingApproval
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
+import dev.lusalhi.lumynoid.core.ScheduleOutcome
+import dev.lusalhi.lumynoid.core.ScheduleRun
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskSchedule
@@ -19,6 +21,7 @@ import dev.lusalhi.lumynoid.core.ToolApproval
 import dev.lusalhi.lumynoid.core.ToolCall
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.core.isPaused
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -377,6 +380,71 @@ class ScheduleSupportTest {
         assertFalse(hasUnsettledApprovals(pendingIds = setOf("ev-1", "ev-2"), settledIds = setOf("ev-1", "ev-2")))
         // Removing a pending approval releases foreground even before settledIds catches up.
         assertFalse(hasUnsettledApprovals(pendingIds = emptySet(), settledIds = setOf("ev-1")))
+    }
+
+    @Test
+    fun theLastRunOfAScheduleShowsItsOutcomeItsTextAndWhetherItNotified() {
+        fun run(completed: CompletedTask, outcome: ScheduleOutcome? = null, commands: Int = 0) = scheduleRunView(
+            ScheduleRun(5L, completed, outcome?.let { TaskEvent.ScheduleReported("r", "t", 4L, it, "The  report") }, commands),
+        )
+        val done = CompletedTask("t", "c", Origin.Scheduled("s"), answerText = "The answer")
+
+        // A silent run still shows what it found.
+        assertEquals(
+            ScheduleRunView(
+                R.string.schedule_outcome_unchanged, ScheduleResultBody.Preview("The report"), R.string.schedule_run_silent, 3,
+            ),
+            run(done.copy(silent = true), ScheduleOutcome.UNCHANGED, commands = 3),
+        )
+        // The first run notifies although it reports nothing new.
+        assertEquals(R.string.schedule_run_notified, run(done, ScheduleOutcome.UNCHANGED).notification)
+        assertEquals(R.string.schedule_outcome_changed, run(done, ScheduleOutcome.CHANGED).outcome)
+        assertEquals(R.string.schedule_outcome_action_needed, run(done, ScheduleOutcome.ACTION_NEEDED).outcome)
+        assertEquals(
+            ScheduleRunView(R.string.schedule_run_finished, ScheduleResultBody.Preview("The answer"), R.string.schedule_run_notified, 0),
+            run(done),
+        )
+        // A run that did not finish says so, whatever it had reported.
+        val failed = done.copy(answerText = null, failureReason = FailureReason.NETWORK)
+        assertEquals(
+            ScheduleRunView(
+                R.string.schedule_run_failed, ScheduleResultBody.Resource(FailureReason.NETWORK.messageRes()),
+                R.string.schedule_run_notified, 0,
+            ),
+            run(failed, ScheduleOutcome.UNCHANGED),
+        )
+        assertEquals(R.string.schedule_run_expired, run(failed.copy(failureReason = FailureReason.APPROVAL_EXPIRED)).outcome)
+        assertEquals(R.string.schedule_run_declined, run(done.copy(approvalDeclined = true), ScheduleOutcome.UNCHANGED).outcome)
+        assertEquals(R.string.schedule_run_stopped, run(done.copy(answerText = null, cancelled = true)).outcome)
+    }
+
+    @Test
+    fun aScheduleWithoutAnEndedRunOrWithAnUnreadableLogHasNoResultLineAndTheOthersKeepTheirs() = runTest {
+        fun started(id: String) = TaskEvent.UserMessage("u-$id", "t-$id", 1L, Origin.Scheduled(id), "check")
+        val logs = mapOf(
+            "chat-a" to listOf(started("a"), TaskEvent.TaskFinished("f-a", "t-a", 7L)),
+            "chat-new" to emptyList(),
+            "chat-working" to listOf(started("working")),
+            "chat-z" to listOf(started("z"), TaskEvent.TaskCancelled("f-z", "t-z", 9L)),
+        )
+        val runs = readLastRuns(listOf("a", "new", "broken", "working", "z").map { it to "chat-$it" }) { chat ->
+            logs[chat] ?: throw java.io.IOException("read failed")
+        }
+        assertEquals(mapOf("a" to 7L, "z" to 9L), runs.mapValues { it.value.endedAt })
+    }
+
+    @Test
+    fun theReportHasItsOwnCardWithLabelledFields() {
+        assertTrue(SCHEDULE_REPORT_CARD in TOOL_CARD_KEYS)
+        assertEquals(R.string.tool_schedule_report, toolTitle(UiText(SCHEDULE_REPORT_CARD)))
+        assertEquals(R.string.tool_field_schedule_outcome, fieldLabel("outcome"))
+        assertEquals(R.string.tool_field_schedule_summary, fieldLabel("summary"))
+        // It is not one of the cards that describe a schedule.
+        assertFalse(isScheduleCard(UiText(SCHEDULE_REPORT_CARD)))
+        // The event adds no second row: the call's own card already shows the report.
+        val events = listOf(TaskEvent.ScheduleReported("r", "t", 4L, ScheduleOutcome.CHANGED, "News"))
+        assertTrue(chatRows(events).isEmpty())
+        assertTrue(actionLogRows(events).isEmpty())
     }
 
     @Test

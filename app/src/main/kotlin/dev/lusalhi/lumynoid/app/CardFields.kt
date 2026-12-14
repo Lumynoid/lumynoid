@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.core.ScheduleOutcome
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillPluginPart
 import dev.lusalhi.lumynoid.core.UiText
@@ -122,6 +123,7 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
     } ?: value.content
     "skillSkippedParts" -> skippedPartsText(value.content)
     "command", "goal" -> escapeInvisibleCharacters(value.content)
+    "outcome" -> ScheduleOutcome.entries.firstOrNull { it.wireName == value.content }?.let { stringResource(it.labelRes()) } ?: value.content
     "workspace" -> if (value.content == CARD_CHAT_WORKSPACE) stringResource(R.string.tool_workspace_this_chat) else value.content
     "location" -> when (value.content) {
         PACKAGE_LOCATION_GLOBAL -> stringResource(R.string.tool_location_global)

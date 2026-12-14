@@ -63,6 +63,8 @@ data class CompletedTask(
     val failureReason: FailureReason? = null,
     val cancelled: Boolean = false,
     val approvalDeclined: Boolean = false,
+    /** A scheduled run that found nothing new, so its result needs no notification (AD-34). Decided by [ScheduleRuns.isSilent]. */
+    val silent: Boolean = false,
 )
 
 /**
@@ -1188,7 +1190,7 @@ class TaskRunner(
         // First, so the next round is queued before `busy` can clear; every ended task passes here (AD-35).
         goalStep(completed)
         try {
-            onTaskCompleted(completed)
+            onTaskCompleted(completed.copy(silent = isSilentRun(completed)))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1196,6 +1198,17 @@ class TaskRunner(
         }
     }
 
+    /** Whether the result of a scheduled run needs no notification (AD-34). A log that cannot be read notifies. */
+    private suspend fun isSilentRun(completed: CompletedTask): Boolean {
+        if (completed.origin !is Origin.Scheduled || completed.cancelled || completed.failureReason != null) return false
+        return try {
+            ScheduleRuns.isSilent(events.history(completed.conversationId), completed.taskId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     // ---- Goals (AD-35) ----
 
@@ -2125,6 +2138,13 @@ class TaskRunner(
                     retryTerminalAudit(task, failedEvent(task, FailureReason.SERVER), result)
                     return@withContext false
                 }
+                // Without this record the run counts as not reported and notifies, so a failed write does not fail the task (AD-34).
+                if (call.tool is ScheduleReportTool) (outcome.effect as? ScheduleReport)?.let { report ->
+                    tryAppendAudit(
+                        task,
+                        TaskEvent.ScheduleReported(ids.next(), task.taskId, clock.nowMillis(), report.outcome, report.summary),
+                    )
+                }
                 true
             }
             if (!recorded) return SliceResult.Recorded
@@ -2177,9 +2197,10 @@ class TaskRunner(
     private fun registryFor(task: Task): Map<String, ToolRegistry.Entry> {
         val snapshot = tools.snapshot(task.context, task.request)
         val provided = snapshot.filterKeys {
-            it != SKILL_INSTALL && it != SKILL_RUN && it != MEMORY_UPDATE && it != GOAL_PROPOSE && it != GOAL_UPDATE
+            it != SKILL_INSTALL && it != SKILL_RUN && it != MEMORY_UPDATE && it != GOAL_PROPOSE && it != GOAL_UPDATE &&
+                it != SCHEDULE_REPORT
         }
-        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task)) + goalTools(task)
+        val own = listOfNotNull<Tool>(installTool(task), memoryTool(task), scheduleReportTool(task)) + goalTools(task)
         if (own.isEmpty()) return provided
         // Sorted again with the runner's own tools in place, so the request and the prompt list one order.
         return (provided + own.associate { it.name to ToolRegistry.Entry(ToolDefinition(it.name, it.description, it.inputSchema), it) })
@@ -2208,6 +2229,9 @@ class TaskRunner(
             Origin.User, is Origin.Continue -> listOf(GoalProposeTool(goals, projectId, task.request.conversationId))
         }
     }
+
+    /** `schedule_report` in scheduled runs and nowhere else (AD-34). A provider can never supply it. */
+    private fun scheduleReportTool(task: Task): Tool? = if (task.request.origin is Origin.Scheduled) ScheduleReportTool() else null
 
     private fun installTool(task: Task): SkillInstallTool? {
         val plans = skillPlans ?: return null

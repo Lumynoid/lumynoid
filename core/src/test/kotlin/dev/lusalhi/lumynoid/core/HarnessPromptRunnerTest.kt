@@ -238,12 +238,13 @@ class HarnessPromptRunnerTest {
         advanceUntilIdle()
 
         val scheduled = seen[0]
-        assertEquals(listOf("shell_exec", "shell_read_file", "web_search"), scheduled.tools.map { it.name }.sorted())
+        assertEquals(listOf("schedule_report", "shell_exec", "shell_read_file", "web_search"), scheduled.tools.map { it.name })
         val prompt = scheduled.messages.first().content
         assertTrue("This is a scheduled run and the user is not watching." in prompt)
         assertTrue("shell_exec" in prompt && "/workspace" in prompt, prompt)
         assertFalse("shell_process_start" in prompt || "schedule_create" in prompt, prompt)
         assertTrue("shell_exec" in seen[1].messages.first().content)
+        assertFalse("schedule_report" in seen[1].messages.first().content)
     }
 
     @Test

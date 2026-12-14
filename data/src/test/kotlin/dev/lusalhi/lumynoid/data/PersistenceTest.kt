@@ -9,8 +9,8 @@ import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.Attachment
 import dev.lusalhi.lumynoid.core.ChatWorkspacePort
 import dev.lusalhi.lumynoid.core.Clock
-import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.CompletedTask
+import dev.lusalhi.lumynoid.core.ContextAssembler
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
@@ -25,6 +25,7 @@ import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
+import dev.lusalhi.lumynoid.core.ScheduleOutcome
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -768,6 +769,22 @@ class PersistenceTest {
         assertEquals(listOf(message, result, reached), events.history(c.id))
         // The notice is not terminal: a task that stops after it is still unfinished for recovery.
         assertEquals(listOf("t"), events.unfinishedTasks().map { it.taskId })
+        db.close()
+    }
+
+    @Test
+    fun aScheduleReportSurvivesTheStoreIsNotAnEndAndIsNeverDroppedSilently() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val port = conversationPort(db.dao())
+        val events = repository(db.dao())
+        val c = port.create("x")
+        events.createTask("t", TaskRequest(Origin.Scheduled("s"), c.id, "go"), 1L, workspaceId = null)
+        val report = TaskEvent.ScheduleReported("r", "t", 2L, ScheduleOutcome.UNCHANGED, "No news")
+        events.append(c.id, report)
+
+        assertEquals(listOf<TaskEvent>(report), events.history(c.id))
+        assertEquals(listOf("t"), events.unfinishedTasks().map { it.taskId })
+        assertTrue(runCatching { events.append("gone", report.copy(id = "r2")) }.isFailure)
         db.close()
     }
 
@@ -2009,7 +2026,7 @@ class PersistenceTest {
             )
             assertNotNull(scheduledTask)
             runner.pendingConversations.first { it!!.isEmpty() }
-            assertEquals(setOf("shell_read_file"), capturedRequests[4].tools.map { it.name }.toSet())
+            assertEquals(setOf("schedule_report", "shell_read_file"), capturedRequests[4].tools.map { it.name }.toSet())
             assertEquals(
                 ToolContext(scheduledTask, projectChat.id, WorkspaceScope.Project(projectA.workspaceId, projectA.id)),
                 capturedContexts[2],

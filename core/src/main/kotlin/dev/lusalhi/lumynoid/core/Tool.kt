@@ -163,6 +163,11 @@ data class GoalCreated(val goalId: String) : ToolEffect
 @SerialName("goal_report")
 data class GoalReport(val status: GoalStatus, val reason: String) : ToolEffect
 
+/** What the agent told with `schedule_report` (AD-34). The runner stores it as [TaskEvent.ScheduleReported] once the result is stored. */
+@Serializable
+@SerialName("schedule_report")
+data class ScheduleReport(val outcome: ScheduleOutcome, val summary: String) : ToolEffect
+
 interface Tool {
     val name: String
     val description: String

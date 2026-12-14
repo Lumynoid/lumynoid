@@ -34,6 +34,12 @@ internal object BasePrompt {
                     "Do what you can and state what you could not do.",
             )
         }
+        if (SCHEDULE_REPORT in toolNames) {
+            append(
+                "\nBefore your final answer, compare what you found with the last result of this task in this chat and call " +
+                    "schedule_report once. unchanged means the user gets no notification; when you are not sure, use changed.",
+            )
+        }
         if (hasTools) {
             append("\n- Look before you change something, and check the result before you say it is done.")
             append("\n- If a tool fails, read the error and change your approach. Do not repeat the same call.")

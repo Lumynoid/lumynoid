@@ -119,7 +119,8 @@ sealed class TaskEvent {
         get() = when (this) {
             is TaskQueued, is UserMessage, is AssistantMessage, is ToolCallRequested, is ToolResult,
             is ApprovalRequested, is ApprovalResolved, is ToolCallRejected, is ToolExecutionDenied, is LlmRetry,
-            is ProviderSwitched, is LlmUsage, is BudgetReached, is ContextLimitAdjusted, is ContextCompacted -> true
+            is ProviderSwitched, is LlmUsage, is BudgetReached, is ContextLimitAdjusted, is ContextCompacted,
+            is ScheduleReported -> true
             is TaskFinished, is TaskFailed, is TaskCancelled, is Unknown -> false
         }
 
@@ -265,6 +266,20 @@ sealed class TaskEvent {
         val partialLastEventId: String? = null,
         val estimateBefore: Int,
         val estimateAfter: Int,
+    ) : TaskEvent()
+
+    /**
+     * The agent said what this scheduled run found (AD-34). The last one of a run counts, and only together with the rest of the log:
+     * see [ScheduleRuns].
+     */
+    @Serializable
+    @SerialName("schedule_reported")
+    data class ScheduleReported(
+        override val id: String,
+        override val taskId: String,
+        override val at: Long,
+        val outcome: ScheduleOutcome,
+        val summary: String,
     ) : TaskEvent()
 
     /** A previously requested call was denied when its risk was checked again. Older logs only; new denials are results. */

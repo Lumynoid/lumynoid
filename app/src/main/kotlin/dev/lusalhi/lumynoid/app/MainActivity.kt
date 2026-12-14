@@ -210,6 +210,7 @@ internal fun Screens(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val processLog by viewModel.processLog.collectAsStateWithLifecycle()
+    val scheduleRuns by viewModel.scheduleRuns.collectAsStateWithLifecycle()
     val projectRules by viewModel.projectRules.collectAsStateWithLifecycle()
     val projectMemory by viewModel.projectMemory.collectAsStateWithLifecycle()
     val projectGoal by viewModel.projectGoal.collectAsStateWithLifecycle()
@@ -377,6 +378,7 @@ internal fun Screens(
                 }
                 Screen.SCHEDULES -> ScheduleScreen(
                     schedules = state.schedules,
+                    lastRuns = scheduleRuns,
                     projects = state.projects,
                     canScheduleExactAlarms = state.canScheduleExactAlarms,
                     providerConfigured = state.providerConfigured,

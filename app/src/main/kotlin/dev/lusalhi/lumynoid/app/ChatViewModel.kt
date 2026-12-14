@@ -34,6 +34,7 @@ import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.ProjectToolRule
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
+import dev.lusalhi.lumynoid.core.ScheduleRun
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.app.skill.skillRejectionMessage
@@ -63,6 +64,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -70,6 +72,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -298,6 +301,20 @@ class ChatViewModel internal constructor(
     private val allProcesses = flow { processPort.await()?.let { emitAll(it.processes) } }
         .onStart { emit(emptyList()) }
     private val chatProcesses = combine(openChatId, allProcesses) { id, all -> processesOf(all, id) }.distinctUntilChanged()
+
+    /**
+     * The last ended run of each schedule, by schedule ID (AD-34). Each log is read whole, so this reads only while Scheduled tasks is
+     * open, and again when a schedule's chat starts or ends work, not at every event. A log that cannot be read gives no entry.
+     */
+    internal val scheduleRuns: StateFlow<Map<String, ScheduleRun>> = combine(screen, schedules, pending) { screen, schedules, pending ->
+        if (screen != Screen.SCHEDULES) return@combine null
+        val chats = schedules.map { it.id to it.conversationId }
+        ScheduleRunsKey(chats, working = pending.orEmpty().intersect(chats.map { it.second }.toSet()))
+    }.distinctUntilChanged().flatMapLatest { key ->
+        if (key == null) emptyFlow() else flow { emit(readLastRuns(key.chats, graph.data.events::history)) }
+    }.flowOn(graph.io).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    private data class ScheduleRunsKey(val chats: List<Pair<String, String>>, val working: Set<String>)
 
     /** The process whose output is open in the list; null while no row is open. */
     private val watchedProcess = MutableStateFlow<String?>(null)

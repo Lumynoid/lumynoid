@@ -75,6 +75,7 @@ import androidx.compose.ui.window.DialogProperties
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleDayOfWeek
+import dev.lusalhi.lumynoid.core.ScheduleRun
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
 import dev.lusalhi.lumynoid.core.ScheduledTask
 import dev.lusalhi.lumynoid.core.TaskSchedule
@@ -98,6 +99,8 @@ private const val NEW_TASK = "\u0000new"
 @Composable
 internal fun ScheduleScreen(
     schedules: List<ScheduledTask>,
+    /** The last ended run of each schedule, by schedule ID; a schedule that has none is not in it. */
+    lastRuns: Map<String, ScheduleRun>,
     projects: List<Project>,
     canScheduleExactAlarms: Boolean,
     providerConfigured: Boolean,
@@ -167,6 +170,7 @@ internal fun ScheduleScreen(
 
     ScheduleList(
         schedules = schedules,
+        lastRuns = lastRuns,
         projects = projects,
         canScheduleExactAlarms = canScheduleExactAlarms,
         providerConfigured = providerConfigured,
@@ -202,6 +206,7 @@ private fun ScheduleUpdateResult?.toFormOutcome(): FormOutcome = when (this) {
 @Composable
 private fun ScheduleList(
     schedules: List<ScheduledTask>,
+    lastRuns: Map<String, ScheduleRun>,
     projects: List<Project>,
     canScheduleExactAlarms: Boolean,
     providerConfigured: Boolean,
@@ -266,6 +271,7 @@ private fun ScheduleList(
                     AnimatedRow {
                         ScheduledTaskRow(
                             task = task,
+                            lastRun = lastRuns[task.id],
                             targetLabel = when (val target = resolveScheduleTarget(task.projectId, projectsById)) {
                                 ScheduleTargetDisplay.None -> null
                                 else -> formatScheduleTargetLabel(context, target)
@@ -510,6 +516,7 @@ private val TaskSchedule.zone: String
 @Composable
 private fun ScheduledTaskRow(
     task: ScheduledTask,
+    lastRun: ScheduleRun?,
     targetLabel: String?,
     canScheduleExactAlarms: Boolean,
     toggling: Boolean,
@@ -558,9 +565,30 @@ private fun ScheduledTaskRow(
                     color = colors.text3,
                 )
             }
+            if (lastRun != null) LastRun(lastRun, task.schedule.zone)
         }
         HorizontalDivider(color = colors.border)
     }
+}
+
+/** The last result of the task: always shown, because the agent's report can be wrong and a silent run posts nothing (AD-34). */
+@Composable
+private fun LastRun(run: ScheduleRun, zoneId: String) {
+    val colors = LumynoidTheme.colors
+    val view = remember(run) { scheduleRunView(run) }
+    val style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp)
+    val facts = listOfNotNull(
+        stringResource(R.string.schedule_run_last, Formatters.formatDateTime(LocalContext.current, run.endedAt, zoneId)),
+        stringResource(view.outcome),
+        stringResource(view.notification),
+        view.commandsWithoutCard.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.schedule_run_commands, it, it) },
+    )
+    Text(facts.joinToString(" · "), style = style, color = colors.text3)
+    val body = when (val body = view.body) {
+        is ScheduleResultBody.Preview -> body.text
+        is ScheduleResultBody.Resource -> stringResource(body.resId)
+    }
+    Text(body, style = style, color = colors.text2, maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 private enum class ScheduleKind { ONCE, DAILY, WEEKLY }

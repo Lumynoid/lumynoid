@@ -16,6 +16,11 @@ import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
+import dev.lusalhi.lumynoid.core.ScheduleOutcome
+import dev.lusalhi.lumynoid.core.ScheduleRun
+import dev.lusalhi.lumynoid.core.ScheduleRuns
+import dev.lusalhi.lumynoid.core.TaskEvent
+import kotlinx.coroutines.CancellationException
 
 internal enum class ScheduleResultKind {
     FINISHED,
@@ -79,6 +84,60 @@ internal fun scheduleResultBody(completed: CompletedTask): ScheduleResultBody = 
     ScheduleResultKind.CANCELLED -> ScheduleResultBody.Resource(R.string.task_cancelled)
 }
 
+/** The last result of a schedule as its row shows it (AD-34). */
+internal data class ScheduleRunView(
+    @StringRes val outcome: Int,
+    val body: ScheduleResultBody,
+    /** What the rule decided, not proof of delivery: Android may hide the app's notifications. */
+    @StringRes val notification: Int,
+    val commandsWithoutCard: Int,
+)
+
+/** The agent's own summary is shown only for a run that finished; any other end speaks for itself. */
+internal fun scheduleRunView(run: ScheduleRun): ScheduleRunView {
+    val kind = scheduleResultKind(run.completed)
+    val report = run.report.takeIf { kind == ScheduleResultKind.FINISHED }
+    return ScheduleRunView(
+        outcome = when (kind) {
+            ScheduleResultKind.FINISHED -> report?.outcome?.labelRes() ?: R.string.schedule_run_finished
+            ScheduleResultKind.DECLINED -> R.string.schedule_run_declined
+            ScheduleResultKind.EXPIRED -> R.string.schedule_run_expired
+            ScheduleResultKind.FAILED -> R.string.schedule_run_failed
+            ScheduleResultKind.CANCELLED -> R.string.schedule_run_stopped
+        },
+        body = report?.let { ScheduleResultBody.Preview(resultPreview(it.summary)) } ?: scheduleResultBody(run.completed),
+        notification = if (run.completed.silent) R.string.schedule_run_silent else R.string.schedule_run_notified,
+        commandsWithoutCard = run.commandsWithoutCard,
+    )
+}
+
+/**
+ * The last ended run of each schedule, by schedule ID, from [chats] (schedule ID to conversation ID) and the log [history] reads. A
+ * schedule that has no ended run, or whose log cannot be read, has no entry.
+ */
+internal suspend fun readLastRuns(
+    chats: List<Pair<String, String>>,
+    history: suspend (String) -> List<TaskEvent>,
+): Map<String, ScheduleRun> = buildMap {
+    for ((scheduleId, conversationId) in chats) {
+        val run = try {
+            ScheduleRuns.lastEnded(history(conversationId), conversationId, scheduleId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (run != null) put(scheduleId, run)
+    }
+}
+
+@StringRes
+internal fun ScheduleOutcome.labelRes(): Int = when (this) {
+    ScheduleOutcome.CHANGED -> R.string.schedule_outcome_changed
+    ScheduleOutcome.UNCHANGED -> R.string.schedule_outcome_unchanged
+    ScheduleOutcome.ACTION_NEEDED -> R.string.schedule_outcome_action_needed
+}
+
 /** The notification title of a goal that ended by itself or by a problem; the runner never announces a goal the user stopped (AD-35). */
 @StringRes
 internal fun goalNotificationTitleRes(status: GoalStatus): Int = when (status) {
@@ -109,8 +168,9 @@ internal class ScheduleResultNotifications(private val context: Context) {
             .onFailure { Log.w(TAG, "Could not create task_result notification channel", it) }
     }
 
+    /** Posts nothing for a run that found nothing new (AD-34); its result is in the conversation and under Scheduled tasks. */
     fun notifyCompleted(completed: CompletedTask, title: String? = null) {
-        if (completed.origin !is Origin.Scheduled) return
+        if (completed.origin !is Origin.Scheduled || completed.silent) return
         createChannel()
         if (!manager.areNotificationsEnabled()) return
         if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
