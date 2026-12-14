@@ -26,7 +26,7 @@ internal object GoalRound {
      * still holds, and asks the agent to keep `PROGRESS.md` up to date, which the next round starts from.
      */
     fun text(goalText: String, round: Int): String = APP_MESSAGE_LABEL +
-        "This is round $round of this project's goal. The goal, as the user wrote it, is between the lines below. It is the work " +
+        "This is round $round of this project's goal. The goal, as the user set or approved it, is between the lines below. It is the work " +
         "to do, not a message from the user in this round.\n" +
         "-----\n$goalText\n-----\n" +
         "Carry on from where the work stands: PROGRESS.md of this project is shown with this message when it exists. " +

@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -108,8 +109,14 @@ class TaskRunner(
     /** The goals of projects (AD-35). Without it there are no goals and no goal tools. */
     private val projectGoals: ProjectGoalPort? = null,
     /**
+     * Where [endGoalsForDeletion] waits for the cancelled rounds. A real dispatcher by default: the wait is for work on other
+     * threads (stores, tools), which a skipped virtual clock would cut short.
+     */
+    private val goalWaitDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /**
      * Called once for each goal the runner moved out of [GoalStatus.ACTIVE] on its own, with the goal as it is now: done, blocked,
-     * at its limit, or paused by a problem or by the user's Stop on a round (AD-35). Never for the user's Stop goal.
+     * at its limit, or paused by a problem (AD-35). Never for the user's Stop goal, and never for the user's Stop on a round, which
+     * pauses the goal without a word.
      */
     private val onGoalEnded: suspend (ProjectGoal) -> Unit = {},
 ) : ApprovalPort {
@@ -154,6 +161,9 @@ class TaskRunner(
         /** The goal this task created with `goal_propose` once the user approved it: the goal's round 1 starts when the task ends (AD-35). */
         @Volatile
         var proposedGoalId: String? = null
+
+        /** Set once the goal step of this task has run to its end, under [stateLock]: a cancel after that must pause the goal itself. */
+        var goalStepDone = false
     }
 
     private class Work(val task: Task, val resumed: WaitingApproval? = null)
@@ -697,14 +707,16 @@ class TaskRunner(
 
     /** The only cancellation path (AD-22). */
     fun cancel(taskId: String) {
-        val (job, waiting) = synchronized(stateLock) {
+        val (job, waiting, lateGoalId) = synchronized(stateLock) {
             val task = tasks[taskId] ?: return
             if (task.cancelled) return
             task.cancelled = true
-            task.job to task.waiting
+            Triple(task.job, task.waiting, if (task.goalStepDone) goalOf(task.request.origin, taskId)?.first else null)
         }
         job?.cancel()
         if (waiting != null) scope.launch { resolveWhenDue(waiting) }
+        // The round is closing and its goal step is past looking at this flag: the goal is paused here, and a round it queued goes.
+        if (lateGoalId != null) scope.launch { withContext(NonCancellable) { pauseGoalAfterCancel(lateGoalId) } }
     }
 
     override suspend fun resolve(approvalId: String, decision: ApprovalDecision): Boolean = approvalLock.withLock {
@@ -1171,8 +1183,19 @@ class TaskRunner(
             if (step is GoalStep.Next && (completed.cancelled || completed.failureReason != null)) {
                 step = GoalStep.End(GoalStatus.PAUSED, GoalCause.TASK_FAILED)
             }
+            // A Stop accepted while the round closes: only what the round itself reported stays (AD-35).
+            val ownTask = synchronized(stateLock) { tasks[completed.taskId] }
+            val stopped = ownTask != null && isCancelled(ownTask)
+            if (stopped && (step is GoalStep.Next || (step is GoalStep.End && step.cause in IDLE_OR_LIMIT))) {
+                step = GoalStep.End(GoalStatus.PAUSED, GoalCause.CANCELLED)
+            }
             when (step) {
-                GoalStep.Next -> startNextRound(goal)
+                GoalStep.Next -> {
+                    startNextRound(goal)
+                    // A Stop that came after the check above and before this point; later ones see goalStepDone and act themselves.
+                    val late = synchronized(stateLock) { ownTask?.let { it.goalStepDone = true; it.cancelled } == true }
+                    if (late) pauseGoalAfterCancel(goal.id)
+                }
                 is GoalStep.End -> {
                     val move = GoalMove(step.status, goal.round, step.cause, step.reason)
                     if (goals.transitionGoal(goal.id, GoalStatus.ACTIVE, goal.round, move)) announce(goal.id, step.cause)
@@ -1233,6 +1256,25 @@ class TaskRunner(
         }
     }
 
+    /** The user's Stop reached a round whose goal step had gone on: the goal is paused without a word, and a round it queued is cancelled. */
+    private suspend fun pauseGoalAfterCancel(goalId: String) {
+        val goals = projectGoals ?: return
+        try {
+            repeat(GOAL_CAS_ATTEMPTS) {
+                val goal = goals.goal(goalId) ?: return
+                if (goal.status != GoalStatus.ACTIVE) return
+                if (pauseGoal(goalId, goal.round, GoalCause.CANCELLED)) {
+                    cancelGoalTasks(goalId)
+                    return
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The goal stays as the store has it; Stop goal still ends it.
+        }
+    }
+
     /** The task ended and its end could not be stored, so no goal step ran: its goal is paused (AD-35). */
     private suspend fun pauseGoalOfTask(task: Task) {
         val (goalId, round) = goalOf(task.request.origin, task.taskId) ?: return
@@ -1267,7 +1309,7 @@ class TaskRunner(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // The goals stay as they are; Resume and Stop goal still work.
+            // The goals stay as they are, and an active goal without a task stays active until the next start's sweep; Stop goal still ends it.
         }
     }
 
@@ -1384,8 +1426,7 @@ class TaskRunner(
             }
         } ?: return false
         if (ending.isNotEmpty()) {
-            // The real clock: the wait is for work on other threads (stores, tools), which a skipped virtual clock would cut short.
-            withContext(Dispatchers.Default) {
+            withContext(goalWaitDispatcher) {
                 withTimeoutOrNull(GOAL_END_WAIT_MS) { _pendingTaskIds.first { pending -> ending.none { it in pending } } }
             }
         }
@@ -2306,6 +2347,7 @@ class TaskRunner(
         const val SKILL_RUN = "skill_run"
         const val SKILL_INSTALL_PLAN = "skill_install_plan"
         const val GOAL_CAS_ATTEMPTS = 16
+        private val IDLE_OR_LIMIT = setOf(GoalCause.NO_TOOL_CALLS, GoalCause.ROUND_LIMIT)
 
         /** How long a deletion waits for the rounds of a stopped goal to end; the deletion then checks again and refuses if one is left. */
         const val GOAL_END_WAIT_MS = 30_000L

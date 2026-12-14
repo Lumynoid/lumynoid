@@ -312,6 +312,8 @@ internal class RoomProjectPort(
     override suspend fun delete(id: String): Boolean {
         if (!cleaning.add(id)) return false
         try {
+            // A refusal that does not depend on the gate comes first, so a refused deletion leaves its goals alone (the gate checks again).
+            if (deleteProjectSchedules == null && dao.hasScheduledTaskForProject(id)) return false
             // A running goal round is stopped and awaited here, outside the gate; a chat with any other pending task is refused below.
             endGoals(dao.projectConversationIds(id).toSet())
             var target: ProjectEntity? = null
@@ -441,6 +443,8 @@ internal class RoomConversationPort(
      * submissions out through the data deletion. A busy gate or a failure lifts the refusal again.
      */
     override suspend fun delete(id: String): Boolean {
+        // A refusal that does not depend on the gate comes first, so a refused deletion leaves its goal alone (the gate checks again).
+        dao.conversationWorkspace(id)?.let { if (!isDeletable(id, it)) return false }
         endGoals(setOf(id))
         val port = processPort(processes, io)
         var deletable = true

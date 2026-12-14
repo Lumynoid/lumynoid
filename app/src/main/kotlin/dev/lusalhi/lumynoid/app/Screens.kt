@@ -350,11 +350,12 @@ internal fun ChatScreen(
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
         } else {
             StatusRow(status)
+            val canSend = (draft.isNotBlank() || state.attachments.isNotEmpty()) && !sending && !state.addingFiles
             Composer(
                 draft = draft,
                 onDraft = { draft = it },
-                running = state.runningTaskId != null,
-                canSend = (draft.isNotBlank() || state.attachments.isNotEmpty()) && !sending && !state.addingFiles,
+                running = composerShowsStop(state.runningTaskId != null, goalActive, canSend),
+                canSend = canSend,
                 attachments = state.attachments,
                 addingFiles = state.addingFiles,
                 // Files cannot change while a message is being accepted: the runner is moving them.

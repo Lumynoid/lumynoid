@@ -208,7 +208,7 @@ class GoalToolsTest {
         val tool = GoalProposeTool(FakeProjectGoals(), "p1", "chat")
         val text = "Build the thing\n" + "x".repeat(1_900)
         assertEquals(RiskAssessment.PERSISTENT, tool.assess(args("text" to text)))
-        assertEquals(text.trim(), tool.describe(args("text" to text)).args["goal"]?.let { (it as JsonPrimitive).content })
+        assertEquals(text.trim(), tool.describe(args("text" to text)).args["goal"]?.content)
         assertEquals(GOAL_PROPOSE, tool.describe(args("text" to text)).key)
     }
 
@@ -287,12 +287,19 @@ private class GoalLog : EventRepository {
     /** A dead process writes nothing: what its coroutines do while they are cancelled never reaches the log. */
     var frozen = false
 
+    /** Runs right before an event is stored, as a user's tap landing at that very moment would. */
+    var beforeAppend: (TaskEvent) -> Unit = {}
+
+    /** Runs when the runner reports a task as completed, after its goal step. */
+    var afterCompleted: (CompletedTask) -> Unit = {}
+
     override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
         rows[taskId] = Row(request.conversationId, request.origin, workspaceId, maxLlmCalls, kind)
         return true
     }
 
     override suspend fun append(conversationId: String, event: TaskEvent) {
+        beforeAppend(event)
         if (refuse(event)) throw IOException("write failed")
         if (frozen) return
         state.value += event
@@ -453,7 +460,7 @@ class ProjectGoalRunnerTest {
             ToolRegistry(listOf(ToolProvider { listOf(work, CardedTool(ran)) })),
             resolveWorkspace = { workspaces[it] }, zoneId = { null },
             elapsedMillis = { testScheduler.currentTime },
-            onTaskCompleted = { busyAtCompletion += runner.busy.value },
+            onTaskCompleted = { busyAtCompletion += runner.busy.value; log.afterCompleted(it) },
             projectRules = rules, projectMemory = memory,
             projectGoals = goals.takeIf { withGoals },
             onGoalEnded = { ended += it },
@@ -593,6 +600,138 @@ class ProjectGoalRunnerTest {
         assertEquals(listOf(1), rig.log.rounds().map { it.round })
         assertTrue(rig.ended.isEmpty())
         assertFalse(rig.runner.busy.value)
+    }
+
+    @Test
+    fun theChatsStopAcceptedWhileTheRoundClosesPausesTheGoalAndNoNextRoundRuns() = runnerTest { scope ->
+        val rig = rig(scope)
+        var stopped = false
+        // Past the last check of the task, in its closing: the end of the round is being stored when the user taps Stop.
+        rig.log.beforeAppend = { event ->
+            if (!stopped && event is TaskEvent.TaskFinished) {
+                stopped = true
+                rig.runner.cancel(event.taskId)
+            }
+        }
+        rig.start()
+        advanceUntilIdle()
+
+        assertTrue(stopped)
+        assertEquals(listOf(GoalStatus.PAUSED, GoalCause.CANCELLED, 1), rig.goal().let { listOf(it.status, it.cause, it.round) })
+        assertEquals(1, rig.log.rounds().size)
+        assertTrue(rig.ended.isEmpty())
+        assertFalse(rig.runner.busy.value)
+    }
+
+    @Test
+    fun theChatsStopThatLandsAfterTheNextRoundWasAdmittedPausesTheGoalAndCancelsThatRound() = runnerTest { scope ->
+        val rig = rig(scope)
+        var stopped = false
+        // Round 2 is queued and the goal step is done; the round that ended is still in the runner's tasks.
+        rig.log.afterCompleted = { completed ->
+            if (!stopped && (completed.origin as? Origin.Goal)?.round == 1) {
+                stopped = true
+                rig.runner.cancel(completed.taskId)
+            }
+        }
+        rig.start()
+        advanceUntilIdle()
+
+        assertTrue(stopped)
+        assertEquals(GoalStatus.PAUSED, rig.goal().status)
+        assertEquals(GoalCause.CANCELLED, rig.goal().cause)
+        assertEquals(listOf(1, 2), rig.log.rounds().map { it.round })
+        assertIs<TaskEvent.TaskCancelled>(rig.log.eventsOf(rig.log.taskIdOf(2)).last())
+        // Only round 1 did any work, and nobody was told.
+        assertEquals(1, rig.ran.size)
+        assertTrue(rig.ended.isEmpty())
+        assertFalse(rig.runner.busy.value)
+    }
+
+    @Test
+    fun aStopDuringTheNextRoundsQueueingIsSeenByTheGoalStepAfterwards() = runnerTest { scope ->
+        val rig = rig(scope)
+        var stopped = false
+        // Between the goal's move to round 2 and the queueing of that round.
+        rig.goals.afterMove = { _, move ->
+            if (!stopped && move.status == GoalStatus.ACTIVE && move.round == 2) {
+                stopped = true
+                rig.runner.cancel(rig.log.taskIdOf(1))
+            }
+        }
+        rig.start()
+        advanceUntilIdle()
+
+        assertTrue(stopped)
+        assertEquals(listOf(GoalStatus.PAUSED, GoalCause.CANCELLED), rig.goal().let { listOf(it.status, it.cause) })
+        assertEquals(1, rig.ran.size)
+        assertTrue(rig.ended.isEmpty())
+    }
+
+    @Test
+    fun aGoalTheRoundItselfEndedKeepsItsStatusWhenTheStopComesWhileItCloses() = runnerTest { scope ->
+        val rig = rig(scope, plan = { _, step, _ -> if (step == 0) listOf(report("done", "all done")) else emptyList() })
+        var stopped = false
+        rig.log.beforeAppend = { event ->
+            if (!stopped && event is TaskEvent.TaskFinished) {
+                stopped = true
+                rig.runner.cancel(event.taskId)
+            }
+        }
+        rig.start()
+        advanceUntilIdle()
+
+        assertTrue(stopped)
+        assertEquals(listOf(GoalStatus.DONE, GoalCause.AGENT_REPORT), rig.goal().let { listOf(it.status, it.cause) })
+        assertEquals(1, rig.log.rounds().size)
+    }
+
+    @Test
+    fun stopGoalEndsTheGoalAlsoWhenItsRoundIsQueuedBehindAnotherTask() = runnerTest { scope ->
+        val rig = rig(scope, plan = { round, step, _ -> if (step == 0 && (round == null || round == 1)) listOf(WORK) else emptyList() })
+        val first = CompletableDeferred<Unit>()
+        rig.work.gate = first
+        val goal = rig.start()
+        runCurrent()
+        // The user's own message waits behind round 1 and then holds the queue, so round 2 is queued behind it.
+        val userTask = rig.runner.submit(TaskRequest(Origin.User, goal.conversationId, "hello"))
+        val second = CompletableDeferred<Unit>()
+        rig.work.gate = second
+        first.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(1, 2), rig.log.rounds().map { it.round })
+        assertEquals(2, rig.goal().round)
+
+        assertTrue(rig.runner.stopGoal(goal.id))
+        second.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(GoalStatus.STOPPED, rig.goal().status)
+        val roundTwo = rig.log.rows.entries.first { (it.value.origin as? Origin.Goal)?.round == 2 }.key
+        assertIs<TaskEvent.TaskCancelled>(rig.log.eventsOf(roundTwo).last())
+        assertIs<TaskEvent.TaskFinished>(rig.log.eventsOf(userTask).last())
+        assertEquals(listOf(1, 2), rig.log.rounds().map { it.round })
+        assertTrue(rig.ended.isEmpty())
+        assertFalse(rig.runner.busy.value)
+    }
+
+    @Test
+    fun stopGoalEndsTheGoalWhoseRoundWaitsOnAnOpenCardAndNoLaterRoundRuns() = runnerTest { scope ->
+        val rig = rig(scope, plan = { round, step, _ -> if (step == 0 && round != null) listOf("web_post" to "{}") else emptyList() })
+        val goal = rig.start()
+        runCurrent()
+        assertEquals(1, rig.cards().size)
+        assertFalse(rig.runner.busy.value)
+
+        assertTrue(rig.runner.stopGoal(goal.id))
+        advanceUntilIdle()
+
+        assertEquals(GoalStatus.STOPPED, rig.goal().status)
+        assertIs<TaskEvent.TaskCancelled>(rig.log.eventsOf(rig.log.taskIdOf(1)).last())
+        assertTrue(rig.runner.pendingApprovals.value.isEmpty())
+        assertTrue(rig.ran.isEmpty())
+        assertEquals(1, rig.log.rounds().size)
+        assertTrue(rig.ended.isEmpty())
     }
 
     @Test

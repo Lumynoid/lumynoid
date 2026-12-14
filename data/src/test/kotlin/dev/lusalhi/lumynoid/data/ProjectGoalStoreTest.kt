@@ -12,6 +12,8 @@ import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
+import dev.lusalhi.lumynoid.core.ScheduledTask
+import dev.lusalhi.lumynoid.core.TaskSchedule
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.TaskRequest
 import dev.lusalhi.lumynoid.core.TaskRunner
@@ -312,5 +314,29 @@ class ProjectGoalStoreTest {
         assertEquals(emptyList(), projects.observeAll().first())
         assertEquals(emptyList(), db.dao().projectConversationIds(project.id))
         assertFalse(runner.busy.value)
+    }
+
+    @Test
+    fun aDeletionRefusedBecauseOfAScheduleLeavesTheGoalAndNeverAsksTheRunnerToEndIt() = runTest {
+        val db = open()
+        val asked = mutableListOf<Set<String>>()
+        val chats = chats(db.dao(), endGoals = { asked += it })
+        val projects = projects(db.dao(), chats, endGoals = { asked += it })
+        val project = assertNotNull(projects.create("App"))
+        val goal = projects.newGoal(project.id)
+        RoomScheduledTaskStore(db.dao()).insert(
+            ScheduledTask(
+                id = "sched", prompt = "Daily", schedule = TaskSchedule.Daily(9, 0, "UTC"), conversationId = goal.conversationId,
+                projectId = project.id, enabled = true, nextFireAtMillis = 1_800_000_000_000L, createdAt = 1L,
+            ),
+        )
+
+        // The chat holds a schedule, and this project port has no way to delete schedules: both deletions refuse.
+        assertFalse(chats.delete(goal.conversationId))
+        assertFalse(projects.delete(project.id))
+
+        assertEquals(emptyList(), asked)
+        assertEquals(GoalStatus.ACTIVE, projects.goal(goal.id)?.status)
+        assertEquals(goal, projects.goal(goal.id))
     }
 }

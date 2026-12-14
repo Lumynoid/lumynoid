@@ -112,4 +112,17 @@ class GoalViewsTest {
         )
         assertEquals(ApprovalNotificationContent("User", "Run a command"), content)
     }
+
+    @Test
+    fun theComposerShowsSendInTheChatOfAnActiveGoalOnlyWhenAMessageCanBeSent() {
+        // Chats without an active goal stay as they were: Stop for as long as a task runs.
+        for (canSend in listOf(false, true)) {
+            assertTrue(composerShowsStop(taskRunning = true, goalActive = false, canSend = canSend))
+            assertFalse(composerShowsStop(taskRunning = false, goalActive = false, canSend = canSend))
+            assertFalse(composerShowsStop(taskRunning = false, goalActive = true, canSend = canSend))
+        }
+        // An active goal: Stop with an empty composer, Send once there is something to send.
+        assertTrue(composerShowsStop(taskRunning = true, goalActive = true, canSend = false))
+        assertFalse(composerShowsStop(taskRunning = true, goalActive = true, canSend = true))
+    }
 }

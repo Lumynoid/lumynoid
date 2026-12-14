@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +42,14 @@ import dev.lusalhi.lumynoid.core.ProjectGoals
 /** The card keys of the two goal tools (AD-35); they are the tool names. */
 internal const val GOAL_PROPOSE_CARD = "goal_propose"
 internal const val GOAL_UPDATE_CARD = "goal_update"
+
+/**
+ * Whether the composer's button is Stop. While a task of the chat runs it is, except in the chat of an active goal, where rounds
+ * follow each other and a task is nearly always running: there Send shows as soon as a message can be sent (AD-35). A message sent
+ * then runs between rounds; the chat's Stop is back when the composer is empty.
+ */
+internal fun composerShowsStop(taskRunning: Boolean, goalActive: Boolean, canSend: Boolean): Boolean =
+    taskRunning && !(goalActive && canSend)
 
 /** What the page and the chat strip offer for a goal; every button follows from the stored status alone. */
 internal data class GoalActions(val canResume: Boolean, val canStop: Boolean, val canStartNew: Boolean)
@@ -131,11 +141,17 @@ internal fun GoalCard(
                 color = colors.text3,
             )
         } else {
+            // A tap opens and closes the whole text: a goal can be 2,000 characters and is read nowhere else on the page.
+            var expanded by remember(goal.id) { mutableStateOf(false) }
+            val expandLabel = stringResource(if (expanded) R.string.project_goal_collapse else R.string.project_goal_expand)
             Text(
                 goal.text,
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClickLabel = expandLabel, role = Role.Button) { expanded = !expanded },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                 color = colors.text2,
-                maxLines = 5,
+                maxLines = if (expanded) Int.MAX_VALUE else 5,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(

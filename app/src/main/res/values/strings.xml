@@ -807,6 +807,8 @@
     <string name="project_goal_set">Set a goal</string>
     <string name="project_goal_new">New goal</string>
     <string name="project_goal_need_provider">Connect an AI provider first.</string>
+    <string name="project_goal_expand">Show the whole goal</string>
+    <string name="project_goal_collapse">Show less of the goal</string>
     <string name="project_goal_round">Round %1$d of %2$d</string>
     <string name="project_goal_resume">Resume</string>
     <string name="project_goal_stop">Stop goal</string>
