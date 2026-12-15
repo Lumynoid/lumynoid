@@ -362,12 +362,12 @@ class LanguagePackagesTest {
         installRoot()
         val plan = tool(plans(), "shell_package_plan", project())
         for (good in listOf(
-            request("jq"), request("jq", ecosystem = "deb"),
+            request("jq"), request("jq", ecosystem = "deb"), request("jq", ecosystem = "deb", location = "global"),
             request("requests", "Charset_Normalizer==3.4.0", "zope.interface", ecosystem = "pip", location = "workspace"),
             request("cowsay", "@types/node@20.1.0", "is-number@7.0.0", ecosystem = "npm", location = "global"),
         )) assertEquals(good.toString(), RiskAssessment.EGRESS, plan.assess(good))
         for (bad in listOf(
-            request("jq", ecosystem = "deb", location = "global"), request("requests", ecosystem = "pip"),
+            request("jq", ecosystem = "deb", location = "workspace"), request("requests", ecosystem = "pip"),
             request("requests", ecosystem = "pip", location = "home"), request("x", ecosystem = "gem", location = "global"),
             request("requests>=2", ecosystem = "pip", location = "global"), request("requests[socks]", ecosystem = "pip", location = "global"),
             request("requests; python_version>'3'", ecosystem = "pip", location = "global"),
@@ -382,11 +382,16 @@ class LanguagePackagesTest {
         val removal = tool(plans(), "shell_package_remove_plan", project())
         assertEquals(RiskAssessment.READ_ONLY, removal.assess(request("requests", ecosystem = "pip", location = "global")))
         assertEquals(RiskAssessment.READ_ONLY, removal.assess(request("cowsay", ecosystem = "npm")))
-        // Workspace packages go with their project or chat; versions and a location for Debian are refused.
+        assertEquals(RiskAssessment.READ_ONLY, removal.assess(request("jq", location = "global")))
+        // Workspace packages go with their project or chat; versions are refused.
         for (bad in listOf(
             request("requests", ecosystem = "pip", location = "workspace"), request("requests==2.0", ecosystem = "pip"),
-            request("jq", location = "global"),
+            request("jq", location = "workspace"),
         )) assertEquals(bad.toString(), RiskAssessment.DENIED, removal.assess(bad))
+        // A refused location tells the model what to change, so it does not repeat the same call.
+        assertTrue(plan.deniedText(request("jq", location = "workspace"))!!.contains("without location"))
+        assertTrue(plan.deniedText(request("requests", ecosystem = "pip"))!!.contains("need a location"))
+        assertEquals(null, plan.deniedText(request("Cowsay", ecosystem = "npm", location = "global")))
     }
 
     @Test

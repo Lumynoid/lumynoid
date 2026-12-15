@@ -694,6 +694,8 @@ internal class PackagePlans(
                 "plan and install that deb first. Only exact versions are accepted: no ranges, tags, URLs, paths, extras or markers."
         override val inputSchema = PLAN_SCHEMA
 
+        override fun deniedText(args: JsonObject): String? = locationProblem(args)
+
         override fun assess(args: JsonObject): RiskAssessment {
             val request = planRequest(args) ?: return RiskAssessment.DENIED
             // Without pip or npm in the environment the plan fails before contacting anything, so no card is shown.
@@ -1574,13 +1576,14 @@ internal class PackagePlans(
 
     /**
      * The plan tool's request, or null when it is malformed: `packages` (1 to [MAX_REQUEST] names of the ecosystem), an
-     * optional `ecosystem` (deb by default), and a `location` that pip and npm need and Debian refuses.
+     * optional `ecosystem` (deb by default), and a `location` that pip and npm need. Debian packages are always shared, so
+     * for them `global` is ignored and `workspace` refused.
      */
     private fun planRequest(args: JsonObject): PackageRequest? {
         if (!PLAN_KEYS.containsAll(args.keys)) return null
         val ecosystem = args["ecosystem"]?.let { it.stringOrNull()?.let(Ecosystem::of) ?: return null } ?: Ecosystem.DEB
-        val location = args["location"]?.let { it.stringOrNull()?.let(PackageLocation::of) ?: return null }
-        if ((ecosystem == Ecosystem.DEB) != (location == null)) return null
+        if (locationProblem(args) != null) return null
+        val location = args["location"]?.stringOrNull()?.let(PackageLocation::of)?.takeIf { ecosystem != Ecosystem.DEB }
         val texts = packageTexts(args["packages"]) ?: return null
         if (ecosystem == Ecosystem.DEB) {
             if (texts.any { !PACKAGE_NAME.matches(it) }) return null
@@ -1592,6 +1595,18 @@ internal class PackagePlans(
         return PackageRequest(ecosystem, location, texts)
     }
 
+    /** Why a plan's location was refused, for the model, so it does not repeat the same call; null for any other problem. */
+    private fun locationProblem(args: JsonObject): String? {
+        if (!PLAN_KEYS.containsAll(args.keys)) return null
+        val ecosystem = args["ecosystem"]?.let { it.stringOrNull()?.let(Ecosystem::of) ?: return null } ?: Ecosystem.DEB
+        val location = args["location"]?.let { it.stringOrNull()?.let(PackageLocation::of) ?: return LOCATION_UNKNOWN }
+        return when {
+            ecosystem == Ecosystem.DEB && location == PackageLocation.WORKSPACE -> LOCATION_DEB
+            ecosystem != Ecosystem.DEB && location == null -> LOCATION_MISSING
+            else -> null
+        }
+    }
+
     /**
      * The removal plan tool's request: `packages` names (no versions), an optional `ecosystem`, and for pip and npm an optional
      * `location` that may only be `global`, since workspace packages are never removed one by one.
@@ -1599,7 +1614,7 @@ internal class PackagePlans(
     private fun removalRequest(args: JsonObject): PackageRequest? {
         if (!PLAN_KEYS.containsAll(args.keys)) return null
         val ecosystem = args["ecosystem"]?.let { it.stringOrNull()?.let(Ecosystem::of) ?: return null } ?: Ecosystem.DEB
-        args["location"]?.let { if (ecosystem == Ecosystem.DEB || it.stringOrNull() != PackageLocation.GLOBAL.wire) return null }
+        args["location"]?.let { if (it.stringOrNull() != PackageLocation.GLOBAL.wire) return null }
         val names = packageTexts(args["packages"])?.map { LanguageNames.removalName(ecosystem, it) ?: return null } ?: return null
         return PackageRequest(ecosystem, if (ecosystem == Ecosystem.DEB) null else PackageLocation.GLOBAL, names.distinct().sorted())
     }
@@ -1706,11 +1721,18 @@ internal class PackagePlans(
                 put("location", buildJsonObject {
                     put("type", "string")
                     put("enum", JsonArray(locations.map(::JsonPrimitive)))
+                    put("description", "pip and npm only. Debian packages are always shared by all chats and projects: leave it out.")
                 })
             })
             put("additionalProperties", false)
             put("required", JsonArray(listOf(JsonPrimitive("packages"))))
         }
+
+        private const val LOCATION_DEB = "Debian packages always go into the package environment that all chats and projects " +
+            "share, so they have no workspace location. Call shell_package_plan again without location."
+        private const val LOCATION_MISSING = "pip and npm packages need a location: \"workspace\" (this project or chat only) or " +
+            "\"global\" (all chats and projects). Ask the owner which one, then call shell_package_plan again with it."
+        private const val LOCATION_UNKNOWN = "location must be \"workspace\" or \"global\". Leave it out for Debian packages."
 
         private val PLAN_SCHEMA = requestSchema(
             PackageLocation.entries.map { it.wire },
