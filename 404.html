@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lumynoid moved to lumynoid.github.io</title>
+<script>
+  // The site moved to the domain root. Drop the first path segment (this repository's name) and keep the rest,
+  // the query and the fragment, so /lumynoid/moon.html#x opens /moon.html#x.
+  location.replace("https://lumynoid.github.io" + (location.pathname.replace(/^\/[^/]*/, "") || "/") + location.search + location.hash);
+</script>
+<noscript><meta http-equiv="refresh" content="0; url=https://lumynoid.github.io/"></noscript>
+<link rel="canonical" href="https://lumynoid.github.io/">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<p>Lumynoid moved to <a href="https://lumynoid.github.io/">lumynoid.github.io</a>.</p>
+</body>
+</html>
