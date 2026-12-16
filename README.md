@@ -30,6 +30,11 @@
 > Keep passwords and sensitive files out of chat. Web pages, files, and skills can influence which commands the AI suggests. Leave shell permissions on **Ask** rather than **Always allow** when working with untrusted content.
 
 <p align="center">
+  <a href="https://lumynoid.github.io/video/lumynoid-launch.mp4"><img src="design/landing/video/readme-thumb.webp" width="80%" alt="Play the Lumynoid launch video"></a><br>
+  <a href="https://lumynoid.github.io/video/lumynoid-launch.mp4">▶ Watch the launch video (56 seconds)</a>
+</p>
+
+<p align="center">
   <img src="design/landing/art/screens/code.webp" width="23%" alt="Lumy creates moon.html in chat">
   <img src="design/landing/art/screens/offline.webp" width="23%" alt="Moon Dial running in the offline preview">
   <img src="design/landing/art/screens/browse.webp" width="23%" alt="An answer about lunar rotation citing NASA Science">
