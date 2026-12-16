@@ -102,7 +102,7 @@
     // A queued close event can arrive after another screenshot has opened.
     if (!viewer.open) contents.replaceChildren();
   });
-  for (const link of document.querySelectorAll('.capture, .hub, .setup-shot, #try-moon')) {
+  for (const link of document.querySelectorAll('.capture, .hub, .setup-shot, #try-moon, #watch-video')) {
     link.addEventListener('click', event => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !viewer.showModal) return;
       event.preventDefault();
@@ -112,6 +112,15 @@
         media.title = 'Interactive lunar calendar for December 2026';
         media.setAttribute('sandbox', 'allow-scripts');
         heading.textContent = 'Moon Dial · Live example';
+      } else if (link.id === 'watch-video') {
+        media = document.createElement('video');
+        media.controls = true;
+        media.setAttribute('playsinline', '');
+        // The size attributes keep the 16:9 box before the first frame arrives.
+        media.width = 1920;
+        media.height = 1080;
+        media.poster = 'video/poster.webp';
+        heading.textContent = 'Lumynoid · Launch video';
       } else {
         media = new Image(780, 1547);
         media.alt = link.querySelector('img')?.alt || 'Available AI providers on Lumynoid’s setup screen.';
@@ -120,6 +129,8 @@
       media.src = link.href;
       contents.replaceChildren(media);
       viewer.showModal();
+      // Play inside the click so the browser allows sound. Closing the viewer removes the video, which stops it.
+      if (media instanceof HTMLVideoElement) media.play().catch(() => {});
     });
   }
 
