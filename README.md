@@ -5,7 +5,8 @@
   </picture>
 </h1>
 
-<p align="center"><strong>Your AI agent. In your pocket.</strong></p>
+<p align="center"><strong>Your AI agent. In your pocket.</strong><br>
+  It installs and runs Debian Linux tools directly on your Android phone, with no PC or Linux server.</p>
 
 <p align="center">
   <a href="https://lumynoid.github.io/video/lumynoid-launch.mp4"><img src="design/readme/demo.gif" width="100%" alt="Lumynoid on an Android phone: asked to install ffmpeg, it asks for approval, installs it from the Debian packages, and shows the ffmpeg version"></a>
@@ -39,10 +40,10 @@
 </p>
 
 <p align="center">
-  <img src="design/landing/art/screens/code.webp" width="23%" alt="Lumy creates moon.html in chat">
-  <img src="design/landing/art/screens/offline.webp" width="23%" alt="Moon Dial running in the offline preview">
-  <img src="design/landing/art/screens/browse.webp" width="23%" alt="An answer about lunar rotation citing NASA Science">
-  <img src="design/landing/art/screens/schedule.webp" width="23%" alt="Approval request for a daily sky report in Jakarta">
+  <img src="design/landing/art/screens/code.webp" width="48%" alt="Lumy creates moon.html in chat">
+  <img src="design/landing/art/screens/offline.webp" width="48%" alt="Moon Dial running in the offline preview"><br>
+  <img src="design/landing/art/screens/browse.webp" width="48%" alt="An answer about lunar rotation citing NASA Science">
+  <img src="design/landing/art/screens/schedule.webp" width="48%" alt="Approval request for a daily sky report in Jakarta">
 </p>
 
 ## What you can do
