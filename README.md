@@ -8,6 +8,10 @@
 <p align="center"><strong>Your AI agent. In your pocket.</strong></p>
 
 <p align="center">
+  <a href="https://lumynoid.github.io/video/lumynoid-launch.mp4"><img src="design/readme/demo.gif" width="100%" alt="Lumynoid on an Android phone: asked to install ffmpeg, it asks for approval, installs it from the Debian packages, and shows the ffmpeg version"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Lumynoid/lumynoid/releases/tag/v0.7.0"><img alt="Pre-release v0.7.0" src="https://img.shields.io/badge/pre--release-v0.7.0-ff5c9a"></a>
   <img alt="Android 10 and newer" src="https://img.shields.io/badge/Android-10%2B-3ddc84">
   <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-555555"></a>
@@ -31,7 +35,7 @@
 
 <p align="center">
   <a href="https://lumynoid.github.io/video/lumynoid-launch.mp4"><img src="design/landing/video/readme-thumb.webp" width="80%" alt="Play the Lumynoid launch video"></a><br>
-  <a href="https://lumynoid.github.io/video/lumynoid-launch.mp4">▶ Watch the launch video (56 seconds)</a>
+  <a href="https://lumynoid.github.io/video/lumynoid-launch.mp4">▶ Watch the launch video (60 seconds)</a>
 </p>
 
 <p align="center">
