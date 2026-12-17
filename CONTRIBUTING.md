@@ -16,6 +16,8 @@ Ask in [Discussions](https://github.com/Lumynoid/lumynoid/discussions). It is al
 
 Leave API keys, passwords, and private files out of the issue, and crop screenshots that show them.
 
+Report a security problem privately with [Report a vulnerability](https://github.com/Lumynoid/lumynoid/security/advisories/new), not in a public issue.
+
 ## Find something to work on
 
 - [Good first issues](https://github.com/Lumynoid/lumynoid/labels/good%20first%20issue) are small tasks with pointers to the code.
