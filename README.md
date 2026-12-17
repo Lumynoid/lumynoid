@@ -162,6 +162,13 @@ Not scheduled yet:
 - An iOS app
 - Signing in with a Claude subscription — Anthropic doesn't allow it in third-party apps
 
+## Contributing
+
+Bug reports, questions, and pull requests are welcome. Start with the [contributing guide](CONTRIBUTING.md).
+
+- [Issues](https://github.com/Lumynoid/lumynoid/issues): report a bug or pick up planned work. [Good first issues](https://github.com/Lumynoid/lumynoid/labels/good%20first%20issue) are a good place to start.
+- [Discussions](https://github.com/Lumynoid/lumynoid/discussions): ask a question or share an idea.
+
 ## License
 
 Copyright 2026 The Lumynoid Authors. Licensed under the [Apache License, Version 2.0](LICENSE).
