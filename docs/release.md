@@ -35,7 +35,7 @@ keytool -list -v -keystore lumynoid-release.p12 -alias lumynoid | grep 'SHA256:'
 ```
 
 Commit the colon-separated hex (not the password) as the only non-comment line of `config/release-cert-sha256.txt`,
-and put the same value in the README fingerprint slot. The release workflow rejects the placeholder and any APK
+and put the same value in the fingerprint block of `docs/usage.md`. The release workflow rejects the placeholder and any APK
 whose signing certificate differs.
 
 ## 4. Register in Play Console (before the first tag)
@@ -99,7 +99,7 @@ A rejected tag can be deleted (`git push origin :refs/tags/vX`, `git tag -d vX`)
 ## 7. Restore drill
 
 Prove the backup works before you need it: decrypt a backup on a clean machine, run the `keytool -list` command from
-step 3, and confirm the SHA-256 equals the README fingerprint. Repeat for the second backup.
+step 3, and confirm the SHA-256 equals the fingerprint in `docs/usage.md`. Repeat for the second backup.
 
 ## Projects handset acceptance (Story 8.8)
 

@@ -1,6 +1,6 @@
 # Using Lumynoid
 
-[Back to Lumynoid](../README.md) · [Providers](#backup-providers) · [Web search](#browse-the-public-web-from-chat) · [Coding and projects](#coding-in-chat)
+[Back to Lumynoid](../README.md) · [Free API options](#free-api-options) · [Providers](#backup-providers) · [Web search](#browse-the-public-web-from-chat) · [Coding and projects](#coding-in-chat) · [Verify the APK](#verify-the-android-signing-certificate)
 
 This guide tracks `main`. Some features may not yet be in the signed APK.
 
@@ -9,6 +9,34 @@ This guide tracks `main`. Some features may not yet be in the signed APK.
 During setup, **Phone permissions** lets you turn on notifications, exact alarms and unrestricted battery use. Tap **Skip for now** to chat without them. Replies still run without notifications, but scheduled tasks stay paused without exact alarms. You can change these choices later in **Settings → Battery and autostart**.
 
 The next step, **Search the web**, lets you choose a search service and optional backups. You don’t need a search key for **Automatic**. After that, pick your AI provider, enter your API key and choose a model. **Connect and start** tests the connection before saving.
+
+## Free API options
+
+Free access has usage limits, and the same model may cost money on a paid plan.
+
+### Built-in providers
+
+Choose a preset in **AI providers** and use its link below to get an API key. Enter the example ID in **Model** or tap **Load models from provider**.
+
+| Provider and API key | Example model ID | How to use the free tier |
+| --- | --- | --- |
+| [OpenRouter](https://openrouter.ai/settings/keys) | `openrouter/free` | Let OpenRouter pick a [free model](https://openrouter.ai/models?pricing=free) for each request, or choose a model ID ending in `:free`. |
+| [Groq](https://console.groq.com/keys) | `openai/gpt-oss-20b` | Choose a chat model listed under [Free Plan Limits](https://console.groq.com/docs/rate-limits). |
+| [Google Gemini](https://aistudio.google.com/apikey) | `gemini-3.5-flash-lite` | Use a free-tier project and check that both input and output are [free of charge](https://ai.google.dev/gemini-api/docs/pricing). |
+
+### Providers with a custom URL
+
+In **AI providers → Add provider**, scroll across the presets and select **Custom URL**. Enter the provider's name and API key, then copy the **Base URL** and **Model** below. Lumynoid adds `/chat/completions` automatically.
+
+- **Cloudflare Workers AI** — [Create a Workers AI token and copy your account ID](https://developers.cloudflare.com/workers-ai/get-started/rest-api/#1-get-api-token-and-account-id). Paste the token into **API key** and replace `{ACCOUNT_ID}` in the URL with your account ID. The [free allowance](https://developers.cloudflare.com/workers-ai/platform/pricing/) is 10,000 Neurons per day.
+  - Base URL: `https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1`
+  - Model: `@cf/meta/llama-3.3-70b-instruct-fp8-fast`
+- **Cohere** — [Create a trial key](https://dashboard.cohere.com/api-keys) for up to [1,000 API calls per month](https://docs.cohere.com/docs/rate-limits).
+  - Base URL: `https://api.cohere.ai/compatibility/v1`
+  - Model: `command-a-plus-05-2026`
+- **NVIDIA NIM** — [Create an API key](https://build.nvidia.com/settings/api-keys) with your NVIDIA Developer Program account. Hosted APIs are [free for development and testing](https://developer.nvidia.com/nim).
+  - Base URL: `https://integrate.api.nvidia.com/v1`
+  - Model: `nvidia/nemotron-3.5-lightning-30b-a3b`
 
 ## Backup providers
 
@@ -146,3 +174,11 @@ Each project keeps two notes that every chat of the project reads when a task st
 A project can have one **goal**: a text, up to 2,000 characters, that the AI works on round after round in one chat. Set it on the project page (**Set a goal**, then **Start**: a new chat opens and round 1 runs), or let the AI propose one in a project chat: it shows a card with the whole text, and the goal starts only when you approve it. That card always asks, even when the project has Always allow rules, and the project's **Tool permissions** offer only Ask and Block for it. When a round ends, the app starts the next one by itself in the same chat, with the goal text in every round and a request to write its progress in PROGRESS.md. Your own messages in that chat run between rounds and do not change the goal. While the goal is working, the button under the message field is Send as soon as you have written something or attached a file, and Stop again when the field is empty. Tap the goal text on the project page to read all of it.
 
 The goal stops going on when: the AI reports **done** or **blocked** with `goal_update` (the card shows the reason), three rounds in a row use no tool (blocked), a card is declined or expires, a round fails, you stop a round with the chat's Stop (paused), you tap **Stop goal** (ended for good, and the running round is cancelled), or 256 rounds are used (limit reached). A paused or blocked goal waits for **Resume**, which starts the next round; the three-rounds-without-a-tool count begins again from there. A goal never starts a round by itself after the app was closed: it comes back paused, except when its round comes back waiting on a card, which stays active and goes on once you answer the card. You get one notification when a goal is done, blocked, paused by a problem or at its limit, and none when you stopped or paused it. A new goal stops an older paused or blocked one. Deleting the goal's chat or project stops the goal and its running round first; it is refused while a task that is not a goal round is still pending in that chat.
+
+## Verify the Android signing certificate
+
+Run `apksigner verify --print-certs lumynoid-<version>.apk` with Android SDK Build Tools. The signer's SHA-256 certificate fingerprint should match:
+
+```text
+19:39:03:AA:56:2F:76:B0:88:B0:F0:AE:60:5C:7B:21:63:5C:47:59:1D:9E:DC:93:56:A0:B4:ED:28:73:DC:B4
+```
