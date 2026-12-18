@@ -18,6 +18,7 @@ import dev.lusalhi.lumynoid.core.ProviderPreset
 import dev.lusalhi.lumynoid.core.ProviderPresets
 import dev.lusalhi.lumynoid.core.ProviderSaveResult
 import dev.lusalhi.lumynoid.core.ProviderSummary
+import dev.lusalhi.lumynoid.core.activeAfterDeleting
 import dev.lusalhi.lumynoid.core.connectAndSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -107,6 +108,9 @@ data class ContextLimitEdit(
     val canSave: Boolean get() = valid && !saving
 }
 
+/** The confirm sheet that deletes the provider being edited; [busy] while it runs, [failed] after an error. */
+data class ProviderDeleteState(val busy: Boolean = false, val failed: Boolean = false)
+
 data class ProvidersState(
     val loaded: Boolean = false,
     val providers: List<ProviderSummary> = emptyList(),
@@ -117,9 +121,39 @@ data class ProvidersState(
     val savingBackups: Boolean = false,
     val backupSaveFailed: Boolean = false,
     val limitEdit: ContextLimitEdit? = null,
+    /** Non-null while the delete sheet of the edited provider is open. */
+    val delete: ProviderDeleteState? = null,
+    /** After the last provider was deleted, setup starts at "Choose provider" instead of the welcome screen. */
+    val firstRunAtChoose: Boolean = false,
 ) {
     /** The form of the very first provider: nothing is saved yet, so setup is guided. */
     val isFirstRun get() = form != null && form.id == null && providers.isEmpty()
+
+    /** Where first-run setup starts: at "Choose provider" after the last provider was deleted, else at the welcome screen. */
+    internal val firstRunStep get() = if (firstRunAtChoose) OnboardingStep.CHOOSE else OnboardingStep.WELCOME
+
+    /** The chat choice once [providerId] is deleted, by the same rule the admin applies. */
+    internal fun activeAfterDeleting(providerId: String): ActiveModel? =
+        ProviderOverview(providers, active, backups).activeAfterDeleting(providerId)
+
+    /**
+     * The state once [providerId] is deleted: it is out of the list and the backups, and the chat choice moves on. The form and
+     * its sheets close; with no provider left, first-run setup opens at "Choose provider" in the same update, so the empty list
+     * never shows.
+     */
+    internal fun afterDelete(providerId: String): ProvidersState {
+        val remaining = providers.filterNot { it.id == providerId }
+        val none = remaining.isEmpty()
+        return copy(
+            providers = remaining,
+            active = activeAfterDeleting(providerId),
+            backups = backups.filterNot { it.providerId == providerId },
+            form = if (none) firstRunForm() else null,
+            firstRunAtChoose = none,
+            limitEdit = null,
+            delete = null,
+        )
+    }
 }
 
 /** First run starts with OpenRouter. A custom endpoint starts blank and uses the compatible protocol. */
@@ -215,7 +249,40 @@ class ProvidersViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    fun closeForm() = _state.update { it.copy(form = null, limitEdit = null) }
+    fun closeForm() = _state.update { it.copy(form = null, limitEdit = null, delete = null) }
+
+    /** Opens the delete sheet for the saved provider being edited, unless the form is busy, a test runs or backups are saving. */
+    fun askDelete() = _state.update { current ->
+        val form = current.form
+        if (form?.id == null || form.busy || form.test == TestState.Running || current.savingBackups) current
+        else current.copy(delete = ProviderDeleteState())
+    }
+
+    fun cancelDelete() = _state.update { if (it.delete?.busy == true) it else it.copy(delete = null) }
+
+    /**
+     * Removes the provider being edited. On success it leaves the list and the form closes; with no provider left, first-run
+     * setup opens at "Choose provider" in the same update, so no empty list shows. A failure keeps the sheet open.
+     * [onDeleted] runs once the delete succeeded.
+     */
+    fun deleteProvider(onDeleted: () -> Unit) {
+        val current = _state.value
+        val id = current.form?.id ?: return
+        if (current.delete == null || current.delete.busy || current.savingBackups) return
+        _state.update { it.copy(delete = ProviderDeleteState(busy = true)) }
+        viewModelScope.launch {
+            try {
+                admin.delete(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.update { it.copy(delete = ProviderDeleteState(failed = true)) }
+                return@launch
+            }
+            overviewLock.withLock { _state.update { it.afterDelete(id) } }
+            onDeleted()
+        }
+    }
 
     /** Opens the sheet for [modelId] of the provider being edited, with the user's limit in the field or nothing for automatic. */
     fun openContextLimit(providerId: String, modelId: String) = _state.update { current ->

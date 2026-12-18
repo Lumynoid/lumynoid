@@ -128,6 +128,22 @@ internal class MemoryStore : ProviderConfigStore, SecretPort {
     }
     override suspend fun put(ref: SecretRef, secret: String) { secrets[ref.value] = secret }
     override suspend fun get(ref: SecretRef) = secrets[ref.value]
+
+    /** Make the next [deleteProvider] throw, as a failed Room transaction would. */
+    var failDeleteProvider = false
+    val deletedSecrets = mutableListOf<String>()
+
+    override suspend fun delete(ref: SecretRef) {
+        deletedSecrets += ref.value
+        secrets.remove(ref.value)
+    }
+
+    override suspend fun deleteProvider(id: String, replacement: ActiveModel?) {
+        if (failDeleteProvider) throw java.io.IOException("row delete failed")
+        modelRows.removeAll { it.providerId == id }
+        configs.remove(id)
+        if (activeModel?.providerId == id) activeModel = replacement
+    }
 }
 
 internal class CountingIds : IdGenerator {

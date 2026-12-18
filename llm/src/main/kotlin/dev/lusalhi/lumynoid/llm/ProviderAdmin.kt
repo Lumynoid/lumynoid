@@ -25,6 +25,7 @@ import dev.lusalhi.lumynoid.core.Role
 import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.UuidV7
+import dev.lusalhi.lumynoid.core.activeAfterDeleting
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
@@ -62,9 +63,12 @@ class ProviderAdmin(
         val keyDigest: ByteArray,
     ) : ModelListResult.Models
 
-    override suspend fun overview(): ProviderOverview = router.configurationLock.withLock {
+    override suspend fun overview(): ProviderOverview = router.configurationLock.withLock { snapshot() }
+
+    /** [overview] without the lock, for callers that already hold it. */
+    private suspend fun snapshot(): ProviderOverview {
         val providers = configs.providers()
-        ProviderOverview(
+        return ProviderOverview(
             providers = providers.map { p ->
                 val models = configs.models(p.id)
                 ProviderSummary(
@@ -75,6 +79,17 @@ class ProviderAdmin(
             active = configs.active(),
             backups = providers.orderedBackups().map { BackupModel(it.id, checkNotNull(it.backupModelId)) },
         )
+    }
+
+    override suspend fun delete(providerId: String) = router.configurationLock.withLock {
+        val provider = configs.provider(providerId) ?: return@withLock
+        val next = snapshot().activeAfterDeleting(providerId)
+        // Key first: if the row delete then fails, the provider stays listed and a retry finishes the job.
+        secrets.delete(provider.apiKey)
+        configs.deleteProvider(providerId, next)
+        router.invalidateConnection(providerId)
+        latestCatalogs.remove(providerId)
+        latestQuotaChecks.remove(providerId)
     }
 
     override suspend fun fetchQuota(providerId: String) {

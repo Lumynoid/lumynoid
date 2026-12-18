@@ -67,5 +67,9 @@ class OnboardingSearchSettingsTest {
         }
 
         override suspend fun get(ref: SecretRef) = keys[ref]
+
+        override suspend fun delete(ref: SecretRef) {
+            keys.remove(ref)
+        }
     }
 }

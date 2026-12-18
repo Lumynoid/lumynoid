@@ -140,6 +140,8 @@ internal fun LumynoidIconButton(
     modifier: Modifier = Modifier,
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
+    /** Replaces the content colour, for a destructive action. A disabled button is always text-3. */
+    tint: Color? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     IconButton(
@@ -148,7 +150,14 @@ internal fun LumynoidIconButton(
         enabled = enabled,
         interactionSource = interaction,
     ) {
-        LucideIcon(icon, contentDescription, size = iconSize)
+        LucideIcon(
+            icon, contentDescription, size = iconSize,
+            tint = when {
+                tint == null -> LocalContentColor.current
+                enabled -> tint
+                else -> LumynoidTheme.colors.text3
+            },
+        )
     }
 }
 

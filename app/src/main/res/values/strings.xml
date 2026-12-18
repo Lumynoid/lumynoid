@@ -311,6 +311,12 @@
     <string name="provider_add">Add provider</string>
     <string name="provider_add_title">Add provider</string>
     <string name="provider_edit_title">Edit provider</string>
+    <string name="provider_delete">Delete provider</string>
+    <string name="provider_delete_title">Delete “%1$s”?</string>
+    <string name="provider_delete_body">This removes the provider, its saved models and its API key from this phone. Your conversations are kept.</string>
+    <string name="provider_delete_next">Chat will use %1$s with %2$s instead.</string>
+    <string name="provider_delete_last">It is your only provider, so you will set up a new one next.</string>
+    <string name="provider_delete_failed">Could not delete the provider. Try again.</string>
     <string name="provider_custom">Custom URL</string>
     <string name="provider_name">Name</string>
     <string name="provider_base_url">Base URL</string>

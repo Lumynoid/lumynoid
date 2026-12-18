@@ -64,6 +64,14 @@ internal class KeystoreSecretStore(context: Context, private val io: CoroutineDi
         }
     }
 
+    /** Removes the file with its `.bak` and `.new` leftovers; a missing file is fine. */
+    override suspend fun delete(ref: SecretRef) = withContext(io) {
+        val file = fileFor(ref)
+        AtomicFile(file).delete()
+        // AtomicFile ignores a refused delete; a key file left behind must not look like a finished delete.
+        if (file.exists() || File(file.path + ".bak").exists()) throw IOException("Could not delete the secret file")
+    }
+
     private fun fileFor(ref: SecretRef): File {
         require(ref.value.matches(SAFE_NAME)) { "Unsafe secret reference" }
         return File(dir, "${ref.value}.bin")

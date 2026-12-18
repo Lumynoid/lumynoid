@@ -840,4 +840,260 @@ class ProviderAdminTest {
         assertEquals(ModelProfile("p1", "m"), store.model("p1", "m"))
         assertEquals(ModelProfile("p1", "n", manualContextLimit = 12_000), store.model("p1", "n"))
     }
+
+    private suspend fun ProviderAdmin.saveFour(store: MemoryStore) {
+        save(draft(url = "https://one.test/v1", model = "one-a"))
+        save(draft(url = "https://two.test/v1", model = "two-a"))
+        save(draft(url = "https://three.test/v1", model = "three-a"))
+        save(draft(url = "https://three.test/v1", model = "three-b", id = "p3", key = ""))
+        save(draft(url = "https://four.test/v1", model = "four-a"))
+        assertEquals(ActiveModel("p1", "one-a"), store.active())
+    }
+
+    @Test
+    fun deletingAnUnusedProviderRemovesItsKeyModelsAndRowAndTouchesNothingElse() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.saveFour(store)
+        settings.setBackups(listOf(BackupModel("p3", "three-a")))
+        val keyOfP2 = store.configs.getValue("p2").apiKey.value
+
+        settings.delete("p2")
+
+        assertEquals(listOf("p1", "p3", "p4"), settings.overview().providers.map { it.id })
+        assertTrue(store.modelRows.none { it.providerId == "p2" })
+        assertNull(store.secrets[keyOfP2])
+        assertEquals(listOf(keyOfP2), store.deletedSecrets)
+        assertEquals(ActiveModel("p1", "one-a"), store.active())
+        assertEquals(listOf(BackupModel("p3", "three-a")), settings.overview().backups)
+        assertEquals(listOf("three-a", "three-b"), store.models("p3").map { it.modelId })
+        assertEquals(SECRET, store.secrets[store.configs.getValue("p3").apiKey.value])
+    }
+
+    @Test
+    fun deletingABackupKeepsTheOrderOfTheOthers() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.saveFour(store)
+        settings.setBackups(listOf(BackupModel("p4", "four-a"), BackupModel("p2", "two-a"), BackupModel("p3", "three-b")))
+
+        settings.delete("p2")
+
+        assertEquals(listOf(BackupModel("p4", "four-a"), BackupModel("p3", "three-b")), settings.overview().backups)
+        assertEquals(ActiveModel("p1", "one-a"), store.active())
+    }
+
+    @Test
+    fun deletingTheChatProviderMovesChatToTheFirstOtherBackupAndTheNextRequestUsesIt() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { respond(okStream) }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val settings = ProviderAdmin(adapters, store, store, router, CountingIds())
+        settings.saveFour(store)
+        settings.setBackups(listOf(BackupModel("p1", "one-a"), BackupModel("p4", "four-a"), BackupModel("p2", "two-a")))
+
+        settings.delete("p1")
+
+        assertEquals(ActiveModel("p4", "four-a"), store.active())
+        assertEquals(ActiveModel("p4", "four-a"), settings.overview().active)
+        assertEquals(LlmChunk.Routed("p4", "four-a"), router.stream(request).toList().first())
+        assertEquals(listOf("four.test"), engine.requestHistory.map { it.url.host })
+    }
+
+    @Test
+    fun deletingTheChatProviderWithNoBackupsMovesChatToTheNewestOtherProviderAndItsNewestModel() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.saveFour(store)
+
+        settings.delete("p1")
+        assertEquals(ActiveModel("p4", "four-a"), store.active())
+        settings.select("p3", "three-a")
+        settings.delete("p3")
+        assertEquals(ActiveModel("p4", "four-a"), store.active())
+
+        // The newest provider's newest saved model, not the one it was saved with first.
+        val again = admin(MemoryStore())
+        again.save(draft(url = "https://a.test/v1", model = "a"))
+        again.save(draft(url = "https://b.test/v1", model = "b1"))
+        again.save(draft(url = "https://b.test/v1", model = "b2", id = "p2", key = ""))
+        again.delete("p1")
+        assertEquals(ActiveModel("p2", "b2"), again.overview().active)
+    }
+
+    @Test
+    fun deletingTheLastProviderClearsTheChoiceAndTheKey() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.save(draft())
+
+        settings.delete("p1")
+
+        assertNull(store.active())
+        assertNull(settings.overview().active)
+        assertTrue(settings.overview().providers.isEmpty())
+        assertTrue(store.secrets.isEmpty())
+        assertTrue(store.modelRows.isEmpty())
+    }
+
+    @Test
+    fun aFailedRowDeleteLeavesTheProviderListedAndARetryFinishesIt() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.saveFour(store)
+        val before = settings.overview()
+
+        store.failDeleteProvider = true
+        assertFailsWith<IOException> { settings.delete("p1") }
+        assertEquals(before, settings.overview())
+        assertTrue(store.secrets[store.configs.getValue("p1").apiKey.value] == null) // the key went first
+
+        store.failDeleteProvider = false
+        settings.delete("p1")
+        assertEquals(listOf("p2", "p3", "p4"), settings.overview().providers.map { it.id })
+        assertEquals(ActiveModel("p4", "four-a"), store.active())
+    }
+
+    @Test
+    fun deletingAProviderThatIsAlreadyGoneIsANoOp() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store)
+        settings.saveFour(store)
+        val before = settings.overview()
+
+        settings.delete("nope")
+
+        assertEquals(before, settings.overview())
+        assertTrue(store.deletedSecrets.isEmpty())
+    }
+
+    @Test
+    fun deletingAProviderClearsItsBlocksAndQuotaButNotThoseOfOthers() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { sent ->
+            if (sent.url.encodedPath.endsWith("/key")) respond("""{"data":{"limit":10,"limit_remaining":4}}""")
+            else respond("", HttpStatusCode.Unauthorized)
+        }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val settings = ProviderAdmin(adapters, store, store, router, CountingIds())
+        settings.save(draft(url = openRouter, presetId = "openrouter"))
+        settings.save(draft(url = "https://two.test/v1"))
+        settings.setBackups(listOf(BackupModel("p2", "m")))
+        router.stream(request).toList()
+        settings.fetchQuota("p1")
+        assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+        assertEquals(setOf("p1"), router.state.value.quota.keys)
+
+        settings.delete("p2")
+        assertEquals(setOf("p1"), router.state.value.blocks.keys)
+        assertEquals(setOf("p1"), router.state.value.quota.keys)
+
+        settings.delete("p1")
+        assertTrue(router.state.value.blocks.isEmpty())
+        assertTrue(router.state.value.quota.isEmpty())
+    }
+
+    @Test
+    fun aLateQuotaOrCatalogResultForADeletedProviderIsDropped() = runTest {
+        val quotaEntered = CompletableDeferred<Unit>()
+        val quotaRelease = CompletableDeferred<Unit>()
+        val modelsEntered = CompletableDeferred<Unit>()
+        val modelsRelease = CompletableDeferred<Unit>()
+        val store = MemoryStore()
+        val engine = MockEngine { sent ->
+            if (sent.url.encodedPath.endsWith("/key")) {
+                quotaEntered.complete(Unit)
+                quotaRelease.await()
+                respond("""{"data":{"limit":10,"limit_remaining":4}}""")
+            } else {
+                modelsEntered.complete(Unit)
+                modelsRelease.await()
+                respond("""{"data":[{"id":"m","supported_parameters":["tools"],"context_length":4096}]}""")
+            }
+        }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val settings = ProviderAdmin(adapters, store, store, router, CountingIds())
+        settings.save(draft(url = openRouter))
+        settings.save(draft(url = "https://two.test/v1"))
+
+        val quota = async { settings.fetchQuota("p1") }
+        quotaEntered.await()
+        settings.delete("p1")
+        quotaRelease.complete(Unit)
+        quota.await()
+        assertNull(router.state.value.quota["p1"])
+
+        val catalog = async { settings.listModels(draft(url = "https://two.test/v1", id = "p2", key = "")) }
+        modelsEntered.await()
+        settings.delete("p2")
+        modelsRelease.complete(Unit)
+        assertEquals(ModelListResult.Unavailable(null), catalog.await())
+        assertEquals("two.test", engine.requestHistory.last().url.host)
+        assertTrue(engine.requestHistory.last().url.encodedPath.endsWith("/models"))
+        assertTrue(store.modelRows.isEmpty())
+    }
+
+    @Test
+    fun aReplyStreamingOnTheDeletedChatProviderCannotBlockItOrBringItBack() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = MemoryStore()
+        val engine = MockEngine { sent ->
+            if (sent.url.host == "one.test") {
+                entered.complete(Unit)
+                release.await()
+                respond("", HttpStatusCode.TooManyRequests, headersOf("x-ratelimit-remaining-requests" to listOf("0")))
+            } else {
+                respond(okStream)
+            }
+        }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val settings = ProviderAdmin(adapters, store, store, router, CountingIds())
+        settings.save(draft(url = "https://one.test/v1", model = "one-a"))
+        settings.save(draft(url = "https://two.test/v1", model = "two-a"))
+        settings.setBackups(listOf(BackupModel("p2", "two-a")))
+
+        val inFlight = async { router.stream(request).toList() }
+        entered.await()
+        settings.delete("p1")
+        release.complete(Unit)
+        val reply = inFlight.await()
+
+        // The reply fell back to the healthy backup and finished: no failure, no exhausted route.
+        assertTrue(reply.none { it is LlmChunk.Failed })
+        assertTrue(reply.any { it is LlmChunk.Routed && it.providerId == "p2" && it.modelId == "two-a" })
+        assertTrue(reply.last() is LlmChunk.Done)
+        assertFalse("p1" in router.state.value.blocks)
+        assertFalse("p1" in router.state.value.quota)
+        assertTrue(store.modelRows.none { it.providerId == "p1" })
+        assertNull(store.provider("p1"))
+        assertEquals(ActiveModel("p2", "two-a"), store.active())
+        val before = engine.requestHistory.size
+        assertEquals(LlmChunk.Routed("p2", "two-a"), router.stream(request).toList().first())
+        assertTrue(engine.requestHistory.drop(before).none { it.url.host == "one.test" })
+    }
+
+    @Test
+    fun aDeletedBackupIsNeverTriedWhenTheChatProviderFails() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { sent ->
+            if (sent.url.host == "one.test") respond("", HttpStatusCode.Unauthorized) else respond(okStream)
+        }
+        val adapters = adaptersFor(engine)
+        val router = LlmRouter(adapters, store, store)
+        val settings = ProviderAdmin(adapters, store, store, router, CountingIds())
+        settings.save(draft(url = "https://one.test/v1"))
+        settings.save(draft(url = "https://two.test/v1"))
+        settings.save(draft(url = "https://three.test/v1"))
+        settings.setBackups(listOf(BackupModel("p2", "m"), BackupModel("p3", "m")))
+
+        settings.delete("p2")
+        router.stream(request).toList()
+
+        assertEquals(listOf("one.test", "three.test"), engine.requestHistory.map { it.url.host })
+    }
 }

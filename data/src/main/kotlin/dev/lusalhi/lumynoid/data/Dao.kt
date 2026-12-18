@@ -410,6 +410,25 @@ internal interface LumynoidDao {
         }
     }
 
+    @Query("DELETE FROM model_profile WHERE provider_id = :providerId")
+    suspend fun deleteModels(providerId: String)
+
+    @Query("DELETE FROM provider_config WHERE id = :id")
+    suspend fun deleteProviderRow(id: String)
+
+    @Query("DELETE FROM active_model WHERE id = 1")
+    suspend fun deleteActive()
+
+    /** Rows and chat choice change together: the choice never points at a provider that is gone. */
+    @Transaction
+    suspend fun deleteProvider(id: String, replacement: ActiveModelEntity?) {
+        deleteModels(id)
+        deleteProviderRow(id)
+        if (active()?.providerId == id) {
+            if (replacement != null) upsertActive(replacement) else deleteActive()
+        }
+    }
+
     @Query("SELECT * FROM provider_config ORDER BY rowid")
     suspend fun providers(): List<ProviderConfigEntity>
 

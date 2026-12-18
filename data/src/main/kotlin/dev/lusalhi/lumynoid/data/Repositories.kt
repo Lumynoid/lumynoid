@@ -563,6 +563,9 @@ internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderC
         )
     }
 
+    override suspend fun deleteProvider(id: String, replacement: ActiveModel?) =
+        dao.deleteProvider(id, replacement?.let { ActiveModelEntity(providerId = it.providerId, modelId = it.modelId) })
+
     override suspend fun models(providerId: String): List<ModelProfile> =
         dao.models(providerId).map { it.toProfile() }
 

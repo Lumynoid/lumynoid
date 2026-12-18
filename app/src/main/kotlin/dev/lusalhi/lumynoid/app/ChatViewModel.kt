@@ -589,6 +589,11 @@ class ChatViewModel internal constructor(
         return configured
     }
 
+    /** The saved providers changed (one was deleted): re-reads whether chat still has a provider to use. */
+    fun providersChanged() {
+        viewModelScope.launch { refreshConfigured() }
+    }
+
     /** First run finished: the app has its first provider, so chat starts in an empty new conversation, not the latest old one. */
     fun providerReady() {
         providerConfigured.value = true

@@ -93,6 +93,10 @@ class WebSearchSettingsTest {
         }
 
         override suspend fun get(ref: SecretRef): String? = slots[ref]
+
+        override suspend fun delete(ref: SecretRef) {
+            slots.remove(ref)
+        }
     }
 
     private class TestPreferences(private var disk: Map<String, Any?> = emptyMap()) {

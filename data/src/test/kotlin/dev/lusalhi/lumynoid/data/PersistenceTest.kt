@@ -7,6 +7,7 @@ import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.Attachment
+import dev.lusalhi.lumynoid.core.BackupModel
 import dev.lusalhi.lumynoid.core.CanvasAnswer
 import dev.lusalhi.lumynoid.core.CanvasField
 import dev.lusalhi.lumynoid.core.CanvasFieldType
@@ -468,6 +469,40 @@ class PersistenceTest {
         assertEquals(ProviderKind.ANTHROPIC, store.provider("p2")?.kind)
         assertEquals(listOf("b", "a"), store.models("p1").map { it.modelId })
         assertEquals(ActiveModel("p2", "z"), store.active())
+        db.close()
+    }
+
+    @Test
+    fun deletingAProviderRemovesItsRowAndModelsAndMovesTheChoiceInOneStep() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val store = RoomProviderConfigStore(db.dao())
+        store.save(ProviderConfig("p1", "One", null, "https://one.test/v1", SecretRef("k1")))
+        store.save(ProviderConfig("p2", "Two", null, "https://two.test/v1", SecretRef("k2")))
+        store.save(ProviderConfig("p3", "Three", null, "https://three.test/v1", SecretRef("k3")))
+        for (p in listOf("p1", "p2", "p3")) store.saveModel(ModelProfile(p, "m-$p"))
+        store.setBackups(listOf(BackupModel("p2", "m-p2"), BackupModel("p3", "m-p3")))
+        store.setActive(ActiveModel("p1", "m-p1"))
+
+        // Another provider: the choice stays, the backup order of the rest holds (rank gaps are fine).
+        store.deleteProvider("p2", ActiveModel("p3", "m-p3"))
+        assertEquals(listOf("p1", "p3"), store.providers().map { it.id })
+        assertTrue(store.models("p2").isEmpty())
+        assertEquals(ActiveModel("p1", "m-p1"), store.active())
+        assertEquals(listOf("p3"), store.providers().filter { it.backupRank != null }.map { it.id })
+        assertEquals(listOf("m-p3"), store.models("p3").map { it.modelId })
+
+        // The chat provider: the choice becomes the replacement.
+        store.deleteProvider("p1", ActiveModel("p3", "m-p3"))
+        assertEquals(listOf("p3"), store.providers().map { it.id })
+        assertEquals(ActiveModel("p3", "m-p3"), store.active())
+
+        // The last one, no replacement: the choice row is removed. A missing provider changes nothing.
+        store.deleteProvider("nope", null)
+        assertEquals(ActiveModel("p3", "m-p3"), store.active())
+        store.deleteProvider("p3", null)
+        assertTrue(store.providers().isEmpty())
+        assertEquals(null, store.active())
+        assertTrue(store.models("p3").isEmpty())
         db.close()
     }
 

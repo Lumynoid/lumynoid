@@ -73,8 +73,10 @@ internal fun FirstRunFlow(
     phone: ChatState,
     onRequestNotifications: () -> Unit,
     webSearchSettings: WebSearchSettings,
+    /** Where setup starts: after the last provider is deleted, at the provider choice instead of the welcome screen. */
+    startStep: OnboardingStep = OnboardingStep.WELCOME,
 ) {
-    var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
+    var step by rememberSaveable { mutableStateOf(startStep) }
     val locked = backLocked(form)
     BackHandler(enabled = step != OnboardingStep.WELCOME) {
         if (!locked) step.previous()?.let { step = it }

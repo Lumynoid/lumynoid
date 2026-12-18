@@ -161,6 +161,10 @@ internal class ReplaySecrets : SecretPort {
     }
 
     override suspend fun get(ref: SecretRef): String? = values[ref.value]
+
+    override suspend fun delete(ref: SecretRef) {
+        values.remove(ref.value)
+    }
 }
 
 /**

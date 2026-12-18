@@ -72,7 +72,8 @@ internal fun ProvidersRoute(
     viewModel: ProvidersViewModel,
     canLeave: Boolean,
     onLeave: () -> Unit,
-    firstRun: @Composable (ProviderFormState) -> Unit,
+    onProviderDeleted: () -> Unit,
+    firstRun: @Composable (ProviderFormState, OnboardingStep) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     val form = state.form
@@ -83,17 +84,25 @@ internal fun ProvidersRoute(
     if (!state.loaded) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     } else if (form != null && state.isFirstRun) {
-        firstRun(form)
+        firstRun(form, state.firstRunStep)
     } else {
         // The last form, so the page keeps its fields while it slides away.
         var lastForm by remember { mutableStateOf(form) }
         if (form != null && form != lastForm) lastForm = form
+        // The saved provider of that form, so a delete does not strip the page while it fades out.
+        var lastSaved by remember { mutableStateOf<ProviderSummary?>(null) }
+        state.providers.firstOrNull { it.id == form?.id }?.let { if (it != lastSaved) lastSaved = it }
         AnimatedPages(form != null, depth = { if (it) 1 else 0 }) { editing ->
             val shown = lastForm
             if (editing && shown != null) {
                 ProviderFormScreen(
                     form = shown,
-                    saved = state.providers.firstOrNull { it.id == shown.id },
+                    saved = lastSaved?.takeIf { it.id == shown.id },
+                    deleteSheet = DeleteSheet.of(state, shown.id),
+                    deleteBlocked = state.savingBackups,
+                    onAskDelete = viewModel::askDelete,
+                    onConfirmDelete = { viewModel.deleteProvider(onDeleted = onProviderDeleted) },
+                    onCancelDelete = viewModel::cancelDelete,
                     limitEdit = state.limitEdit,
                     onOpenLimit = viewModel::openContextLimit,
                     onEditLimit = viewModel::editContextLimit,
@@ -486,6 +495,13 @@ private fun ProviderFormScreen(
     form: ProviderFormState,
     /** The saved provider being edited, null while adding one. */
     saved: ProviderSummary?,
+    /** The delete sheet to show over the form, null while it is closed. */
+    deleteSheet: DeleteSheet?,
+    /** True while backups are saving: the provider list is changing, so deleting waits. */
+    deleteBlocked: Boolean,
+    onAskDelete: () -> Unit,
+    onConfirmDelete: () -> Unit,
+    onCancelDelete: () -> Unit,
     limitEdit: ContextLimitEdit?,
     onOpenLimit: (String, String) -> Unit,
     onEditLimit: (String) -> Unit,
@@ -517,6 +533,18 @@ private fun ProviderFormScreen(
             },
             backDescription = stringResource(R.string.provider_cancel),
             onBack = if (canCancel) onCancel else null,
+            actions = {
+                // Only a saved provider can be deleted: not the Add form, not first-run.
+                if (saved != null) {
+                    LumynoidIconButton(
+                        icon = R.drawable.ic_lucide_trash_2,
+                        contentDescription = stringResource(R.string.provider_delete),
+                        onClick = onAskDelete,
+                        enabled = !form.busy && form.test != TestState.Running && !deleteBlocked,
+                        tint = colors.error,
+                    )
+                }
+            },
         )
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -623,6 +651,51 @@ private fun ProviderFormScreen(
         }
     }
     limitEdit?.let { ContextLimitSheet(it, onEditLimit, onSaveLimit, onCloseLimit) }
+    deleteSheet?.let { sheet ->
+        ConfirmSheet(
+            title = stringResource(R.string.provider_delete_title, sheet.name),
+            body = listOfNotNull(
+                stringResource(R.string.provider_delete_body),
+                when {
+                    sheet.last -> stringResource(R.string.provider_delete_last)
+                    sheet.next != null ->
+                        stringResource(R.string.provider_delete_next, sheet.next.providerName, sheet.next.modelId)
+                    else -> null
+                },
+            ).joinToString(" "),
+            confirm = stringResource(R.string.provider_delete),
+            canConfirm = true,
+            error = if (sheet.failed) stringResource(R.string.provider_delete_failed) else null,
+            busy = sheet.busy,
+            confirmCloses = false,
+            onConfirm = onConfirmDelete,
+            onDismiss = onCancelDelete,
+        )
+    }
+}
+
+/** What the delete sheet of a provider says: [next] is the chat choice afterwards, null when chat does not change or [last]. */
+internal class DeleteSheet(
+    val name: String,
+    val next: NextChoice?,
+    val last: Boolean,
+    val busy: Boolean,
+    val failed: Boolean,
+) {
+    class NextChoice(val providerName: String, val modelId: String)
+
+    companion object {
+        /** Null while the sheet is closed. The next choice comes from the same rule the admin applies when it deletes. */
+        fun of(state: ProvidersState, providerId: String?): DeleteSheet? {
+            val delete = state.delete ?: return null
+            val provider = state.providers.firstOrNull { it.id == providerId } ?: return null
+            val choice = if (state.active?.providerId == provider.id) state.activeAfterDeleting(provider.id) else null
+            val next = choice?.let { c ->
+                state.providers.firstOrNull { it.id == c.providerId }?.let { NextChoice(it.name, c.modelId) }
+            }
+            return DeleteSheet(provider.name, next, last = state.providers.size == 1, delete.busy, delete.failed)
+        }
+    }
 }
 
 /**

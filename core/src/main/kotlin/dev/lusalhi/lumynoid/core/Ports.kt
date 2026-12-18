@@ -15,6 +15,9 @@ value class SecretRef(val value: String)
 interface SecretPort {
     suspend fun put(ref: SecretRef, secret: String)
     suspend fun get(ref: SecretRef): String?
+
+    /** Removes the secret; a secret that is not there is fine. */
+    suspend fun delete(ref: SecretRef)
 }
 
 /** Which wire format a provider speaks. The persisted names never change. */
@@ -100,6 +103,12 @@ interface ProviderConfigStore {
     suspend fun providers(): List<ProviderConfig>
     suspend fun provider(id: String): ProviderConfig?
     suspend fun save(config: ProviderConfig)
+
+    /**
+     * Removes the provider and its saved models in one step. When the chat choice is on [id], it becomes [replacement], or is
+     * removed when that is null. Nothing else is touched.
+     */
+    suspend fun deleteProvider(id: String, replacement: ActiveModel?)
 
     /** Models of [providerId] in the order they were last saved, oldest first. */
     suspend fun models(providerId: String): List<ModelProfile>
@@ -218,6 +227,12 @@ interface ProviderAdminPort {
 
     /** Saves the ordered backups. Providers must be unique and each model must already be saved. */
     suspend fun setBackups(backups: List<BackupModel>)
+
+    /**
+     * Removes a saved provider with its models, backup entry and key; the chat choice moves on if it was on this provider
+     * (see [ProviderOverview.activeAfterDeleting]). A provider that is already gone is a no-op; storage errors throw.
+     */
+    suspend fun delete(providerId: String)
 
     /**
      * Sets the user's context limit of a saved model, used from the next request on; null goes back to automatic. Returns false

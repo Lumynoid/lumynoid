@@ -268,12 +268,14 @@ internal fun Screens(
                         providers,
                         canLeave = state.providerConfigured,
                         onLeave = viewModel::closeProvider,
-                    ) { form ->
+                        onProviderDeleted = viewModel::providersChanged,
+                    ) { form, startStep ->
                         FirstRunFlow(
                             form, providers, onFirstRunDone = viewModel::providerReady,
                             themeMode = themeMode, onThemeMode = onThemeMode,
                             phone = state, onRequestNotifications = onRequestNotifications,
                             webSearchSettings = webSearchSettings,
+                            startStep = startStep,
                         )
                     }
                 }
