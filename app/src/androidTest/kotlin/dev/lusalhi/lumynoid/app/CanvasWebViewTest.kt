@@ -1,5 +1,7 @@
 package dev.lusalhi.lumynoid.app
 
+import android.view.View.MeasureSpec
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -61,6 +63,20 @@ class CanvasWebViewTest {
             assertEquals("bridge undefined", view.title)
             view.destroy()
         }
+    }
+
+    /** Compose adds the view to a plain ViewGroup, which makes a child without layout params WRAP_CONTENT: `100vh` was 0 then. */
+    @Test
+    fun aFullHeightPageFillsTheView() {
+        val page = """
+            <div id="full" style="height: 100vh"></div>
+            <script>
+              const tell = () => { if (innerHeight > 0) lumynoid.postMessage('missing ' + (innerHeight - full.offsetHeight)) };
+              tell();
+              addEventListener('resize', tell);
+            </script>
+        """.trimIndent()
+        withCanvas(page, size = 1080 to 1920) { _, messages -> assertEquals("missing 0", messages.next()) }
     }
 
     @Test
@@ -136,9 +152,18 @@ class CanvasWebViewTest {
 
     private fun LinkedBlockingQueue<String>.next(): String? = poll(15, SECONDS)
 
+    private fun WebView.layOutInPlainGroup(width: Int, height: Int) {
+        object : ViewGroup(context) {
+            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+        }.addView(this)
+        measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        layout(0, 0, width, height)
+    }
+
     private fun withCanvas(
         html: String,
         onNavigationBlocked: ((String) -> Unit)? = null,
+        size: Pair<Int, Int>? = null,
         action: (String, LinkedBlockingQueue<String>) -> Unit,
     ) {
         val id = UUID.randomUUID().toString()
@@ -149,6 +174,7 @@ class CanvasWebViewTest {
                 context, id, html, onMessage = { messages.add(it ?: "not text") }, onNavigationBlocked,
                 onUnavailable = { messages.add("unavailable") },
             )
+            size?.let { (width, height) -> view.layOutInPlainGroup(width, height) }
         }
         try {
             action(id, messages)

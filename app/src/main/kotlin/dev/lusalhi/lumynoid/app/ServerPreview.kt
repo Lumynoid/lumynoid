@@ -280,7 +280,7 @@ private fun createServerPreviewWebView(
     port: Int,
     onCanGoBack: (Boolean) -> Unit,
     onRenderGone: () -> Unit,
-): WebView = WebView(context).apply {
+): WebView = fullSizeWebView(context).apply {
     settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true

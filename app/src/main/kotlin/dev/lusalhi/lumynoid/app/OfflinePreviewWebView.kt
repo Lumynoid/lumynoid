@@ -2,6 +2,7 @@ package dev.lusalhi.lumynoid.app
 
 import android.content.Context
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -48,6 +49,14 @@ internal fun createOfflinePreviewWebView(
 }
 
 /**
+ * The WebView every preview starts from. Compose gives a view without layout params a height of WRAP_CONTENT, and a WebView then
+ * lays its page out with a viewport height of 0: `100vh` is 0, and what a page centers in it starts above the top, out of reach.
+ */
+internal fun fullSizeWebView(context: Context): WebView = WebView(context).apply {
+    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+}
+
+/**
  * The offline WebView of `:preview` (AD-18): it shows [document] and answers every request itself, from [respond] or with "not
  * found", so nothing reaches the network. Only GETs to the document's own host are passed to [respond], and no page can navigate
  * away or open another app.
@@ -60,7 +69,7 @@ internal fun createOfflineWebView(
     onNavigationBlocked: ((String) -> Unit)?,
     onUnavailable: () -> Unit,
     respond: (Uri) -> WebResourceResponse?,
-): WebView = WebView(context).apply {
+): WebView = fullSizeWebView(context).apply {
     settings.apply {
         javaScriptEnabled = javascript
         javaScriptCanOpenWindowsAutomatically = false

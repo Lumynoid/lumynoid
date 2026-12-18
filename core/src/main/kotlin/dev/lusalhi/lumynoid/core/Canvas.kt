@@ -179,7 +179,8 @@ internal class CanvasShowTool : Tool {
         "Show an interactive page in the chat for something the user must see: a mock, a design or a visual explanation. For a " +
             "plain choice or a few short answers use form_show instead. html is one complete " +
             "HTML document of at most 24 KiB with its CSS and JavaScript inline. It runs offline: no URLs, no external files, " +
-            "images only as data: URIs. Make it fit a phone and follow prefers-color-scheme. A canvas is normally only looked at: " +
+            "images only as data: URIs. Make it fit a phone, follow prefers-color-scheme, and give a full-screen layout min-height " +
+            "instead of height so that it can always scroll. A canvas is normally only looked at: " +
             "leave expects out for a mock, a design or an explanation. Use expects only when the user must choose between things " +
             "they have to see first, such as three designs side by side. Then list its values in expects and call " +
             "lumynoid.postMessage(JSON.stringify({name: value})) each time the user changes something, with all values so far. " +
