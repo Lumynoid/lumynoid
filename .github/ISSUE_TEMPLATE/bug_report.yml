@@ -1,0 +1,59 @@
+name: Bug report
+description: Something in Lumynoid does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Leave API keys, passwords, and private files out of this report, and crop screenshots that show them.
+
+        For a security problem, use [Report a vulnerability](https://github.com/Lumynoid/lumynoid/security/advisories/new) instead of a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Lumynoid version
+      description: In the app, open **Settings → About Lumynoid**.
+      placeholder: v0.7.0
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      placeholder: Pixel 8, Android 15
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: AI provider and model
+      description: The provider and model the chat used, if the bug happened in a chat.
+      placeholder: OpenRouter, openrouter/free
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: crash
+    attributes:
+      label: Crash report
+      description: If the app crashed, the next start shows a banner with a **Share** button. Paste or attach that report here. It has no messages, keys, or prompts.
