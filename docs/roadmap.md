@@ -2,7 +2,7 @@
 
 [Back to Lumynoid](../README.md)
 
-Lumynoid is in pre-release. This list shows what each release added and what comes next. See [all releases](https://github.com/Lumynoid/lumynoid/releases) for details.
+Lumynoid is in pre-release. This list shows the big steps: what the main releases added and what comes next. Fixes and smaller changes are in the [release notes](https://github.com/Lumynoid/lumynoid/releases).
 
 ## Released
 
@@ -21,8 +21,6 @@ No order or dates yet.
 - [ ] Voice input: speak a message instead of typing it
 - [ ] Connectors for the phone's calendar and contacts, and for accounts such as email
 - [ ] Multiple agents: a lead agent splits a big task and hands parts to helper agents
-- [ ] Faster package installs with a shared download cache
-- [ ] Renaming projects
 
 ## Toward v1.0
 
@@ -38,7 +36,7 @@ Not scheduled yet:
 - Message Lumynoid from Telegram and other chat apps, even while the app is closed
 - Sign in with ChatGPT instead of an API key, if that works for an Android app
 - Browse for you in a built-in browser: open pages, click, and fill in forms, with your approval
-- Control other apps on the phone, with your approval
+- Phone use: control other apps on the phone, with your approval
 - Connect a model that runs on your phone, so simple chats work without internet
 - Releases on Google Play and F-Droid, if store policies allow it
 

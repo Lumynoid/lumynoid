@@ -73,7 +73,7 @@ Install a newer signed APK over the current app to update. Lumynoid does not upd
 The guides track `main`. For features in a specific APK, see its [release notes](https://github.com/Lumynoid/lumynoid/releases/tag/v0.7.0).
 
 - [Using Lumynoid](docs/usage.md) — free API options, providers, web search, projects, approvals, attachments, and APK verification
-- [Roadmap](docs/roadmap.md) — what each release added and what comes next
+- [Roadmap](docs/roadmap.md) — what the main releases added and what comes next
 - [Development and contributing](docs/development.md) — local builds, Android tests, and pull requests
 - [Extending model context](docs/context-extensions.md) — instructions and tool output
 - [Release guide](docs/release.md) — signing, verification, and publishing
@@ -82,10 +82,10 @@ The guides track `main`. For features in a specific APK, see its [release notes]
 
 Lumynoid is in pre-release. The latest release, v0.7, added project memory and goals, attachments, choices in chat, and permission rules per tool.
 
-- **Planned:** voice input, connectors for the phone's calendar and contacts and for accounts such as email, multiple agents, faster package installs, and renaming projects. No order or dates yet.
+- **Planned:** voice input, connectors for the phone's calendar and contacts and for accounts such as email, and multiple agents. No order or dates yet.
 - **Toward v1.0:** the first stable release. It has no date yet.
 
-See the [full roadmap](docs/roadmap.md) for what each release added and what may come after v1.0.
+See the [full roadmap](docs/roadmap.md) for what the main releases added and what may come after v1.0.
 
 ## Contributing
 
