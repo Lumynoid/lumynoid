@@ -18,13 +18,6 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
-    signingConfigs.getByName("debug") {
-        storeFile = rootProject.file("app/debug.keystore")
-        storePassword = "android"
-        keyAlias = "androiddebugkey"
-        keyPassword = "android"
-    }
-
     sourceSets["main"].apply {
         kotlin.directories += userland.file("src/main/kotlin").absolutePath
         kotlin.directories += userland.file("src/checks/kotlin").absolutePath

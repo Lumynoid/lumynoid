@@ -47,8 +47,7 @@ cp -- "$src/LICENSE-MPL" "$work/app/assets/RVVM-MPL.txt"
 cp -- "$inputs/guest-sources.tsv" "$work/app/assets/guest-sources.tsv"
 (cd "$work/app" && zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/libskillprobe.so assets/*)
 "$bt/zipalign" -P 16 -f 4 "$work/app/unsigned.apk" "$work/aligned.apk"
-"$bt/apksigner" sign --ks "$repo/app/debug.keystore" --ks-key-alias androiddebugkey \
-    --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
+"$repo/tools/sign-debug-apk.sh" "$bt/apksigner" "$work/aligned.apk" "$apk"
 {
     sha256sum -- "$apk"
     cat -- "$inputs/SHA256SUMS"

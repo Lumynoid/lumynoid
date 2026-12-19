@@ -7,7 +7,7 @@ The package name `dev.lusalhi.lumynoid` and the signing key cannot change after 
 
 ## 1. Create the release key (once, offline)
 
-Do this on your own machine, not in CI and not with an assistant.
+Do this on your own machine, outside the repository, not in CI and not with an assistant.
 
 ```
 keytool -genkeypair -v -storetype PKCS12 -keystore lumynoid-release.p12 \
@@ -94,7 +94,8 @@ gh secret set RELEASE_KEY_PASSWORD --env release     # same as the store passwor
 Run the tag checks locally before tagging: `python3 .github/scripts/check_release.py tag --tag v0.1.0 --main origin/main`
 (after creating the tag), and `python3 .github/scripts/check_release.py --self-test`.
 
-A rejected tag can be deleted (`git push origin :refs/tags/vX`, `git tag -d vX`) and re-cut after fixing the cause.
+Only organization owners can create `v*` tags. Once pushed, these tags cannot be moved or deleted.
+For a transient failure, rerun the workflow on the same tag. If the source needs fixing, merge a new version with a higher `versionCode` and use a new tag.
 
 ## 7. Restore drill
 

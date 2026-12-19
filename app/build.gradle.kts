@@ -25,13 +25,6 @@ android {
     }
 
     signingConfigs {
-        // Shared, committed debug key: debug APKs from CI and from every dev machine can update each other.
-        getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
         // Release key (AD-25): only present when the release workflow (or its owner) provides all four values.
         // Without them the release build stays unsigned, which is what local and CI builds want.
         if (releaseSigning.values.all { !it.isNullOrBlank() }) {
