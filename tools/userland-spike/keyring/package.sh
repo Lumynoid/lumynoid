@@ -51,9 +51,7 @@ fi
 # The diagnostic extracts its native libraries at install time; compress the APK on disk.
 (cd "$work" && zip -q -6 unsigned.apk classes.dex lib/arm64-v8a/*.so)
 "$bt/zipalign" -P 16 -f 4 "$work/unsigned.apk" "$work/aligned.apk"
-"$bt/apksigner" sign --ks "$repo/app/debug.keystore" --ks-key-alias androiddebugkey \
-    --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
-    --out "$work/$apk" "$work/aligned.apk"
+"$repo/tools/sign-debug-apk.sh" "$bt/apksigner" "$work/aligned.apk" "$work/$apk"
 (cd "$work" && sha256sum "$apk" > "$apk.sha256")
 mkdir -p "$out"
 mv -- "$work/$apk" "$work/$apk.sha256" "$out/"

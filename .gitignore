@@ -12,6 +12,22 @@
 /.claude/skills/bmod-*
 /skills-lock.json
 
+# Local credentials, signing material and encrypted key backups
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+*.gpg
+key.properties
+keystore.properties
+signing.properties
+secrets.properties
+
 # Gradle / Android
 .gradle/
 build/

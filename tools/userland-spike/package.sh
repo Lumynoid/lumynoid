@@ -42,7 +42,5 @@ javac --release 17 -cp "$platform" -d "$work/classes" "$here/ProbeActivity.java"
     "${version[@]}" -o "$work/unsigned.apk"
 (cd "$work" && zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/*.so)
 "$bt/zipalign" -P 16 -f 4 "$work/unsigned.apk" "$work/aligned.apk"
-"$bt/apksigner" sign --ks "$repo/app/debug.keystore" --ks-key-alias androiddebugkey \
-    --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false \
-    --out "$out/$apk" "$work/aligned.apk"
+"$repo/tools/sign-debug-apk.sh" "$bt/apksigner" "$work/aligned.apk" "$out/$apk"
 printf '%s\n' "$out/$apk"

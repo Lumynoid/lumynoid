@@ -13,6 +13,9 @@ For a macOS app build, install GNU Make as `gmake`.
 ./gradlew :app:assembleRelease        # unsigned arm64-v8a APK unless the release key env vars are set
 ```
 
+Debug APKs and standalone probes use the Android debug keystore for your user. Each fresh CI runner has its own key.
+Android rejects updates signed by a different key, including updates from the old shared debug key. Save any work you need before uninstalling the **debug** app; uninstalling deletes its data. The signed release is a separate app and does not need to be removed.
+
 The arm64 instrumentation suite exercises the runtime installer, the workspace listing, TaskRunner process cleanup, workspace file operations and deletion, and overwrite approval. It runs on the Debian rootfs, which the APK never bundles: stage it first with `./gradlew :userland:stageGlibcFixture` (it lands in `userland/build/userland/glibc-test-assets` and is packaged by `assembleDebugAndroidTest`).
 `stageGlibcFixture` builds the rootfs with `tools/userland/build-debian-rootfs.sh`, which needs `mmdebstrap`, passwordless sudo, curl and, off arm64, `qemu-user-static`.
 
@@ -52,7 +55,8 @@ CI runs on every pull request and on pushes to `main`, and these gates fail the 
 
 ## Contributing
 
-- Branch from the latest `main`, one short-lived branch per story, and open a pull request to `main`. CI must pass before merging.
+- Branch from the latest `main`, one short-lived branch per story, and open a pull request to `main`. Keep the branch up to date and wait for `build` and `schema-claims` to pass. Do not use `[skip ci]` on pull requests.
+- Before committing, use your [GitHub noreply address](https://github.com/settings/emails) with `git config --local user.email` if you want to keep your address private. Keep links to private coding sessions out of commit messages.
 - Rebase on `main` often and right before merging. Parallel epics touch the same core files (`TaskRunner.kt`, `Ports.kt`, `TaskEvent.kt`, `LumynoidApp.kt`), so small pull requests keep conflicts small.
 - Room migrations: the first pull request to merge takes the next database version; the other rebases and renumbers its migration. The schema-version gate rejects a pull request that claims a version already on `main` or claimed by another open pull request.
 - Merging to `main` does not release anything. Signed APKs are built only from `v*` tags on `main` by the maintainer (see [docs/release.md](release.md)).

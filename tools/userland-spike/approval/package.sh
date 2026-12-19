@@ -33,8 +33,7 @@ mapfile -d '' classes < <(find "$work/classes" -type f -name '*.class' -print0)
 (cd "$work" && zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/*.so)
 "$bt/zipalign" -P 16 -f 4 "$work/unsigned.apk" "$work/aligned.apk"
 apk=$out/lumynoid-proot-transport.apk
-"$bt/apksigner" sign --ks "$repo/app/debug.keystore" --ks-key-alias androiddebugkey \
-    --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
+"$repo/tools/sign-debug-apk.sh" "$bt/apksigner" "$work/aligned.apk" "$apk"
 "$bt/apksigner" verify --print-certs "$apk"
 "$bt/zipalign" -c -P 16 4 "$apk"
 sha256sum "$apk"
