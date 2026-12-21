@@ -10,6 +10,8 @@
     <string name="chat_open_provider">Set up AI provider</string>
     <string name="setup_first">Set up your AI provider first, then you can start chatting.</string>
     <string name="chat_conversations">Conversations</string>
+    <string name="chat_model_picker_title">Choose model</string>
+    <string name="chat_model_select_failed">Could not change the model. Try again.</string>
     <string name="chat_greeting">What should we work on?</string>
     <string name="chat_menu_new">New chat</string>
     <string name="chat_more">More options</string>

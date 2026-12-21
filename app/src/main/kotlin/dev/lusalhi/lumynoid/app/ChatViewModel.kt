@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
+import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
 import dev.lusalhi.lumynoid.core.AttachmentException
@@ -33,6 +34,8 @@ import dev.lusalhi.lumynoid.core.ProjectMemory
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.ProjectToolRule
+import dev.lusalhi.lumynoid.core.ProviderAdminPort
+import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleRun
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
@@ -132,7 +135,33 @@ data class ChatState(
     val canAttach: Boolean = false,
     /** Picked files are still being copied for the open composer; Send waits until they are all in. */
     val addingFiles: Boolean = false,
+    /** The saved model the next message uses. One choice applies to the whole app. */
+    val activeModel: ActiveModel? = null,
+    /** Every saved provider with its saved models, for the chat's model picker. */
+    val modelChoices: List<ProviderSummary> = emptyList(),
 )
+
+/** The provider groups the chat model picker lists: only providers with a saved model, in saved order. */
+internal fun modelPickerProviders(choices: List<ProviderSummary>): List<ProviderSummary> =
+    choices.filter { it.models.isNotEmpty() }
+
+/**
+ * Re-reads the saved providers and selects [modelId] of [providerId] only while it is still saved, so a provider or model
+ * deleted while the picker was open never becomes the active choice. Returns false when it is gone or the read or write failed.
+ */
+internal suspend fun pickSavedModel(admin: ProviderAdminPort, providerId: String, modelId: String): Boolean = try {
+    val overview = admin.overview()
+    if (overview.providers.any { it.id == providerId && modelId in it.models }) {
+        admin.select(providerId, modelId)
+        true
+    } else {
+        false
+    }
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    false
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel internal constructor(
@@ -168,6 +197,8 @@ class ChatViewModel internal constructor(
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
     private val skills = MutableStateFlow<List<InstalledSkill>?>(null)
     private val taskLimit = MutableStateFlow<Int?>(null)
+    private val activeModel = MutableStateFlow<ActiveModel?>(null)
+    private val modelChoices = MutableStateFlow<List<ProviderSummary>>(emptyList())
     /** Where Back from the provider and Web Search screens goes: Settings when it opened them, the chat otherwise. */
     private var settingsReturn = Screen.CHAT
 
@@ -362,13 +393,19 @@ class ChatViewModel internal constructor(
             shellGrant = chat.conversationId?.let { it in grants } == true,
         )
     }
-    val state: StateFlow<ChatState> = combine(chatExtras, chatAttachments, canAttach, addingFiles) { chat, attachments, canAttach, adding ->
-        chat.copy(attachments = attachments, canAttach = canAttach, addingFiles = adding)
+    private val modelPicker = combine(activeModel, modelChoices, ::Pair)
+    val state: StateFlow<ChatState> = combine(chatExtras, chatAttachments, canAttach, addingFiles, modelPicker) {
+            chat, attachments, canAttach, adding, (active, choices) ->
+        chat.copy(
+            attachments = attachments, canAttach = canAttach, addingFiles = adding,
+            activeModel = active, modelChoices = choices,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
         graph.data.conversations.latest()?.let { selectChat(savedChat(it.id)) }
         screen.value = if (refreshConfigured()) Screen.CHAT else Screen.PROVIDER
+        reloadModelChoices()
     }
 
     init {
@@ -414,6 +451,37 @@ class ChatViewModel internal constructor(
         refreshNotificationPermission()
         refreshExactAlarmPermission()
         refreshBatteryOptimizationStatus()
+    }
+
+    /** Re-reads the model the next message uses and the models the chat picker lists. Called on resume. */
+    internal fun refreshActiveModel() {
+        viewModelScope.launch { reloadModelChoices() }
+    }
+
+    private suspend fun reloadModelChoices() {
+        try {
+            val overview = graph.providerAdmin.overview()
+            activeModel.value = overview.active
+            modelChoices.value = overview.providers
+            providerConfigured.value = overview.active != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the last known list: a failed read must not hide the model in use.
+        }
+    }
+
+    /**
+     * Makes [modelId] of [providerId] the app-wide choice from the next message on. The chat then shows and uses it.
+     * This is the same choice the provider screen edits.
+     */
+    fun selectModel(providerId: String, modelId: String) {
+        viewModelScope.launch {
+            if (!pickSavedModel(graph.providerAdmin, providerId, modelId)) {
+                Toast.makeText(getApplication(), R.string.chat_model_select_failed, Toast.LENGTH_SHORT).show()
+            }
+            reloadModelChoices()
+        }
     }
 
     fun openScheduleOnboarding() {
@@ -523,6 +591,7 @@ class ChatViewModel internal constructor(
             if (refreshConfigured()) {
                 screen.value = settingsReturn
                 if (settingsReturn == Screen.SETTINGS) loadSettingsData()
+                reloadModelChoices()
             }
         }
     }
@@ -591,12 +660,13 @@ class ChatViewModel internal constructor(
 
     /** The saved providers changed (one was deleted): re-reads whether chat still has a provider to use. */
     fun providersChanged() {
-        viewModelScope.launch { refreshConfigured() }
+        viewModelScope.launch { reloadModelChoices() }
     }
 
     /** First run finished: the app has its first provider, so chat starts in an empty new conversation, not the latest old one. */
     fun providerReady() {
         providerConfigured.value = true
+        viewModelScope.launch { reloadModelChoices() }
         newConversation()
     }
 

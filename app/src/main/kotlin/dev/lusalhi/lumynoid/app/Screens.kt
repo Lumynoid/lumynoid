@@ -83,11 +83,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
+import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.StagedAttachment
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -183,6 +185,8 @@ internal fun ChatScreen(
     onResumeGoal: (String) -> Unit = {},
     /** The notes of the chat's project, for the Undo on the card of an update of them (AD-35); null in a plain chat. */
     memory: MemoryUi? = null,
+    /** Makes a saved model the app-wide choice from the next message on. */
+    onSelectModel: (providerId: String, modelId: String) -> Unit = { _, _ -> },
 ) {
     val colors = LumynoidTheme.colors
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
@@ -221,6 +225,22 @@ internal fun ChatScreen(
                 onApprovalDecision(sheetRow.event.id, it)
             },
             onDismiss = { sheetApprovalId = null },
+        )
+    }
+
+    var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    val activeModel = state.activeModel
+    // Losing the active model (for example, the last provider was deleted) closes the picker for good.
+    LaunchedEffect(activeModel == null) { if (activeModel == null) showModelPicker = false }
+    if (showModelPicker && activeModel != null) {
+        ModelPickerSheet(
+            choices = state.modelChoices,
+            active = activeModel,
+            onDismiss = { showModelPicker = false },
+            onChoose = { providerId, modelId ->
+                showModelPicker = false
+                onSelectModel(providerId, modelId)
+            },
         )
     }
 
@@ -392,6 +412,9 @@ internal fun ChatScreen(
         // Below the process strip when both show. Only while the grant is active (AD-29).
         ExpandableSection(state.shellGrant) { ShellGrantStrip(onRevoke = onRevokeShellGrant) }
         ExpandableStrip(goal) { GoalStrip(it, onStop = { onStopGoal(it.id) }, onResume = { onResumeGoal(it.id) }) }
+        if (state.providerConfigured && activeModel != null) {
+            ModelStrip(activeModel.modelId, onClick = { showModelPicker = true })
+        }
         if (!state.providerConfigured) {
             // An empty chat already shows the prompt and its button above.
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
@@ -421,6 +444,77 @@ internal fun ChatScreen(
                 },
                 onStop = onStop,
             )
+        }
+    }
+}
+
+/** The model the next message uses. A tap opens the picker of every saved model. */
+@Composable
+private fun ModelStrip(modelId: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = LumynoidTheme.colors
+    val label = stringResource(R.string.chat_model_picker_title) + ": " + modelId
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .semantics { contentDescription = label }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 20.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LucideIcon(R.drawable.ic_lucide_message_square, contentDescription = null, size = 16.dp, tint = colors.text2)
+        Text(
+            modelId,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.text2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        LucideIcon(R.drawable.ic_lucide_chevron_down, contentDescription = null, size = 14.dp, tint = colors.text2)
+    }
+}
+
+/** Every saved model of every provider, to pick the one the next message uses. The current model has a check. */
+@Composable
+private fun ModelPickerSheet(
+    choices: List<ProviderSummary>,
+    active: ActiveModel,
+    onDismiss: () -> Unit,
+    onChoose: (providerId: String, modelId: String) -> Unit,
+) {
+    val colors = LumynoidTheme.colors
+    LumynoidBottomSheet(onDismiss) {
+        val close = LocalCloseSheet.current
+        Column(Modifier.padding(bottom = 16.dp)) {
+            GroupLabel(stringResource(R.string.chat_model_picker_title), Modifier.padding(vertical = 8.dp))
+            modelPickerProviders(choices).forEach { provider ->
+                GroupLabel(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp))
+                provider.models.forEach { modelId ->
+                    val selected = active.providerId == provider.id && active.modelId == modelId
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !selected, role = Role.Button) { close { onChoose(provider.id, modelId) } }
+                            .padding(vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            modelId, Modifier.weight(1f),
+                            style = LumynoidTheme.mono.copy(fontSize = 14.sp),
+                            color = if (selected) colors.text else colors.text2,
+                        )
+                        if (selected) {
+                            LucideIcon(
+                                R.drawable.ic_lucide_check, contentDescription = stringResource(R.string.schedule_selected),
+                                size = 18.dp, tint = colors.signal,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
