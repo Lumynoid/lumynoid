@@ -180,6 +180,12 @@ internal val MIGRATION_15_16 = Migration(15, 16) { connection ->
     connection.execSQL("ALTER TABLE `scheduled_task` ADD COLUMN `allow_shell` INTEGER NOT NULL DEFAULT 0")
 }
 
+/** v17 stores a model pick per chat. Chats from before have none and follow the app-wide default. */
+internal val MIGRATION_16_17 = Migration(16, 17) { connection ->
+    connection.execSQL("ALTER TABLE `conversation` ADD COLUMN `model_provider_id` TEXT")
+    connection.execSQL("ALTER TABLE `conversation` ADD COLUMN `model_id` TEXT")
+}
+
 /**
  * Opens the database with a rollback journal that Room pairs with `synchronous = FULL`, not with its default WAL and
  * `synchronous = NORMAL`. After a power loss WAL with NORMAL can lose a committed `ApprovalResolved` while the approved command
@@ -194,4 +200,5 @@ internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): Ro
         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
         MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
+        MIGRATION_16_17,
     )

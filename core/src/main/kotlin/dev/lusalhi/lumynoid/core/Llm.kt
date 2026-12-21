@@ -135,6 +135,8 @@ data class ContextRequest(
     val mayDropTurns: Boolean = true,
     /** The most output tokens the reply may have, when the request wants fewer than the model allows: a summary asks for [ContextBudget.summaryTokens] (AD-31). */
     val maxOutputTokens: Int? = null,
+    /** The model the conversation picked; null follows the app-wide default. The router falls back when it is gone. */
+    val target: ModelRef? = null,
 ) {
     internal fun append(event: TaskEvent.ToolCallRequested, reasoning: Reasoning? = null) = assembler.appendRound(event, reasoning)
     /** Keeps an app instruction in place for the rest of the task, so the prefix of later requests only grows. */
@@ -289,4 +291,7 @@ fun interface LlmPort {
      * models says 400,000 and names none.
      */
     suspend fun limits(): ActiveLimits = ActiveLimits(null, ContextAssembler.DEFAULT_CONTEXT_LIMIT)
+
+    /** The window for a request to [target], or the app-wide default when it is null or gone. */
+    suspend fun limits(target: ModelRef?): ActiveLimits = limits()
 }

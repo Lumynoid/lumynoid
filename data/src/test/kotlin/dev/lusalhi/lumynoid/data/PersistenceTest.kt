@@ -23,6 +23,7 @@ import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.LlmPort
 import dev.lusalhi.lumynoid.core.LlmRequest
 import dev.lusalhi.lumynoid.core.ModelProfile
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectPort
 import dev.lusalhi.lumynoid.core.ProviderConfig
@@ -150,6 +151,30 @@ class PersistenceTest {
         assertEquals(listOf("e1", "e2", "e3"), reopened.map { it.id })
         assertEquals("world", (reopened[1] as TaskEvent.AssistantMessage).text)
         assertEquals(conversation.id, conversationPort(second.dao(), Clock { 20L }).latest()?.id)
+        second.close()
+    }
+
+    @Test
+    fun aChatKeepsItsPickedModelAndFollowsTheDefaultWhenCleared() = runTest {
+        val file = folder.newFile("picked-model.db")
+        val picked = ModelRef("p1", "m1")
+        val first = open(file)
+        val port = conversationPort(first.dao(), Clock { 10L })
+        val chat = port.create("hello", null, picked)
+        assertEquals(picked, chat.pickedModel)
+        assertEquals(picked, port.latest()?.pickedModel)
+        assertEquals(picked, port.pickedModel(chat.id))
+
+        val other = ModelRef("p2", "m2")
+        assertTrue(port.setPickedModel(chat.id, other))
+        assertEquals(other, port.observeAll().first().single { it.id == chat.id }.pickedModel)
+        assertTrue(port.setPickedModel(chat.id, null))
+        assertNull(port.pickedModel(chat.id))
+        assertFalse(port.setPickedModel("missing", other))
+        first.close()
+
+        val second = open(file)
+        assertNull(conversationPort(second.dao(), Clock { 20L }).pickedModel(chat.id))
         second.close()
     }
 

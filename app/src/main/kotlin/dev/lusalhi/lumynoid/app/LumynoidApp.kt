@@ -316,6 +316,7 @@ class AppGraph(private val application: Application) {
             // Without the Linux runtime the model has no shell_read_file, so it gets no path to read.
             spills = spills.takeIf { userland != null },
             projectMemory = projectMemory,
+            conversationModel = data.conversations::pickedModel,
             showsCanvases = true,
         ).also { approvalNotifications.observe(it, agentScope) }
     }

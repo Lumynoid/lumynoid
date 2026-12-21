@@ -493,6 +493,55 @@ class TaskRunnerTest {
     }
 
     @Test
+    fun aTaskKeepsItsChatsModelAndAPickMadeWhilePausedAppliesFromTheNextMessage() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val picks = mutableMapOf<String, ModelRef?>(
+            "conv-1" to ModelRef("p1", "m1"),
+            "conv-2" to ModelRef("p2", "m2"),
+        )
+        val lookedUp = mutableListOf<String>()
+        val targets = mutableListOf<ModelRef?>()
+        val tool = FixtureTool("web_fixture_egress", RiskAssessment.EGRESS) { _, _ -> ToolOutcome("approved result") }
+        var requests = 0
+        val llm = object : LlmPort {
+            override fun stream(request: LlmRequest): Flow<LlmChunk> = error("the runner sends context requests")
+            override fun stream(request: ContextRequest): Flow<LlmChunk> {
+                targets += request.target
+                requests++
+                return if (requests == 1) {
+                    flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+                } else {
+                    flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+                }
+            }
+        }
+        val runner = TaskRunner(
+            llm, events, scope, tools = registryFor(tool), resolveWorkspace = fixtureWorkspace,
+            conversationModel = { id -> lookedUp += id; picks[id] },
+        )
+
+        val first = runner.submit(TaskRequest(Origin.User, "conv-2", "hello"))
+        runCurrent()
+        val approval = events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval
+        assertEquals(listOf<ModelRef?>(ModelRef("p2", "m2")), targets)
+        assertEquals(listOf("conv-2"), lookedUp)
+
+        // A pick made while the task waits for the card does not change the resumed task.
+        picks["conv-2"] = ModelRef("p3", "m3")
+        assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+        advanceUntilIdle()
+        assertEquals(listOf<ModelRef?>(ModelRef("p2", "m2"), ModelRef("p2", "m2")), targets)
+        assertEquals(listOf("conv-2"), lookedUp)
+        assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == first })
+
+        // The next message reads the new pick for the same chat.
+        runner.submit(TaskRequest(Origin.User, "conv-2", "next task"))
+        advanceUntilIdle()
+        assertEquals(listOf<ModelRef?>(ModelRef("p2", "m2"), ModelRef("p2", "m2"), ModelRef("p3", "m3")), targets)
+        assertEquals(listOf("conv-2", "conv-2"), lookedUp)
+    }
+
+    @Test
     fun growingToolRoundsTrimOlderTurnsAgainAfterApprovalAndLeaveOutputsIntact() = runnerTest { scope ->
         val events = InMemoryEvents()
         fun seed(task: String, input: String, conversationId: String = "conv-1") {

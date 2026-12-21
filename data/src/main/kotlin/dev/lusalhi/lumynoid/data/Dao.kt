@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 /** Most recent activity first; shared by `latest()` and the observed list. */
 private const val CONVERSATION_ROWS =
     "SELECT c.id AS id, c.title AS title, c.created_at AS created_at, c.project_id AS project_id, " +
+        "c.model_provider_id AS model_provider_id, c.model_id AS model_id, " +
         "COALESCE((SELECT MAX(e.at) FROM task_event e WHERE e.conversation_id = c.id), c.created_at) AS last_activity_at " +
         "FROM conversation c LEFT JOIN project p ON p.id = c.project_id " +
         "WHERE c.project_id IS NULL OR p.deleting = 0 ORDER BY last_activity_at DESC, c.id DESC"
@@ -173,6 +174,12 @@ internal interface LumynoidDao {
 
     @Query("UPDATE conversation SET title = :title WHERE id = :id")
     suspend fun setTitle(id: String, title: String): Int
+
+    @Query("UPDATE conversation SET model_provider_id = :providerId, model_id = :modelId WHERE id = :id")
+    suspend fun setPickedModel(id: String, providerId: String?, modelId: String?): Int
+
+    @Query("SELECT model_provider_id, model_id FROM conversation WHERE id = :id")
+    suspend fun pickedModel(id: String): PickedModelRow?
 
     @Query("SELECT EXISTS(SELECT 1 FROM conversation WHERE id = :id AND title = '')")
     suspend fun isUntitled(id: String): Boolean

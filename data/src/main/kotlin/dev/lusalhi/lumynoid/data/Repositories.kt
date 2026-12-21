@@ -19,6 +19,7 @@ import dev.lusalhi.lumynoid.core.GoalMove
 import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.ModelProfile
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectGoal
@@ -429,10 +430,13 @@ internal class RoomConversationPort(
         }
     }
 
-    override suspend fun create(firstMessage: String, projectId: String?): Conversation {
+    override suspend fun create(firstMessage: String, projectId: String?, pickedModel: ModelRef?): Conversation {
         val now = clock.nowMillis()
-        val conversation = Conversation(ids.next(), ConversationTitle.from(firstMessage), now, now, projectId)
-        val row = ConversationEntity(conversation.id, conversation.createdAt, conversation.title, projectId)
+        val conversation = Conversation(ids.next(), ConversationTitle.from(firstMessage), now, now, projectId, pickedModel)
+        val row = ConversationEntity(
+            conversation.id, conversation.createdAt, conversation.title, projectId,
+            modelProviderId = pickedModel?.providerId, modelId = pickedModel?.modelId,
+        )
         if (projectId == null) {
             dao.insertConversation(row)
         } else {
@@ -460,6 +464,13 @@ internal class RoomConversationPort(
         val clean = title.trim()
         if (clean.isEmpty()) return false
         return dao.setTitle(id, clean) > 0
+    }
+
+    override suspend fun setPickedModel(id: String, model: ModelRef?): Boolean =
+        dao.setPickedModel(id, model?.providerId, model?.modelId) > 0
+
+    override suspend fun pickedModel(id: String): ModelRef? = dao.pickedModel(id)?.let { row ->
+        if (row.providerId != null && row.modelId != null) ModelRef(row.providerId, row.modelId) else null
     }
 
     /**
@@ -546,7 +557,10 @@ internal class RoomConversationPort(
     private fun ConversationWorkspaceRow.hasResolvedScope(): Boolean =
         !legacyWorkspacePending && (projectId == null || workspaceId != null)
 
-    private fun ConversationRow.toConversation() = Conversation(id, title, createdAt, lastActivityAt, projectId)
+    private fun ConversationRow.toConversation() = Conversation(
+        id, title, createdAt, lastActivityAt, projectId,
+        pickedModel = if (modelProviderId != null && modelId != null) ModelRef(modelProviderId, modelId) else null,
+    )
 }
 
 internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderConfigStore {

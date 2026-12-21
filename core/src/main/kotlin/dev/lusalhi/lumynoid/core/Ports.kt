@@ -248,6 +248,8 @@ data class Conversation(
     val createdAt: Long,
     val lastActivityAt: Long,
     val projectId: String? = null,
+    /** The model the user picked for this chat; null follows the app-wide default. */
+    val pickedModel: ModelRef? = null,
 )
 
 data class Project(
@@ -489,8 +491,14 @@ interface ChatWorkspacePort {
 
 /** The UI's only way to read and write conversations (AD-23). Messages are written by `TaskRunner` alone. */
 interface ConversationPort {
-    /** Creates a conversation titled from [firstMessage], optionally belonging to a project. */
-    suspend fun create(firstMessage: String, projectId: String? = null): Conversation
+    /** Creates a conversation titled from [firstMessage], optionally belonging to a project and with a picked model. */
+    suspend fun create(firstMessage: String, projectId: String? = null, pickedModel: ModelRef? = null): Conversation
+
+    /** Sets or clears the model picked for chat [id]. Returns false when the chat does not exist. */
+    suspend fun setPickedModel(id: String, model: ModelRef?): Boolean
+
+    /** The model picked for chat [id], or null when it follows the default or the chat is gone. */
+    suspend fun pickedModel(id: String): ModelRef?
 
     /** Null means the conversation is missing or its project scope is unavailable, not a plain chat. */
     suspend fun workspace(id: String): ConversationWorkspace?

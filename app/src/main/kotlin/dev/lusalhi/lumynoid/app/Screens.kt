@@ -18,6 +18,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
@@ -83,10 +84,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.GoalStatus
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
 import dev.lusalhi.lumynoid.core.ProviderSummary
@@ -185,8 +186,10 @@ internal fun ChatScreen(
     onResumeGoal: (String) -> Unit = {},
     /** The notes of the chat's project, for the Undo on the card of an update of them (AD-35); null in a plain chat. */
     memory: MemoryUi? = null,
-    /** Makes a saved model the app-wide choice from the next message on. */
+    /** Picks a saved model for this chat from the next message on. */
     onSelectModel: (providerId: String, modelId: String) -> Unit = { _, _ -> },
+    /** Makes this chat follow the app-wide default model again. */
+    onUseDefaultModel: () -> Unit = {},
 ) {
     val colors = LumynoidTheme.colors
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
@@ -230,13 +233,20 @@ internal fun ChatScreen(
 
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
     val activeModel = state.activeModel
-    // Losing the active model (for example, the last provider was deleted) closes the picker for good.
-    LaunchedEffect(activeModel == null) { if (activeModel == null) showModelPicker = false }
-    if (showModelPicker && activeModel != null) {
+    val pickerProviders = modelPickerProviders(state.modelChoices)
+    // Losing every saved model (for example, the last provider was deleted) closes the picker for good.
+    LaunchedEffect(pickerProviders.isEmpty()) { if (pickerProviders.isEmpty()) showModelPicker = false }
+    if (showModelPicker && pickerProviders.isNotEmpty()) {
         ModelPickerSheet(
-            choices = state.modelChoices,
-            active = activeModel,
+            providers = pickerProviders,
+            defaultModel = state.defaultModel,
+            activeModel = activeModel,
+            pickedModel = state.pickedModel,
             onDismiss = { showModelPicker = false },
+            onUseDefault = {
+                showModelPicker = false
+                onUseDefaultModel()
+            },
             onChoose = { providerId, modelId ->
                 showModelPicker = false
                 onSelectModel(providerId, modelId)
@@ -412,14 +422,12 @@ internal fun ChatScreen(
         // Below the process strip when both show. Only while the grant is active (AD-29).
         ExpandableSection(state.shellGrant) { ShellGrantStrip(onRevoke = onRevokeShellGrant) }
         ExpandableStrip(goal) { GoalStrip(it, onStop = { onStopGoal(it.id) }, onResume = { onResumeGoal(it.id) }) }
-        if (state.providerConfigured && activeModel != null) {
-            ModelStrip(activeModel.modelId, onClick = { showModelPicker = true })
-        }
         if (!state.providerConfigured) {
             // An empty chat already shows the prompt and its button above.
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
         } else {
             StatusRow(status)
+            state.withdrawnModel?.let { ModelWithdrawnNotice(it) }
             val canSend = (draft.isNotBlank() || state.attachments.isNotEmpty()) && !sending && !state.addingFiles
             Composer(
                 draft = draft,
@@ -433,6 +441,12 @@ internal fun ChatScreen(
                 onAttachPhotos = onAttachPhotos,
                 attachEnabled = !sending,
                 onRemoveAttachment = onRemoveAttachment.takeIf { !sending },
+                modelLabel = activeModel?.modelId,
+                onOpenModelPicker = if (activeModel != null && pickerProviders.isNotEmpty()) {
+                    { showModelPicker = true }
+                } else {
+                    null
+                },
                 onSend = {
                     val submitted = draft
                     sending = true
@@ -448,73 +462,150 @@ internal fun ChatScreen(
     }
 }
 
-/** The model the next message uses. A tap opens the picker of every saved model. */
+/** The picked model that disappeared: says which model the next message now uses. */
 @Composable
-private fun ModelStrip(modelId: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun ModelWithdrawnNotice(withdrawn: ModelWithdrawn) {
     val colors = LumynoidTheme.colors
-    val label = stringResource(R.string.chat_model_picker_title) + ": " + modelId
     Row(
-        modifier
-            .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .semantics { contentDescription = label }
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 20.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        LucideIcon(R.drawable.ic_lucide_message_square, contentDescription = null, size = 16.dp, tint = colors.text2)
+        LucideIcon(R.drawable.ic_lucide_triangle_alert, contentDescription = null, size = 15.dp, tint = colors.text2)
         Text(
-            modelId,
+            stringResource(R.string.chat_model_withdrawn_notice, withdrawn.picked.modelId, withdrawn.fallback.modelId),
             style = MaterialTheme.typography.bodySmall,
             color = colors.text2,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
         )
-        LucideIcon(R.drawable.ic_lucide_chevron_down, contentDescription = null, size = 14.dp, tint = colors.text2)
     }
 }
 
-/** Every saved model of every provider, to pick the one the next message uses. The current model has a check. */
+/** The model picker inside the composer: Default, search, provider tabs, and every saved model. */
 @Composable
 private fun ModelPickerSheet(
-    choices: List<ProviderSummary>,
-    active: ActiveModel,
+    providers: List<ProviderSummary>,
+    defaultModel: ModelRef?,
+    activeModel: ModelRef?,
+    pickedModel: ModelRef?,
     onDismiss: () -> Unit,
+    onUseDefault: () -> Unit,
     onChoose: (providerId: String, modelId: String) -> Unit,
 ) {
     val colors = LumynoidTheme.colors
+    var query by rememberSaveable { mutableStateOf("") }
+    val initialTab = activeModel?.providerId?.takeIf { id -> providers.any { it.id == id } } ?: providers.first().id
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
+    LaunchedEffect(providers) { if (providers.none { it.id == tab }) tab = providers.first().id }
+    val searching = query.isNotBlank()
+    val needle = query.trim()
+    val shown = if (searching) {
+        providers.mapNotNull { provider ->
+            val models = provider.models.filter { it.contains(needle, ignoreCase = true) }
+            if (models.isEmpty()) null else provider.copy(models = models)
+        }
+    } else {
+        providers.filter { it.id == tab }
+    }
     LumynoidBottomSheet(onDismiss) {
         val close = LocalCloseSheet.current
         Column(Modifier.padding(bottom = 16.dp)) {
             GroupLabel(stringResource(R.string.chat_model_picker_title), Modifier.padding(vertical = 8.dp))
-            modelPickerProviders(choices).forEach { provider ->
-                GroupLabel(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp))
-                provider.models.forEach { modelId ->
-                    val selected = active.providerId == provider.id && active.modelId == modelId
+            OnboardingField(
+                label = stringResource(R.string.chat_model_search),
+                value = query,
+                onValueChange = { query = it },
+                placeholder = stringResource(R.string.chat_model_search_hint),
+                leading = { LucideIcon(R.drawable.ic_lucide_search, contentDescription = null, size = 18.dp, tint = colors.text2) },
+            )
+            if (!searching) {
+                PickerRow(
+                    title = stringResource(R.string.chat_model_default),
+                    subtitle = defaultModel?.let { stringResource(R.string.chat_model_default_follows, it.modelId) },
+                    selected = pickedModel == null,
+                    onClick = { close(onUseDefault) },
+                )
+                if (providers.size > 1) {
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !selected, role = Role.Button) { close { onChoose(provider.id, modelId) } }
-                            .padding(vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            modelId, Modifier.weight(1f),
-                            style = LumynoidTheme.mono.copy(fontSize = 14.sp),
-                            color = if (selected) colors.text else colors.text2,
-                        )
-                        if (selected) {
-                            LucideIcon(
-                                R.drawable.ic_lucide_check, contentDescription = stringResource(R.string.schedule_selected),
-                                size = 18.dp, tint = colors.signal,
+                        providers.forEach { provider ->
+                            val on = provider.id == tab
+                            Text(
+                                provider.name,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (on) colors.fillStrong else Color.Transparent)
+                                    .clickable(role = Role.Tab) { tab = provider.id }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (on) colors.text else colors.text2,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
             }
+            if (shown.isEmpty()) {
+                Text(
+                    stringResource(R.string.chat_model_no_results),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.text3,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            shown.forEach { provider ->
+                if (searching && providers.size > 1) {
+                    GroupLabel(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp))
+                }
+                provider.models.forEach { modelId ->
+                    val selected = activeModel?.providerId == provider.id && activeModel.modelId == modelId
+                    PickerRow(
+                        title = modelId,
+                        selected = selected,
+                        mono = true,
+                        onClick = { close { onChoose(provider.id, modelId) } },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One row of the model picker, with an optional quiet line under its name and a check when it is in use. */
+@Composable
+private fun PickerRow(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    subtitle: String? = null,
+    mono: Boolean = false,
+) {
+    val colors = LumynoidTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !selected, role = Role.Button, onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = if (mono) LumynoidTheme.mono.copy(fontSize = 14.sp) else MaterialTheme.typography.bodyLarge,
+                color = if (selected) colors.text else colors.text2,
+            )
+            if (subtitle != null) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.text3)
+            }
+        }
+        if (selected) {
+            LucideIcon(
+                R.drawable.ic_lucide_check, contentDescription = stringResource(R.string.schedule_selected),
+                size = 18.dp, tint = colors.signal,
+            )
         }
     }
 }
@@ -635,6 +726,9 @@ private fun Composer(
     onAttachPhotos: () -> Unit,
     attachEnabled: Boolean,
     onRemoveAttachment: ((StagedAttachment) -> Unit)?,
+    /** The model the next message uses; null hides the picker trigger. */
+    modelLabel: String?,
+    onOpenModelPicker: (() -> Unit)?,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -675,7 +769,7 @@ private fun Composer(
             maxLines = 5,
             keyboardOptions = SentenceKeyboard,
             decorationBox = { inner ->
-                Row(
+                Column(
                     Modifier
                         .fillMaxWidth()
                         .then(
@@ -684,10 +778,18 @@ private fun Composer(
                         )
                         .background(if (dark) colors.fill else colors.bg, shape)
                         .border(1.dp, colors.borderStrong, shape)
-                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+                        if (draft.isEmpty()) Text(hint, style = bodyStyle, color = colors.text3)
+                        inner()
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                     if (onAttach != null) {
                         var attachMenu by remember { mutableStateOf(false) }
                         Box {
@@ -721,10 +823,10 @@ private fun Composer(
                             }
                         }
                     }
-                    Box(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                        if (draft.isEmpty()) Text(hint, style = bodyStyle, color = colors.text3)
-                        inner()
+                    if (modelLabel != null && onOpenModelPicker != null) {
+                        ModelTrigger(modelLabel, enabled = attachEnabled, onClick = onOpenModelPicker)
                     }
+                    Spacer(Modifier.weight(1f))
                     val sendContainer by animateColorAsState(
                         if (canSend) colors.signal else colors.fillStrong, LumynoidMotion.standard(), label = "send-container",
                     )
@@ -764,9 +866,38 @@ private fun Composer(
                             }
                         }
                     }
+                    }
                 }
             },
         )
+    }
+}
+
+/** The composer's model trigger: the model the next message uses, with a chevron that opens the picker. */
+@Composable
+private fun ModelTrigger(modelId: String, enabled: Boolean, onClick: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    val label = stringResource(R.string.chat_model_picker_title) + ": " + modelId
+    Row(
+        Modifier
+            .heightIn(min = 36.dp)
+            .clip(CircleShape)
+            .semantics { contentDescription = label }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        LucideIcon(R.drawable.ic_lucide_message_square, contentDescription = null, size = 16.dp, tint = colors.text2)
+        Text(
+            modelId,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.text2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 170.dp),
+        )
+        LucideIcon(R.drawable.ic_lucide_chevron_down, contentDescription = null, size = 14.dp, tint = colors.text2)
     }
 }
 

@@ -12,6 +12,12 @@
     <string name="chat_conversations">Conversations</string>
     <string name="chat_model_picker_title">Choose model</string>
     <string name="chat_model_select_failed">Could not change the model. Try again.</string>
+    <string name="chat_model_search">Search models</string>
+    <string name="chat_model_search_hint">Type a model name</string>
+    <string name="chat_model_no_results">No models match.</string>
+    <string name="chat_model_default">Default</string>
+    <string name="chat_model_default_follows">Follows app default · %1$s</string>
+    <string name="chat_model_withdrawn_notice">%1$s isn’t available any more, so this chat now uses %2$s. Pick another model to change it.</string>
     <string name="chat_greeting">What should we work on?</string>
     <string name="chat_menu_new">New chat</string>
     <string name="chat_more">More options</string>

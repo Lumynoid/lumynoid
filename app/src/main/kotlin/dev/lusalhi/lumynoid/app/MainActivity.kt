@@ -346,6 +346,7 @@ internal fun Screens(
                                 onStopGoal = viewModel::stopGoal,
                                 onResumeGoal = viewModel::resumeGoal,
                                 onSelectModel = viewModel::selectModel,
+                                onUseDefaultModel = viewModel::useDefaultModel,
                             )
                         }
                     } else if (screen == Screen.WEB_SEARCH_SETTINGS) {

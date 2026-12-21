@@ -523,6 +523,25 @@ class MigrationTest {
     }
 
     @Test
+    fun v17AddsAPickedModelPerChatWithoutChangingOldChats() = runTest {
+        helper.createDatabase(16).use { v16 ->
+            v16.execSQL("INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) VALUES ('c1', 1, 'T', NULL, 0)")
+        }
+
+        helper.runMigrationsAndValidate(17, listOf(MIGRATION_16_17)).use { v17 ->
+            assertEquals(
+                listOf(listOf<String?>("c1", "T", null, null)),
+                v17.rows("SELECT id, title, model_provider_id, model_id FROM conversation"),
+            )
+            v17.execSQL("UPDATE conversation SET model_provider_id = 'p1', model_id = 'm1' WHERE id = 'c1'")
+            assertEquals(
+                listOf(listOf<String?>("p1", "m1")),
+                v17.rows("SELECT model_provider_id, model_id FROM conversation WHERE id = 'c1'"),
+            )
+        }
+    }
+
+    @Test
     fun theCatalogOutputLimitSurvivesASaveAndACatalogWithNoWordAndNotANewConnection() = runTest {
         val db = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
             .setDriver(BundledSQLiteDriver())

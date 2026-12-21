@@ -60,6 +60,9 @@ internal data class ConversationEntity(
     @ColumnInfo(defaultValue = "") val title: String = "",
     @ColumnInfo(name = "project_id") val projectId: String? = null,
     @ColumnInfo(name = "legacy_workspace_pending", defaultValue = "0") val legacyWorkspacePending: Boolean = false,
+    /** The provider and model picked for this chat; both null follows the app-wide default. */
+    @ColumnInfo(name = "model_provider_id") val modelProviderId: String? = null,
+    @ColumnInfo(name = "model_id") val modelId: String? = null,
 )
 
 /** A conversation with its computed last activity (last event, else creation). */
@@ -69,6 +72,13 @@ internal data class ConversationRow(
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "last_activity_at") val lastActivityAt: Long,
     @ColumnInfo(name = "project_id") val projectId: String?,
+    @ColumnInfo(name = "model_provider_id") val modelProviderId: String?,
+    @ColumnInfo(name = "model_id") val modelId: String?,
+)
+
+internal data class PickedModelRow(
+    @ColumnInfo(name = "model_provider_id") val providerId: String?,
+    @ColumnInfo(name = "model_id") val modelId: String?,
 )
 
 internal data class ConversationWorkspaceRow(
