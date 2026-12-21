@@ -4,6 +4,7 @@ import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.Clock
 import dev.lusalhi.lumynoid.core.Conversation
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.ConversationPort
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
@@ -136,12 +137,20 @@ class ScheduleToolsTest {
         val conversations = linkedMapOf<String, Conversation>()
         private var seq = 1
 
-        override suspend fun create(firstMessage: String, projectId: String?): Conversation {
+        override suspend fun create(firstMessage: String, projectId: String?, pickedModel: ModelRef?): Conversation {
             if (projectId != null && projectId !in projectWorkspaces) error("Project unavailable")
-            val conversation = Conversation("conv-${seq++}", ConversationTitle.from(firstMessage), 100L, 100L, projectId)
+            val conversation = Conversation("conv-${seq++}", ConversationTitle.from(firstMessage), 100L, 100L, projectId, pickedModel)
             conversations[conversation.id] = conversation
             return conversation
         }
+
+        override suspend fun setPickedModel(id: String, model: ModelRef?): Boolean {
+            val existing = conversations[id] ?: return false
+            conversations[id] = existing.copy(pickedModel = model)
+            return true
+        }
+
+        override suspend fun pickedModel(id: String): ModelRef? = conversations[id]?.pickedModel
 
         override suspend fun workspace(id: String): ConversationWorkspace? {
             val conv = conversations[id] ?: return null
