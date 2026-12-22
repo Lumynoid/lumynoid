@@ -146,6 +146,8 @@ data class ChatState(
     val withdrawnModel: ModelWithdrawn? = null,
     /** Every saved provider with its saved models, for the chat's model picker. */
     val modelChoices: List<ProviderSummary> = emptyList(),
+    /** The full model lists the open picker asked for, by provider ID. */
+    val modelLists: Map<String, ModelsState> = emptyMap(),
 )
 
 /** A chat's picked model that is gone, and the default model now used in its place. */
@@ -183,17 +185,6 @@ internal fun resolveChatModel(
 /** The provider groups the chat model picker lists: only providers with a saved model, in saved order. */
 internal fun modelPickerProviders(choices: List<ProviderSummary>): List<ProviderSummary> =
     choices.filter { it.models.isNotEmpty() }
-
-/**
- * The models of every provider whose model ID contains [query], in any case and without the spaces around it. Provider names are
- * not searched, and providers without a match are left out.
- */
-internal fun searchModels(providers: List<ProviderSummary>, query: String): List<ProviderSummary> {
-    val needle = query.trim()
-    return modelPickerProviders(
-        providers.map { provider -> provider.copy(models = provider.models.filter { it.contains(needle, ignoreCase = true) }) },
-    )
-}
 
 /**
  * Checks fresh provider data that [modelId] of [providerId] is still saved, so a provider or model deleted while the picker was
@@ -244,6 +235,9 @@ class ChatViewModel internal constructor(
     private val taskLimit = MutableStateFlow<Int?>(null)
     private val activeModel = MutableStateFlow<ActiveModel?>(null)
     private val modelChoices = MutableStateFlow<List<ProviderSummary>>(emptyList())
+    /** Kept only while the picker is open, so a list is never older than that. */
+    private val modelLists = MutableStateFlow<Map<String, ModelsState>>(emptyMap())
+    private val modelListLoads = mutableListOf<Job>()
     /** The model picked in each unsaved draft composer, by composer key; saved chats keep theirs in storage. */
     private val draftPicks = MutableStateFlow<Map<String, ModelRef>>(emptyMap())
     /** Where Back from the provider and Web Search screens goes: Settings when it opened them, the chat otherwise. */
@@ -445,10 +439,11 @@ class ChatViewModel internal constructor(
         val picked = if (chat.conversationId != null) chat.pickedModel else drafts[chat.composerKey]
         resolveChatModel(choices, active?.let { ModelRef(it.providerId, it.modelId) }, picked)
     }
-    val state: StateFlow<ChatState> = combine(chatExtras, chatAttachments, canAttach, addingFiles, modelPicker) {
-            chat, attachments, canAttach, adding, model ->
+    private val composerFiles = combine(chatAttachments, canAttach, addingFiles, ::Triple)
+    val state: StateFlow<ChatState> = combine(chatExtras, composerFiles, modelPicker, modelLists) {
+            chat, (attachments, canAttach, adding), model, lists ->
         chat.copy(
-            attachments = attachments, canAttach = canAttach, addingFiles = adding,
+            attachments = attachments, canAttach = canAttach, addingFiles = adding, modelLists = lists,
             activeModel = model.activeModel, defaultModel = model.defaultModel, pickedModel = model.pickedModel,
             withdrawnModel = model.withdrawnModel, modelChoices = model.choices,
         )
@@ -523,13 +518,42 @@ class ChatViewModel internal constructor(
         }
     }
 
-    /** Picks [modelId] of [providerId] for the open chat from the next message on. */
+    /** The user searches in the picker: asks every provider for its full list, once per opening of the picker. */
+    internal fun loadModelLists() {
+        modelPickerProviders(modelChoices.value).filter { it.id !in modelLists.value }.forEach { loadModelList(it.id) }
+    }
+
+    /** Asks [providerId] for its full list, also again after it failed. */
+    internal fun loadModelList(providerId: String) {
+        val loading = ModelsState.Loading()
+        modelLists.update { it + (providerId to loading) }
+        modelListLoads += viewModelScope.launch {
+            val loaded = fullModelList(graph.providerAdmin, providerId)
+            modelLists.update { lists -> if (lists[providerId] === loading) lists + (providerId to loaded) else lists }
+        }
+    }
+
+    /** The picker closed: stops what is still loading and drops the lists. */
+    internal fun forgetModelLists() {
+        modelListLoads.forEach { it.cancel() }
+        modelListLoads.clear()
+        modelLists.value = emptyMap()
+    }
+
+    /**
+     * Picks [modelId] of [providerId] for the open chat from the next message on. A model the user found in the provider's full
+     * list is saved first; the app-wide default stays.
+     */
     fun selectModel(providerId: String, modelId: String) {
         val chat = conversation.value
+        val list = modelLists.value[providerId]
         viewModelScope.launch {
-            if (!savedModelExists(graph.providerAdmin, providerId, modelId)) {
+            val available = savedModelExists(graph.providerAdmin, providerId, modelId) ||
+                addOfferedModel(graph.providerAdmin, providerId, modelId, list)
+            // Before the pick is stored: a pick the picker does not know yet would show as no longer available.
+            reloadModelChoices()
+            if (!available) {
                 Toast.makeText(getApplication(), R.string.chat_model_select_failed, Toast.LENGTH_SHORT).show()
-                reloadModelChoices()
                 return@launch
             }
             applyChatModel(chat, ModelRef(providerId, modelId))

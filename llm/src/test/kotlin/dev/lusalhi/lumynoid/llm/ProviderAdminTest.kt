@@ -521,6 +521,44 @@ class ProviderAdminTest {
     }
 
     @Test
+    fun aModelFromTheFullListIsAddedWithItsMetadataAndLeavesTheAppWideChoice() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine {
+            respond("""{"data":[{"id":"m","context_length":2048},{"id":"new","supported_parameters":["tools"],"context_length":8192}]}""")
+        }
+        val settings = admin(store, engine)
+        settings.save(draft(url = openRouter))
+        settings.save(draft(url = "https://two.test/v1", model = "two"))
+        settings.setBackups(listOf(BackupModel("p2", "two")))
+
+        val catalog = assertIs<ModelListResult.Models>(settings.listModels("p1"))
+        assertEquals("Bearer $SECRET", engine.requestHistory.single().headers[HttpHeaders.Authorization])
+        assertTrue(settings.addModel("p1", "new", catalog))
+        assertEquals(ModelProfile("p1", "new", true, 8192), store.model("p1", "new"))
+        // Picking a saved model again keeps the order: the last one is what "Use for chat" takes.
+        assertTrue(settings.addModel("p1", "m", catalog))
+        assertEquals(listOf("m", "new"), store.models("p1").map { it.modelId })
+        assertEquals(ActiveModel("p1", "m"), settings.overview().active)
+        assertEquals(listOf(BackupModel("p2", "two")), settings.overview().backups)
+    }
+
+    @Test
+    fun aModelFromAnOldListIsAddedWithoutItsMetadataAndADeletedProviderTakesNone() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store, MockEngine { respond("""{"data":[{"id":"new","context_length":8192}]}""") })
+        settings.save(draft(url = openRouter))
+        val old = assertIs<ModelListResult.Models>(settings.listModels("p1"))
+        settings.save(draft(url = openRouter).copy(id = "p1", apiKey = "rotated"))
+        assertTrue(settings.addModel("p1", "new", old))
+        assertEquals(ModelProfile("p1", "new"), store.model("p1", "new"))
+
+        settings.delete("p1")
+        assertFalse(settings.addModel("p1", "new", old))
+        assertTrue(store.models("p1").isEmpty())
+        assertEquals(ModelListResult.Unavailable(null), settings.listModels("p1"))
+    }
+
+    @Test
     fun refreshingSavedModelsPreservesSelectionsOrderAndLearnedRejections() = runTest {
         val store = MemoryStore()
         val engine = MockEngine {

@@ -38,6 +38,16 @@ In **AI providers → Add provider**, scroll across the presets and select **Cus
   - Base URL: `https://integrate.api.nvidia.com/v1`
   - Model: `nvidia/nemotron-3.5-lightning-30b-a3b`
 
+## Change the model in a chat
+
+Tap the model name in the chat field. Pick one of your saved models, or type in **Search models** to
+look through every model your saved providers offer. The lists are loaded from the providers when you
+start typing.
+
+Your pick applies to this chat from the next message on. A model you found by searching is also saved
+with its provider, so it is in the picker next time. **Default** follows the app-wide model; picking a
+model in a chat never changes it.
+
 ## Backup providers
 
 In **AI providers**, save each provider with its own API key and save the model you want it to use.

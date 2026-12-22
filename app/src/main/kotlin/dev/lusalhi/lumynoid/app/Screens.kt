@@ -50,6 +50,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -58,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -76,8 +78,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -87,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.lusalhi.lumynoid.core.ApprovalDecision
+import dev.lusalhi.lumynoid.core.CatalogModel
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.ModelRef
@@ -192,6 +197,8 @@ internal fun ChatScreen(
     onSelectModel: (providerId: String, modelId: String) -> Unit = { _, _ -> },
     /** Makes this chat follow the app-wide default model again. */
     onUseDefaultModel: () -> Unit = {},
+    /** Loads the providers' full model lists while the user searches in the picker. */
+    modelListActions: ModelListActions = ModelListActions(),
 ) {
     val colors = LumynoidTheme.colors
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
@@ -244,6 +251,8 @@ internal fun ChatScreen(
             defaultModel = state.defaultModel,
             activeModel = activeModel,
             pickedModel = state.pickedModel,
+            lists = state.modelLists,
+            listActions = modelListActions,
             onDismiss = { showModelPicker = false },
             onUseDefault = {
                 showModelPicker = false
@@ -482,13 +491,22 @@ private fun ModelWithdrawnNotice(withdrawn: ModelWithdrawn) {
     }
 }
 
-/** The model picker inside the composer: Default, search, provider tabs, and every saved model. */
+/** How the model picker gets the full model lists of the providers while the user searches. */
+internal data class ModelListActions(
+    val onSearch: () -> Unit = {},
+    val onRetry: (providerId: String) -> Unit = {},
+    val onClosed: () -> Unit = {},
+)
+
+/** The model picker inside the composer: Default, the saved models per provider, and a search through every model the providers offer. */
 @Composable
 private fun ModelPickerSheet(
     providers: List<ProviderSummary>,
     defaultModel: ModelRef?,
     activeModel: ModelRef?,
     pickedModel: ModelRef?,
+    lists: Map<String, ModelsState>,
+    listActions: ModelListActions,
     onDismiss: () -> Unit,
     onUseDefault: () -> Unit,
     onChoose: (providerId: String, modelId: String) -> Unit,
@@ -499,7 +517,8 @@ private fun ModelPickerSheet(
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     LaunchedEffect(providers) { if (providers.none { it.id == tab }) tab = providers.first().id }
     val searching = query.isNotBlank()
-    val shown = if (searching) searchModels(providers, query) else providers.filter { it.id == tab }
+    LaunchedEffect(searching) { if (searching) listActions.onSearch() }
+    DisposableEffect(Unit) { onDispose(listActions.onClosed) }
     LumynoidBottomSheet(onDismiss) {
         val close = LocalCloseSheet.current
         Column(Modifier.padding(bottom = 16.dp).selectableGroup()) {
@@ -540,34 +559,86 @@ private fun ModelPickerSheet(
                     }
                 }
             }
-            if (shown.isEmpty()) {
-                Text(
-                    stringResource(R.string.chat_model_no_results),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.text3,
-                    textAlign = TextAlign.Center,
+            // Only a pick of this chat is checked, so a chat on Default can still be tied to today's default model.
+            val modelRow: @Composable (ProviderSummary, CatalogModel) -> Unit = { provider, model ->
+                PickerRow(
+                    title = model.id,
+                    selected = pickedModel == ModelRef(provider.id, model.id),
+                    mono = true,
+                    note = if (model.supportsTools == false) stringResource(R.string.provider_model_chat_only) else null,
+                    onClick = { close { onChoose(provider.id, model.id) } },
                 )
             }
-            shown.forEach { provider ->
-                if (searching && providers.size > 1) {
-                    GroupLabel(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp))
-                }
-                provider.models.forEach { modelId ->
-                    PickerRow(
-                        title = modelId,
-                        // Only a pick of this chat is checked, so a chat on Default can still be tied to today's default model.
-                        selected = pickedModel == ModelRef(provider.id, modelId),
-                        mono = true,
-                        onClick = { close { onChoose(provider.id, modelId) } },
+            if (searching) {
+                val groups = remember(providers, lists, query) { searchModels(providers, lists, query) }
+                if (groups.isEmpty()) {
+                    Text(
+                        stringResource(R.string.chat_model_no_results),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.text3,
+                        textAlign = TextAlign.Center,
                     )
+                }
+                groups.forEach { group ->
+                    if (providers.size > 1) GroupLabel(group.provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp))
+                    group.matches.forEach { modelRow(group.provider, it) }
+                    if (group.hidden > 0) PickerNote(stringResource(R.string.chat_model_more, group.hidden))
+                    ModelListStatus(group, onRetry = { listActions.onRetry(group.provider.id) })
+                }
+            } else {
+                providers.filter { it.id == tab }.forEach { provider ->
+                    provider.models.forEach { modelRow(provider, CatalogModel(it)) }
+                    PickerNote(stringResource(R.string.chat_model_search_all, provider.name))
                 }
             }
         }
     }
 }
 
-/** One row of the model picker, with an optional quiet line under its name and a check when it is in use. */
+/** Under the matches of one provider: that its full list is still loading, or that it could not be loaded. */
+@Composable
+private fun ModelListStatus(group: ModelSearchGroup, onRetry: () -> Unit) {
+    val colors = LumynoidTheme.colors
+    val announcement = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+    when (group.list) {
+        ModelsState.Idle, is ModelsState.Loaded -> Unit
+        is ModelsState.Loading -> Row(
+            announcement.padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = colors.signal, strokeWidth = 2.dp)
+            Text(
+                stringResource(R.string.chat_model_list_loading, group.provider.name),
+                style = MaterialTheme.typography.bodySmall, color = colors.text2,
+            )
+        }
+        is ModelsState.Unavailable -> Column(
+            announcement.padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                stringResource(R.string.chat_model_list_failed, group.provider.name),
+                style = MaterialTheme.typography.bodySmall, color = colors.text2,
+            )
+            SmallPill(stringResource(R.string.provider_load_models_again), onRetry)
+        }
+    }
+}
+
+/** A quiet line in the model picker. */
+@Composable
+private fun PickerNote(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = LumynoidTheme.colors.text3,
+    )
+}
+
+/** One row of the model picker, with an optional quiet line under its name, a short [note] at its end, and a check when it is in use. */
 @Composable
 private fun PickerRow(
     title: String,
@@ -575,6 +646,7 @@ private fun PickerRow(
     onClick: () -> Unit,
     subtitle: String? = null,
     mono: Boolean = false,
+    note: String? = null,
 ) {
     val colors = LumynoidTheme.colors
     Row(
@@ -595,6 +667,7 @@ private fun PickerRow(
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.text3)
             }
         }
+        if (note != null) Text(note, style = MaterialTheme.typography.labelSmall, color = colors.text3)
         if (selected) {
             LucideIcon(R.drawable.ic_lucide_check, contentDescription = null, size = 18.dp, tint = colors.signal)
         }
