@@ -33,7 +33,7 @@ import kotlin.test.assertTrue
 /** A log that keeps events in memory, as the runner gave them. */
 private class OutputLog : EventRepository {
     val state = MutableStateFlow<List<TaskEvent>>(emptyList())
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?) = true
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?) = true
     override suspend fun append(conversationId: String, event: TaskEvent) { state.value += event }
     override fun observe(conversationId: String): Flow<List<TaskEvent>> = state.map { it }
     override suspend fun history(conversationId: String): List<TaskEvent> = state.value

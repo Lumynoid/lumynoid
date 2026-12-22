@@ -113,6 +113,8 @@ class TaskRunner(
     private val spills: SpillPort? = null,
     /** The notes of projects (AD-35). Without it a project task has no notes and no `memory_update`. */
     private val projectMemory: ProjectMemoryPort? = null,
+    /** The model picked for a chat, or null when it follows the app-wide default. Throws when it cannot be read. */
+    private val conversationModel: suspend (String) -> ModelRef? = { null },
     /** The goals of projects (AD-35). Without it there are no goals and no goal tools. */
     private val projectGoals: ProjectGoalPort? = null,
     /** Whether this app can show canvases and forms (AD-36, AD-37). Without it there is no `canvas_show` and no `form_show`. */
@@ -138,6 +140,8 @@ class TaskRunner(
         val maxLlmCalls: Int,
         val workspace: ConversationWorkspace,
         val skill: SkillInstall?,
+        /** The model picked for this chat when the message was admitted; a pick made later applies from the next message. */
+        val model: ModelRef? = null,
     ) {
         // A plain chat works in its own scratch workspace; workspaceId and projectId stay project-only (AD-27).
         val context = ToolContext(taskId, request.conversationId, workspace.scope(request.conversationId))
@@ -432,7 +436,10 @@ class TaskRunner(
                 // A row whose origin could not be read comes back as a user task: it must not get a user's tools and rules.
                 if (message.origin != record.origin) return Recovery.Interrupt
                 round = openRound(own, call) ?: return Recovery.Interrupt
-                task = Task(record.taskId, TaskRequest(record.origin, record.conversationId, message.text), limit, workspace, null)
+                task = Task(
+                    record.taskId, TaskRequest(record.origin, record.conversationId, message.text), limit, workspace, null,
+                    record.model,
+                )
                 restoreCounters(task, own)
             }
         }
@@ -585,7 +592,9 @@ class TaskRunner(
                 } else {
                     error("Conversation workspace unavailable")
                 }
-            val task = Task(ids.next(), request, limit, workspace, skill)
+            // A failed read refuses the message: the default may be another provider than the one the user picked.
+            val model = if (skill == null) conversationModel(request.conversationId) else null
+            val task = Task(ids.next(), request, limit, workspace, skill, model)
             synchronized(stateLock) {
                 tasks[task.taskId] = task
                 runnable++
@@ -614,7 +623,7 @@ class TaskRunner(
                 currentCoroutineContext().ensureActive()
             }
             val kind = if (skill == null) TaskKind.CONVERSATION else TaskKind.SKILL_INSTALL
-            val created = events.createTask(task.taskId, request, now, task.context.workspaceId, limit, kind)
+            val created = events.createTask(task.taskId, request, now, task.context.workspaceId, limit, kind, task.model)
             if (!created) {
                 giveBack(task, placed)
                 discardPictures(task, pictures.values)
@@ -1551,7 +1560,7 @@ class TaskRunner(
             llm.stream(
                 request.copy(
                     instruction = instruction, maxAttempts = attempts, taskLimits = task.modelLimits.toMap(),
-                    taskImages = task.modelImages.toMap(),
+                    taskImages = task.modelImages.toMap(), target = task.model,
                 ),
             ).firstOrNull { chunk ->
                 when (chunk) {
@@ -1821,9 +1830,9 @@ class TaskRunner(
         NOTHING_TO_COVER,
     }
 
-    /** The window `W` compaction works with: the active model's, lowered by what a refusal of this task showed about it (AD-30). */
+    /** The window `W` compaction works with: the task's model or the default, lowered by what a refusal of this task showed (AD-30). */
     private suspend fun windowOf(task: Task): Int {
-        val limits = llm.limits()
+        val limits = llm.limits(task.model)
         val lowered = limits.model?.let { task.modelLimits[it] }
         return if (lowered == null) limits.window else minOf(limits.window, lowered)
     }

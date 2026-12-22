@@ -30,7 +30,7 @@ private class FormLog : EventRepository {
     val runKeys = mutableSetOf<String>()
     var failForms = false
     var failMessages = false
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?) =
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?) =
         request.runKey?.let(runKeys::add) ?: true
     override suspend fun append(conversationId: String, event: TaskEvent) {
         if (failForms && event is TaskEvent.FormShown || failMessages && event is TaskEvent.UserMessage) throw IOException("write failed")

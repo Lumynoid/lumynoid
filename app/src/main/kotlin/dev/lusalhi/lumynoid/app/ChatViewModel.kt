@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
+import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalPort
 import dev.lusalhi.lumynoid.core.AttachmentException
@@ -26,6 +27,7 @@ import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.MemoryFile
 import dev.lusalhi.lumynoid.core.MemoryFileState
 import dev.lusalhi.lumynoid.core.MemoryRefusal
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.GoalStart
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
@@ -33,6 +35,8 @@ import dev.lusalhi.lumynoid.core.ProjectMemory
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.ProjectToolRule
+import dev.lusalhi.lumynoid.core.ProviderAdminPort
+import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
 import dev.lusalhi.lumynoid.core.ScheduleRun
 import dev.lusalhi.lumynoid.core.ScheduleUpdateResult
@@ -132,7 +136,77 @@ data class ChatState(
     val canAttach: Boolean = false,
     /** Picked files are still being copied for the open composer; Send waits until they are all in. */
     val addingFiles: Boolean = false,
+    /** The model the next message uses: this chat's pick while it is offered, otherwise the app-wide default. */
+    val activeModel: ModelRef? = null,
+    /** The app-wide default model a chat follows when it has no pick. */
+    val defaultModel: ModelRef? = null,
+    /** The model the user picked for this chat; null follows the app-wide default. */
+    val pickedModel: ModelRef? = null,
+    /** Set when this chat's pick is no longer offered and the next message falls back to the default. */
+    val withdrawnModel: ModelWithdrawn? = null,
+    /** Every saved provider with its saved models, for the chat's model picker. */
+    val modelChoices: List<ProviderSummary> = emptyList(),
 )
+
+/** A chat's picked model that is gone, and the default model now used in its place. */
+data class ModelWithdrawn(val picked: ModelRef, val fallback: ModelRef)
+
+/** What the chat shows and uses for the next message, resolved from the saved providers. */
+internal data class ChatModelState(
+    val activeModel: ModelRef?,
+    val defaultModel: ModelRef?,
+    val pickedModel: ModelRef?,
+    val withdrawnModel: ModelWithdrawn?,
+    val choices: List<ProviderSummary>,
+)
+
+/**
+ * Resolves the next message's model: the chat's pick while it is still saved, else the app-wide default.
+ * A pick that is gone is reported so the composer can say that the chat fell back to the default.
+ */
+internal fun resolveChatModel(
+    choices: List<ProviderSummary>,
+    defaultModel: ModelRef?,
+    pickedModel: ModelRef?,
+): ChatModelState {
+    val providers = modelPickerProviders(choices)
+    fun offered(model: ModelRef) = providers.any { it.id == model.providerId && model.modelId in it.models }
+    val default = defaultModel?.takeIf(::offered)
+    if (pickedModel != null) {
+        if (offered(pickedModel)) return ChatModelState(pickedModel, default, pickedModel, null, choices)
+        val fallback = default ?: return ChatModelState(null, null, pickedModel, null, choices)
+        return ChatModelState(fallback, default, pickedModel, ModelWithdrawn(pickedModel, fallback), choices)
+    }
+    return ChatModelState(default, default, null, null, choices)
+}
+
+/** The provider groups the chat model picker lists: only providers with a saved model, in saved order. */
+internal fun modelPickerProviders(choices: List<ProviderSummary>): List<ProviderSummary> =
+    choices.filter { it.models.isNotEmpty() }
+
+/**
+ * The models of every provider whose model ID contains [query], in any case and without the spaces around it. Provider names are
+ * not searched, and providers without a match are left out.
+ */
+internal fun searchModels(providers: List<ProviderSummary>, query: String): List<ProviderSummary> {
+    val needle = query.trim()
+    return modelPickerProviders(
+        providers.map { provider -> provider.copy(models = provider.models.filter { it.contains(needle, ignoreCase = true) }) },
+    )
+}
+
+/**
+ * Checks fresh provider data that [modelId] of [providerId] is still saved, so a provider or model deleted while the picker was
+ * open is never picked for the chat. Returns false when it is gone or the read failed.
+ */
+internal suspend fun savedModelExists(admin: ProviderAdminPort, providerId: String, modelId: String): Boolean = try {
+    val overview = admin.overview()
+    overview.providers.any { it.id == providerId && modelId in it.models }
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    false
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel internal constructor(
@@ -168,6 +242,10 @@ class ChatViewModel internal constructor(
     private val approvalFocus = MutableStateFlow<ApprovalFocus?>(null)
     private val skills = MutableStateFlow<List<InstalledSkill>?>(null)
     private val taskLimit = MutableStateFlow<Int?>(null)
+    private val activeModel = MutableStateFlow<ActiveModel?>(null)
+    private val modelChoices = MutableStateFlow<List<ProviderSummary>>(emptyList())
+    /** The model picked in each unsaved draft composer, by composer key; saved chats keep theirs in storage. */
+    private val draftPicks = MutableStateFlow<Map<String, ModelRef>>(emptyMap())
     /** Where Back from the provider and Web Search screens goes: Settings when it opened them, the chat otherwise. */
     private var settingsReturn = Screen.CHAT
 
@@ -266,6 +344,7 @@ class ChatViewModel internal constructor(
             },
             approvalFocus = focus,
             waitingConversationIds = waitingConversationIds(approvals.values, SystemClock.elapsedRealtime()),
+            pickedModel = current?.pickedModel,
         )
     }
 
@@ -362,13 +441,23 @@ class ChatViewModel internal constructor(
             shellGrant = chat.conversationId?.let { it in grants } == true,
         )
     }
-    val state: StateFlow<ChatState> = combine(chatExtras, chatAttachments, canAttach, addingFiles) { chat, attachments, canAttach, adding ->
-        chat.copy(attachments = attachments, canAttach = canAttach, addingFiles = adding)
+    private val modelPicker = combine(activeModel, modelChoices, header, draftPicks) { active, choices, chat, drafts ->
+        val picked = if (chat.conversationId != null) chat.pickedModel else drafts[chat.composerKey]
+        resolveChatModel(choices, active?.let { ModelRef(it.providerId, it.modelId) }, picked)
+    }
+    val state: StateFlow<ChatState> = combine(chatExtras, chatAttachments, canAttach, addingFiles, modelPicker) {
+            chat, attachments, canAttach, adding, model ->
+        chat.copy(
+            attachments = attachments, canAttach = canAttach, addingFiles = adding,
+            activeModel = model.activeModel, defaultModel = model.defaultModel, pickedModel = model.pickedModel,
+            withdrawnModel = model.withdrawnModel, modelChoices = model.choices,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
         graph.data.conversations.latest()?.let { selectChat(savedChat(it.id)) }
         screen.value = if (refreshConfigured()) Screen.CHAT else Screen.PROVIDER
+        reloadModelChoices()
     }
 
     init {
@@ -414,6 +503,64 @@ class ChatViewModel internal constructor(
         refreshNotificationPermission()
         refreshExactAlarmPermission()
         refreshBatteryOptimizationStatus()
+    }
+
+    /** Re-reads the model the next message uses and the models the chat picker lists. Called on resume. */
+    internal fun refreshActiveModel() {
+        viewModelScope.launch { reloadModelChoices() }
+    }
+
+    private suspend fun reloadModelChoices() {
+        try {
+            val overview = graph.providerAdmin.overview()
+            activeModel.value = overview.active
+            modelChoices.value = overview.providers
+            providerConfigured.value = overview.active != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the last known list: a failed read must not hide the model in use.
+        }
+    }
+
+    /** Picks [modelId] of [providerId] for the open chat from the next message on. */
+    fun selectModel(providerId: String, modelId: String) {
+        val chat = conversation.value
+        viewModelScope.launch {
+            if (!savedModelExists(graph.providerAdmin, providerId, modelId)) {
+                Toast.makeText(getApplication(), R.string.chat_model_select_failed, Toast.LENGTH_SHORT).show()
+                reloadModelChoices()
+                return@launch
+            }
+            applyChatModel(chat, ModelRef(providerId, modelId))
+        }
+    }
+
+    /** Makes the open chat follow the app-wide default model again. */
+    fun useDefaultModel() {
+        val chat = conversation.value
+        viewModelScope.launch { applyChatModel(chat, null) }
+    }
+
+    /** Stores the pick for [chat], the one that was open when the user chose, also when another chat is open by now. */
+    private suspend fun applyChatModel(chat: ChatSelection, model: ModelRef?) {
+        val stored = conversationLock.withLock {
+            // A draft already has a saved chat when its first message was refused after the chat was created; the next send uses it.
+            val savedId = chat.savedId
+            val saved = try {
+                savedId == null || graph.data.conversations.setPickedModel(savedId, model)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (saved && chat.id == null) {
+                draftPicks.update { picks -> if (model == null) picks - chat.composerKey else picks + (chat.composerKey to model) }
+            }
+            saved
+        }
+        if (!stored) Toast.makeText(getApplication(), R.string.chat_model_select_failed, Toast.LENGTH_SHORT).show()
+        reloadModelChoices()
     }
 
     fun openScheduleOnboarding() {
@@ -523,6 +670,7 @@ class ChatViewModel internal constructor(
             if (refreshConfigured()) {
                 screen.value = settingsReturn
                 if (settingsReturn == Screen.SETTINGS) loadSettingsData()
+                reloadModelChoices()
             }
         }
     }
@@ -591,12 +739,13 @@ class ChatViewModel internal constructor(
 
     /** The saved providers changed (one was deleted): re-reads whether chat still has a provider to use. */
     fun providersChanged() {
-        viewModelScope.launch { refreshConfigured() }
+        viewModelScope.launch { reloadModelChoices() }
     }
 
     /** First run finished: the app has its first provider, so chat starts in an empty new conversation, not the latest old one. */
     fun providerReady() {
         providerConfigured.value = true
+        viewModelScope.launch { reloadModelChoices() }
         newConversation()
     }
 
@@ -1313,7 +1462,8 @@ class ChatViewModel internal constructor(
                     val runner = agent.runner.filterNotNull().first()
                     if (!maySubmit()) return@withLock onComplete(false)
                     val existingId = selection.savedId
-                    val id = existingId ?: graph.data.conversations.create(title, selection.draftProjectId).id.also {
+                    val picked = draftPicks.value[selection.composerKey]
+                    val id = existingId ?: graph.data.conversations.create(title, selection.draftProjectId, picked).id.also {
                         selection.savedId = it
                     }
                     if (!maySubmit()) {

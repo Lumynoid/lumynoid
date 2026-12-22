@@ -129,10 +129,12 @@ class LlmRouter(
     private enum class Form { NORMAL, TEXT_ONLY, CHOICE_REFUSED }
 
     /** The model the next reply goes to first, and its window; compaction is sized by it and not by a backup (AD-30, AD-31). */
-    override suspend fun limits(): ActiveLimits {
+    override suspend fun limits(): ActiveLimits = limits(null)
+
+    override suspend fun limits(target: ModelRef?): ActiveLimits {
         return configurationLock.withLock {
-            val active = configs.active() ?: return@withLock super.limits()
-            ActiveLimits(ModelRef(active.providerId, active.modelId), limitOf(configs.model(active.providerId, active.modelId), null))
+            val primary = primaryChoice(target) ?: return@withLock super.limits()
+            ActiveLimits(ModelRef(primary.first.id, primary.second), limitOf(configs.model(primary.first.id, primary.second), null))
         }
     }
 
@@ -152,7 +154,7 @@ class LlmRouter(
     override fun stream(request: ContextRequest): Flow<LlmChunk> =
         streamRoute(
             request.tools.isNotEmpty(), request.toolChoice == ToolChoice.NONE, request.maxAttempts, budgeted = true,
-            taskLimits = request.taskLimits, taskImages = request.taskImages,
+            taskLimits = request.taskLimits, taskImages = request.taskImages, target = request.target,
         ) { contextLimit, form, images ->
             val input = when (form) {
                 Form.NORMAL -> request
@@ -177,9 +179,10 @@ class LlmRouter(
         budgeted: Boolean,
         taskLimits: Map<ModelRef, Int>,
         taskImages: Map<ModelRef, ImageMode>,
+        target: ModelRef? = null,
         fit: (Int, Form, ImageMode) -> LlmRequest?,
     ): Flow<LlmChunk> = flow {
-        val candidates = configurationLock.withLock { routeCandidates() }
+        val candidates = configurationLock.withLock { routeCandidates(target) }
         if (candidates == null) {
             emit(LlmChunk.Failed(LlmError.RouteExhausted))
             return@flow
@@ -423,14 +426,27 @@ class LlmRouter(
         return if (taskSize == null) own else minOf(own, taskSize)
     }
 
-    private suspend fun routeCandidates(): List<Candidate>? {
-        val active = configs.active() ?: return null
+    /** The conversation's pick while it is still saved, otherwise the app-wide active model. */
+    private suspend fun primaryChoice(target: ModelRef?): Pair<ProviderConfig, String>? {
         val providers = configs.providers()
-        val primary = providers.firstOrNull { it.id == active.providerId } ?: return null
+        if (target != null) {
+            val provider = providers.firstOrNull { it.id == target.providerId }
+            if (provider != null && configs.model(target.providerId, target.modelId) != null) {
+                return provider to target.modelId
+            }
+        }
+        val active = configs.active() ?: return null
+        val provider = providers.firstOrNull { it.id == active.providerId } ?: return null
+        return provider to active.modelId
+    }
+
+    private suspend fun routeCandidates(target: ModelRef?): List<Candidate>? {
+        val primary = primaryChoice(target) ?: return null
+        val providers = configs.providers()
         return buildList {
-            add(candidate(primary, active.modelId))
+            add(candidate(primary.first, primary.second))
             providers.orderedBackups().forEach { provider ->
-                if (provider.id != primary.id) add(candidate(provider, checkNotNull(provider.backupModelId)))
+                if (provider.id != primary.first.id) add(candidate(provider, checkNotNull(provider.backupModelId)))
             }
         }
     }

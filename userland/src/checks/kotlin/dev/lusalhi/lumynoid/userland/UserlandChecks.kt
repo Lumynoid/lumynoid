@@ -12,6 +12,7 @@ import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmPort
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.Role
@@ -1722,7 +1723,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
     private class FixtureEvents(private val timeoutMillis: Long = 30_000) : EventRepository {
         val nextConversation = AtomicInteger()
         val all = MutableStateFlow<List<Pair<String, TaskEvent>>>(emptyList())
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean = true
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean = true
         override suspend fun append(conversationId: String, event: TaskEvent) {
             all.update { it + (conversationId to event) }
         }

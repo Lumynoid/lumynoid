@@ -336,7 +336,7 @@ class ImageRouterTest {
 
     private class ChatLog : EventRepository {
         val events = MutableStateFlow<List<TaskEvent>>(emptyList())
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?) = true
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?) = true
         override suspend fun append(conversationId: String, event: TaskEvent) { events.value += event }
         override fun observe(conversationId: String) = events
         override suspend fun history(conversationId: String) = events.value

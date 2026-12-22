@@ -7,6 +7,7 @@ import dev.lusalhi.lumynoid.core.ConversationPort
 import dev.lusalhi.lumynoid.core.ConversationTitle
 import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.IdGenerator
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RearmResult
 import dev.lusalhi.lumynoid.core.ScheduleCreateResult
@@ -136,13 +137,23 @@ class ScheduleManagerTest {
         var workspaceFor: (String) -> ConversationWorkspace? = { ConversationWorkspace.Plain }
         private var nextId = 1
 
-        override suspend fun create(firstMessage: String, projectId: String?): Conversation {
+        override suspend fun create(firstMessage: String, projectId: String?, pickedModel: ModelRef?): Conversation {
             if (failProject && projectId != null) error("Project unavailable")
-            val conversation = Conversation("conv-${nextId++}", ConversationTitle.from(firstMessage), 100L, 100L, projectId)
+            val conversation = Conversation("conv-${nextId++}", ConversationTitle.from(firstMessage), 100L, 100L, projectId, pickedModel)
             created += conversation
             onCreate?.invoke(projectId)
             return conversation
         }
+
+        override suspend fun setPickedModel(id: String, model: ModelRef?): Boolean {
+            val index = created.indexOfFirst { it.id == id }
+            if (index < 0) return false
+            created[index] = created[index].copy(pickedModel = model)
+            return true
+        }
+
+        override suspend fun pickedModel(id: String): ModelRef? =
+            created.firstOrNull { it.id == id }?.pickedModel
 
         override suspend fun workspace(id: String): ConversationWorkspace? = workspaceFor(id)
         override suspend fun latest(): Conversation? = created.lastOrNull()

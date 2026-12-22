@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshScheduleReliabilityState()
+        viewModel.refreshActiveModel()
     }
 
     override fun onStop() {
@@ -344,6 +345,8 @@ internal fun Screens(
                                 },
                                 onStopGoal = viewModel::stopGoal,
                                 onResumeGoal = viewModel::resumeGoal,
+                                onSelectModel = viewModel::selectModel,
+                                onUseDefaultModel = viewModel::useDefaultModel,
                             )
                         }
                     } else if (screen == Screen.WEB_SEARCH_SETTINGS) {

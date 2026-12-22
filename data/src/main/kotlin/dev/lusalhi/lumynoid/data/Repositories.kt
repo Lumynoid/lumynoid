@@ -19,6 +19,7 @@ import dev.lusalhi.lumynoid.core.GoalMove
 import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.IdGenerator
 import dev.lusalhi.lumynoid.core.ModelProfile
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.Project
 import dev.lusalhi.lumynoid.core.ProjectGoal
@@ -70,6 +71,7 @@ internal class RoomEventRepository(
         workspaceId: String?,
         maxLlmCalls: Int?,
         kind: TaskKind?,
+        model: ModelRef?,
     ): Boolean {
         return when (
             dao.createTaskAtomically(
@@ -81,6 +83,8 @@ internal class RoomEventRepository(
                 runKey = request.runKey,
                 maxLlmCalls = maxLlmCalls,
                 kind = kind?.wireName,
+                modelProviderId = model?.providerId,
+                modelId = model?.modelId,
             )
         ) {
             LumynoidDao.TASK_INSERTED -> true
@@ -208,6 +212,7 @@ internal class RoomEventRepository(
             }.getOrDefault(Origin.User)
             UnfinishedTask(
                 row.taskId, row.conversationId, origin, row.workspaceId, row.maxLlmCalls, TaskKind.fromWireName(row.kind),
+                modelRefOrNull(row.modelProviderId, row.modelId),
             )
         }
 
@@ -396,6 +401,10 @@ internal class RoomProjectPort(
     }
 }
 
+/** The provider and model of two nullable columns: a model only when both are set. */
+private fun modelRefOrNull(providerId: String?, modelId: String?): ModelRef? =
+    if (providerId != null && modelId != null) ModelRef(providerId, modelId) else null
+
 internal class RoomConversationPort(
     private val dao: LumynoidDao,
     private val ids: IdGenerator,
@@ -429,10 +438,13 @@ internal class RoomConversationPort(
         }
     }
 
-    override suspend fun create(firstMessage: String, projectId: String?): Conversation {
+    override suspend fun create(firstMessage: String, projectId: String?, pickedModel: ModelRef?): Conversation {
         val now = clock.nowMillis()
-        val conversation = Conversation(ids.next(), ConversationTitle.from(firstMessage), now, now, projectId)
-        val row = ConversationEntity(conversation.id, conversation.createdAt, conversation.title, projectId)
+        val conversation = Conversation(ids.next(), ConversationTitle.from(firstMessage), now, now, projectId, pickedModel)
+        val row = ConversationEntity(
+            conversation.id, conversation.createdAt, conversation.title, projectId,
+            modelProviderId = pickedModel?.providerId, modelId = pickedModel?.modelId,
+        )
         if (projectId == null) {
             dao.insertConversation(row)
         } else {
@@ -461,6 +473,12 @@ internal class RoomConversationPort(
         if (clean.isEmpty()) return false
         return dao.setTitle(id, clean) > 0
     }
+
+    override suspend fun setPickedModel(id: String, model: ModelRef?): Boolean =
+        dao.setPickedModel(id, model?.providerId, model?.modelId) > 0
+
+    override suspend fun pickedModel(id: String): ModelRef? =
+        dao.pickedModel(id)?.let { row -> modelRefOrNull(row.providerId, row.modelId) }
 
     /**
      * Removes only chat-owned data. Shared project workspaces and unadopted legacy files are not
@@ -546,7 +564,10 @@ internal class RoomConversationPort(
     private fun ConversationWorkspaceRow.hasResolvedScope(): Boolean =
         !legacyWorkspacePending && (projectId == null || workspaceId != null)
 
-    private fun ConversationRow.toConversation() = Conversation(id, title, createdAt, lastActivityAt, projectId)
+    private fun ConversationRow.toConversation() = Conversation(
+        id, title, createdAt, lastActivityAt, projectId,
+        pickedModel = modelRefOrNull(modelProviderId, modelId),
+    )
 }
 
 internal class RoomProviderConfigStore(private val dao: LumynoidDao) : ProviderConfigStore {

@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
 private class RuleLog : EventRepository {
     val state = MutableStateFlow<List<TaskEvent>>(emptyList())
     private val conversations = linkedMapOf<String, String>()
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
         conversations[taskId] = request.conversationId
         return true
     }

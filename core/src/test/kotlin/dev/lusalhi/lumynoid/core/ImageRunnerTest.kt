@@ -26,7 +26,7 @@ private class PictureLog : EventRepository {
     var failMessage = false
     var failMessageAfterStoring = false
 
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?) = createResult
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?) = createResult
 
     override suspend fun append(conversationId: String, event: TaskEvent) {
         if (failMessage && event is TaskEvent.UserMessage) error("message failed")

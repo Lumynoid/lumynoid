@@ -291,7 +291,7 @@ private class GoalLog : EventRepository {
     /** Runs when the runner reports a task as completed, after its goal step. */
     var afterCompleted: (CompletedTask) -> Unit = {}
 
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
         rows[taskId] = Row(request.conversationId, request.origin, workspaceId, maxLlmCalls, kind)
         return true
     }

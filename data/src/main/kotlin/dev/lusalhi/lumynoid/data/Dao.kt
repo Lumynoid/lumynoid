@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 /** Most recent activity first; shared by `latest()` and the observed list. */
 private const val CONVERSATION_ROWS =
     "SELECT c.id AS id, c.title AS title, c.created_at AS created_at, c.project_id AS project_id, " +
+        "c.model_provider_id AS model_provider_id, c.model_id AS model_id, " +
         "COALESCE((SELECT MAX(e.at) FROM task_event e WHERE e.conversation_id = c.id), c.created_at) AS last_activity_at " +
         "FROM conversation c LEFT JOIN project p ON p.id = c.project_id " +
         "WHERE c.project_id IS NULL OR p.deleting = 0 ORDER BY last_activity_at DESC, c.id DESC"
@@ -174,6 +175,12 @@ internal interface LumynoidDao {
     @Query("UPDATE conversation SET title = :title WHERE id = :id")
     suspend fun setTitle(id: String, title: String): Int
 
+    @Query("UPDATE conversation SET model_provider_id = :providerId, model_id = :modelId WHERE id = :id")
+    suspend fun setPickedModel(id: String, providerId: String?, modelId: String?): Int
+
+    @Query("SELECT model_provider_id, model_id FROM conversation WHERE id = :id")
+    suspend fun pickedModel(id: String): PickedModelRow?
+
     @Query("SELECT EXISTS(SELECT 1 FROM conversation WHERE id = :id AND title = '')")
     suspend fun isUntitled(id: String): Boolean
 
@@ -229,8 +236,10 @@ internal interface LumynoidDao {
 
     /** Writes only while the conversation row exists and `run_key` is unused; -1 when rejected. */
     @Query(
-        "INSERT OR IGNORE INTO task (id, conversation_id, workspace_id, origin, created_at, run_key, max_llm_calls, kind) " +
-            "SELECT :id, :conversationId, :workspaceId, :origin, :createdAt, :runKey, :maxLlmCalls, :kind " +
+        "INSERT OR IGNORE INTO task (id, conversation_id, workspace_id, origin, created_at, run_key, max_llm_calls, kind, " +
+            "model_provider_id, model_id) " +
+            "SELECT :id, :conversationId, :workspaceId, :origin, :createdAt, :runKey, :maxLlmCalls, :kind, " +
+            ":modelProviderId, :modelId " +
             "WHERE EXISTS (SELECT 1 FROM conversation WHERE id = :conversationId)",
     )
     suspend fun insertTaskIfConversationExists(
@@ -242,6 +251,8 @@ internal interface LumynoidDao {
         runKey: String?,
         maxLlmCalls: Int? = null,
         kind: String? = null,
+        modelProviderId: String? = null,
+        modelId: String? = null,
     ): Long
 
     /** Atomically distinguishes missing conversation from duplicate non-null `run_key`. */
@@ -255,8 +266,12 @@ internal interface LumynoidDao {
         runKey: String?,
         maxLlmCalls: Int? = null,
         kind: String? = null,
+        modelProviderId: String? = null,
+        modelId: String? = null,
     ): Int {
-        val rowId = insertTaskIfConversationExists(id, conversationId, workspaceId, origin, createdAt, runKey, maxLlmCalls, kind)
+        val rowId = insertTaskIfConversationExists(
+            id, conversationId, workspaceId, origin, createdAt, runKey, maxLlmCalls, kind, modelProviderId, modelId,
+        )
         if (rowId != -1L) return TASK_INSERTED
         if (!conversationExists(conversationId)) return TASK_MISSING_CONVERSATION
         if (runKey != null && taskExistsWithRunKey(runKey)) return TASK_DUPLICATE_RUN_KEY
@@ -380,6 +395,7 @@ internal interface LumynoidDao {
     @Query(
         "SELECT t.id AS task_id, t.conversation_id AS conversation_id, t.workspace_id AS workspace_id, t.origin AS origin, " +
             "t.max_llm_calls AS max_llm_calls, t.kind AS kind, " +
+            "t.model_provider_id AS model_provider_id, t.model_id AS model_id, " +
             "(SELECT e.payload FROM task_event e WHERE e.conversation_id = t.conversation_id AND e.task_id = t.id " +
             "ORDER BY e.seq DESC LIMIT 1) AS last_payload FROM task t",
     )

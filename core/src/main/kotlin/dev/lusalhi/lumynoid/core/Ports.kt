@@ -248,6 +248,8 @@ data class Conversation(
     val createdAt: Long,
     val lastActivityAt: Long,
     val projectId: String? = null,
+    /** The model the user picked for this chat; null follows the app-wide default. */
+    val pickedModel: ModelRef? = null,
 )
 
 data class Project(
@@ -489,8 +491,17 @@ interface ChatWorkspacePort {
 
 /** The UI's only way to read and write conversations (AD-23). Messages are written by `TaskRunner` alone. */
 interface ConversationPort {
-    /** Creates a conversation titled from [firstMessage], optionally belonging to a project. */
-    suspend fun create(firstMessage: String, projectId: String? = null): Conversation
+    /** Creates a conversation titled from [firstMessage], optionally belonging to a project and with a picked model. */
+    suspend fun create(firstMessage: String, projectId: String? = null, pickedModel: ModelRef? = null): Conversation
+
+    /** Sets or clears the model picked for chat [id]. Returns false when the chat does not exist. */
+    suspend fun setPickedModel(id: String, model: ModelRef?): Boolean
+
+    /**
+     * The model picked for chat [id], or null when it follows the default or the chat is gone. Throws when storage cannot be read: a
+     * failed read is not the default.
+     */
+    suspend fun pickedModel(id: String): ModelRef?
 
     /** Null means the conversation is missing or its project scope is unavailable, not a plain chat. */
     suspend fun workspace(id: String): ConversationWorkspace?
@@ -1030,14 +1041,16 @@ data class UnfinishedTask(
     val workspaceId: String? = null,
     val maxLlmCalls: Int? = null,
     val kind: TaskKind? = null,
+    /** The model picked for the chat when the task was admitted; null for a task that follows the app-wide default. */
+    val model: ModelRef? = null,
 )
 
 /** Event log storage. Only [TaskRunner] may call the write functions (AD-4, AD-5). */
 interface EventRepository {
     /**
      * Persists a task row. Returns false when [request.runKey] was already recorded (AD-16);
-     * throws when the conversation is missing. [maxLlmCalls] and [kind] are stored with the row so that a task waiting for
-     * approval can be rebuilt after a restart (AD-22); null stores nothing.
+     * throws when the conversation is missing. [maxLlmCalls], [kind] and [model] are stored with the row so that a task waiting
+     * for approval can be rebuilt after a restart (AD-22); null stores nothing.
      */
     suspend fun createTask(
         taskId: String,
@@ -1046,6 +1059,7 @@ interface EventRepository {
         workspaceId: String?,
         maxLlmCalls: Int? = null,
         kind: TaskKind? = null,
+        model: ModelRef? = null,
     ): Boolean
     /** Tool, approval and retry audit events must be stored before returning; throw if the conversation is gone. */
     suspend fun append(conversationId: String, event: TaskEvent)

@@ -8,6 +8,7 @@ import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmError
 import dev.lusalhi.lumynoid.core.LlmMessage
 import dev.lusalhi.lumynoid.core.ModelProfile
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ProviderSwitch
@@ -99,6 +100,29 @@ class LlmRouterTest {
         val urls = engine.requestHistory.map { it.url.toString() }
         assertEquals(listOf("https://one.test/v1/chat/completions", "https://two.test/v1/chat/completions"), urls)
         assertEquals("Bearer sk-two", engine.requestHistory[1].headers[HttpHeaders.Authorization])
+    }
+
+    @Test
+    fun aConversationPickUsesThatModelInsteadOfTheActiveOne() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { respond(okStream) }
+        val admin = admin(store)
+        admin.save(draft(url = "https://one.test/v1", model = "m1"))
+        admin.save(draft(url = "https://two.test/v1", model = "m2", key = "sk-two"))
+        val router = LlmRouter(adaptersFor(engine), store, store)
+        val context = ContextAssembler.capture(
+            listOf(TaskEvent.UserMessage("u", "t", 0L, Origin.User, "x")), "t",
+        )
+
+        val picked = router.stream(context.copy(target = ModelRef("p2", "m2"))).toList()
+        assertEquals(ModelRef("p2", "m2"), router.limits(ModelRef("p2", "m2")).model)
+        assertEquals(listOf(LlmChunk.Routed("p2", "m2"), LlmChunk.TextDelta("ok"), LlmChunk.Done()), picked)
+        assertEquals("https://two.test/v1/chat/completions", engine.requestHistory.single().url.toString())
+
+        // A pick that is no longer saved falls back to the active model.
+        val fallback = router.stream(context.copy(target = ModelRef("p2", "gone"))).toList()
+        assertEquals(listOf(LlmChunk.Routed("p1", "m1"), LlmChunk.TextDelta("ok"), LlmChunk.Done()), fallback)
+        assertEquals(ModelRef("p1", "m1"), router.limits(ModelRef("p2", "gone")).model)
     }
 
     @Test

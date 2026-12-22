@@ -37,7 +37,7 @@ private class InMemoryEvents : EventRepository {
     val conversations = linkedMapOf<String, String>()
     val origins = linkedMapOf<String, Origin>()
     val runKeys = mutableSetOf<String>()
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
         if (request.runKey != null && !runKeys.add(request.runKey)) return false
         tasks += taskId
         conversations[taskId] = request.conversationId
@@ -490,6 +490,87 @@ class TaskRunnerTest {
             requests[2].afterPrompt(),
         )
         assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == second })
+    }
+
+    @Test
+    fun aTaskKeepsItsChatsModelAndAPickMadeWhilePausedAppliesFromTheNextMessage() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val picks = mutableMapOf<String, ModelRef?>(
+            "conv-1" to ModelRef("p1", "m1"),
+            "conv-2" to ModelRef("p2", "m2"),
+        )
+        val lookedUp = mutableListOf<String>()
+        val targets = mutableListOf<ModelRef?>()
+        val tool = FixtureTool("web_fixture_egress", RiskAssessment.EGRESS) { _, _ -> ToolOutcome("approved result") }
+        var requests = 0
+        val llm = object : LlmPort {
+            override fun stream(request: LlmRequest): Flow<LlmChunk> = error("the runner sends context requests")
+            override fun stream(request: ContextRequest): Flow<LlmChunk> {
+                targets += request.target
+                requests++
+                return if (requests == 1) {
+                    flowOf(LlmChunk.ToolCallDelta(0, tool.name, "{}"), LlmChunk.Done())
+                } else {
+                    flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+                }
+            }
+        }
+        val runner = TaskRunner(
+            llm, events, scope, tools = registryFor(tool), resolveWorkspace = fixtureWorkspace,
+            conversationModel = { id -> lookedUp += id; picks[id] },
+        )
+
+        val first = runner.submit(TaskRequest(Origin.User, "conv-2", "hello"))
+        runCurrent()
+        val approval = events.state.value.filterIsInstance<TaskEvent.ApprovalRequested>().single().approval
+        assertEquals(listOf<ModelRef?>(ModelRef("p2", "m2")), targets)
+        assertEquals(listOf("conv-2"), lookedUp)
+
+        // A pick made while the task waits for the card does not change the resumed task.
+        picks["conv-2"] = ModelRef("p3", "m3")
+        assertTrue(runner.resolve(approval.id, ApprovalDecision.APPROVE))
+        advanceUntilIdle()
+        assertEquals(listOf<ModelRef?>(ModelRef("p2", "m2"), ModelRef("p2", "m2")), targets)
+        assertEquals(listOf("conv-2"), lookedUp)
+        assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == first })
+
+        // The next message reads the new pick for the same chat.
+        val second = runner.submit(TaskRequest(Origin.User, "conv-2", "next task"))
+        advanceUntilIdle()
+        assertEquals(listOf<ModelRef?>(ModelRef("p2", "m2"), ModelRef("p2", "m2"), ModelRef("p3", "m3")), targets)
+        assertEquals(listOf("conv-2", "conv-2"), lookedUp)
+        assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == second })
+    }
+
+    @Test
+    fun aMessageIsRefusedWhenItsChatsModelCannotBeRead() = runnerTest { scope ->
+        val events = InMemoryEvents()
+        val targets = mutableListOf<ModelRef?>()
+        val llm = object : LlmPort {
+            override fun stream(request: LlmRequest): Flow<LlmChunk> = error("the runner sends context requests")
+            override fun stream(request: ContextRequest): Flow<LlmChunk> {
+                targets += request.target
+                return flowOf(LlmChunk.TextDelta("done"), LlmChunk.Done())
+            }
+        }
+        var readable = false
+        val runner = TaskRunner(
+            llm, events, scope, resolveWorkspace = fixtureWorkspace,
+            conversationModel = { if (readable) ModelRef("p1", "m1") else throw IOException("storage cannot be read") },
+        )
+
+        // Never answered by the default instead: it may be another provider than the one the user picked.
+        assertFailsWith<IOException> { runner.submit(request) }
+        advanceUntilIdle()
+        assertTrue(targets.isEmpty())
+        assertTrue(events.tasks.isEmpty())
+        assertEquals(emptySet<String>(), runner.pendingConversations.value)
+
+        readable = true
+        val sent = runner.submit(request)
+        advanceUntilIdle()
+        assertEquals(listOf<ModelRef?>(ModelRef("p1", "m1")), targets)
+        assertIs<TaskEvent.TaskFinished>(events.state.value.last { it.taskId == sent })
     }
 
     @Test
@@ -2203,10 +2284,10 @@ class TaskRunnerTest {
         val recorded = CompletableDeferred<Unit>()
         val storage = InMemoryEvents()
         val events = object : EventRepository by storage {
-            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
                 entered.complete(Unit)
                 recorded.await()
-                return storage.createTask(taskId, request, at, workspaceId, maxLlmCalls, kind)
+                return storage.createTask(taskId, request, at, workspaceId, maxLlmCalls, kind, model)
             }
         }
         val runner = TaskRunner(
