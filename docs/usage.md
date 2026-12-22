@@ -65,8 +65,8 @@ content. A successful backup reply shows the switch and its reason in chat. Each
 toward the task's provider-request limit; a reply that has already started is never replayed.
 
 Each card in **AI providers** shows whether the provider is ready, rate limited until a local time,
-out of quota, or rejecting its key. A refusal counts only for the model that got it: other models of
-the same provider still work, and the card names each model that is held back. Opening the screen
+out of quota, or rejecting its key. A refusal counts only for the model that got it: you can still try
+other models of the same provider, and the card names each model that is held back. Opening the screen
 refreshes the OpenRouter key's remaining credits and limit in USD. If a chat response reports
 rate-limit counts, the card also shows the last reported numbers. Providers without quota data show
 only their status. Quota and status reset when Lumynoid's process restarts; neither is written to the

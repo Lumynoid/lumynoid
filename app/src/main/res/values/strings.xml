@@ -165,7 +165,7 @@
     <string name="conversation_cancel">Cancel</string>
 
     <string name="error_auth_failed">The provider did not accept your key for this model. Check the key in the AI provider settings, or pick another model.</string>
-    <string name="error_rate_limited">The provider is limiting requests to this model right now. Wait a minute and try again, or pick another model.</string>
+    <string name="error_rate_limited">The provider is limiting requests to this model for now. Pick another model, or see under AI providers in Settings when the limit ends.</string>
     <string name="error_quota_exhausted">Your credit or quota with the provider is not enough for this model. Top it up, or pick another model.</string>
     <string name="error_network">Could not reach the provider. Check your connection and the address.</string>
     <string name="error_server">The provider returned an error or an empty answer. Try again.</string>

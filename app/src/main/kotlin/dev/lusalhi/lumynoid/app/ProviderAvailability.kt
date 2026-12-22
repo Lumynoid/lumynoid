@@ -61,9 +61,9 @@ internal fun ProviderStatus(providerId: String, modelId: String?, router: Router
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        StatusLine(own, blockText(own), style)
+        StatusLine(own, blockText(own, now), style)
         for ((ref, block) in others) {
-            StatusLine(block, stringResource(R.string.provider_status_other_model, ref.modelId, blockText(block)), style)
+            StatusLine(block, stringResource(R.string.provider_status_other_model, ref.modelId, blockText(block, now)), style)
         }
     }
 }
@@ -78,13 +78,16 @@ private fun StatusLine(block: ProviderBlock?, text: String, style: TextStyle) {
     )
 }
 
-/** What [block] means for the user, with the clock time a cooldown ends; "Ready" without a block. */
+/**
+ * What [block] means for the user, with the clock time a cooldown ends; "Ready" without a block. A new [now] reads the clock again,
+ * as it may have been set while the app was in the background.
+ */
 @Composable
-private fun blockText(block: ProviderBlock?): String {
+private fun blockText(block: ProviderBlock?, now: Long): String {
     val status = providerStatusRes(block)
     val deadline = block?.retryAtElapsedMillis ?: return stringResource(status)
     val context = LocalContext.current
-    val endsAt = remember(deadline) { cooldownWallTime(deadline, SystemClock.elapsedRealtime(), System.currentTimeMillis()) }
+    val endsAt = remember(deadline, now) { cooldownWallTime(deadline, SystemClock.elapsedRealtime(), System.currentTimeMillis()) }
     val flags = DateUtils.FORMAT_SHOW_TIME or if (DateUtils.isToday(endsAt)) 0
     else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
     return stringResource(status, DateUtils.formatDateTime(context, endsAt, flags))
