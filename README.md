@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lumynoid/lumynoid/releases/tag/v0.7.1"><img alt="Pre-release v0.7.1" src="https://img.shields.io/badge/pre--release-v0.7.1-ff5c9a"></a>
+  <a href="https://github.com/Lumynoid/lumynoid/releases/tag/v0.7.2"><img alt="Pre-release v0.7.2" src="https://img.shields.io/badge/pre--release-v0.7.2-ff5c9a"></a>
   <img alt="Android 10 and newer" src="https://img.shields.io/badge/Android-10%2B-3ddc84">
   <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-555555"></a>
   <a href="https://github.com/Lumynoid/lumynoid/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/Lumynoid/lumynoid/actions/workflows/ci.yml/badge.svg?branch=main"></a>
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lumynoid/lumynoid/releases/download/v0.7.1/lumynoid-v0.7.1.apk"><img alt="Download APK for arm64 · v0.7.1" src="https://img.shields.io/badge/Download_APK-arm64_%C2%B7_v0.7.1-ff5c9a?style=for-the-badge&amp;logo=android&amp;logoColor=white"></a><br>
+  <a href="https://github.com/Lumynoid/lumynoid/releases/download/v0.7.2/lumynoid-v0.7.2.apk"><img alt="Download APK for arm64 · v0.7.2" src="https://img.shields.io/badge/Download_APK-arm64_%C2%B7_v0.7.2-ff5c9a?style=for-the-badge&amp;logo=android&amp;logoColor=white"></a><br>
   <a href="#quick-start">Quick start</a> · <a href="#roadmap">Roadmap</a> · <a href="https://github.com/Lumynoid/lumynoid/releases">All releases</a> · <a href="docs/development.md">Build from source</a>
 </p>
 
@@ -56,7 +56,7 @@
 
 ## Quick start
 
-1. **Install the [signed APK](https://github.com/Lumynoid/lumynoid/releases/download/v0.7.1/lumynoid-v0.7.1.apk)** on an arm64 device running Android 10 or newer. Open it from Downloads and allow installation from that source if prompted. You don't need to download the Debian archive yourself.
+1. **Install the [signed APK](https://github.com/Lumynoid/lumynoid/releases/download/v0.7.2/lumynoid-v0.7.2.apk)** on an arm64 device running Android 10 or newer. Open it from Downloads and allow installation from that source if prompted. You don't need to download the Debian archive yourself.
 2. **Connect a model.** Open **AI providers**, select a provider, enter your API key, and choose a model. For web search and coding, choose one that supports tool calls. [See free API options](docs/usage.md#free-api-options).
 3. **Start a chat.** Try the prompt below. Review the proposed file operation, then tap **Offline preview** on the resulting file.
 
@@ -66,11 +66,11 @@
 
 ## Updates and verification
 
-Install a newer signed APK over the current app to update. Lumynoid does not update automatically. Compare the APK's SHA-256 checksum with the entry in [SHA256SUMS](https://github.com/Lumynoid/lumynoid/releases/download/v0.7.1/SHA256SUMS) for the same release. To check the signing certificate too, see [Verify the Android signing certificate](docs/usage.md#verify-the-android-signing-certificate).
+Install a newer signed APK over the current app to update. Lumynoid does not update automatically. Compare the APK's SHA-256 checksum with the entry in [SHA256SUMS](https://github.com/Lumynoid/lumynoid/releases/download/v0.7.2/SHA256SUMS) for the same release. To check the signing certificate too, see [Verify the Android signing certificate](docs/usage.md#verify-the-android-signing-certificate).
 
 ## Documentation
 
-The guides track `main`. For features in a specific APK, see its [release notes](https://github.com/Lumynoid/lumynoid/releases/tag/v0.7.1).
+The guides track `main`. For features in a specific APK, see its [release notes](https://github.com/Lumynoid/lumynoid/releases/tag/v0.7.2).
 
 - [Using Lumynoid](docs/usage.md) — free API options, providers, web search, projects, approvals, attachments, and APK verification
 - [Roadmap](docs/roadmap.md) — what the main releases added and what comes next
