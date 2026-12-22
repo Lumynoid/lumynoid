@@ -502,7 +502,7 @@ private fun ModelPickerSheet(
     val shown = if (searching) searchModels(providers, query) else providers.filter { it.id == tab }
     LumynoidBottomSheet(onDismiss) {
         val close = LocalCloseSheet.current
-        Column(Modifier.padding(bottom = 16.dp)) {
+        Column(Modifier.padding(bottom = 16.dp).selectableGroup()) {
             GroupLabel(stringResource(R.string.chat_model_picker_title), Modifier.padding(vertical = 8.dp))
             OnboardingField(
                 label = stringResource(R.string.chat_model_search),

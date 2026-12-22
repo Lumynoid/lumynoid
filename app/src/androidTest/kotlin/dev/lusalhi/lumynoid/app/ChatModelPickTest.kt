@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,16 +47,21 @@ class ChatModelPickTest {
         Unit
     }
 
+    /** Also after a failed test, so the next run starts without its chats and second provider. */
     @After
     fun close() = runBlocking {
         if (::activity.isInitialized) instrumentation.runOnMainSync { activity.finish() }
+        val chats = graph.data.conversations.observeAll().first().filter { it.title in TITLES }.map { it.id }
+        withTimeoutOrNull(WAIT) { graph.runner.pendingConversations.first { pending -> pending != null && chats.none { it in pending } } }
+        val left = chats.filterNot { graph.data.conversations.delete(it) }
         if (::picked.isInitialized) graph.providerAdmin.delete(picked.providerId)
+        assertEquals("Could not delete the chat fixtures.", emptyList<String>(), left)
     }
 
     @Test
     fun aPickStaysWithTheChatItWasMadeInWhenAnotherChatOpensRightAfter() = runBlocking {
-        val first = graph.data.conversations.create("Model pick: first")
-        val second = graph.data.conversations.create("Model pick: second")
+        val first = graph.data.conversations.create(FIRST)
+        val second = graph.data.conversations.create(SECOND)
         instrumentation.runOnMainSync {
             model.openConversation(first.id)
             // The pick reads the saved providers first, and that read cannot come back on the main thread before the next call.
@@ -65,8 +71,6 @@ class ChatModelPickTest {
         withTimeout(WAIT) { graph.data.conversations.observeAll().first { chats -> chats.any { it.pickedModel == picked } } }
         assertEquals(picked, graph.data.conversations.pickedModel(first.id))
         assertNull(graph.data.conversations.pickedModel(second.id))
-        assertTrue(graph.data.conversations.delete(first.id))
-        assertTrue(graph.data.conversations.delete(second.id))
     }
 
     @Test
@@ -79,7 +83,7 @@ class ChatModelPickTest {
         val attached = withTimeout(WAIT) { model.state.first { it.attachments.isNotEmpty() && !it.addingFiles } }.attachments.single()
         // The staged copy is gone, so the message is refused after its chat was created.
         assertTrue(File(attached.location).delete())
-        assertFalse(send(TITLE))
+        assertFalse(send(REFUSED))
         assertNull(chat().pickedModel)
 
         instrumentation.runOnMainSync {
@@ -90,14 +94,9 @@ class ChatModelPickTest {
         assertTrue(send("Second try"))
         assertEquals(picked, chat().pickedModel)
         assertEquals(picked, withTimeout(WAIT) { model.state.first { it.conversationId != null } }.activeModel)
-
-        withTimeout(WAIT) { graph.runner.pendingConversations.first { it?.contains(chat().id) == false } }
-        assertTrue(graph.data.conversations.delete(chat().id))
-        source.delete()
-        Unit
     }
 
-    private suspend fun chat() = graph.data.conversations.observeAll().first().single { it.title == TITLE }
+    private suspend fun chat() = graph.data.conversations.observeAll().first().single { it.title == REFUSED }
 
     private suspend fun send(text: String): Boolean {
         val accepted = CompletableDeferred<Boolean>()
@@ -117,7 +116,10 @@ class ChatModelPickTest {
 
     private companion object {
         const val FIXTURE_URL = "https://fixture.invalid/v1"
-        const val TITLE = "Model pick after a refusal"
+        const val FIRST = "Model pick: first"
+        const val SECOND = "Model pick: second"
+        const val REFUSED = "Model pick: refused"
+        val TITLES = setOf(FIRST, SECOND, REFUSED)
         const val WAIT = 30_000L
     }
 }

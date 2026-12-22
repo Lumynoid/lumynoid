@@ -185,8 +185,8 @@ internal fun modelPickerProviders(choices: List<ProviderSummary>): List<Provider
     choices.filter { it.models.isNotEmpty() }
 
 /**
- * The models of every provider whose name contains [query], in any case and without the spaces around it. Providers without a
- * match are left out.
+ * The models of every provider whose model ID contains [query], in any case and without the spaces around it. Provider names are
+ * not searched, and providers without a match are left out.
  */
 internal fun searchModels(providers: List<ProviderSummary>, query: String): List<ProviderSummary> {
     val needle = query.trim()
