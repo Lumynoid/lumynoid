@@ -570,7 +570,11 @@ private fun ProviderFormScreen(
                 onValueChange = { v -> onEdit { it.copy(baseUrl = v) } },
                 placeholder = stringResource(R.string.provider_base_url_hint),
                 mono = true,
-                errorText = if (form.showMissing && form.baseUrlMissing) stringResource(R.string.provider_missing_base_url) else null,
+                errorText = when {
+                    form.showMissing && form.baseUrlMissing -> stringResource(R.string.provider_missing_base_url)
+                    form.showMissing && form.baseUrlInvalid -> stringResource(R.string.provider_invalid_base_url)
+                    else -> null
+                },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = LumynoidShapes.card,
             )

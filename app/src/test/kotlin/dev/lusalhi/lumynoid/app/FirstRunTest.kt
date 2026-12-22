@@ -36,4 +36,15 @@ class FirstRunTest {
         assertTrue(form.modelMissing)
         assertTrue(form.canListModels)
     }
+
+    @Test fun aNonLoopbackHttpProviderIsNotCompleteOrListable() {
+        val form = firstRunForm().copy(
+            baseUrl = "http://provider.example/v1",
+            apiKey = "k",
+            model = "model",
+        )
+        assertTrue(form.baseUrlInvalid)
+        assertFalse(form.complete)
+        assertFalse(form.canListModels)
+    }
 }
