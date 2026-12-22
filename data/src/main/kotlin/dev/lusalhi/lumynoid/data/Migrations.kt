@@ -180,10 +180,15 @@ internal val MIGRATION_15_16 = Migration(15, 16) { connection ->
     connection.execSQL("ALTER TABLE `scheduled_task` ADD COLUMN `allow_shell` INTEGER NOT NULL DEFAULT 0")
 }
 
-/** v17 stores a model pick per chat. Chats from before have none and follow the app-wide default. */
+/**
+ * v17 stores a model pick per chat, and in each task the pick it was admitted with, so a task that waits for approval keeps its
+ * model after a restart (AD-22). Chats and tasks from before have none and follow the app-wide default.
+ */
 internal val MIGRATION_16_17 = Migration(16, 17) { connection ->
     connection.execSQL("ALTER TABLE `conversation` ADD COLUMN `model_provider_id` TEXT")
     connection.execSQL("ALTER TABLE `conversation` ADD COLUMN `model_id` TEXT")
+    connection.execSQL("ALTER TABLE `task` ADD COLUMN `model_provider_id` TEXT")
+    connection.execSQL("ALTER TABLE `task` ADD COLUMN `model_id` TEXT")
 }
 
 /**

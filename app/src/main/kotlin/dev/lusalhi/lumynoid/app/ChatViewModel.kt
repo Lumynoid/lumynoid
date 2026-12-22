@@ -185,6 +185,17 @@ internal fun modelPickerProviders(choices: List<ProviderSummary>): List<Provider
     choices.filter { it.models.isNotEmpty() }
 
 /**
+ * The models of every provider whose name contains [query], in any case and without the spaces around it. Providers without a
+ * match are left out.
+ */
+internal fun searchModels(providers: List<ProviderSummary>, query: String): List<ProviderSummary> {
+    val needle = query.trim()
+    return modelPickerProviders(
+        providers.map { provider -> provider.copy(models = provider.models.filter { it.contains(needle, ignoreCase = true) }) },
+    )
+}
+
+/**
  * Checks fresh provider data that [modelId] of [providerId] is still saved, so a provider or model deleted while the picker was
  * open is never picked for the chat. Returns false when it is gone or the read failed.
  */
@@ -514,37 +525,39 @@ class ChatViewModel internal constructor(
 
     /** Picks [modelId] of [providerId] for the open chat from the next message on. */
     fun selectModel(providerId: String, modelId: String) {
+        val chat = conversation.value
         viewModelScope.launch {
             if (!savedModelExists(graph.providerAdmin, providerId, modelId)) {
                 Toast.makeText(getApplication(), R.string.chat_model_select_failed, Toast.LENGTH_SHORT).show()
                 reloadModelChoices()
                 return@launch
             }
-            applyChatModel(ModelRef(providerId, modelId))
+            applyChatModel(chat, ModelRef(providerId, modelId))
         }
     }
 
     /** Makes the open chat follow the app-wide default model again. */
     fun useDefaultModel() {
-        viewModelScope.launch { applyChatModel(null) }
+        val chat = conversation.value
+        viewModelScope.launch { applyChatModel(chat, null) }
     }
 
-    private suspend fun applyChatModel(model: ModelRef?) {
-        var stored = true
-        conversationLock.withLock {
-            val current = conversation.value
-            val id = current.id
-            if (id == null) {
-                draftPicks.update { picks -> if (model == null) picks - current.composerKey else picks + (current.composerKey to model) }
-            } else {
-                stored = try {
-                    graph.data.conversations.setPickedModel(id, model)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false
-                }
+    /** Stores the pick for [chat], the one that was open when the user chose, also when another chat is open by now. */
+    private suspend fun applyChatModel(chat: ChatSelection, model: ModelRef?) {
+        val stored = conversationLock.withLock {
+            // A draft already has a saved chat when its first message was refused after the chat was created; the next send uses it.
+            val savedId = chat.savedId
+            val saved = try {
+                savedId == null || graph.data.conversations.setPickedModel(savedId, model)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
             }
+            if (saved && chat.id == null) {
+                draftPicks.update { picks -> if (model == null) picks - chat.composerKey else picks + (chat.composerKey to model) }
+            }
+            saved
         }
         if (!stored) Toast.makeText(getApplication(), R.string.chat_model_select_failed, Toast.LENGTH_SHORT).show()
         reloadModelChoices()

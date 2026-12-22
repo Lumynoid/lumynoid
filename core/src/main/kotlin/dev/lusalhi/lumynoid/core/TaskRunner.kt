@@ -113,7 +113,7 @@ class TaskRunner(
     private val spills: SpillPort? = null,
     /** The notes of projects (AD-35). Without it a project task has no notes and no `memory_update`. */
     private val projectMemory: ProjectMemoryPort? = null,
-    /** The model picked for a chat, or null when it follows the app-wide default. */
+    /** The model picked for a chat, or null when it follows the app-wide default. Throws when it cannot be read. */
     private val conversationModel: suspend (String) -> ModelRef? = { null },
     /** The goals of projects (AD-35). Without it there are no goals and no goal tools. */
     private val projectGoals: ProjectGoalPort? = null,
@@ -438,7 +438,7 @@ class TaskRunner(
                 round = openRound(own, call) ?: return Recovery.Interrupt
                 task = Task(
                     record.taskId, TaskRequest(record.origin, record.conversationId, message.text), limit, workspace, null,
-                    conversationModelOf(record.conversationId),
+                    record.model,
                 )
                 restoreCounters(task, own)
             }
@@ -592,7 +592,8 @@ class TaskRunner(
                 } else {
                     error("Conversation workspace unavailable")
                 }
-            val model = if (skill == null) conversationModelOf(request.conversationId) else null
+            // A failed read refuses the message: the default may be another provider than the one the user picked.
+            val model = if (skill == null) conversationModel(request.conversationId) else null
             val task = Task(ids.next(), request, limit, workspace, skill, model)
             synchronized(stateLock) {
                 tasks[task.taskId] = task
@@ -622,7 +623,7 @@ class TaskRunner(
                 currentCoroutineContext().ensureActive()
             }
             val kind = if (skill == null) TaskKind.CONVERSATION else TaskKind.SKILL_INSTALL
-            val created = events.createTask(task.taskId, request, now, task.context.workspaceId, limit, kind)
+            val created = events.createTask(task.taskId, request, now, task.context.workspaceId, limit, kind, task.model)
             if (!created) {
                 giveBack(task, placed)
                 discardPictures(task, pictures.values)
@@ -1827,15 +1828,6 @@ class TaskRunner(
         REFUSED_AS_TOO_LONG,
         FAILED,
         NOTHING_TO_COVER,
-    }
-
-    /** The model picked for exactly [conversationId], if any; a failed read falls back to the app-wide default. */
-    private suspend fun conversationModelOf(conversationId: String): ModelRef? = try {
-        conversationModel(conversationId)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        null
     }
 
     /** The window `W` compaction works with: the task's model or the default, lowered by what a refusal of this task showed (AD-30). */

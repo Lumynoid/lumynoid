@@ -50,6 +50,19 @@ class ModelPickerTest {
     }
 
     @Test
+    fun searchFindsModelsOfEveryProviderInAnyCaseAndLeavesOutTheRest() {
+        val claude = summary("p4", "Claude", "opus-large", "Mini-1")
+        val other = summary("p5", "Other", "gpt-MINI", "gpt-mini-2", "gpt-large")
+        val providers = listOf(claude, one, other)
+        val expected = listOf(claude.copy(models = listOf("Mini-1")), other.copy(models = listOf("gpt-MINI", "gpt-mini-2")))
+        assertEquals(expected, searchModels(providers, "mini"))
+        assertEquals(expected, searchModels(providers, "  MiNi "))
+        assertTrue(searchModels(providers, "no such model").isEmpty())
+        // The provider's own name is not searched.
+        assertTrue(searchModels(providers, "claude").isEmpty())
+    }
+
+    @Test
     fun aChatWithoutAPickFollowsTheDefaultModel() {
         val state = resolveChatModel(listOf(one, two), default, null)
         assertEquals(default, state.activeModel)

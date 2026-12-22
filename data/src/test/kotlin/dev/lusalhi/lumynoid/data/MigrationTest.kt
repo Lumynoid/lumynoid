@@ -523,9 +523,10 @@ class MigrationTest {
     }
 
     @Test
-    fun v17AddsAPickedModelPerChatWithoutChangingOldChats() = runTest {
+    fun v17AddsAPickedModelPerChatAndTaskWithoutChangingOldOnes() = runTest {
         helper.createDatabase(16).use { v16 ->
             v16.execSQL("INSERT INTO conversation (id, created_at, title, project_id, legacy_workspace_pending) VALUES ('c1', 1, 'T', NULL, 0)")
+            v16.execSQL("INSERT INTO task (id, conversation_id, workspace_id, origin, created_at, max_llm_calls, kind) VALUES ('t1', 'c1', NULL, 'user', 6, 256, 'conversation')")
         }
 
         helper.runMigrationsAndValidate(17, listOf(MIGRATION_16_17)).use { v17 ->
@@ -537,6 +538,11 @@ class MigrationTest {
             assertEquals(
                 listOf(listOf<String?>("p1", "m1")),
                 v17.rows("SELECT model_provider_id, model_id FROM conversation WHERE id = 'c1'"),
+            )
+            // A task that waited for approval before the update follows the default, as it did.
+            assertEquals(
+                listOf(listOf<String?>("t1", "256", "conversation", null, null)),
+                v17.rows("SELECT id, max_llm_calls, kind, model_provider_id, model_id FROM task"),
             )
         }
     }

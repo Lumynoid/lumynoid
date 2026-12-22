@@ -33,6 +33,7 @@ private class RestartRow(
     val workspaceId: String?,
     val maxLlmCalls: Int?,
     val kind: TaskKind?,
+    val model: ModelRef? = null,
 )
 
 /** A log that keeps what a phone keeps: JSON events and the task rows, across any number of runners (AD-4, AD-19). */
@@ -55,10 +56,11 @@ private class RestartLog : EventRepository {
         workspaceId: String?,
         maxLlmCalls: Int?,
         kind: TaskKind?,
+        model: ModelRef?,
     ): Boolean {
         rows[taskId] = RestartRow(
             request.conversationId, request.origin, workspaceId,
-            maxLlmCalls.takeIf { storesRowDetails }, kind.takeIf { storesRowDetails },
+            maxLlmCalls.takeIf { storesRowDetails }, kind.takeIf { storesRowDetails }, model,
         )
         return true
     }
@@ -78,7 +80,7 @@ private class RestartLog : EventRepository {
         if (last != null && !last.needsRecovery) {
             null
         } else {
-            UnfinishedTask(taskId, row.conversationId, row.origin, row.workspaceId, row.maxLlmCalls, row.kind)
+            UnfinishedTask(taskId, row.conversationId, row.origin, row.workspaceId, row.maxLlmCalls, row.kind, row.model)
         }
     }
 
@@ -188,6 +190,10 @@ private class RestartPhone(private val test: TestScope) {
     /** From this many requests on, the model's reply is a malformed tool call. */
     var malformedFrom = Int.MAX_VALUE
     val limitsSeen = mutableListOf<Map<ModelRef, Int>>()
+
+    /** The model picked per chat, and the model each request was for. */
+    val picks = mutableMapOf<String, ModelRef>()
+    val targets = mutableListOf<ModelRef?>()
     val workspaces = mutableMapOf<String, ConversationWorkspace>(CONVERSATION to ConversationWorkspace.Project("ws-1", "proj-1"))
     private var job: Job? = null
     private var starts = 0
@@ -215,6 +221,7 @@ private class RestartPhone(private val test: TestScope) {
 
                 override fun stream(request: ContextRequest): Flow<LlmChunk> {
                     limitsSeen += request.taskLimits
+                    targets += request.target
                     return request.fit()?.let(::stream) ?: flowOf(LlmChunk.Failed(LlmError.ContextLimitExceeded))
                 }
             },
@@ -232,6 +239,7 @@ private class RestartPhone(private val test: TestScope) {
             attachmentBlobs = blobs,
             projectMemory = memory,
             storedSchedule = schedules::get,
+            conversationModel = { picks[it] },
         )
     }
 
@@ -340,6 +348,30 @@ class ApprovalRestoreTest {
         assertEquals(listOf(listOf<Byte>(1, 2, 3)), user.images.map { it.data.toList() })
         assertTrue("- attachments/photo.jpg (image/jpeg, 1000 bytes)" in user.content, user.content)
         assertEquals(listOf("blob-1"), store.reads.distinct())
+    }
+
+    // A pick made while the card waits applies from the next message, also when the app restarts in between (AD-22).
+    @Test
+    fun aRestoredApprovalGoesOnWithTheModelItsMessageWasSentWith() = runTest {
+        for (admitted in listOf(ModelRef("p1", "m1"), null)) {
+            val changed = ModelRef("p2", "m2")
+            val phone = RestartPhone(this).apply { script = listOf(listOf(RestartPhone.exec("ls"))) }
+            if (admitted != null) phone.picks[CONVERSATION] = admitted
+            phone.start().submit(request)
+            runCurrent()
+
+            phone.picks[CONVERSATION] = changed
+            val runner = phone.start()
+            runCurrent()
+            assertTrue(runner.resolve(runner.card().event.approval.id, ApprovalDecision.APPROVE))
+            runCurrent()
+            assertEquals(listOf(admitted, admitted), phone.targets)
+
+            runner.submit(request)
+            runCurrent()
+            assertEquals(changed, phone.targets.last())
+            phone.kill()
+        }
     }
 
     // The same card, the same choices; the call runs once, then the rest of its reply, then the model goes on (AD-22).

@@ -1972,12 +1972,13 @@ class PersistenceTest {
     }
 
     @Test
-    fun theTaskRowKeepsItsLimitAndKindAndWorkspaceAcrossARestart() = runTest {
+    fun theTaskRowKeepsItsLimitAndKindAndWorkspaceAndModelAcrossARestart() = runTest {
+        val model = ModelRef("p1", "m1")
         val file = folder.newFile("lumynoid.db")
         val first = open(file)
         val chat = conversationPort(first.dao()).create("Chat")
         val events = repository(first.dao())
-        assertTrue(events.createTask("conversation", TaskRequest(Origin.User, chat.id, "a"), 1L, "ws-1", 256, TaskKind.CONVERSATION))
+        assertTrue(events.createTask("conversation", TaskRequest(Origin.User, chat.id, "a"), 1L, "ws-1", 256, TaskKind.CONVERSATION, model))
         assertTrue(events.createTask("install", TaskRequest(Origin.User, chat.id, ""), 2L, null, 0, TaskKind.SKILL_INSTALL))
         // A task row of the version before: nothing stored.
         assertTrue(events.createTask("old", TaskRequest(Origin.User, chat.id, "c"), 3L, null))
@@ -1987,7 +1988,7 @@ class PersistenceTest {
         try {
             assertEquals(
                 mapOf(
-                    "conversation" to UnfinishedTask("conversation", chat.id, Origin.User, "ws-1", 256, TaskKind.CONVERSATION),
+                    "conversation" to UnfinishedTask("conversation", chat.id, Origin.User, "ws-1", 256, TaskKind.CONVERSATION, model),
                     "install" to UnfinishedTask("install", chat.id, Origin.User, null, 0, TaskKind.SKILL_INSTALL),
                     "old" to UnfinishedTask("old", chat.id, Origin.User, null, null, null),
                 ),

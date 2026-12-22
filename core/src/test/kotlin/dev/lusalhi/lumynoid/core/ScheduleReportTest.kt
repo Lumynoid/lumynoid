@@ -25,7 +25,7 @@ private class ReportLog : EventRepository {
     val state = MutableStateFlow<List<TaskEvent>>(emptyList())
     var failHistory = false
     var failReports = false
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?) = true
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?) = true
     override suspend fun append(conversationId: String, event: TaskEvent) {
         if (failReports && event is TaskEvent.ScheduleReported) throw IOException("write failed")
         state.value = state.value + event

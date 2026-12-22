@@ -45,6 +45,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -497,15 +499,7 @@ private fun ModelPickerSheet(
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     LaunchedEffect(providers) { if (providers.none { it.id == tab }) tab = providers.first().id }
     val searching = query.isNotBlank()
-    val needle = query.trim()
-    val shown = if (searching) {
-        providers.mapNotNull { provider ->
-            val models = provider.models.filter { it.contains(needle, ignoreCase = true) }
-            if (models.isEmpty()) null else provider.copy(models = models)
-        }
-    } else {
-        providers.filter { it.id == tab }
-    }
+    val shown = if (searching) searchModels(providers, query) else providers.filter { it.id == tab }
     LumynoidBottomSheet(onDismiss) {
         val close = LocalCloseSheet.current
         Column(Modifier.padding(bottom = 16.dp)) {
@@ -526,7 +520,7 @@ private fun ModelPickerSheet(
                 )
                 if (providers.size > 1) {
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp).horizontalScroll(rememberScrollState()),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp).horizontalScroll(rememberScrollState()).selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         providers.forEach { provider ->
@@ -536,7 +530,7 @@ private fun ModelPickerSheet(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(if (on) colors.fillStrong else Color.Transparent)
-                                    .clickable(role = Role.Tab) { tab = provider.id }
+                                    .selectable(selected = on, role = Role.Tab) { tab = provider.id }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (on) colors.text else colors.text2,
@@ -560,10 +554,10 @@ private fun ModelPickerSheet(
                     GroupLabel(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp))
                 }
                 provider.models.forEach { modelId ->
-                    val selected = activeModel?.providerId == provider.id && activeModel.modelId == modelId
                     PickerRow(
                         title = modelId,
-                        selected = selected,
+                        // Only a pick of this chat is checked, so a chat on Default can still be tied to today's default model.
+                        selected = pickedModel == ModelRef(provider.id, modelId),
                         mono = true,
                         onClick = { close { onChoose(provider.id, modelId) } },
                     )
@@ -586,7 +580,7 @@ private fun PickerRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = !selected, role = Role.Button, onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -602,10 +596,7 @@ private fun PickerRow(
             }
         }
         if (selected) {
-            LucideIcon(
-                R.drawable.ic_lucide_check, contentDescription = stringResource(R.string.schedule_selected),
-                size = 18.dp, tint = colors.signal,
-            )
+            LucideIcon(R.drawable.ic_lucide_check, contentDescription = null, size = 18.dp, tint = colors.signal)
         }
     }
 }

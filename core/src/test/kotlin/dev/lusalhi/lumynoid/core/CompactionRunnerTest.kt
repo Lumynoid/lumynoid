@@ -33,7 +33,7 @@ private class CompactionLog : EventRepository {
     val state = MutableStateFlow<List<String>>(emptyList())
     var frozen = false
 
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
         rows[taskId] = Row(request, workspaceId, maxLlmCalls, kind)
         return true
     }

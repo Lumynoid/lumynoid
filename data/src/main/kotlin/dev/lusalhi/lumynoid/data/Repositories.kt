@@ -71,6 +71,7 @@ internal class RoomEventRepository(
         workspaceId: String?,
         maxLlmCalls: Int?,
         kind: TaskKind?,
+        model: ModelRef?,
     ): Boolean {
         return when (
             dao.createTaskAtomically(
@@ -82,6 +83,8 @@ internal class RoomEventRepository(
                 runKey = request.runKey,
                 maxLlmCalls = maxLlmCalls,
                 kind = kind?.wireName,
+                modelProviderId = model?.providerId,
+                modelId = model?.modelId,
             )
         ) {
             LumynoidDao.TASK_INSERTED -> true
@@ -209,6 +212,7 @@ internal class RoomEventRepository(
             }.getOrDefault(Origin.User)
             UnfinishedTask(
                 row.taskId, row.conversationId, origin, row.workspaceId, row.maxLlmCalls, TaskKind.fromWireName(row.kind),
+                modelRefOrNull(row.modelProviderId, row.modelId),
             )
         }
 
@@ -397,6 +401,10 @@ internal class RoomProjectPort(
     }
 }
 
+/** The provider and model of two nullable columns: a model only when both are set. */
+private fun modelRefOrNull(providerId: String?, modelId: String?): ModelRef? =
+    if (providerId != null && modelId != null) ModelRef(providerId, modelId) else null
+
 internal class RoomConversationPort(
     private val dao: LumynoidDao,
     private val ids: IdGenerator,
@@ -469,9 +477,8 @@ internal class RoomConversationPort(
     override suspend fun setPickedModel(id: String, model: ModelRef?): Boolean =
         dao.setPickedModel(id, model?.providerId, model?.modelId) > 0
 
-    override suspend fun pickedModel(id: String): ModelRef? = dao.pickedModel(id)?.let { row ->
-        if (row.providerId != null && row.modelId != null) ModelRef(row.providerId, row.modelId) else null
-    }
+    override suspend fun pickedModel(id: String): ModelRef? =
+        dao.pickedModel(id)?.let { row -> modelRefOrNull(row.providerId, row.modelId) }
 
     /**
      * Removes only chat-owned data. Shared project workspaces and unadopted legacy files are not
@@ -559,7 +566,7 @@ internal class RoomConversationPort(
 
     private fun ConversationRow.toConversation() = Conversation(
         id, title, createdAt, lastActivityAt, projectId,
-        pickedModel = if (modelProviderId != null && modelId != null) ModelRef(modelProviderId, modelId) else null,
+        pickedModel = modelRefOrNull(modelProviderId, modelId),
     )
 }
 

@@ -6,6 +6,7 @@ import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmPort
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.PendingApproval
 import dev.lusalhi.lumynoid.core.RiskAssessment
@@ -55,7 +56,7 @@ class ApprovalRestoreNavigationTest {
             TaskEvent.ApprovalRequested("ev-1", "task-1", 4L, ToolApproval("apr-1", call, RiskAssessment.DESTRUCTIVE, expiresAt)),
         )
 
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?) = true
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?) = true
         override suspend fun append(conversationId: String, event: TaskEvent) { log += event }
         override fun observe(conversationId: String): Flow<List<TaskEvent>> = flowOf(log.toList())
         override suspend fun history(conversationId: String): List<TaskEvent> = log.toList()

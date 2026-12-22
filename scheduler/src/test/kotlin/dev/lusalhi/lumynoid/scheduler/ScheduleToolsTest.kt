@@ -185,7 +185,7 @@ class ScheduleToolsTest {
         private val flows = linkedMapOf<String, MutableStateFlow<List<TaskEvent>>>()
         private val runKeys = mutableSetOf<String>()
 
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
             val key = request.runKey
             if (key != null && !runKeys.add(key)) return false
             flows.getOrPut(request.conversationId) { MutableStateFlow(emptyList()) }

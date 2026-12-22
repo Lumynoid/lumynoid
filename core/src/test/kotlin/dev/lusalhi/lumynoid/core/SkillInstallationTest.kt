@@ -1034,7 +1034,7 @@ class SkillInstallationTest {
         var nextId = 0
         var beforeAppend: (TaskEvent) -> Unit = {}
 
-        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+        override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
             conversations[taskId] = request.conversationId
             rows[taskId] = Row(workspaceId, maxLlmCalls, kind)
             return true

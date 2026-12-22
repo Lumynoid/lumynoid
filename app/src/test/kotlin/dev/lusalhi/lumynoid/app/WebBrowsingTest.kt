@@ -20,6 +20,7 @@ import dev.lusalhi.lumynoid.core.ConversationWorkspace
 import dev.lusalhi.lumynoid.core.EventRepository
 import dev.lusalhi.lumynoid.core.LlmChunk
 import dev.lusalhi.lumynoid.core.LlmPort
+import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.RiskAssessment
 import dev.lusalhi.lumynoid.core.TaskEvent
@@ -403,7 +404,7 @@ class WebBrowsingTest {
 
 internal class MemoryWebEvents : EventRepository {
     private val state = MutableStateFlow<List<TaskEvent>>(emptyList())
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?) = true
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?) = true
     override suspend fun append(conversationId: String, event: TaskEvent) { state.value = state.value + event }
     override fun observe(conversationId: String) = state
     override suspend fun history(conversationId: String) = state.value

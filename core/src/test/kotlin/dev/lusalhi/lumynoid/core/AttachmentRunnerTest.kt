@@ -32,7 +32,7 @@ private class FailingLog : EventRepository {
     /** The message is stored and then the write reports a failure, as a cancelled write that had already committed would. */
     var failMessageAfterStoring = false
 
-    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+    override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
         if (createFails) error("task row failed")
         if (!createResult) return false
         conversations[taskId] = request.conversationId
@@ -216,7 +216,7 @@ class AttachmentRunnerTest {
         }
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val slow = object : EventRepository by log {
-            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?): Boolean {
+            override suspend fun createTask(taskId: String, request: TaskRequest, at: Long, workspaceId: String?, maxLlmCalls: Int?, kind: TaskKind?, model: ModelRef?): Boolean {
                 gate.await()
                 return log.createTask(taskId, request, at, workspaceId, maxLlmCalls, kind)
             }

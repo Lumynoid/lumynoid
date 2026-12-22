@@ -102,6 +102,9 @@ internal data class TaskEntity(
     @ColumnInfo(name = "max_llm_calls") val maxLlmCalls: Int? = null,
     /** [dev.lusalhi.lumynoid.core.TaskKind.wireName]; null for a row from before it was stored (AD-22). */
     val kind: String? = null,
+    /** The provider and model picked for the chat when the task was created; both null for a task that follows the app-wide default. */
+    @ColumnInfo(name = "model_provider_id") val modelProviderId: String? = null,
+    @ColumnInfo(name = "model_id") val modelId: String? = null,
 )
 
 @Entity(
@@ -150,6 +153,8 @@ internal data class TaskLastEventRow(
     val origin: String,
     @ColumnInfo(name = "max_llm_calls") val maxLlmCalls: Int?,
     val kind: String?,
+    @ColumnInfo(name = "model_provider_id") val modelProviderId: String?,
+    @ColumnInfo(name = "model_id") val modelId: String?,
     @ColumnInfo(name = "last_payload") val lastPayload: String?,
 )
 

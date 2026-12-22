@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 17,
-    "identityHash": "df7239af8b4b289409887e7d43860be7",
+    "identityHash": "21c924141d6bff76ee68b153d1685d56",
     "entities": [
       {
         "tableName": "conversation",
@@ -174,7 +174,7 @@
       },
       {
         "tableName": "task",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `conversation_id` TEXT NOT NULL, `workspace_id` TEXT, `origin` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `run_key` TEXT, `max_llm_calls` INTEGER, `kind` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `conversation_id` TEXT NOT NULL, `workspace_id` TEXT, `origin` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `run_key` TEXT, `max_llm_calls` INTEGER, `kind` TEXT, `model_provider_id` TEXT, `model_id` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -218,6 +218,16 @@
           {
             "fieldPath": "kind",
             "columnName": "kind",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "modelProviderId",
+            "columnName": "model_provider_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "modelId",
+            "columnName": "model_id",
             "affinity": "TEXT"
           }
         ],
@@ -654,7 +664,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'df7239af8b4b289409887e7d43860be7')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '21c924141d6bff76ee68b153d1685d56')"
     ]
   }
 }
