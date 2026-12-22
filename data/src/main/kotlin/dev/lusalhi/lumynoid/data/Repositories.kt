@@ -280,6 +280,12 @@ internal class RoomProjectPort(
 
     override fun observeAll(): Flow<List<Project>> = dao.observeProjects().map { rows -> rows.map { it.toProject() } }
 
+    override suspend fun rename(id: String, name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        return dao.setProjectName(id, clean) > 0
+    }
+
     override suspend fun saveInstructions(id: String, instructions: String): Boolean {
         if (instructions.codePointCount(0, instructions.length) > ProjectPort.MAX_INSTRUCTION_CODE_POINTS) return false
         return dao.setProjectInstructions(id, instructions) > 0

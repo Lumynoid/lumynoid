@@ -117,6 +117,7 @@
     <string name="project_untitled">Untitled Project</string>
     <string name="project_new_help">Chats in a project share its files and instructions. Each chat keeps its own history and action log. Linux packages are shared by all chats and projects.</string>
     <string name="project_name">Project name</string>
+    <string name="project_rename_title">Rename project</string>
     <string name="project_create">Create</string>
     <string name="project_create_failed">Could not create the project.</string>
     <string name="project_new_conversation">New Conversation</string>

@@ -1222,6 +1222,10 @@ class ChatViewModel internal constructor(
         viewModelScope.launch { graph.data.conversations.rename(id, title) }
     }
 
+    fun renameProject(id: String, name: String) {
+        viewModelScope.launch { graph.data.projects.rename(id, name) }
+    }
+
     /** A deleted chat or project leaves no web data of a local server preview. Off the caller's path; its result is ignored. */
     private fun forgetServerPreviewData() {
         viewModelScope.launch { ServerPreviewData(getApplication(), io = graph.io).afterDelete() }

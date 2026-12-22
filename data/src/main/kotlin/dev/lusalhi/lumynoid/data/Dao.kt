@@ -150,6 +150,9 @@ internal interface LumynoidDao {
         return updateGoal(id, expectedStatus, expectedRound, status, round, cause, reason, countFromRound) == 1
     }
 
+    @Query("UPDATE project SET name = :name WHERE id = :id AND deleting = 0")
+    suspend fun setProjectName(id: String, name: String): Int
+
     @Query("UPDATE project SET instructions = :instructions WHERE id = :id AND deleting = 0")
     suspend fun setProjectInstructions(id: String, instructions: String): Int
 

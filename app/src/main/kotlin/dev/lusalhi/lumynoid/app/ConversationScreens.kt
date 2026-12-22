@@ -94,6 +94,7 @@ internal fun ConversationsScreen(
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onCreateProject: (String) -> Unit,
+    onRenameProject: (String, String) -> Unit,
     onDeleteProject: (String) -> Unit,
     onSchedules: () -> Unit,
     onSettings: () -> Unit,
@@ -112,6 +113,7 @@ internal fun ConversationsScreen(
     var projectActions by remember { mutableStateOf<Project?>(null) }
     var renaming by remember { mutableStateOf<Conversation?>(null) }
     var deletingId by remember { mutableStateOf<String?>(null) }
+    var renamingProjectId by remember { mutableStateOf<String?>(null) }
     var deletingProjectId by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
 
@@ -269,8 +271,20 @@ internal fun ConversationsScreen(
             deleteLabel = stringResource(R.string.project_delete),
             deleteEnabled = canDelete,
             deleteHint = if (canDelete) null else stringResource(R.string.project_delete_busy),
-            onRename = null,
+            onRename = { projectActions = null; renamingProjectId = project.id },
             onDelete = { projectActions = null; deletingProjectId = project.id },
+        )
+    }
+    renamingProjectId?.let { id -> projects.firstOrNull { it.id == id && !it.deleting } }?.let { project ->
+        NameSheet(
+            icon = R.drawable.ic_lucide_pencil,
+            title = stringResource(R.string.project_rename_title),
+            helper = null,
+            label = stringResource(R.string.project_name),
+            confirm = stringResource(R.string.conversation_save),
+            initial = project.name,
+            onConfirm = { onRenameProject(project.id, it); renamingProjectId = null },
+            onDismiss = { renamingProjectId = null },
         )
     }
     deletingProjectId?.let { id -> projects.firstOrNull { it.id == id && !it.deleting } }?.let { project ->

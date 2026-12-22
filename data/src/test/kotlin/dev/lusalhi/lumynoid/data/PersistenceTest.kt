@@ -606,6 +606,36 @@ class PersistenceTest {
     }
 
     @Test
+    fun projectRenameSavesTheTrimmedNameAndKeepsTheOldOneWhenBlank() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val projects = projectPort(db.dao())
+        val project = assertNotNull(projects.create("Old"))
+        val other = assertNotNull(projects.create("Other"))
+        assertTrue(projects.saveInstructions(project.id, "Rules"))
+
+        assertFalse(projects.rename(project.id, "   "))
+        assertFalse(projects.rename("no-such-project", "New"))
+        assertEquals(listOf(project.copy(instructions = "Rules"), other), projects.observeAll().first())
+
+        // Only the name changes: the workspace and the instructions stay, and so does the other project.
+        assertTrue(projects.rename(project.id, "  New name "))
+        assertEquals(listOf(project.copy(name = "New name", instructions = "Rules"), other), projects.observeAll().first())
+        db.close()
+    }
+
+    @Test
+    fun aProjectBeingDeletedKeepsItsName() = runTest {
+        val db = open(folder.newFile("lumynoid.db"))
+        val projects = projectPort(db.dao())
+        val project = assertNotNull(projects.create("Doomed"))
+        db.dao().markProjectDeleting(project.id)
+
+        assertFalse(projects.rename(project.id, "New name"))
+        assertEquals(listOf(project.copy(deleting = true)), projects.observeAll().first())
+        db.close()
+    }
+
+    @Test
     fun deleteRemovesTheConversationItsTasksAndEventsAndLeavesOthersIntact() = runTest {
         val db = open(folder.newFile("lumynoid.db"))
         val port = conversationPort(db.dao())

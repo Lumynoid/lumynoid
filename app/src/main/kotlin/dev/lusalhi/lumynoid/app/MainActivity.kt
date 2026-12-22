@@ -384,6 +384,7 @@ internal fun Screens(
                         onRename = viewModel::renameConversation,
                         onDelete = viewModel::deleteConversation,
                         onCreateProject = viewModel::createProject,
+                        onRenameProject = viewModel::renameProject,
                         onDeleteProject = viewModel::deleteProject,
                         onSchedules = viewModel::openSchedules,
                         onSettings = viewModel::openSettings,
