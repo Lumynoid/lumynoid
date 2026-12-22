@@ -455,6 +455,9 @@ interface ProjectPort : ProjectRulePort, ProjectGoalPort {
     /** Returns null for a blank name. */
     suspend fun create(name: String): Project?
     fun observeAll(): Flow<List<Project>>
+
+    /** Returns false and keeps the old name when [name] is blank or the project is being deleted. */
+    suspend fun rename(id: String, name: String): Boolean
     suspend fun saveInstructions(id: String, instructions: String): Boolean
 
     /**
