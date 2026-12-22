@@ -158,8 +158,8 @@ internal class ReplayEngine(
             done.failureReason?.name?.let { reason ->
                 if (reason == "BUDGET_EXHAUSTED") limitHit = true
                 if (reason !in PROVIDER_REASONS) return row(ReplayStatus.FAIL, "stopped: $reason")
-                // With one provider and no backup the router ends as route exhausted; its block says why the provider was given up.
-                val why = router.state.value.blocks[provider.id]?.reason?.name
+                // Without a backup the failure is the refusal itself; the model's block can still say more.
+                val why = router.state.value.blocks.entries.firstOrNull { it.key.providerId == provider.id }?.value?.reason?.name
                 return row(ReplayStatus.ERROR, if (why == null || why == reason) reason else "$reason ($why)")
             }
             if (done.cancelled) return row(ReplayStatus.FAIL, "stopped: cancelled")

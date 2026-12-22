@@ -307,7 +307,7 @@ private fun ActiveProviderCard(
             }
         }
         if (quota != null) QuotaRow(quota)
-        ProviderStatus(provider.id, router, MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal, color = colors.text3))
+        ProviderStatus(provider.id, modelId, router, MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal, color = colors.text3))
     }
 }
 
@@ -355,7 +355,7 @@ private fun ProviderRow(
                     modelId ?: provider.baseUrl,
                     style = LumynoidTheme.mono, color = colors.text3, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                ProviderStatus(provider.id, router, MaterialTheme.typography.bodySmall.copy(color = colors.text2))
+                ProviderStatus(provider.id, modelId, router, MaterialTheme.typography.bodySmall.copy(color = colors.text2))
             }
             LucideIcon(R.drawable.ic_lucide_chevron_right, contentDescription = null, size = 18.dp, tint = colors.text3)
         }
@@ -921,7 +921,7 @@ internal fun LlmError.reasonRes(): Int = when (this) {
     LlmError.ContextLimitExceeded, is LlmError.ContextOverflow -> R.string.error_context_limit_exceeded
     LlmError.Server, LlmError.ToolsUnsupported, LlmError.ToolChoiceUnsupported, LlmError.MalformedToolCall,
     LlmError.ImagesUnsupported, is LlmError.ImagesRejected,
-    LlmError.RouteExhausted, LlmError.BudgetExhausted -> R.string.provider_reason_server
+    is LlmError.RouteExhausted, LlmError.BudgetExhausted -> R.string.provider_reason_server
 }
 
 internal const val MAX_SUGGESTIONS = 6

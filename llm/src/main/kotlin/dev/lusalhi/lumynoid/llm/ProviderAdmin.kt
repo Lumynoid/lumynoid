@@ -125,10 +125,7 @@ class ProviderAdmin(
         val endpoint = url.trimEnd('/')
         val connectionChanged = existing != null && (!existing.matchesEndpoint(endpoint, draft.kind) || oldKey != key)
         val model = draft.model.trim()
-        val catalog = (draft.catalog as? LoadedCatalog)?.takeIf {
-            it.providerId == existing?.id && isCurrentCatalog(existing?.id, it.stamp) &&
-                it.endpoint == endpoint && it.kind == draft.kind && MessageDigest.isEqual(it.keyDigest, keyDigest(key))
-        }
+        val catalog = draft.catalog.ifCurrent(existing?.id, endpoint, draft.kind, key)
         val config = ProviderConfig(
             id, nameFor(draft, existing, url, id), draft.presetId, url, ref, draft.kind,
             backupRank = existing?.backupRank,
@@ -143,13 +140,7 @@ class ProviderAdmin(
         configs.save(config)
         if (!connectionChanged && existing != config) router.invalidate(id)
         if (connectionChanged && catalog != null) refreshModels(id, catalog.entries)
-        val entry = catalog?.entries?.firstOrNull { it.id == model }
-        configs.saveModel(
-            ModelProfile(
-                id, model, entry?.supportsTools, entry?.contextLimit,
-                supportsImages = entry?.supportsImages, maxOutputTokens = entry?.maxOutputTokens,
-            ),
-        )
+        configs.saveModel(catalog.profileOf(id, model))
         // Preserve the active choice when editing any other provider, unless explicitly setting it active.
         if (draft.makeActive || active == null || active.providerId == id) setActive(active, ActiveModel(id, model))
         ProviderSaveResult.SAVED
@@ -177,6 +168,43 @@ class ProviderAdmin(
             }
             LoadedCatalog(result.entries, providerId, sent.stamp, endpoint, draft.kind, keyDigest(sent.key))
         }
+    }
+
+    override suspend fun listModels(providerId: String): ModelListResult {
+        val saved = router.configurationLock.withLock { configs.provider(providerId) } ?: return ModelListResult.Unavailable(null)
+        return listModels(ProviderDraft(saved.id, saved.presetId, saved.name, saved.baseUrl, apiKey = "", model = "", kind = saved.kind))
+    }
+
+    override suspend fun addModel(providerId: String, modelId: String, catalog: ModelListResult.Models): Boolean =
+        router.configurationLock.withLock {
+            val provider = configs.provider(providerId) ?: return@withLock false
+            // Saving again would move it to the end of the saved models, and the last one is what "Use for chat" takes.
+            if (configs.model(providerId, modelId) == null) {
+                val current = secrets.get(provider.apiKey)
+                    ?.let { key -> catalog.ifCurrent(providerId, provider.baseUrl.trimEnd('/'), provider.kind, key) }
+                configs.saveModel(current.profileOf(providerId, modelId))
+            }
+            true
+        }
+
+    /** This catalog when it was loaded over exactly this connection and nothing replaced it since; null otherwise. */
+    private fun ModelListResult.Models?.ifCurrent(
+        providerId: String?,
+        endpoint: String,
+        kind: ProviderKind,
+        key: String,
+    ): LoadedCatalog? = (this as? LoadedCatalog)?.takeIf {
+        it.providerId == providerId && isCurrentCatalog(providerId, it.stamp) &&
+            it.endpoint == endpoint && it.kind == kind && MessageDigest.isEqual(it.keyDigest, keyDigest(key))
+    }
+
+    /** The row to save for [modelId], with what this catalog says about it, if anything. */
+    private fun LoadedCatalog?.profileOf(providerId: String, modelId: String): ModelProfile {
+        val entry = this?.entries?.firstOrNull { it.id == modelId }
+        return ModelProfile(
+            providerId, modelId, entry?.supportsTools, entry?.contextLimit,
+            supportsImages = entry?.supportsImages, maxOutputTokens = entry?.maxOutputTokens,
+        )
     }
 
     private fun isCurrentCatalog(providerId: String?, stamp: CatalogStamp): Boolean =

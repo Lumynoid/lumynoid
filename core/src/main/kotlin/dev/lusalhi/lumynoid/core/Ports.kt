@@ -216,6 +216,15 @@ interface ProviderAdminPort {
 
     suspend fun listModels(draft: ProviderDraft): ModelListResult
 
+    /** Asks a saved provider for its full model list, with its stored key. Unavailable when the provider is gone. */
+    suspend fun listModels(providerId: String): ModelListResult
+
+    /**
+     * Adds [modelId] to the saved models of [providerId] with what [catalog], the list that offered it, says about it. The
+     * app-wide choice and the backups stay. A model that is already saved is left as it is; returns false when the provider is gone.
+     */
+    suspend fun addModel(providerId: String, modelId: String, catalog: ModelListResult.Models): Boolean
+
     /** Refreshes quota for a saved provider when supported; observations are published by the router. */
     suspend fun fetchQuota(providerId: String)
 

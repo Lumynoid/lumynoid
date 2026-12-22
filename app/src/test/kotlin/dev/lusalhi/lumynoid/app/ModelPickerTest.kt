@@ -36,6 +36,8 @@ class ModelPickerTest {
         override suspend fun select(providerId: String, modelId: String) = error("unused")
         override suspend fun save(draft: ProviderDraft): ProviderSaveResult = error("unused")
         override suspend fun listModels(draft: ProviderDraft): ModelListResult = error("unused")
+        override suspend fun listModels(providerId: String): ModelListResult = error("unused")
+        override suspend fun addModel(providerId: String, modelId: String, catalog: ModelListResult.Models): Boolean = error("unused")
         override suspend fun fetchQuota(providerId: String) = error("unused")
         override suspend fun testConnection(draft: ProviderDraft): ConnectionTestResult = error("unused")
         override suspend fun setBackups(backups: List<BackupModel>) = error("unused")
@@ -47,19 +49,6 @@ class ModelPickerTest {
     fun pickerListsOnlyProvidersWithASavedModel() {
         assertEquals(listOf(one, two), modelPickerProviders(listOf(one, empty, two)))
         assertTrue(modelPickerProviders(emptyList()).isEmpty())
-    }
-
-    @Test
-    fun searchFindsModelsOfEveryProviderInAnyCaseAndLeavesOutTheRest() {
-        val claude = summary("p4", "Claude", "opus-large", "Mini-1")
-        val other = summary("p5", "Other", "gpt-MINI", "gpt-mini-2", "gpt-large")
-        val providers = listOf(claude, one, other)
-        val expected = listOf(claude.copy(models = listOf("Mini-1")), other.copy(models = listOf("gpt-MINI", "gpt-mini-2")))
-        assertEquals(expected, searchModels(providers, "mini"))
-        assertEquals(expected, searchModels(providers, "  MiNi "))
-        assertTrue(searchModels(providers, "no such model").isEmpty())
-        // The provider's own name is not searched.
-        assertTrue(searchModels(providers, "claude").isEmpty())
     }
 
     @Test

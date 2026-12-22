@@ -659,7 +659,7 @@ class ReplayHarnessTest {
     @Test
     fun aProviderFailureIsAnErrorRowWithItsReasonAndOtherTasksGoOn() {
         val unauthorized = failingRun { _, _ -> HttpStatusCode.Unauthorized to """{"error":{"message":"bad key"}}""" }
-        assertTrue(unauthorized.all { it.reason == "ROUTE_EXHAUSTED (AUTH_FAILED)" })
+        assertTrue(unauthorized.all { it.reason == "AUTH_FAILED" })
         val limited = failingRun { _, _ -> HttpStatusCode.TooManyRequests to """{"error":{"message":"slow down"}}""" }
         assertTrue(limited.joinToString { it.reason.orEmpty() }, limited.all { it.reason!!.contains("RATE_LIMITED") })
         val down = failingRun { _, _ -> HttpStatusCode.ServiceUnavailable to "unavailable" }

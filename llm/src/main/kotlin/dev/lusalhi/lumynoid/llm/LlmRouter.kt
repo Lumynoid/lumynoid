@@ -32,18 +32,28 @@ import java.util.concurrent.TimeUnit
 
 data class ProviderBlock(
     val reason: ProviderSwitchReason,
-    /** Null means blocked until the configuration changes or the process restarts. */
+    /** Null means no known end: it holds until the configuration changes or the process restarts, and only while there is a backup. */
     val retryAtElapsedMillis: Long? = null,
 )
 
 data class RouterState(
-    val blocks: Map<String, ProviderBlock> = emptyMap(),
+    /** A refusal counts for the model that got it: the provider may still answer with its other models. */
+    val blocks: Map<ModelRef, ProviderBlock> = emptyMap(),
     val quota: Map<String, ProviderQuota> = emptyMap(),
 ) {
-    /** An expired cooldown does not need a new chat request to disappear from settings. */
-    fun activeBlock(providerId: String, nowElapsedMillis: Long): ProviderBlock? =
-        blocks[providerId]?.takeIf { it.isActiveAt(nowElapsedMillis) }
+    /**
+     * Why [modelId] of [providerId] is not asked now, or else what the provider's quota check found. An expired cooldown does not need
+     * a new chat request to disappear from settings.
+     */
+    fun activeBlock(providerId: String, modelId: String?, nowElapsedMillis: Long): ProviderBlock? =
+        modelId?.let { blocks[ModelRef(providerId, it)] }?.takeIf { it.isActiveAt(nowElapsedMillis) }
             ?: quota[providerId]?.checkBlock?.takeIf { it.isActiveAt(nowElapsedMillis) }
+
+    /** The models of [providerId] other than [modelId] that are not asked now. */
+    fun otherActiveBlocks(providerId: String, modelId: String?, nowElapsedMillis: Long): Map<ModelRef, ProviderBlock> =
+        blocks.filter { (ref, block) ->
+            ref.providerId == providerId && ref.modelId != modelId && block.isActiveAt(nowElapsedMillis)
+        }
 
     private fun ProviderBlock.isActiveAt(now: Long): Boolean =
         retryAtElapsedMillis == null || now < retryAtElapsedMillis
@@ -77,10 +87,11 @@ class LlmRouter(
     private val mutableState = MutableStateFlow(RouterState())
     val state: StateFlow<RouterState> = mutableState.asStateFlow()
 
-    /** Called under [configurationLock]. Revokes the route and its in-flight provider-wide blocks. */
+    /** Called under [configurationLock]. Revokes the route and the blocks of all its models, in-flight ones too. */
     internal fun invalidate(providerId: String) {
         generations.remove(providerId)
-        clearBlock(providerId)
+        val current = mutableState.value
+        mutableState.value = current.copy(blocks = current.blocks.withoutProvider(providerId))
     }
 
     internal fun connectionRevision(providerId: String?): Any? =
@@ -91,9 +102,7 @@ class LlmRouter(
         connectionRevisions[providerId] = Any()
         generations.remove(providerId)
         val current = mutableState.value
-        if (providerId in current.blocks || providerId in current.quota) {
-            mutableState.value = current.copy(blocks = current.blocks - providerId, quota = current.quota - providerId)
-        }
+        mutableState.value = current.copy(blocks = current.blocks.withoutProvider(providerId), quota = current.quota - providerId)
     }
 
     /** Called by ProviderAdmin under [configurationLock] after verifying the connection revision. */
@@ -184,7 +193,7 @@ class LlmRouter(
     ): Flow<LlmChunk> = flow {
         val candidates = configurationLock.withLock { routeCandidates(target) }
         if (candidates == null) {
-            emit(LlmChunk.Failed(LlmError.RouteExhausted))
+            emit(LlmChunk.Failed(LlmError.RouteExhausted()))
             return@flow
         }
         // What a refusal showed too big for a model during this reply, on top of what the task already knew.
@@ -205,7 +214,7 @@ class LlmRouter(
             var sawTooSmall = false
             candidates@ for (candidate in candidates) {
                 val provider = candidate.provider
-                val eligibility = configurationLock.withLock { eligibility(candidate, offersTools) }
+                val eligibility = configurationLock.withLock { eligibility(candidate, offersTools, hasBackup = candidates.size > 1) }
                 val ready = when (eligibility) {
                     null -> continue
                     is Eligibility.Blocked -> {
@@ -345,8 +354,13 @@ class LlmRouter(
                 else sawPotentialSupport = true
             }
             if (!offersTools || !sawUnsupported || sawPotentialSupport) {
-                // No model fitted the task and none was tried: the task is too large, not the route exhausted.
-                emit(LlmChunk.Failed(if (sawTooSmall && attempts == 0) LlmError.ContextLimitExceeded else LlmError.RouteExhausted))
+                val error = if (sawTooSmall && attempts == 0) {
+                    // No model fitted the task and none was tried: the task is too large, not the route exhausted.
+                    LlmError.ContextLimitExceeded
+                } else {
+                    LlmError.RouteExhausted(primaryReason.takeIf { candidates.size == 1 })
+                }
+                emit(LlmChunk.Failed(error))
                 return@flow
             }
             textOnlyFallback = true
@@ -454,7 +468,7 @@ class LlmRouter(
     private fun candidate(provider: ProviderConfig, modelId: String) =
         Candidate(provider, modelId, generations.getOrPut(provider.id, ::Any), connectionRevision(provider.id))
 
-    private suspend fun eligibility(candidate: Candidate, offersTools: Boolean): Eligibility? {
+    private suspend fun eligibility(candidate: Candidate, offersTools: Boolean, hasBackup: Boolean): Eligibility? {
         val provider = candidate.provider
         // A backup disabled or changed while an earlier response streamed waits for the next reply.
         if (generations[provider.id] !== candidate.generation) return null
@@ -462,7 +476,20 @@ class LlmRouter(
         if (offersTools && model?.supportsTools == false) {
             return Eligibility.Blocked(ProviderSwitchReason.TOOLS_UNSUPPORTED)
         }
-        return eligibility(provider, model)
+        val ref = ModelRef(provider.id, candidate.modelId)
+        mutableState.value.blocks[ref]?.let { block ->
+            val retryAt = block.retryAtElapsedMillis
+            // Without an end time only asking again shows that the credit or the key is fine now. With a backup, that would cost
+            // every reply a refused request first.
+            val holds = if (retryAt == null) hasBackup else elapsedMillis() < retryAt
+            if (holds) return Eligibility.Blocked(block.reason)
+            clearBlock(ref)
+        }
+        val key = secrets.get(provider.apiKey)
+        if (!key.isNullOrBlank()) return Eligibility.Ready(key, model)
+        val reason = ProviderSwitchReason.AUTH_FAILED
+        setBlock(ref, ProviderBlock(reason))
+        return Eligibility.Blocked(reason)
     }
 
     private suspend fun handleFailure(
@@ -479,33 +506,22 @@ class LlmRouter(
         if (sawDelta) return null
         val block = error.toBlock() ?: return null
         configurationLock.withLock {
-            if (generations[providerId] === candidate.generation) setBlock(providerId, block)
+            if (generations[providerId] === candidate.generation) setBlock(ModelRef(providerId, candidate.modelId), block)
         }
         return block.reason
     }
 
-    private suspend fun eligibility(provider: ProviderConfig, model: ModelProfile?): Eligibility {
-        mutableState.value.blocks[provider.id]?.let { block ->
-            val retryAt = block.retryAtElapsedMillis
-            if (retryAt == null || elapsedMillis() < retryAt) return Eligibility.Blocked(block.reason)
-            clearBlock(provider.id)
-        }
-        val key = secrets.get(provider.apiKey)
-        if (!key.isNullOrBlank()) return Eligibility.Ready(key, model)
-        val reason = ProviderSwitchReason.AUTH_FAILED
-        setBlock(provider.id, ProviderBlock(reason))
-        return Eligibility.Blocked(reason)
+    private fun setBlock(ref: ModelRef, block: ProviderBlock) {
+        val current = mutableState.value
+        mutableState.value = current.copy(blocks = current.blocks + (ref to block))
     }
 
-    private fun setBlock(providerId: String, block: ProviderBlock) {
+    private fun clearBlock(ref: ModelRef) {
         val current = mutableState.value
-        mutableState.value = current.copy(blocks = current.blocks + (providerId to block))
+        mutableState.value = current.copy(blocks = current.blocks - ref)
     }
 
-    private fun clearBlock(providerId: String) {
-        val current = mutableState.value
-        if (providerId in current.blocks) mutableState.value = current.copy(blocks = current.blocks - providerId)
-    }
+    private fun Map<ModelRef, ProviderBlock>.withoutProvider(providerId: String) = filterKeys { it.providerId != providerId }
 
     private fun LlmError.toBlock(): ProviderBlock? = when (this) {
         is LlmError.RateLimited -> {

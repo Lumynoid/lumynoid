@@ -38,6 +38,16 @@ In **AI providers → Add provider**, scroll across the presets and select **Cus
   - Base URL: `https://integrate.api.nvidia.com/v1`
   - Model: `nvidia/nemotron-3.5-lightning-30b-a3b`
 
+## Change the model in a chat
+
+Tap the model name in the chat field. Pick one of your saved models, or type in **Search models** to
+look through every model your saved providers offer. The lists are loaded from the providers when you
+start typing.
+
+Your pick applies to this chat from the next message on. A model you found by searching is also saved
+with its provider, so it is in the picker next time. **Default** follows the app-wide model; picking a
+model in a chat never changes it.
+
 ## Backup providers
 
 In **AI providers**, save each provider with its own API key and save the model you want it to use.
@@ -55,10 +65,12 @@ content. A successful backup reply shows the switch and its reason in chat. Each
 toward the task's provider-request limit; a reply that has already started is never replayed.
 
 Each card in **AI providers** shows whether the provider is ready, rate limited until a local time,
-out of quota, or rejecting its key. Opening the screen refreshes the OpenRouter key's remaining
-credits and limit in USD. If a chat response reports rate-limit counts, the card also shows the
-last reported numbers. Providers without quota data show only their status. Quota and status reset
-when Lumynoid's process restarts; neither is written to the chat log.
+out of quota, or rejecting its key. A refusal counts only for the model that got it: you can still try
+other models of the same provider, and the card names each model that is held back. Opening the screen
+refreshes the OpenRouter key's remaining credits and limit in USD. If a chat response reports
+rate-limit counts, the card also shows the last reported numbers. Providers without quota data show
+only their status. Quota and status reset when Lumynoid's process restarts; neither is written to the
+chat log.
 
 ## Browse the public web from chat
 

@@ -1533,11 +1533,30 @@ class TaskRunnerTest {
     }
 
     @Test
+    fun aTaskWhoseOnlyModelWasGivenUpEndsWithTheReasonAndNoCountedCall() = runnerTest { scope ->
+        for ((given, reason) in listOf(
+            ProviderSwitchReason.RATE_LIMITED to FailureReason.RATE_LIMITED,
+            ProviderSwitchReason.QUOTA_EXHAUSTED to FailureReason.QUOTA_EXHAUSTED,
+            ProviderSwitchReason.AUTH_FAILED to FailureReason.AUTH_FAILED,
+            ProviderSwitchReason.CONTEXT_LIMIT to FailureReason.ROUTE_EXHAUSTED,
+            null to FailureReason.ROUTE_EXHAUSTED,
+        )) {
+            val log = InMemoryEvents()
+            runnerFor({ flowOf(LlmChunk.Failed(LlmError.RouteExhausted(given))) }, log, scope).submit(request)
+            runCurrent()
+            assertEquals(reason, assertIs<TaskEvent.TaskFailed>(log.state.value.last()).reason)
+            // The model was not asked, so no call is counted.
+            assertTrue(log.state.value.none { it is TaskEvent.LlmUsage })
+        }
+    }
+
+    @Test
     fun declinePassesRemainingProviderAttemptsAndSurfacesTypedRoutingFailures() = runnerTest { scope ->
         // A router that runs out of calls during the decline reply moves it to the last-reply allowance of 4 (AD-26).
         for ((error, outcome) in listOf(
             LlmError.BudgetExhausted to Triple(listOf(3, 1, 4), true, FailureReason.APPROVAL_DENIED),
-            LlmError.RouteExhausted to Triple(listOf(3, 1), false, FailureReason.ROUTE_EXHAUSTED),
+            LlmError.RouteExhausted() to Triple(listOf(3, 1), false, FailureReason.ROUTE_EXHAUSTED),
+            LlmError.RouteExhausted(ProviderSwitchReason.RATE_LIMITED) to Triple(listOf(3, 1), false, FailureReason.RATE_LIMITED),
         )) {
             val (expectedLimits, budgetReached, reason) = outcome
             val log = InMemoryEvents()

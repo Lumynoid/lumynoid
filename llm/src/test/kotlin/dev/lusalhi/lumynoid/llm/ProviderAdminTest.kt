@@ -99,14 +99,14 @@ class ProviderAdminTest {
         for (provider in admin.overview().providers) admin.fetchQuota(provider.id)
 
         val snapshot = router.state.value
-        assertEquals(ProviderBlock(ProviderSwitchReason.RATE_LIMITED, 9_000L), snapshot.activeBlock("p1", now))
-        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, snapshot.activeBlock("p2", now)?.reason)
-        assertEquals(ProviderSwitchReason.AUTH_FAILED, snapshot.activeBlock("p3", now)?.reason)
+        assertEquals(ProviderBlock(ProviderSwitchReason.RATE_LIMITED, 9_000L), snapshot.activeBlock("p1", "m", now))
+        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, snapshot.activeBlock("p2", "m", now)?.reason)
+        assertEquals(ProviderSwitchReason.AUTH_FAILED, snapshot.activeBlock("p3", "m", now)?.reason)
         assertFalse(snapshot.toString().contains(SECRET))
         assertEquals(LlmChunk.Done(), router.stream(request).toList().last())
         now = 9_000L
-        assertNull(router.state.value.activeBlock("p1", now))
-        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, router.state.value.activeBlock("p2", now)?.reason)
+        assertNull(router.state.value.activeBlock("p1", "m", now))
+        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, router.state.value.activeBlock("p2", "m", now)?.reason)
     }
 
     @Test
@@ -128,10 +128,10 @@ class ProviderAdminTest {
         admin.fetchQuota("p1")
         assertEquals(OpenRouterCredits(2.0, 10.0), router.state.value.quota["p1"]?.credits)
         admin.fetchQuota("p1")
-        assertEquals(ProviderSwitchReason.AUTH_FAILED, router.state.value.activeBlock("p1", 0)?.reason)
+        assertEquals(ProviderSwitchReason.AUTH_FAILED, router.state.value.activeBlock("p1", "m", 0)?.reason)
         admin.fetchQuota("p1")
         assertEquals(ProviderQuota(credits = OpenRouterCredits(0.0, null)), router.state.value.quota["p1"])
-        assertNull(router.state.value.activeBlock("p1", 0))
+        assertNull(router.state.value.activeBlock("p1", "m", 0))
         admin.fetchQuota("p1")
         assertNull(router.state.value.quota["p1"])
     }
@@ -260,16 +260,16 @@ class ProviderAdminTest {
         settings.save(two)
         settings.setBackups(listOf(BackupModel("p2", "m")))
         router.stream(request).toList()
-        assertEquals(ProviderSwitchReason.AUTH_FAILED, router.state.value.blocks["p1"]?.reason)
-        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, router.state.value.blocks["p2"]?.reason)
+        assertEquals(ProviderSwitchReason.AUTH_FAILED, router.state.value.providerBlocks["p1"]?.reason)
+        assertEquals(ProviderSwitchReason.QUOTA_EXHAUSTED, router.state.value.providerBlocks["p2"]?.reason)
         settings.save(one.copy(id = "p1", apiKey = ""))
-        assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+        assertEquals(setOf("p1", "p2"), router.state.value.providerBlocks.keys)
         settings.save(one.copy(id = "p1", apiKey = "rotated"))
-        assertEquals(setOf("p2"), router.state.value.blocks.keys)
+        assertEquals(setOf("p2"), router.state.value.providerBlocks.keys)
         router.stream(request).toList()
         assertEquals("Bearer rotated", engine.requestHistory.last().headers[HttpHeaders.Authorization])
         settings.setBackups(emptyList())
-        assertTrue(router.state.value.blocks.isEmpty())
+        assertTrue(router.state.value.providerBlocks.isEmpty())
     }
 
     @Test
@@ -284,9 +284,10 @@ class ProviderAdminTest {
             settings.save(draft(url = "https://one.test/v1"))
             settings.save(second)
             settings.save(second.copy(id = "p2", model = "primary-model"))
-            settings.setBackups(listOf(BackupModel("p2", "backup-model")))
+            // Each is the other's backup: a rejected key is only asked again when there is no backup.
+            settings.setBackups(listOf(BackupModel("p2", "backup-model"), BackupModel("p1", "m")))
             router.stream(request).toList()
-            assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+            assertEquals(setOf("p1", "p2"), router.state.value.providerBlocks.keys)
 
             if (promoteBySaving) {
                 settings.save(second.copy(id = "p2", model = "primary-model", makeActive = true))
@@ -294,14 +295,14 @@ class ProviderAdminTest {
                 settings.select("p2", "primary-model")
             }
             assertEquals(ActiveModel("p2", "primary-model"), settings.overview().active)
-            assertEquals(setOf("p1"), router.state.value.blocks.keys)
+            assertEquals(setOf("p1"), router.state.value.providerBlocks.keys)
             assertEquals(LlmChunk.Routed("p2", "primary-model"), router.stream(request).toList().first())
-            assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+            assertEquals(setOf("p1", "p2"), router.state.value.providerBlocks.keys)
 
             settings.select("p2", "primary-model")
             settings.save(second.copy(id = "p2", model = "primary-model", makeActive = true))
-            assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
-            assertEquals(listOf(LlmChunk.Failed(LlmError.RouteExhausted)), router.stream(request).toList())
+            assertEquals(setOf("p1", "p2"), router.state.value.providerBlocks.keys)
+            assertEquals(listOf(LlmChunk.Failed(LlmError.RouteExhausted())), router.stream(request).toList())
             assertEquals(listOf("one.test", "two.test", "two.test"), engine.requestHistory.map { it.url.host })
         }
     }
@@ -336,7 +337,7 @@ class ProviderAdminTest {
         assertFailsWith<IOException> { settings.setBackups(emptyList()) }
         assertFailsWith<IOException> { settings.select("p2", "m") }
         assertFailsWith<IOException> { settings.save(second.copy(id = "p2", makeActive = true)) }
-        assertEquals(setOf("p1", "p2"), before.blocks.keys)
+        assertEquals(setOf("p1", "p2"), before.providerBlocks.keys)
         assertEquals(before, router.state.value)
         assertEquals(selection, settings.overview())
     }
@@ -366,7 +367,7 @@ class ProviderAdminTest {
         release.complete(Unit)
         old.await()
 
-        assertTrue(router.state.value.blocks.isEmpty())
+        assertTrue(router.state.value.providerBlocks.isEmpty())
         router.stream(request).toList()
         assertEquals(2, engine.requestHistory.size)
         assertEquals("Bearer rotated", engine.requestHistory.last().headers[HttpHeaders.Authorization])
@@ -518,6 +519,44 @@ class ProviderAdminTest {
         assertTrue(settings.overview().backups.isEmpty())
         assertFailsWith<IllegalArgumentException> { settings.setBackups(listOf(BackupModel("p1", "tools"))) }
         assertEquals("https://openrouter.ai/api/v1/models", engine.requestHistory.single().url.toString())
+    }
+
+    @Test
+    fun aModelFromTheFullListIsAddedWithItsMetadataAndLeavesTheAppWideChoice() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine {
+            respond("""{"data":[{"id":"m","context_length":2048},{"id":"new","supported_parameters":["tools"],"context_length":8192}]}""")
+        }
+        val settings = admin(store, engine)
+        settings.save(draft(url = openRouter))
+        settings.save(draft(url = "https://two.test/v1", model = "two"))
+        settings.setBackups(listOf(BackupModel("p2", "two")))
+
+        val catalog = assertIs<ModelListResult.Models>(settings.listModels("p1"))
+        assertEquals("Bearer $SECRET", engine.requestHistory.single().headers[HttpHeaders.Authorization])
+        assertTrue(settings.addModel("p1", "new", catalog))
+        assertEquals(ModelProfile("p1", "new", true, 8192), store.model("p1", "new"))
+        // Picking a saved model again keeps the order: the last one is what "Use for chat" takes.
+        assertTrue(settings.addModel("p1", "m", catalog))
+        assertEquals(listOf("m", "new"), store.models("p1").map { it.modelId })
+        assertEquals(ActiveModel("p1", "m"), settings.overview().active)
+        assertEquals(listOf(BackupModel("p2", "two")), settings.overview().backups)
+    }
+
+    @Test
+    fun aModelFromAnOldListIsAddedWithoutItsMetadataAndADeletedProviderTakesNone() = runTest {
+        val store = MemoryStore()
+        val settings = admin(store, MockEngine { respond("""{"data":[{"id":"new","context_length":8192}]}""") })
+        settings.save(draft(url = openRouter))
+        val old = assertIs<ModelListResult.Models>(settings.listModels("p1"))
+        settings.save(draft(url = openRouter).copy(id = "p1", apiKey = "rotated"))
+        assertTrue(settings.addModel("p1", "new", old))
+        assertEquals(ModelProfile("p1", "new"), store.model("p1", "new"))
+
+        settings.delete("p1")
+        assertFalse(settings.addModel("p1", "new", old))
+        assertTrue(store.models("p1").isEmpty())
+        assertEquals(ModelListResult.Unavailable(null), settings.listModels("p1"))
     }
 
     @Test
@@ -983,15 +1022,15 @@ class ProviderAdminTest {
         settings.setBackups(listOf(BackupModel("p2", "m")))
         router.stream(request).toList()
         settings.fetchQuota("p1")
-        assertEquals(setOf("p1", "p2"), router.state.value.blocks.keys)
+        assertEquals(setOf("p1", "p2"), router.state.value.providerBlocks.keys)
         assertEquals(setOf("p1"), router.state.value.quota.keys)
 
         settings.delete("p2")
-        assertEquals(setOf("p1"), router.state.value.blocks.keys)
+        assertEquals(setOf("p1"), router.state.value.providerBlocks.keys)
         assertEquals(setOf("p1"), router.state.value.quota.keys)
 
         settings.delete("p1")
-        assertTrue(router.state.value.blocks.isEmpty())
+        assertTrue(router.state.value.providerBlocks.isEmpty())
         assertTrue(router.state.value.quota.isEmpty())
     }
 
@@ -1067,7 +1106,7 @@ class ProviderAdminTest {
         assertTrue(reply.none { it is LlmChunk.Failed })
         assertTrue(reply.any { it is LlmChunk.Routed && it.providerId == "p2" && it.modelId == "two-a" })
         assertTrue(reply.last() is LlmChunk.Done)
-        assertFalse("p1" in router.state.value.blocks)
+        assertFalse("p1" in router.state.value.providerBlocks)
         assertFalse("p1" in router.state.value.quota)
         assertTrue(store.modelRows.none { it.providerId == "p1" })
         assertNull(store.provider("p1"))

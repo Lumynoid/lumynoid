@@ -40,41 +40,57 @@ import kotlinx.coroutines.delay
 import java.text.NumberFormat
 import java.util.Locale
 
-/** The provider's routing status line ("Ready", "Rate limited until …"); a rejected key shows in the error colour. */
+/**
+ * The routing status of a provider's card: a line for [modelId], the model the card names ("Ready", "Rate limited until …"), and one
+ * for each other model of the provider that is not asked now. A rejected key shows in the error colour.
+ */
 @Composable
-internal fun ProviderStatus(providerId: String, router: RouterState, style: TextStyle) {
-    val quota = router.quota[providerId]
-    val chatBlock = router.blocks[providerId]
-    val checkBlock = quota?.checkBlock
-    var now by remember(chatBlock, checkBlock) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    val block = router.activeBlock(providerId, now)
-    val deadline = block?.retryAtElapsedMillis
-    if (deadline != null) {
-        LifecycleResumeEffect(deadline) {
+internal fun ProviderStatus(providerId: String, modelId: String?, router: RouterState, style: TextStyle) {
+    var now by remember(router) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val own = router.activeBlock(providerId, modelId, now)
+    val others = router.otherActiveBlocks(providerId, modelId, now)
+    val nextDeadline = (others.values + listOfNotNull(own)).mapNotNull { it.retryAtElapsedMillis }.minOrNull()
+    if (nextDeadline != null) {
+        LifecycleResumeEffect(nextDeadline) {
             now = SystemClock.elapsedRealtime()
             onPauseOrDispose {}
         }
-        LaunchedEffect(deadline) {
-            delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        LaunchedEffect(nextDeadline) {
+            delay((nextDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
             now = SystemClock.elapsedRealtime()
         }
     }
-    val status = providerStatusRes(block)
-    val text = if (deadline == null) stringResource(status) else {
-        val context = LocalContext.current
-        val endsAt = remember(deadline, now) {
-            cooldownWallTime(deadline, SystemClock.elapsedRealtime(), System.currentTimeMillis())
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        StatusLine(own, blockText(own, now), style)
+        for ((ref, block) in others) {
+            StatusLine(block, stringResource(R.string.provider_status_other_model, ref.modelId, blockText(block, now)), style)
         }
-        val flags = DateUtils.FORMAT_SHOW_TIME or if (DateUtils.isToday(endsAt)) 0
-        else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
-        stringResource(status, DateUtils.formatDateTime(context, endsAt, flags))
     }
+}
+
+@Composable
+private fun StatusLine(block: ProviderBlock?, text: String, style: TextStyle) {
     val colors = LumynoidTheme.colors
     Text(
         text,
         style = style,
         color = if (block?.reason == ProviderSwitchReason.AUTH_FAILED) colors.error else style.color.takeOrElse { colors.text2 },
     )
+}
+
+/**
+ * What [block] means for the user, with the clock time a cooldown ends; "Ready" without a block. A new [now] reads the clock again,
+ * as it may have been set while the app was in the background.
+ */
+@Composable
+private fun blockText(block: ProviderBlock?, now: Long): String {
+    val status = providerStatusRes(block)
+    val deadline = block?.retryAtElapsedMillis ?: return stringResource(status)
+    val context = LocalContext.current
+    val endsAt = remember(deadline, now) { cooldownWallTime(deadline, SystemClock.elapsedRealtime(), System.currentTimeMillis()) }
+    val flags = DateUtils.FORMAT_SHOW_TIME or if (DateUtils.isToday(endsAt)) 0
+    else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
+    return stringResource(status, DateUtils.formatDateTime(context, endsAt, flags))
 }
 
 /** The one quota amount the active provider card shows. Null amounts were not reported. */

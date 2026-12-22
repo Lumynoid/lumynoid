@@ -133,7 +133,7 @@ class HarnessPromptRunnerTest {
 
     @Test
     fun noRequestMeansNoRecord() = runnerTest { scope ->
-        for (error in listOf(LlmError.RouteExhausted, LlmError.ContextLimitExceeded, LlmError.BudgetExhausted)) {
+        for (error in listOf(LlmError.RouteExhausted(), LlmError.ContextLimitExceeded, LlmError.BudgetExhausted)) {
             val log = Log()
             runner(LlmPort { flowOf(LlmChunk.Failed(error)) }, log, scope).submit(request)
             advanceUntilIdle()

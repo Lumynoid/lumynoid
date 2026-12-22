@@ -179,7 +179,13 @@ sealed interface LlmError {
     data object MalformedToolCall : LlmError
     data object Network : LlmError
     data object Server : LlmError
-    data object RouteExhausted : LlmError
+
+    /**
+     * No candidate could answer. [reason] says why the only one was given up; it is null when backups were tried too, as each may have
+     * its own reason, or when nothing is configured.
+     */
+    data class RouteExhausted(val reason: ProviderSwitchReason? = null) : LlmError
+
     data object BudgetExhausted : LlmError
     data object ContextLimitExceeded : LlmError
 

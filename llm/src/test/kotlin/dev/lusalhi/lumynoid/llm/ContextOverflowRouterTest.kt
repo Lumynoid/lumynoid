@@ -368,7 +368,7 @@ class ContextOverflowRouterTest {
 
         assertEquals(LlmChunk.Failed(LlmError.ContextOverflow(null)), chunks.last())
         assertEquals(listOf("primary.test", "primary.test"), fixture.engine.requestHistory.map { it.url.host })
-        assertTrue(fixture.router.state.value.blocks.isEmpty())
+        assertTrue(fixture.router.state.value.providerBlocks.isEmpty())
     }
 
     @Test
@@ -437,7 +437,7 @@ class ContextOverflowRouterTest {
         assertEquals(listOf("second.test"), fixture.engine.requestHistory.map { it.url.host })
         val routed = chunks.filterIsInstance<LlmChunk.Routed>().single()
         assertEquals(ProviderSwitchReason.CONTEXT_LIMIT, routed.providerSwitch?.reason)
-        assertTrue(fixture.router.state.value.blocks.isEmpty())
+        assertTrue(fixture.router.state.value.providerBlocks.isEmpty())
     }
 
     @Test
