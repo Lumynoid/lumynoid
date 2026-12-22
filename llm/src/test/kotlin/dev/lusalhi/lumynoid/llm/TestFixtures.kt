@@ -262,3 +262,6 @@ internal suspend fun <T> withDroppedConnection(body: String, block: suspend (bas
         server.stop(0)
     }
 }
+
+/** The blocks by provider ID, for tests that use one model of each provider. */
+internal val RouterState.providerBlocks: Map<String, ProviderBlock> get() = blocks.mapKeys { it.key.providerId }

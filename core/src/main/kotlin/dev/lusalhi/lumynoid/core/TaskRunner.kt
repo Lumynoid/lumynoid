@@ -1615,7 +1615,7 @@ class TaskRunner(
         }
         val error = (terminal as? LlmChunk.Failed)?.error
         // Direct ports can omit routing metadata; the typed terminal signals can also mean no attempt ran.
-        val preflightFailure = error == LlmError.RouteExhausted || error == LlmError.BudgetExhausted ||
+        val preflightFailure = error is LlmError.RouteExhausted || error == LlmError.BudgetExhausted ||
             error == LlmError.ContextLimitExceeded
         if (!routed && !preflightFailure) {
             task.llmCalls++
@@ -2391,8 +2391,8 @@ class TaskRunner(
             return SliceResult.Finished(reply.text, reply.providerSwitch, reply.textOnlyFallback, reply.imagesLeftOut)
         }
         if (declined == null) return SliceResult.Failed(FailureReason.BUDGET_EXHAUSTED)
-        val reason = when ((reply?.terminal as? LlmChunk.Failed)?.error) {
-            LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
+        val reason = when (val error = (reply?.terminal as? LlmChunk.Failed)?.error) {
+            is LlmError.RouteExhausted -> error.toReason()
             LlmError.ContextLimitExceeded, is LlmError.ContextOverflow -> FailureReason.CONTEXT_LIMIT_EXCEEDED
             else -> FailureReason.APPROVAL_DENIED
         }
@@ -2446,7 +2446,12 @@ class TaskRunner(
         is LlmError.ToolsUnsupported, is LlmError.ToolChoiceUnsupported, is LlmError.Server,
         is LlmError.ImagesUnsupported, is LlmError.ImagesRejected -> FailureReason.SERVER
         is LlmError.MalformedToolCall -> FailureReason.MALFORMED_TOOL_CALL
-        LlmError.RouteExhausted -> FailureReason.ROUTE_EXHAUSTED
+        is LlmError.RouteExhausted -> when (reason) {
+            ProviderSwitchReason.RATE_LIMITED -> FailureReason.RATE_LIMITED
+            ProviderSwitchReason.QUOTA_EXHAUSTED -> FailureReason.QUOTA_EXHAUSTED
+            ProviderSwitchReason.AUTH_FAILED -> FailureReason.AUTH_FAILED
+            ProviderSwitchReason.TOOLS_UNSUPPORTED, ProviderSwitchReason.CONTEXT_LIMIT, null -> FailureReason.ROUTE_EXHAUSTED
+        }
         LlmError.BudgetExhausted -> FailureReason.BUDGET_EXHAUSTED
         LlmError.ContextLimitExceeded, is LlmError.ContextOverflow -> FailureReason.CONTEXT_LIMIT_EXCEEDED
     }

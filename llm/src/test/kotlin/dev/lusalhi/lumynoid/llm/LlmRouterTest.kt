@@ -80,7 +80,7 @@ class LlmRouterTest {
         val engine = MockEngine { respond("never") }
         val chunks = LlmRouter(adaptersFor(engine), store, store).stream(request).toList()
 
-        assertEquals(listOf<LlmChunk>(LlmChunk.Failed(LlmError.RouteExhausted)), chunks)
+        assertEquals(listOf<LlmChunk>(LlmChunk.Failed(LlmError.RouteExhausted())), chunks)
         assertTrue(engine.requestHistory.isEmpty())
     }
 
@@ -123,6 +123,44 @@ class LlmRouterTest {
         val fallback = router.stream(context.copy(target = ModelRef("p2", "gone"))).toList()
         assertEquals(listOf(LlmChunk.Routed("p1", "m1"), LlmChunk.TextDelta("ok"), LlmChunk.Done()), fallback)
         assertEquals(ModelRef("p1", "m1"), router.limits(ModelRef("p2", "gone")).model)
+    }
+
+    @Test
+    fun aRefusedModelLeavesTheOtherModelsOfItsProviderAndSaysWhyWithoutABackup() = runTest {
+        for ((status, reason) in listOf(
+            HttpStatusCode.TooManyRequests to ProviderSwitchReason.RATE_LIMITED,
+            HttpStatusCode.PaymentRequired to ProviderSwitchReason.QUOTA_EXHAUSTED,
+            HttpStatusCode.Forbidden to ProviderSwitchReason.AUTH_FAILED,
+        )) {
+            var refuses = true
+            val asked = mutableListOf<String>()
+            val engine = MockEngine { sent ->
+                val model = wireJson.parseToJsonElement(sent.body.toByteArray().decodeToString()).jsonObject.getValue("model").jsonPrimitive.content
+                asked += model
+                if (refuses && model == "second") respond("private error", status) else respond(okStream)
+            }
+            val store = MemoryStore()
+            admin(store).save(draft(url = "https://one.test/v1", model = "first"))
+            store.saveModel(ModelProfile("p1", "second"))
+            val router = LlmRouter(adaptersFor(engine), store, store) { testScheduler.currentTime }
+            val context = ContextAssembler.capture(listOf(TaskEvent.UserMessage("u", "t", 0L, Origin.User, "x")), "t")
+            suspend fun ask(model: String) = router.stream(context.copy(target = ModelRef("p1", model))).toList().last()
+
+            assertEquals(LlmChunk.Done(), ask("first"))
+            assertEquals(LlmChunk.Failed(LlmError.RouteExhausted(reason)), ask("second"))
+            assertEquals(setOf(ModelRef("p1", "second")), router.state.value.blocks.keys)
+            assertEquals(LlmChunk.Done(), ask("first"))
+
+            // A rate limit holds until it ends. Credit or a key may be fine again at any time, so those are asked again.
+            refuses = false
+            if (reason == ProviderSwitchReason.RATE_LIMITED) {
+                assertEquals(LlmChunk.Failed(LlmError.RouteExhausted(reason)), ask("second"))
+                testScheduler.advanceTimeBy(60_000)
+            }
+            assertEquals(LlmChunk.Done(), ask("second"))
+            assertTrue(router.state.value.blocks.isEmpty())
+            assertEquals(listOf("first", "second", "first", "second"), asked)
+        }
     }
 
     @Test
@@ -260,8 +298,8 @@ class LlmRouterTest {
             first.filterIsInstance<LlmChunk.Routed>(),
         )
         assertEquals(LlmChunk.Done(), first.last())
-        assertEquals(ProviderBlock(ProviderSwitchReason.RATE_LIMITED, 7_000), fixture.router.state.value.blocks["p1"])
-        assertEquals(ProviderBlock(ProviderSwitchReason.QUOTA_EXHAUSTED), fixture.router.state.value.blocks["p3"])
+        assertEquals(ProviderBlock(ProviderSwitchReason.RATE_LIMITED, 7_000), fixture.router.state.value.providerBlocks["p1"])
+        assertEquals(ProviderBlock(ProviderSwitchReason.QUOTA_EXHAUSTED), fixture.router.state.value.providerBlocks["p3"])
         assertEquals(LlmChunk.Routed("p2", "backup-selected", switch(ProviderSwitchReason.RATE_LIMITED)),
             fixture.router.stream(request.copy(maxAttempts = 1)).toList().first())
         testScheduler.advanceTimeBy(7_000)
@@ -274,7 +312,7 @@ class LlmRouterTest {
         assertEquals("Bearer second-secret", fixture.engine.requestHistory[1].headers[HttpHeaders.Authorization])
         assertEquals("first-secret", fixture.engine.requestHistory[2].headers["x-api-key"])
         assertEquals("backup-selected", fixture.engine.requestJson(2).getValue("model").jsonPrimitive.content)
-        assertEquals(setOf("p3"), fixture.router.state.value.blocks.keys)
+        assertEquals(setOf("p3"), fixture.router.state.value.providerBlocks.keys)
     }
 
     @Test
@@ -288,7 +326,7 @@ class LlmRouterTest {
         fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
 
         fixture.router.stream(request).toList()
-        assertEquals(60_000L, fixture.router.state.value.blocks["p1"]?.retryAtElapsedMillis)
+        assertEquals(60_000L, fixture.router.state.value.providerBlocks["p1"]?.retryAtElapsedMillis)
         testScheduler.advanceTimeBy(59_999)
         assertEquals("p3", assertIs<LlmChunk.Routed>(fixture.router.stream(request).toList().first()).providerId)
         testScheduler.advanceTimeBy(1)
@@ -328,7 +366,7 @@ class LlmRouterTest {
                 fixture.router.stream(request).toList(),
             )
             assertEquals(1, fixture.engine.requestHistory.size)
-            assertTrue(fixture.router.state.value.blocks.isEmpty())
+            assertTrue(fixture.router.state.value.providerBlocks.isEmpty())
         }
     }
 
@@ -341,7 +379,7 @@ class LlmRouterTest {
             fixture.router.stream(request).toList(),
         )
         assertEquals(1, fixture.engine.requestHistory.size)
-        assertTrue(fixture.router.state.value.blocks.isEmpty())
+        assertTrue(fixture.router.state.value.providerBlocks.isEmpty())
     }
 
     @Test
@@ -354,15 +392,15 @@ class LlmRouterTest {
         assertEquals(
             listOf(
                 LlmChunk.Routed("p2", "backup-selected", switch(ProviderSwitchReason.AUTH_FAILED)),
-                LlmChunk.Failed(LlmError.RouteExhausted),
+                LlmChunk.Failed(LlmError.RouteExhausted()),
             ),
             fixture.router.stream(request.copy(maxAttempts = 1)).toList(),
         )
-        assertEquals(listOf(LlmChunk.Failed(LlmError.RouteExhausted)), fixture.router.stream(request).toList())
+        assertEquals(listOf(LlmChunk.Failed(LlmError.RouteExhausted())), fixture.router.stream(request).toList())
         assertEquals(listOf("first.test"), fixture.engine.requestHistory.map { it.url.host })
         assertEquals(
             setOf("p1", "p2", "p3"),
-            fixture.router.state.value.blocks.filterValues { it.reason == ProviderSwitchReason.AUTH_FAILED }.keys,
+            fixture.router.state.value.providerBlocks.filterValues { it.reason == ProviderSwitchReason.AUTH_FAILED }.keys,
         )
     }
 
@@ -571,7 +609,7 @@ class LlmRouterTest {
         assertEquals(listOf(routed, LlmChunk.TextDelta("ok"), LlmChunk.Done()), second)
         assertEquals(listOf("primary.test", "second.test", "second.test"), fixture.engine.requestHistory.map { it.url.host })
         assertEquals(false, fixture.store.model("p1", "primary-model")?.supportsTools)
-        assertTrue(reloaded.state.value.blocks.isEmpty())
+        assertTrue(reloaded.state.value.providerBlocks.isEmpty())
     }
 
     @Test
@@ -856,7 +894,7 @@ class LlmRouterTest {
         fixture.admin.setBackups(listOf(BackupModel("p3", "second-model")))
         fixture.store.updateModelMetadata(ModelProfile("p1", "primary-model", supportsTools = false))
 
-        assertEquals(LlmChunk.Failed(LlmError.RouteExhausted), fixture.router.stream(toolRequest).toList().last())
+        assertEquals(LlmChunk.Failed(LlmError.RouteExhausted()), fixture.router.stream(toolRequest).toList().last())
         assertEquals(listOf("second.test"), fixture.engine.requestHistory.map { it.url.host })
         assertEquals(null, fixture.store.model("p3", "second-model")?.supportsTools)
     }

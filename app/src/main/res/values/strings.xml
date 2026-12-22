@@ -164,9 +164,9 @@
     <string name="project_conversation_delete_body">This permanently removes this conversation’s messages, action log, and stored outputs. Other conversations and the project’s files and packages are kept.</string>
     <string name="conversation_cancel">Cancel</string>
 
-    <string name="error_auth_failed">The provider did not accept your key. Check it in the AI provider settings.</string>
-    <string name="error_rate_limited">The provider is limiting requests right now. Try again in a moment.</string>
-    <string name="error_quota_exhausted">Your quota with this provider is used up.</string>
+    <string name="error_auth_failed">The provider did not accept your key for this model. Check the key in the AI provider settings, or pick another model.</string>
+    <string name="error_rate_limited">The provider is limiting requests to this model right now. Wait a minute and try again, or pick another model.</string>
+    <string name="error_quota_exhausted">Your credit or quota with the provider is not enough for this model. Top it up, or pick another model.</string>
     <string name="error_network">Could not reach the provider. Check your connection and the address.</string>
     <string name="error_server">The provider returned an error or an empty answer. Try again.</string>
     <string name="error_skill_install_failed">Could not install the skill.</string>
@@ -212,7 +212,7 @@
     <string name="chat_summary_title">Summary of the conversation</string>
     <string name="chat_images_left_out">The model could not see every image you attached. The files are still saved in this chat.</string>
     <string name="chat_text_only_fallback">This reply is text only because none of the configured models support tools.</string>
-    <string name="chat_failure_route_exhausted">No configured provider is available.</string>
+    <string name="chat_failure_route_exhausted">None of your providers can answer right now. Open AI providers in Settings to see why.</string>
     <string name="web_search_exhausted">Web search failed on every available search service.</string>
     <string name="web_search_open_settings">Open Web Search settings</string>
     <string name="web_search_settings_title">Web Search</string>
@@ -304,6 +304,7 @@
     <string name="provider_status_cooldown">Rate limited until %1$s</string>
     <string name="provider_status_quota_exhausted">Quota exhausted</string>
     <string name="provider_status_key_rejected">Key rejected</string>
+    <string name="provider_status_other_model">%1$s: %2$s</string>
     <string name="provider_quota_credits">Credits (USD)</string>
     <string name="provider_quota_requests">Requests</string>
     <string name="provider_quota_tokens">Tokens</string>
