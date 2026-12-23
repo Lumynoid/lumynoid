@@ -8,6 +8,7 @@ import dev.lusalhi.lumynoid.core.TruncationHint
 import dev.lusalhi.lumynoid.core.UiText
 import dev.lusalhi.lumynoid.userland.ProcessResult
 import dev.lusalhi.lumynoid.userland.ShellExecTool
+import dev.lusalhi.lumynoid.userland.ShellUser
 import dev.lusalhi.lumynoid.userland.readLimited
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -44,11 +45,11 @@ internal fun runsAsNonRoot(uid: String): Boolean = uid.toIntOrNull()?.let { it >
 
 /** The `docker run` command line of one replayed command. A pure function, so a test can read exactly what is allowed. */
 internal object DockerRun {
-    private val GUEST_PATHS = setOf("/workspace", "/tmp")
+    private val GUEST_PATHS = setOf("/workspace", ShellUser.HOME_GUEST, "/tmp")
 
     /**
      * No network, not root, no capabilities, no new privileges, read-only system, limits on memory, processes and CPU. Only the
-     * workspace copy at /workspace and the task's own /tmp are mounted; any other bind is refused.
+     * workspace copy at /workspace and the task's own HOME and /tmp are mounted; any other bind is refused.
      */
     fun argv(
         settings: DockerSettings,
@@ -60,7 +61,7 @@ internal object DockerRun {
     ): List<String> {
         require(command.isNotEmpty()) { "no command" }
         require(runsAsNonRoot(settings.uid)) { "the container must not run as root (uid ${settings.uid})" }
-        require(binds.values.all { it in GUEST_PATHS } && binds.values.toSet().size == binds.size) { "only /workspace and /tmp may be mounted: $binds" }
+        require(binds.values.all { it in GUEST_PATHS } && binds.values.toSet().size == binds.size) { "only /workspace, the shell's HOME and /tmp may be mounted: $binds" }
         require(cwd == "/workspace" || cwd.startsWith("/workspace/")) { "the working folder must be inside /workspace" }
         return buildList {
             add(settings.docker); add("run"); add("--rm"); add("--name"); add(name); add("--init")

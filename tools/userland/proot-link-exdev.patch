@@ -1,0 +1,57 @@
+--- a/src/extension/link2symlink/link2symlink.c
++++ b/src/extension/link2symlink/link2symlink.c
+@@ -23,6 +23,7 @@
+ #include "syscall/sysnum.h"
+ #include "path/path.h"
+ #include "path/f2fs-bug.h"
++#include "path/binding.h"
+ #include "arch.h"
+ #include "attribute.h"
+ 
+@@ -769,6 +770,31 @@
+ }
+ 
+ /**
++ * Check whether the file at the host path @original and the new name in
++ * @link_target_sysarg belong to two different bindings, neither being
++ * the guest rootfs for @original.
++ */
++static bool links_across_bindings(Tracee *tracee, const char original[PATH_MAX], Reg link_target_sysarg)
++{
++	char new_path[PATH_MAX];
++	const char *old_binding;
++	const char *new_binding;
++	ssize_t size;
++
++	if (belongs_to_guestfs(tracee, original))
++		return false;
++
++	/* Note: this path was already canonicalized.  */
++	size = read_string(tracee, new_path, peek_reg(tracee, CURRENT, link_target_sysarg), PATH_MAX);
++	if (size < 0 || size >= PATH_MAX)
++		return false;
++
++	old_binding = get_path_binding(tracee, HOST, original);
++	new_binding = get_path_binding(tracee, HOST, new_path);
++	return old_binding != NULL && (new_binding == NULL || compare_paths(old_binding, new_binding) != PATHS_ARE_EQUAL);
++}
++
++/**
+  * Move the path pointed to by @tracee's @sysarg to a new location,
+  * symlink the original path to this new one, make @tracee's @sysarg
+  * point to the new location.  This function returns -errno if an
+@@ -876,6 +902,14 @@
+ 		strcat(intermediate, name);
+ 	}
+ 
++	/* A faked hard link is a symbolic link to a host path, and such a link
++	 * is followed only within its own binding or into the guest rootfs
++	 * (see detranslate_path()).  From one binding to another it would be
++	 * created, then lead nowhere.  Say what link(2) says between two
++	 * mounts instead: programs then copy the file.  */
++	if (!get_l2s_directory() && links_across_bindings(tracee, original, link_target_sysarg))
++		return -EXDEV;
++
+ 	if (first_link) {
+ 		/* Reserve a free intermediate by creating it, pointing to
+ 		 * the final file the original one is about to become, since

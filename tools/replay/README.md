@@ -102,8 +102,8 @@ copy text, names or files out of your chats into the repository) and pass `--tas
 ## The box
 
 Each `shell_exec` runs as one `docker run --rm` container: no network, not root (your user id), all capabilities dropped,
-no new privileges, read-only system, limits on memory (1 GB), processes (256) and CPUs (2), and only two mounts: the workspace copy at
-`/workspace` and the task's own `/tmp`. A command over its time limit, and a cancelled task, remove the container. If a run is killed
+no new privileges, read-only system, limits on memory (1 GB), processes (256) and CPUs (2), and only three mounts: the workspace copy at
+`/workspace`, the task's own HOME at `/home/lumynoid` and its own `/tmp`. A command over its time limit, and a cancelled task, remove the container. If a run is killed
 hard, `docker ps -a --filter name=lumynoid-replay-` shows what is left.
 
 Every approval card is approved automatically: the replay measures the harness, not the owner.

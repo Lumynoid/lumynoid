@@ -61,6 +61,7 @@ cp "$here/../userland-spike/talloc-cross-answers.txt" cross-answers.txt
 
 proot=$work/proot-$proot_revision
 patch -d "$proot" -p1 < "$here/proot-exitkill.patch"
+patch -d "$proot" -p1 < "$here/proot-link-exdev.patch"
 cd "$proot/src"
 cpp="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -I$work/talloc-2.5.0 -DARG_MAX=131072"
 flags=(HAS_LOADER_32BIT= PROOT_UNBUNDLE_LOADER=/nonexistent "LD=$CC $LDFLAGS"
@@ -78,12 +79,12 @@ install -m 0755 loader/loader "$jni/libproot_loader.so"
     "$here/supervisor.c" -o "$jni/libuserland_supervisor.so"
 install -m 0644 "$work/proot.zip" "$sources/proot-$proot_revision.zip"
 install -m 0644 "$work/talloc.tar.gz" "$sources/talloc-2.5.0.tar.gz"
-install -m 0644 "$here/proot-exitkill.patch" "$sources/"
+install -m 0644 "$here/proot-exitkill.patch" "$here/proot-link-exdev.patch" "$sources/"
 {
     printf 'Android NDK %s\n' "$ndk_version"
     "$CC" --version
     printf '\nSHA-256\tSource URL\n%s\t%s\n%s\t%s\n' "$proot_sha" "$proot_url" "$talloc_sha" "$talloc_url"
     printf '\nPRoot and its loader are GPL-licensed. talloc is LGPL-licensed.\n'
     printf 'The source archives include the applicable copyright and license notices.\n'
-    printf 'The PRoot patch and the tools/userland build scripts accompany the release source.\n'
+    printf 'The PRoot patches and the tools/userland build scripts accompany the release source.\n'
 } > "$sources/native-provenance.txt"

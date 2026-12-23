@@ -212,6 +212,8 @@ class PackageLifecycleTest {
         // The project's workspace entry is not a directory: the first tree fails, nothing after it is touched.
         Files.walk(blocker).use { it.sorted(Comparator.reverseOrder()).toList() }.forEach(Files::delete)
         Files.write(blocker, "not a directory".encodeToByteArray())
+        // The first command gets the shared root ready for the shell user; from then on nothing below changes it.
+        assertBRuns()
         val kept = listOf(storage.resolve("workspace-b"), environment).map(::snapshot)
 
         try {

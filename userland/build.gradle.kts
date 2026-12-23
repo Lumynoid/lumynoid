@@ -16,7 +16,8 @@ val sdk = androidComponents.sdkComponents.sdkDirectory
 
 val buildUserlandNative = tasks.register<BuildUserlandNative>("buildUserlandNative") {
     inputs.files(
-        tools.file("build-native.sh"), tools.file("proot-exitkill.patch"), tools.file("supervisor.c"),
+        tools.file("build-native.sh"), tools.file("proot-exitkill.patch"), tools.file("proot-link-exdev.patch"),
+        tools.file("supervisor.c"),
         rootProject.layout.projectDirectory.file("tools/userland-spike/talloc-cross-answers.txt"),
     )
     jniDirectory.set(nativeOutput.map { it.dir("jni") })

@@ -37,10 +37,19 @@ internal const val NO_TERMINAL_NOTE =
         "command still work) and output is captured, not sent to a TTY. Use the program's documented non-interactive, " +
         "headless or no-pager options when it would otherwise wait for input or show a menu. "
 
+/** Whose shell it is, and so where packages go ([ShellUser]). */
+internal const val SHELL_USER_NOTE =
+    "Commands run as an ordinary user, not root, as on a laptop with one account for all chats and projects. Its home " +
+        "${ShellUser.HOME_GUEST} is shared by all of them and is kept, so npm install -g, yarn global add, uv tool install or a pip " +
+        "install outside a virtual environment is there in every chat and project. An install without -g, or in a virtual " +
+        "environment, stays in its folder. ~/.profile and ~/.bashrc are read before each command (what they print is dropped): " +
+        "PATH lines and exports there last, such as those of pnpm setup. The system folders are read-only and there is no sudo or " +
+        "apt: install Linux packages with shell_package_plan and shell_package_install. "
+
 /**
  * Runs one program in the glibc guest whose root is [root] (the shared installed package environment or its staging copy),
- * with [binds] (host path to guest path, chosen by the caller: for `shell_exec` the task's workspace at /workspace, the skills'
- * working copy at /skills and the task's own /tmp; pip and npm bind their own folders), [cwd] as the working folder and
+ * with [binds] (host path to guest path, chosen by the caller: for `shell_exec` the task's workspace at /workspace, the shared HOME,
+ * the skills' working copy at /skills and the task's own /tmp; pip and npm bind their own folders), [cwd] as the working folder and
  * [environment] over the guest's base environment. Cancelling the caller stops the whole process tree.
  */
 internal fun interface ShellGuest {
@@ -130,8 +139,8 @@ internal fun workingFolderProblem(directories: WorkspaceDirectories, scope: Work
 }
 
 /**
- * `shell_exec`: one bash command line (`bash --noprofile --norc -c <command>`) in the packages that every chat and project
- * share (AD-28, AD-29), with this task's workspace at /workspace: the project's, or a plain chat's own scratch workspace
+ * `shell_exec`: one bash command line in the packages that every chat and project share (AD-28, AD-29), run as [ShellUser] in
+ * the one HOME they share too, with this task's workspace at /workspace: the project's, or a plain chat's own scratch workspace
  * (AD-27). The command text is never parsed or filtered by the app: the control is the approval card, which shows it in full, or
  * the owner's own permission for the chat, the project or the schedule (AD-7, C8).
  */
@@ -140,6 +149,7 @@ internal class ShellExecTool(
     private val plans: PackagePlans,
     private val directories: WorkspaceDirectories,
     private val guest: ShellGuest,
+    private val home: ShellHome,
     private val redact: (String) -> String,
     /** Rebuilds this task's skill working copy for `/skills`; null when no skill store is wired. */
     private val skillCopies: SkillWorkingCopies? = null,
@@ -155,7 +165,8 @@ internal class ShellExecTool(
             "the installed skills' folders at /skills/<name> (a fresh copy for each call). Optional cwd is a folder inside the " +
             "workspace. The command waits for the end and returns the exit code and the output. Of a long " +
             "output you get the start and the end, and the path of a file with all of it (the middle of output over 1 MiB is cut). " +
-            "/tmp is private to this task and may be emptied between calls: keep files you need in /workspace. Scripts and servers you start must listen on 127.0.0.1. " +
+            "/tmp is private to this task and may be emptied between calls: keep files you need in /workspace. " +
+            SHELL_USER_NOTE + "Scripts and servers you start must listen on 127.0.0.1. " +
             NO_TERMINAL_NOTE + "The owner approves each call on a card, unless the owner already allowed commands here."
     override val inputSchema = buildJsonObject {
         put("type", "object")
@@ -229,18 +240,19 @@ internal class ShellExecTool(
 
     private suspend fun run(request: Request, root: Path, context: ToolContext): ToolOutcome {
         workingFolderProblem(directories, scope, request.cwd)?.let { return failure(it, request) }
-        // HOME is in the workspace, which the guest can write, and must exist before bash starts.
-        directories.home(scope)
         // The skill folders are copied fresh for every call (AD-21); package plans, installs and removals never get /skills.
         val binds = buildMap {
             put(directories.files(scope).toString(), WORKSPACE_GUEST)
+            put(home.prepare().toString(), ShellUser.HOME_GUEST)
             skillCopies?.let { put(it.prepare(context.taskId).toString(), SKILLS_GUEST) }
             temp?.let { put(it.prepare(context.taskId).toString(), TMP_GUEST) }
         }
-        val environment = guestEnvironment(root)
         // From here the command may have run: a failure reading its result must not say that nothing was run.
         val result = try {
-            guest.run(context, ARGV_PREFIX + request.command, guestWorkingDirectory(request.cwd), root, binds, environment, request.timeoutSeconds * 1_000L)
+            guest.run(
+                context, ShellUser.ARGV_PREFIX + request.command, guestWorkingDirectory(request.cwd), root, binds, ShellUser.ENVIRONMENT,
+                request.timeoutSeconds * 1_000L,
+            )
         } catch (_: IOException) {
             return failure(RESULT_LOST, request)
         }
@@ -281,33 +293,6 @@ internal class ShellExecTool(
         internal const val TARGET_LIMIT = 200
         const val SKILLS_GUEST = "/skills"
         const val TMP_GUEST = "/tmp"
-        const val HOME_GUEST = "$WORKSPACE_GUEST/${WorkspaceDirectories.PREFIX_ROOT}/${WorkspaceDirectories.HOME_DIRECTORY}"
-
-        /** bash without the profile and rc files, so what the app sets in the environment is not overwritten (AD-29). */
-        internal val ARGV_PREFIX = listOf("/bin/bash", "--noprofile", "--norc", "-c")
-
-        /**
-         * What every run sees over the guest's base environment (AD-28): the workspace's pip and npm prefixes first, then the
-         * shared environment's `/usr/local`, in PATH, PYTHONPATH and NODE_PATH, so a package in both places is taken from the
-         * workspace. Node's `import` finds the same NODE_PATH folders through [ESM_NODE_OPTIONS]. A bare `pip install` or
-         * `npm install -g` from a run goes to the workspace prefix. `PIP_BREAK_SYSTEM_PACKAGES` is never set.
-         */
-        fun runEnvironment(root: Path): Map<String, String> = mapOf(
-            "PATH" to listOf(
-                "$PIP_PREFIX_GUEST/bin", "$NPM_PREFIX_GUEST/node_modules/.bin", "$NPM_PREFIX_GUEST/bin",
-                GlibcGuest.ENVIRONMENT.getValue("PATH"),
-            ).joinToString(":"),
-            "PYTHONPATH" to (listOf(PIP_PREFIX_GUEST) + globalPipGuestSites(root)).joinToString(":"),
-            "NODE_PATH" to listOf(
-                "$NPM_PREFIX_GUEST/node_modules", "$NPM_PREFIX_GUEST/lib/node_modules", "$GLOBAL_NPM_GUEST/node_modules",
-            ).joinToString(":"),
-            "NODE_OPTIONS" to ESM_NODE_OPTIONS,
-            "PIP_TARGET" to PIP_PREFIX_GUEST,
-            "NPM_CONFIG_PREFIX" to NPM_PREFIX_GUEST,
-        )
-
-        /** [runEnvironment] with HOME in the workspace, as every shell command and background process sees it. */
-        fun guestEnvironment(root: Path): Map<String, String> = runEnvironment(root) + ("HOME" to HOME_GUEST)
 
         /** Head and tail of the output a run returns: 1 MiB in all (AD-29). What of it reaches the model is decided later (AD-31). */
         val OUTPUT_LIMIT = OutputLimit(512 * 1024, 512 * 1024)
