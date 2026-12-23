@@ -57,10 +57,11 @@ internal object BackgroundProcessTools {
         plans: PackagePlans,
         directories: WorkspaceDirectories,
         support: BackgroundProcessSupport,
+        home: ShellHome,
         redact: (String) -> String,
         io: CoroutineDispatcher = Dispatchers.IO,
     ): List<Tool> = listOf(
-        ProcessStartTool(scope, plans, directories, support, redact, io),
+        ProcessStartTool(scope, plans, directories, support, home, redact, io),
         ProcessLogsTool(support.registry, redact, io),
         ProcessListTool(support.registry),
         ProcessStopTool(support.registry),
@@ -94,6 +95,7 @@ internal class ProcessStartTool(
     private val plans: PackagePlans,
     private val directories: WorkspaceDirectories,
     private val support: BackgroundProcessSupport,
+    private val home: ShellHome,
     private val redact: (String) -> String,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : Tool {
@@ -101,8 +103,8 @@ internal class ProcessStartTool(
     override val workspaceNeed = WorkspaceNeed.ANY
     override val description =
         "Start a bash command line that keeps running in the background after this call and after this turn, such as a dev " +
-            "server or a file watcher. It runs like shell_exec (the installed Linux packages, this task's workspace at /workspace, " +
-            "the installed skills' folders at /skills/<name>), but with its own private /tmp. The command must stay in the " +
+            "server or a file watcher. It runs like shell_exec (the installed Linux packages, the same user and home, this task's " +
+            "workspace at /workspace, the installed skills' folders at /skills/<name>), but with its own private /tmp. The command must stay in the " +
             "foreground: do not use &, nohup or daemonizing, because whatever is left when the main command exits is killed. " +
             NO_TERMINAL_NOTE +
             "Servers must listen on 127.0.0.1. Optional port (1-65535) declares the port it listens on; nothing checks it, and " +
@@ -211,25 +213,23 @@ internal class ProcessStartTool(
         }
     }
 
-    /** The workspace, the process's own skill copy and its own `/tmp`: separate from every task's, deleted when the process ends. */
+    /** The workspace and the shared HOME, which stay, and the process's own skill copy and `/tmp`, which are deleted when it ends. */
     private suspend fun prepareBinds(processId: String): Map<String, String> {
-        // HOME is in the workspace, which the guest can write, and must exist before bash starts.
-        directories.home(scope)
         return buildMap {
             put(directories.files(scope).toString(), WORKSPACE_GUEST)
+            put(home.prepare().toString(), ShellUser.HOME_GUEST)
             support.skillCopies?.let { put(it.prepare(processId).toString(), ShellExecTool.SKILLS_GUEST) }
             put(support.temp.prepare(processId).toString(), ShellExecTool.TMP_GUEST)
         }
     }
 
     private fun launch(request: Request, reservation: Reservation, root: Path, binds: Map<String, String>): BackgroundProcesses.Entry {
-        val environment = ShellExecTool.guestEnvironment(root)
         val cwd = guestWorkingDirectory(request.cwd)
         return support.registry.launch(
             reservation, scope, request.command, cwd,
             cleanup = { cleanupRoots(reservation.processId) },
         ) {
-            support.guest.start(ShellExecTool.ARGV_PREFIX + request.command, cwd, root, binds, environment)
+            support.guest.start(ShellUser.ARGV_PREFIX + request.command, cwd, root, binds, ShellUser.ENVIRONMENT)
         }
     }
 

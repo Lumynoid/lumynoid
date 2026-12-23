@@ -522,9 +522,6 @@ internal fun globalPipSites(root: Path): List<Path> {
 /** Every pip distribution installed in [globalPipSites] of [root]. */
 internal fun globalPipDists(root: Path): List<PipDist> = globalPipSites(root).flatMap(::readPipDists)
 
-/** The guest paths of [globalPipSites]; a run puts them after the workspace prefix in PYTHONPATH. */
-internal fun globalPipGuestSites(root: Path): List<String> = globalPipSites(root).map { "/" + root.relativize(it).toString() }
-
 private val PYTHON_DIR = Regex("python3(?:\\.[0-9]+)?")
 
 /**

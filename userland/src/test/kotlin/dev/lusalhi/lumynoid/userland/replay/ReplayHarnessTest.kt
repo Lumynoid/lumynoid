@@ -5,6 +5,7 @@ import dev.lusalhi.lumynoid.core.ProviderKind
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.WorkspaceScope
 import dev.lusalhi.lumynoid.userland.ProcessResult
+import dev.lusalhi.lumynoid.userland.ShellUser
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -260,7 +261,7 @@ class ReplayHarnessTest {
         val settings = DockerSettings("img:1", "1001", "1002", memory = "512m", pidsLimit = 64)
         val argv = DockerRun.argv(
             settings, "name-1", listOf("/bin/bash", "-c", "echo hi"), "/workspace/sub",
-            mapOf("/host/work" to "/workspace", "/host/tmp" to "/tmp"), mapOf("HOME" to "/workspace/.lumynoid/home"),
+            mapOf("/host/work" to "/workspace", "/host/tmp" to "/tmp"), mapOf("HOME" to "/home/lumynoid"),
         )
         for (flag in listOf("--rm", "--read-only", "--init", "--pull=never")) assertTrue(flag, flag in argv)
         fun after(flag: String) = argv[argv.indexOf(flag) + 1]
@@ -277,7 +278,7 @@ class ReplayHarnessTest {
         assertTrue(argv.contains("type=bind,source=/host/tmp,target=/tmp"))
         assertFalse(argv.any { it == "--privileged" || it == "-v" || it == "--volume" || it.startsWith("--network=host") })
         assertEquals(listOf("img:1", "/bin/bash", "-c", "echo hi"), argv.takeLast(4))
-        assertTrue(argv.containsAll(listOf("-e", "HOME=/workspace/.lumynoid/home")))
+        assertTrue(argv.containsAll(listOf("-e", "HOME=/home/lumynoid")))
     }
 
     @Test
@@ -600,7 +601,7 @@ class ReplayHarnessTest {
         assertEquals(row.reason, ReplayStatus.PASS, row.status)
         val run = commands.single { it[1] == "run" }
         assertTrue(run.containsAll(listOf("--network", "none")))
-        assertEquals(listOf("/bin/bash", "--noprofile", "--norc", "-c", "echo hello"), run.takeLast(5))
+        assertEquals(ShellUser.ARGV_PREFIX + "echo hello", run.takeLast(ShellUser.ARGV_PREFIX.size + 1))
     }
 
     @Test

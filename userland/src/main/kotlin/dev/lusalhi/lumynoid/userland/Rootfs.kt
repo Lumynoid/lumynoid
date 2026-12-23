@@ -325,13 +325,18 @@ internal fun forceDeleteTree(root: Path) {
 /**
  * Copies a rootfs into the existing, empty [target] directory. Symlinks are recreated as links (never followed), file and
  * directory modes are preserved, anything else (devices, sockets) fails the copy, and cancellation is checked per entry.
- * An entry the guest left without owner access is opened for the copy and gets its mode back.
+ * An entry the guest left without owner access is opened for the copy and gets its mode back. [modeOf] can
+ * give a file or folder of the source another mode in the copy.
  *
  * PRoot's link2symlink records its faked hard links as symlinks whose content is the absolute host path of the rootfs they
  * were made in. A link that points inside [source] is therefore repointed inside [target], so the copy stays self-contained
  * while a guest runs on it; [retargetLinks] moves them again when the copy takes its final place.
  */
-internal suspend fun copyRootfsTree(source: Path, target: Path) {
+internal suspend fun copyRootfsTree(
+    source: Path,
+    target: Path,
+    modeOf: (Path, Set<PosixFilePermission>) -> Set<PosixFilePermission> = { _, mode -> mode },
+) {
     val job = currentCoroutineContext()
     val from = source.toString()
     val to = target.toString()
@@ -353,13 +358,13 @@ internal suspend fun copyRootfsTree(source: Path, target: Path) {
             else -> throw IOException("The environment contains a file that cannot be copied")
         }
         // Last, so a directory without owner write access does not block its own children.
-        Files.setPosixFilePermissions(destination, mode)
+        Files.setPosixFilePermissions(destination, modeOf(entry, mode))
     }
     copyEntry(source, target)
 }
 
 /** Runs [block] while the owner has the [needed] permissions on [path], restores its mode and returns that mode. */
-private inline fun withOwnerAccess(path: Path, vararg needed: PosixFilePermission, block: () -> Unit): Set<PosixFilePermission> {
+internal inline fun withOwnerAccess(path: Path, vararg needed: PosixFilePermission, block: () -> Unit): Set<PosixFilePermission> {
     val mode = Files.getPosixFilePermissions(path, NOFOLLOW_LINKS)
     val widen = !mode.containsAll(needed.asList())
     if (widen) Files.setPosixFilePermissions(path, mode + needed)
@@ -371,7 +376,7 @@ private inline fun withOwnerAccess(path: Path, vararg needed: PosixFilePermissio
     return mode
 }
 
-private fun entriesOf(directory: Path): List<Path> = try {
+internal fun entriesOf(directory: Path): List<Path> = try {
     Files.newDirectoryStream(directory).use { it.toList() }
 } catch (e: DirectoryIteratorException) {
     // Iterating a DirectoryStream reports I/O errors unchecked; callers handle IOException.
