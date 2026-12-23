@@ -1043,7 +1043,10 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
                 "remove-plan-idna" to listOf(Call("shell_package_remove_plan", """{"packages":["idna"],"ecosystem":"pip","location":"global"}""")),
                 "run-idna-a" to pythonRun("idna"),
                 // The shell's own installs, as on a laptop: with -g for every chat and project, without it for the folder.
-                "shell-user-a" to shell("id -u; touch /usr/lumynoid-probe || echo sealed; echo hi > ~/probe; ln ~/probe /workspace/probe || echo two-mounts"),
+                "shell-user-a" to shell(
+                    "id -u; touch /usr/lumynoid-probe || echo no-new-file; (echo >> /etc/hosts) || echo no-write; echo hi > ~/probe; " +
+                        "ln ~/probe /workspace/probe 2>&1 | grep -qF 'Invalid cross-device link' && echo two-mounts",
+                ),
                 "shell-npx-a" to shell("npx --yes mkdirp@3.0.1 --version"),
                 "shell-global-a" to shell("npm install -g mkdirp@3.0.1 && pip install toml==0.10.2 && echo 'export LUMYNOID_PROBE=profile' >> ~/.bashrc"),
                 "shell-local-a" to shell("mkdir -p local && cd local && npm init -y && npm install ms@2.1.3 && node -e \"require('ms')\""),
@@ -1156,7 +1159,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         suspend fun ran(message: String, workspace: String, project: String) =
             approved(message, workspace, project, RiskAssessment.DESTRUCTIVE, "shell_exec").second
         val userA = ran("shell-user-a", workspaceA, projectA)
-        assertTrue(userA.output, listOf("${ShellUser.ID}", "sealed", "two-mounts").all { it in userA.output.lines() })
+        assertTrue(userA.output, listOf("${ShellUser.ID}", "no-new-file", "no-write", "two-mounts").all { it in userA.output.lines() })
         val npxA = ran("shell-npx-a", workspaceA, projectA)
         assertTrue(tail(npxA.output, 20), npxA.succeeded == true && "3.0.1" in npxA.output)
         for (message in listOf("shell-global-a", "shell-local-a")) {

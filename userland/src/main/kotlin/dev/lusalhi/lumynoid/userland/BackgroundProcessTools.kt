@@ -213,7 +213,7 @@ internal class ProcessStartTool(
         }
     }
 
-    /** The workspace, the shared HOME, and the process's own skill copy and `/tmp`: separate from every task's, deleted when it ends. */
+    /** The workspace and the shared HOME, which stay, and the process's own skill copy and `/tmp`, which are deleted when it ends. */
     private suspend fun prepareBinds(processId: String): Map<String, String> {
         return buildMap {
             put(directories.files(scope).toString(), WORKSPACE_GUEST)

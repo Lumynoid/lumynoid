@@ -42,9 +42,9 @@ internal const val SHELL_USER_NOTE =
     "Commands run as an ordinary user, not root, as on a laptop with one account for all chats and projects. Its home " +
         "${ShellUser.HOME_GUEST} is shared by all of them and is kept, so npm install -g, yarn global add, uv tool install or a pip " +
         "install outside a virtual environment is there in every chat and project. An install without -g, or in a virtual " +
-        "environment, stays in its folder. ~/.profile and ~/.bashrc are read before each command (what they print is dropped): " +
-        "PATH lines and exports there last, such as those of pnpm setup. The system folders are read-only and there is no sudo or " +
-        "apt: install Linux packages with shell_package_plan and shell_package_install. "
+        "environment, stays in its folder. ~/.profile (or ~/.bash_profile, if there is one) and ~/.bashrc are read before each " +
+        "command (what they print is dropped): PATH lines and exports there last, such as those of pnpm setup. The system is " +
+        "read-only and there is no sudo or apt: install Linux packages with shell_package_plan and shell_package_install. "
 
 /**
  * Runs one program in the glibc guest whose root is [root] (the shared installed package environment or its staging copy),

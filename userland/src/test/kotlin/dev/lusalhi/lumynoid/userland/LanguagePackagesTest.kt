@@ -705,6 +705,12 @@ class LanguagePackagesTest {
         assertTrue(pip.environment.getValue("npm_config_globalconfig").startsWith("/tmp/"))
         assertTrue(pip.environment.getValue("HOME").startsWith("/tmp/"))
         assertFalse(ShellUser.HOME_GUEST in pip.binds.values)
+        planned(plans, project(), request("cowsay", ecosystem = "npm", location = "global"))
+        val npm = calls.last { it.argv.first() == LanguageOperations.NPM.first() }
+        assertTrue(npm.environment.getValue("npm_config_globalconfig").startsWith("/tmp/"))
+        assertTrue(npm.environment.getValue("npm_config_userconfig").startsWith("/tmp/"))
+        assertTrue(npm.environment.getValue("HOME").startsWith("/tmp/"))
+        assertFalse(ShellUser.HOME_GUEST in npm.binds.values)
 
         shell()
         assertFalse(writable(sharedRoot))

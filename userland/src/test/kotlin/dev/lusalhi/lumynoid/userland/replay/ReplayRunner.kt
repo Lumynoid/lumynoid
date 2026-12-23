@@ -207,7 +207,7 @@ internal class ReplayEngine(
             val result = docker.run(
                 ShellUser.ARGV_PREFIX + command, "/workspace",
                 mapOf(files.absolutePath() to "/workspace", home.toString() to ShellUser.HOME_GUEST, tmp.absolutePath() to "/tmp"),
-                mapOf("HOME" to ShellUser.HOME_GUEST), checkTimeoutSeconds * 1_000L,
+                ShellUser.ENVIRONMENT, checkTimeoutSeconds * 1_000L,
             )
             when (result) {
                 ProcessResult.Deadline -> failed += "command timed out: $command"

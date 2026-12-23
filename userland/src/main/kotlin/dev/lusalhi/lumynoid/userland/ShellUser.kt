@@ -8,6 +8,7 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption.APPEND
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.PosixFileAttributes
 import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE
 import java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE
@@ -18,7 +19,7 @@ import java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
  * Who `shell_exec` and background processes run as (AD-28, AD-29): one ordinary user of one computer, the same in every chat and
  * project, as a person is on their own laptop.
  *
- * - The user is not root, and the shared root's folders are not writable for it ([prepareShellRoot]). Every package manager then
+ * - The user is not root, and the shared root is not writable for it ([prepareShellRoot]). Every package manager then
  *   does by itself what it does on a laptop: an install without `-g` stays in the folder it runs in, and `npm install -g`,
  *   `yarn global add`, `pnpm add -g`, `uv tool install`, `cargo install` and the like go under HOME. As (fake) root they chose
  *   the system folders of the shared root instead, past the install card, the staging copy and the rollback.
@@ -70,14 +71,16 @@ internal object ShellUser {
      *
      * One broken line must not break every later command of every chat, so the profile runs in a bash of its own, like the editors
      * that take a login shell's environment do: it can print, fail, call `exit`, wait for input or hang without touching the
-     * command. Its output is dropped, after [PROFILE_SECONDS] it is killed with a note on stderr, and the folders of the usual PATH
-     * stay reachable whatever it sets. Without a profile nothing of this runs.
+     * command. That bash is interactive (`-i`), as in a terminal, because many a `~/.bashrc` stops early in any other, and
+     * `setsid` keeps it off a terminal the app itself may have. Its output is dropped, after [PROFILE_SECONDS] it is killed with a
+     * note on stderr, and the folders of the usual PATH stay reachable whatever it sets. Without a profile nothing of this runs.
      */
     private val PROFILE_LOADER = """
         if [ -r ~/.bash_profile ] || [ -r ~/.bash_login ] || [ -r ~/.profile ] || [ -r ~/.bashrc ]; then
           if d=${'$'}(/usr/bin/mktemp -d 2> /dev/null); then
-            { /usr/bin/timeout -s KILL $PROFILE_SECONDS /bin/bash --noprofile --norc -c '
+            { /usr/bin/setsid /usr/bin/timeout -s KILL $PROFILE_SECONDS /bin/bash --noprofile --norc -i -c '
               __lumynoid_dump() {
+                set +eu
                 /usr/bin/env -0 > "${'$'}1/env"
                 unset -f __lumynoid_dump
                 { echo "unset BASH_ENV; /usr/bin/rm -rf \"${'$'}1\""; shopt -p extglob; declare -f; } > "${'$'}1/functions"
@@ -99,7 +102,7 @@ internal object ShellUser {
               done 2> /dev/null < "${'$'}d/env"
               IFS=:
               for v in ${'$'}p; do
-                case ":${'$'}PATH:" in *":${'$'}v:"*) ;; *) PATH=${'$'}PATH:${'$'}v ;; esac
+                case ":${'$'}PATH:" in *":${'$'}v:"*) ;; *) PATH=${'$'}{PATH:+${'$'}PATH:}${'$'}v ;; esac
               done
               unset IFS
               export PATH BASH_ENV="${'$'}d/functions"
@@ -155,6 +158,9 @@ internal class ShellHome(private val directory: Path) {
 internal const val SHELL_ROOT_STAMP = ".lumynoid-shell-user"
 private const val SHELL_ROOT_VERSION = "1\n"
 
+/** What was read-only for its owner before [prepareShellRoot] made the rest so: one path a line, relative to the root. */
+internal const val SHELL_ROOT_READ_ONLY = ".lumynoid-shell-read-only"
+
 /**
  * npm's default `prefix`: where `npm install -g` puts packages, and the folder yarn links its global programs into. Debian's npm
  * would use /usr/local, and any other npm started with Debian's Node /usr. `~/.npmrc` and `npm config set prefix` win over it, and
@@ -185,11 +191,11 @@ internal fun workspacePth(site: String): String =
 
 /**
  * Gets the shared [root] ready for [ShellUser] once after every change to it: the user's passwd and group lines, the mount point of
- * HOME, the pip and npm defaults, and then no folder of it writable for its owner, except those everybody may write such as
- * /var/tmp. Call it under the environment lock.
+ * HOME, the pip and npm defaults, and then nothing in it writable for its owner, except what everybody may write such as /var/tmp.
+ * Call it under the environment lock. An install or a removal undoes the last part in its copy ([copyPreparedRoot]).
  *
- * The folders are what decides where a package manager installs. This is no security boundary: the app's Linux user owns the files
- * and PRoot cannot mount read-only, so a command can still take the permission back.
+ * So the system looks to a package manager as it does to any ordinary user. This is no security boundary: the app's Linux user owns
+ * the files and PRoot cannot mount read-only, so a command can still take the permission back.
  */
 internal fun prepareShellRoot(root: Path) {
     if (readSmall(root.resolve(SHELL_ROOT_STAMP), 64L)?.decodeToString() == SHELL_ROOT_VERSION) return
@@ -202,9 +208,25 @@ internal fun prepareShellRoot(root: Path) {
         val site = "usr/local/lib/$python/dist-packages"
         writeDefault(root, "$site/$WORKSPACE_PTH", workspacePth("/$site"))
     }
-    entriesOf(root).forEach(::sealFolders)
+    // Written before the first permission goes, so a run cut short in between still knows what was read-only from the start.
+    val readOnly = root.resolve(SHELL_ROOT_READ_ONLY)
+    if (!Files.exists(readOnly, NOFOLLOW_LINKS)) {
+        val paths = ArrayList<String>()
+        visitOwned(root) { path, mode -> if (OWNER_WRITE !in mode) paths += root.relativize(path).toString() }
+        withOwnerAccess(root, OWNER_WRITE) { Files.write(readOnly, paths.joinToString("") { "$it\n" }.encodeToByteArray()) }
+    }
+    entriesOf(root).forEach { entry -> visitOwned(entry, ::takeOwnerWrite) }
     withOwnerAccess(root, OWNER_WRITE) { Files.write(root.resolve(SHELL_ROOT_STAMP), SHELL_ROOT_VERSION.encodeToByteArray()) }
-    sealFolder(root)
+    takeOwnerWrite(root, Files.getPosixFilePermissions(root, NOFOLLOW_LINKS))
+}
+
+/** [copyRootfsTree] for an install or a removal: the copy has the permissions [prepareShellRoot] took, and is not prepared itself. */
+internal suspend fun copyPreparedRoot(source: Path, target: Path) {
+    val readOnly = readSmall(source.resolve(SHELL_ROOT_READ_ONLY), 16L shl 20)?.decodeToString()?.lines()?.filterTo(HashSet()) { it.isNotEmpty() }
+    copyRootfsTree(source, target) { path, mode ->
+        if (readOnly == null || source.relativize(path).toString() in readOnly) mode else mode + OWNER_WRITE
+    }
+    for (file in listOf(SHELL_ROOT_STAMP, SHELL_ROOT_READ_ONLY)) Files.deleteIfExists(target.resolve(file))
 }
 
 /** Adds [line] to an account file unless its name or its id is taken: a user the owner made before stays what it is. */
@@ -245,15 +267,19 @@ private fun folderIn(root: Path, relative: String): Path? {
     return current
 }
 
-private fun sealFolders(path: Path) {
-    if (!Files.isDirectory(path, NOFOLLOW_LINKS)) return
-    withOwnerAccess(path, OWNER_READ, OWNER_EXECUTE) { entriesOf(path).forEach(::sealFolders) }
-    sealFolder(path)
+/** Calls [visit] with [path] and everything in it that has a mode of its own (folders after what they hold, never links). */
+private fun visitOwned(path: Path, visit: (Path, Set<PosixFilePermission>) -> Unit) {
+    val attributes = Files.readAttributes(path, PosixFileAttributes::class.java, NOFOLLOW_LINKS)
+    if (attributes.isDirectory) {
+        withOwnerAccess(path, OWNER_READ, OWNER_EXECUTE) { entriesOf(path).forEach { visitOwned(it, visit) } }
+    } else if (!attributes.isRegularFile) {
+        return
+    }
+    visit(path, attributes.permissions())
 }
 
-private fun sealFolder(folder: Path) {
-    val mode: Set<PosixFilePermission> = Files.getPosixFilePermissions(folder, NOFOLLOW_LINKS)
-    if (OWNER_WRITE in mode && OTHERS_WRITE !in mode) Files.setPosixFilePermissions(folder, mode - OWNER_WRITE)
+private fun takeOwnerWrite(path: Path, mode: Set<PosixFilePermission>) {
+    if (OWNER_WRITE in mode && OTHERS_WRITE !in mode) Files.setPosixFilePermissions(path, mode - OWNER_WRITE)
 }
 
 /** The folder names of Debian's Pythons in [root], such as `python3.13`; empty while no Python is installed. */

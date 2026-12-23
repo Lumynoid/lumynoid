@@ -325,14 +325,18 @@ internal fun forceDeleteTree(root: Path) {
 /**
  * Copies a rootfs into the existing, empty [target] directory. Symlinks are recreated as links (never followed), file and
  * directory modes are preserved, anything else (devices, sockets) fails the copy, and cancellation is checked per entry.
- * An entry the guest left without owner access is opened for the copy and gets its mode back. With [writableFolders] the copy's
- * folders are writable for the owner whatever the source's are, as an install needs after [prepareShellRoot].
+ * An entry the guest left without owner access is opened for the copy and gets its mode back. [modeOf] can
+ * give a file or folder of the source another mode in the copy.
  *
  * PRoot's link2symlink records its faked hard links as symlinks whose content is the absolute host path of the rootfs they
  * were made in. A link that points inside [source] is therefore repointed inside [target], so the copy stays self-contained
  * while a guest runs on it; [retargetLinks] moves them again when the copy takes its final place.
  */
-internal suspend fun copyRootfsTree(source: Path, target: Path, writableFolders: Boolean = false) {
+internal suspend fun copyRootfsTree(
+    source: Path,
+    target: Path,
+    modeOf: (Path, Set<PosixFilePermission>) -> Set<PosixFilePermission> = { _, mode -> mode },
+) {
     val job = currentCoroutineContext()
     val from = source.toString()
     val to = target.toString()
@@ -354,7 +358,7 @@ internal suspend fun copyRootfsTree(source: Path, target: Path, writableFolders:
             else -> throw IOException("The environment contains a file that cannot be copied")
         }
         // Last, so a directory without owner write access does not block its own children.
-        Files.setPosixFilePermissions(destination, if (writableFolders && attrs.isDirectory) mode + OWNER_WRITE else mode)
+        Files.setPosixFilePermissions(destination, modeOf(entry, mode))
     }
     copyEntry(source, target)
 }

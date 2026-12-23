@@ -86,6 +86,16 @@ class ShellUserTest {
     }
 
     @Test
+    fun aProfileWithTheUsualGuardForTerminalsIsReadToItsEndAndLeavesNoHistory() {
+        // As in Debian's own ~/.bashrc; installers such as nvm's append their lines after it.
+        profile("case \$- in\n    *i*) ;;\n      *) return;;\nesac\n[ -z \"\$PS1\" ] && return\nexport KEPT=yes; tool() { echo tool; }")
+        val ran = shell("echo \"[\$KEPT]\"; tool; case \$- in *i*) echo interactive;; esac")
+        assertEquals("[yes]\ntool\n", ran.out)
+        assertEquals("", ran.err)
+        assertEquals(listOf(".bashrc"), home.toFile().list()?.toList())
+    }
+
+    @Test
     fun onlyTheFirstLoginProfileIsReadAsBashDoes() {
         profile("export WHO=bash_profile", ".bash_profile")
         profile("export WHO=profile", ".profile")
@@ -105,6 +115,7 @@ class ShellUserTest {
             "export KEPT=yes; exec false" to "",
             "export PATH=/nowhere KEPT=yes" to "yes",
             "unset PATH; export KEPT=yes" to "yes",
+            "export PATH= KEPT=yes" to "yes",
         )
         for ((text, kept) in broken) {
             profile(text)
@@ -117,9 +128,18 @@ class ShellUserTest {
     }
 
     @Test
+    fun aProfileWithErrexitStillHandsOverItsFunctions() {
+        profile("set -e; tool() { echo tool; }; false; tool() { echo other; }")
+        assertEquals("tool\n", shell("tool").out)
+    }
+
+    @Test
     fun theFoldersOfTheUsualPathStayReachableWhateverTheProfileSets() {
         profile("export PATH=/opt/tool:/bin")
         assertEquals("/opt/tool:/bin:/app/bin:/usr/bin\n", shell("echo \$PATH", path = "/app/bin:/usr/bin:/bin").out)
+        // An empty entry would be the working folder, whose files must not stand in for the system's programs.
+        profile("export PATH=")
+        assertEquals("/usr/bin:/bin\n", shell("echo \$PATH").out)
     }
 
     @Test
@@ -178,7 +198,7 @@ class ShellUserTest {
     }
 
     @Test
-    fun theSharedRootGetsTheUserItsDefaultsAndFoldersNobodyButEverybodyMayWrite() {
+    fun theSharedRootGetsTheUserAndItsDefaultsAndIsReadOnlyExceptWhereEverybodyMayWrite() {
         val root = sharedRoot()
         prepareShellRoot(root)
         assertTrue(Files.readString(root.resolve("etc/passwd")).endsWith("\nlumynoid:x:1000:1000:Lumynoid:/home/lumynoid:/bin/bash\n"))
@@ -190,13 +210,36 @@ class ShellUserTest {
         assertTrue(Files.isRegularFile(root.resolve("usr/local/lib/python3.13/dist-packages/$WORKSPACE_PTH")))
 
         val writable = Files.walk(root).use { paths ->
-            paths.filter { Files.isDirectory(it) && !Files.isSymbolicLink(it) && OWNER_WRITE in Files.getPosixFilePermissions(it) }.toList()
+            paths.filter { !Files.isSymbolicLink(it) && OWNER_WRITE in Files.getPosixFilePermissions(it) }.toList()
         }
-        assertEquals(listOf(root.resolve("var/tmp")), writable)
+        // The stamp is the app's own and says nothing a command could gain from.
+        assertEquals(setOf(root.resolve("var/tmp"), root.resolve(SHELL_ROOT_STAMP)), writable.toSet())
         assertEquals("r-x------", mode(root.resolve("root")))
-        // Files keep their mode, as programs may check it.
-        assertTrue(mode(root.resolve("usr/bin/tool")).startsWith("rw"))
-        assertTrue(Files.isRegularFile(root.resolve(SHELL_ROOT_STAMP)))
+    }
+
+    @Test
+    fun aCopyForAnInstallHasTheModesFromBeforeThePreparationAlsoAfterOneThatWasCutShort() {
+        val root = sharedRoot()
+        val modes = mapOf(
+            "usr/bin/tool" to "rwxr-xr-x", "etc/sudoers" to "r--r-----", "etc/secret" to "---------", "var/closed" to "r-xr-xr-x",
+            "var/none" to "---------", "etc" to "rwxr-xr-x", "usr/lib/python3.13" to "rwx------",
+        )
+        for (file in listOf("etc/sudoers", "etc/secret")) Files.writeString(root.resolve(file), "x")
+        for (folder in listOf("var/closed", "var/none")) Files.createDirectory(root.resolve(folder))
+        for ((path, mode) in modes) Files.setPosixFilePermissions(root.resolve(path), PosixFilePermissions.fromString(mode))
+        prepareShellRoot(root)
+        assertEquals("r-xr-xr-x", mode(root.resolve("usr/bin/tool")))
+        // A second run after an interruption must not take the modes it finds for the ones from before.
+        withOwnerAccess(root, OWNER_WRITE) { Files.delete(root.resolve(SHELL_ROOT_STAMP)) }
+
+        for (stage in listOf("cut-short", "finished")) {
+            val copy = Files.createDirectories(base.resolve(stage))
+            runBlocking { copyPreparedRoot(root, copy) }
+            assertEquals(stage, modes, modes.mapValues { (path, _) -> mode(copy.resolve(path)) })
+            assertTrue(stage, OWNER_WRITE in Files.getPosixFilePermissions(copy))
+            assertFalse(stage, Files.exists(copy.resolve(SHELL_ROOT_STAMP)) || Files.exists(copy.resolve(SHELL_ROOT_READ_ONLY)))
+            prepareShellRoot(root)
+        }
     }
 
     @Test

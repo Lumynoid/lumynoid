@@ -552,12 +552,6 @@ internal class PackagePlans(
         return ShellRoot.Ready(created.rootfs)
     }
 
-    /** Copies the environment an install or a removal changes: writable, and without the stamp, so [prepareShellRoot] runs on the result. */
-    private suspend fun copyToStage(source: Path, stage: Path) {
-        copyRootfsTree(source, stage, writableFolders = true)
-        Files.deleteIfExists(stage.resolve(SHELL_ROOT_STAMP))
-    }
-
     private fun failure(message: String) = ToolOutcome(message, succeeded = false)
 
     private fun tail(output: String) = redact(output).trim().takeLast(1_200)
@@ -1007,7 +1001,7 @@ internal class PackagePlans(
             val source = targetOf(directory) ?: return failure(ENVIRONMENT_DAMAGED)
             val stage = Files.createTempDirectory(directory, STAGE_PREFIX)
             try {
-                copyToStage(source.rootfs, stage)
+                copyPreparedRoot(source.rootfs, stage)
                 if (stateOf(stage) != plan.stateSha256) {
                     throw MutationFailure("The installed packages changed while the environment was copied. Request a new plan.")
                 }
@@ -1084,7 +1078,7 @@ internal class PackagePlans(
             val stage = Files.createTempDirectory(directory, STAGE_PREFIX)
             val scratch = Files.createTempDirectory(directory, STAGE_PREFIX)
             try {
-                copyToStage(source.rootfs, stage)
+                copyPreparedRoot(source.rootfs, stage)
                 if (stateOf(stage) != plan.stateSha256) {
                     throw MutationFailure("The installed packages changed while the environment was copied. Request a new plan.")
                 }
@@ -1438,7 +1432,7 @@ internal class PackagePlans(
             val stage = Files.createTempDirectory(directory, STAGE_PREFIX)
             val scratch = if (plan.ecosystem == Ecosystem.PIP) Files.createTempDirectory(directory, STAGE_PREFIX) else null
             try {
-                copyToStage(root, stage)
+                copyPreparedRoot(root, stage)
                 if (stateOf(stage) != plan.stateSha256) {
                     throw MutationFailure("The installed packages changed while the environment was copied. Request a new plan.")
                 }
