@@ -3,8 +3,8 @@ package dev.lusalhi.lumynoid.core
 import java.net.URI
 
 /**
- * Normalizes a provider base URL and rejects cleartext transport except for a local provider.
- * Local HTTP is retained for loopback model servers; every non-local provider must use HTTPS.
+ * Normalizes a provider base URL. HTTP is kept only for a model server on this device; every other provider must use HTTPS.
+ * The hosts match the ones `network_security_config.xml` allows over HTTP, so Android does not block an accepted address.
  */
 fun normalizeProviderBaseUrl(raw: String): String? {
     val trimmed = raw.trim()
@@ -12,7 +12,7 @@ fun normalizeProviderBaseUrl(raw: String): String? {
     val normalized = if ("://" in trimmed) trimmed else "https://$trimmed"
     val uri = runCatching { URI(normalized) }.getOrNull() ?: return null
     val scheme = uri.scheme?.lowercase() ?: return null
-    val host = uri.host?.trim()?.removePrefix("[")?.removeSuffix("]")?.lowercase()
+    val host = uri.host?.lowercase()
     if (host.isNullOrEmpty()) return null
     return when {
         scheme == "https" -> normalized
@@ -21,4 +21,4 @@ fun normalizeProviderBaseUrl(raw: String): String? {
     }
 }
 
-private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1")
