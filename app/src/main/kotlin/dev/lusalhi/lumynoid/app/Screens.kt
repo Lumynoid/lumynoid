@@ -199,8 +199,11 @@ internal fun ChatScreen(
     onUseDefaultModel: () -> Unit = {},
     /** Loads the providers' full model lists while the user searches in the picker. */
     modelListActions: ModelListActions = ModelListActions(),
+    /** Shares or saves the open chat as a text file, for a bug report. */
+    chatExport: ChatExport = ChatExport(),
 ) {
     val colors = LumynoidTheme.colors
+    var exporting by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     val draftState = key(state.composerKey) { rememberSaveable { mutableStateOf("") } }
     var draft by draftState
     var sending by remember(draftState) { mutableStateOf(false) }
@@ -264,6 +267,8 @@ internal fun ChatScreen(
             },
         )
     }
+
+    if (exporting) ChatExportSheet(chatExport, onDismiss = { exporting = false })
 
     val strip = processStrip(state.processes)
     var showProcesses by rememberSaveable(state.conversationId) { mutableStateOf(false) }
@@ -329,7 +334,7 @@ internal fun ChatScreen(
             projectName = state.chatProjectName,
             onOpenConversations = onOpenConversations,
         ) {
-            ChatMenu(onNewConversation, onOpenActionLog, state.conversationId != null)
+            ChatMenu(onNewConversation, onOpenActionLog, onExport = { exporting = true }, hasConversation = state.conversationId != null)
         }
 
         Box(Modifier.weight(1f)) {
@@ -375,6 +380,7 @@ internal fun ChatScreen(
                             when (row) {
                                 is ChatRow.Event -> EventRow(
                                     row.event, row.canvasTitle, row.form, state.conversationId != null, onOpenWebSearchSettings, onOpenActionLog,
+                                    onExport = { exporting = true },
                                 )
                                 is ChatRow.Canvas -> CanvasCard(row, onOpenCanvas)
                                 is ChatRow.Form -> FormCard(row, formSends[row.event.id]) { formId, json ->
@@ -1018,12 +1024,13 @@ private fun PulsingDot(size: Dp, color: Color) {
     )
 }
 
-/** The chat's overflow menu: a new chat, and the action log of this one. Everything else lives in Settings and Skills. */
+/** The chat's overflow menu: a new chat, and the action log and the export of this one. Everything else lives in Settings and Skills. */
 @Composable
 private fun ChatMenu(
     onNewConversation: () -> Unit,
     onOpenActionLog: () -> Unit,
-    actionLogEnabled: Boolean,
+    onExport: () -> Unit,
+    hasConversation: Boolean,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -1046,7 +1053,16 @@ private fun ChatMenu(
                     onOpenActionLog()
                 },
                 icon = R.drawable.ic_lucide_clock,
-                enabled = actionLogEnabled,
+                enabled = hasConversation,
+            )
+            LumynoidMenuItem(
+                stringResource(R.string.chat_export),
+                onClick = {
+                    expanded = false
+                    onExport()
+                },
+                icon = R.drawable.ic_lucide_share_2,
+                enabled = hasConversation,
             )
         }
     }
@@ -1057,9 +1073,10 @@ private fun EventRow(
     event: TaskEvent,
     canvasTitle: String?,
     form: TaskEvent.FormShown?,
-    canOpenActionLog: Boolean,
+    hasConversation: Boolean,
     onOpenWebSearchSettings: () -> Unit,
     onOpenActionLog: () -> Unit,
+    onExport: () -> Unit,
 ) {
     when (event) {
         // The Continue text is the app's own, so it is a small note and never a bubble the user seems to have written.
@@ -1083,7 +1100,7 @@ private fun EventRow(
         )
         is TaskEvent.TaskFailed ->
             if (event.reason == FailureReason.INTERRUPTED) InterruptedRow()
-            else FailureBlock(event.reason, canOpenActionLog, onOpenWebSearchSettings, onOpenActionLog)
+            else FailureBlock(event.reason, hasConversation, onOpenWebSearchSettings, onOpenActionLog, onExport)
         is TaskEvent.TaskCancelled -> {
             val colors = LumynoidTheme.colors
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1126,9 +1143,10 @@ private fun InterruptedRow() {
 @Composable
 private fun FailureBlock(
     reason: FailureReason,
-    canOpenActionLog: Boolean,
+    hasConversation: Boolean,
     onOpenWebSearchSettings: () -> Unit,
     onOpenActionLog: () -> Unit,
+    onExport: () -> Unit,
 ) {
     val colors = LumynoidTheme.colors
     val shape = LumynoidShapes.card
@@ -1155,7 +1173,8 @@ private fun FailureBlock(
             if (reason == FailureReason.WEB_SEARCH_EXHAUSTED) {
                 SmallPill(stringResource(R.string.web_search_open_settings), onOpenWebSearchSettings)
             }
-            SmallPill(stringResource(R.string.chat_see_action_log), onOpenActionLog, enabled = canOpenActionLog)
+            SmallPill(stringResource(R.string.chat_see_action_log), onOpenActionLog, enabled = hasConversation)
+            SmallPill(stringResource(R.string.chat_export), onExport, enabled = hasConversation)
         }
     }
 }

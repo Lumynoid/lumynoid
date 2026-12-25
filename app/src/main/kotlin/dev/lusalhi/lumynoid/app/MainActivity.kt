@@ -247,6 +247,8 @@ internal fun Screens(
         viewModel.attachFiles(uris, pickerFor)
     }
     val pickPhotos = rememberLauncherForActivityResult(PickPhotos()) { uris -> viewModel.attachFiles(uris, pickerFor) }
+    // Here and not in the chat, so a Save still gets its document when Android recreated the activity behind the picker.
+    val chatExport = rememberChatExport(state.conversationId)
     // The last project page, so the project screen keeps its content while it animates away.
     var lastProject by remember { mutableStateOf(state.projectPage) }
     if (state.projectPage != null && state.projectPage != lastProject) lastProject = state.projectPage
@@ -352,6 +354,7 @@ internal fun Screens(
                                     onRetry = viewModel::loadModelList,
                                     onClosed = viewModel::forgetModelLists,
                                 ),
+                                chatExport = chatExport,
                             )
                         }
                     } else if (screen == Screen.WEB_SEARCH_SETTINGS) {
