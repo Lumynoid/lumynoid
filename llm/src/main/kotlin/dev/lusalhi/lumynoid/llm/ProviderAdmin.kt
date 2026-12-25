@@ -26,6 +26,7 @@ import dev.lusalhi.lumynoid.core.SecretPort
 import dev.lusalhi.lumynoid.core.SecretRef
 import dev.lusalhi.lumynoid.core.UuidV7
 import dev.lusalhi.lumynoid.core.activeAfterDeleting
+import dev.lusalhi.lumynoid.core.normalizeProviderBaseUrl
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
@@ -148,7 +149,8 @@ class ProviderAdmin(
 
     override suspend fun listModels(draft: ProviderDraft): ModelListResult {
         if (draft.baseUrl.isBlank()) return ModelListResult.Unavailable(null)
-        val endpoint = withScheme(draft.baseUrl).trimEnd('/')
+        val endpoint = normalizeProviderBaseUrl(draft.baseUrl)?.trimEnd('/')
+            ?: return ModelListResult.Unavailable(null)
         val providerId = draft.id
         val sent = router.configurationLock.withLock {
             val key = keyFor(draft) ?: return ModelListResult.Unavailable(null)
@@ -282,7 +284,8 @@ class ProviderAdmin(
             true
         }
 
-    private fun isComplete(draft: ProviderDraft): Boolean = draft.baseUrl.isNotBlank() && draft.model.isNotBlank()
+    private fun isComplete(draft: ProviderDraft): Boolean =
+        normalizeProviderBaseUrl(draft.baseUrl) != null && draft.model.isNotBlank()
 
     private suspend fun keyFor(draft: ProviderDraft): String? =
         draft.apiKey.trim().ifEmpty {
@@ -297,6 +300,5 @@ class ProviderAdmin(
         return ProviderPresets.byId(draft.presetId)?.name ?: providerReference(id)
     }
 
-    /** People paste `openrouter.ai/api/v1`; without a scheme the request could never be built. */
-    private fun withScheme(raw: String): String = raw.trim().let { if ("://" in it) it else "https://$it" }
+    private fun withScheme(raw: String): String = checkNotNull(normalizeProviderBaseUrl(raw))
 }

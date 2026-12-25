@@ -392,6 +392,21 @@ class ProviderAdminTest {
     }
 
     @Test
+    fun nonLoopbackHttpProviderIsRejectedBeforeSavingOrSending() = runTest {
+        val store = MemoryStore()
+        val engine = MockEngine { error("An insecure provider must not receive a request.") }
+        val admin = admin(store, engine)
+        val insecure = draft(url = "http://provider.example/v1")
+
+        assertEquals(ProviderSaveResult.INCOMPLETE, admin.save(insecure))
+        assertEquals(ModelListResult.Unavailable(null), admin.listModels(insecure))
+        assertEquals(ConnectionTestResult.Incomplete, admin.testConnection(insecure))
+        assertTrue(store.configs.isEmpty())
+        assertTrue(store.secrets.isEmpty())
+        assertTrue(engine.requestHistory.isEmpty())
+    }
+
+    @Test
     fun providerAdminUsesSafeNamesAndAddsHttpsWhenTheSchemeIsMissing() = runTest {
         val store = MemoryStore()
         val admin = admin(store)

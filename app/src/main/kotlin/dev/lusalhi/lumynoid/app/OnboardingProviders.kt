@@ -224,7 +224,7 @@ internal fun EnterKeyScreen(
     val focus = LocalFocusManager.current
     val saving = form.busy && form.test != TestState.Running
     val custom = showsCustomFields(form)
-    val baseUrlError = form.showMissing && custom && form.baseUrlMissing
+    val baseUrlError = form.showMissing && custom && (form.baseUrlMissing || form.baseUrlInvalid)
     val apiKeyError = form.showMissing && form.apiKeyMissing
     val modelError = form.showMissing && form.modelMissing
 
@@ -285,7 +285,11 @@ internal fun EnterKeyScreen(
                     onValueChange = { value -> onEdit { it.copy(baseUrl = value) } },
                     placeholder = stringResource(R.string.provider_base_url_hint),
                     mono = true,
-                    errorText = if (baseUrlError) stringResource(R.string.provider_missing_base_url) else null,
+                    errorText = when {
+                        baseUrlError && form.baseUrlMissing -> stringResource(R.string.provider_missing_base_url)
+                        baseUrlError && form.baseUrlInvalid -> stringResource(R.string.provider_invalid_base_url)
+                        else -> null
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     enabled = enabled,
                     modifier = if (baseUrlError) revealMissing else Modifier,

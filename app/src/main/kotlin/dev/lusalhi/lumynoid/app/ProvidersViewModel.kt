@@ -20,6 +20,7 @@ import dev.lusalhi.lumynoid.core.ProviderSaveResult
 import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.core.activeAfterDeleting
 import dev.lusalhi.lumynoid.core.connectAndSave
+import dev.lusalhi.lumynoid.core.normalizeProviderBaseUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,10 +64,11 @@ data class ProviderFormState(
     val busy: Boolean = false,
 ) {
     val baseUrlMissing get() = baseUrl.isBlank()
+    val baseUrlInvalid get() = baseUrl.isNotBlank() && normalizeProviderBaseUrl(baseUrl) == null
     val apiKeyMissing get() = apiKey.isBlank() && !keySaved
     val modelMissing get() = model.isBlank()
-    val complete get() = !baseUrlMissing && !apiKeyMissing && !modelMissing
-    val canListModels get() = !baseUrlMissing && !apiKeyMissing
+    val complete get() = !baseUrlMissing && !baseUrlInvalid && !apiKeyMissing && !modelMissing
+    val canListModels get() = !baseUrlMissing && !baseUrlInvalid && !apiKeyMissing
 
     fun toDraft() = ProviderDraft(
         id, presetId, name, baseUrl, apiKey, model, makeActive, kind, catalog = (models as? ModelsState.Loaded)?.catalog,
