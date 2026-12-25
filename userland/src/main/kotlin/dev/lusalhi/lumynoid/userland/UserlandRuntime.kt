@@ -83,8 +83,13 @@ class UserlandRuntime internal constructor(
         directories, packageEnvironment(workspaceRoot), glibc,
         { context, argv, binds, root, timeoutMillis -> startGlibcGuest(context, argv, binds, root).await(timeoutMillis) },
         ::redactHostPaths,
-        // The shared installed root with the binds the shell tool chose (/workspace, /skills, /tmp); only a bounded part of the output is kept.
+        // A shell command, as the ordinary user: the shared installed root with the binds the shell tool chose (/workspace, HOME, /skills,
+        // /tmp); only a bounded part of the output is kept.
         { context, argv, cwd, root, binds, environment, timeoutMillis ->
+            startGlibcGuest(context, argv, binds, root, cwd, environment, ShellUser.PROOT_OPTIONS).await(timeoutMillis, ShellExecTool.OUTPUT_LIMIT)
+        },
+        // pip and npm change a staging copy of the root, so unlike a shell command they need fake root.
+        languageGuest = { context, argv, cwd, root, binds, environment, timeoutMillis ->
             startGlibcGuest(context, argv, binds, root, cwd, environment).await(timeoutMillis, ShellExecTool.OUTPUT_LIMIT)
         },
         skillCopies = skillCopies,
@@ -191,15 +196,17 @@ class UserlandRuntime internal constructor(
         binds: Map<String, String>,
         root: Path? = null,
         cwd: String = "/",
-        /** Over [GlibcGuest.ENVIRONMENT]: a run's PATH, PYTHONPATH and NODE_PATH, or what pip and npm calls need. */
+        /** Over [GlibcGuest.ENVIRONMENT]: [ShellUser.ENVIRONMENT] for a shell command, or what pip and npm calls need. */
         environment: Map<String, String> = emptyMap(),
+        /** Fake root, or [ShellUser.PROOT_OPTIONS] for a shell command. */
+        prootOptions: List<String> = GlibcGuest.PROOT_OPTIONS,
     ): UserlandProcesses.Session = launchGuest(
-        context, argv, cwd, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT + environment, GlibcGuest.PROOT_OPTIONS, root,
+        context, argv, cwd, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT + environment, prootOptions, root,
     )
 
     /**
-     * Guest on the glibc rootfs for a background process: like [startGlibcGuest] but under a supervisor that no task owns, so
-     * it is never released with a task (AD-29).
+     * Guest on the glibc rootfs for a background process: a shell command like those of [startGlibcGuest], run as [ShellUser], but
+     * under a supervisor that no task owns, so it is never released with a task (AD-29).
      */
     internal fun startDetachedGlibcGuest(
         argv: List<String>,
@@ -208,7 +215,7 @@ class UserlandRuntime internal constructor(
         cwd: String,
         environment: Map<String, String>,
     ): DetachedProcess = launchProot(
-        cwd, argv, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT + environment, GlibcGuest.PROOT_OPTIONS, root,
+        cwd, argv, binds + GlibcGuest.BINDS, GlibcGuest.ENVIRONMENT + environment, ShellUser.PROOT_OPTIONS, root,
     ) { command, directory, env, scratchCleanup ->
         processes.startDetached(command, directory, env, afterExit = scratchCleanup)
     }
@@ -278,7 +285,7 @@ class UserlandRuntime internal constructor(
                 nativeLibraries, workspaceRoot, scratchRoot, glibc.installer.locate(),
                 packageRoot(workspaceRoot), packageEnvironment(workspaceRoot), skillCopyRoot(scratchRoot),
                 processSkillRoot(scratchRoot), processTempRoot(scratchRoot), processLogRoot(scratchRoot),
-                chatWorkspaceRoot(workspaceRoot),
+                chatWorkspaceRoot(workspaceRoot), shellHome(workspaceRoot),
             ),
         )
     }
@@ -457,6 +464,9 @@ class UserlandRuntime internal constructor(
 
         /** The one package environment every project uses (AD-28). Deleting a project never touches it. */
         private fun packageEnvironment(workspaceRoot: Path): Path = workspaceRoot.resolveSibling("package-env")
+
+        /** The one HOME of shell commands and background processes in every project and chat ([ShellHome]); kept like the environment. */
+        private fun shellHome(workspaceRoot: Path): Path = workspaceRoot.resolveSibling(ShellHome.DIRECTORY)
 
         /** Deletes the retired pre-Debian rootfs folder left by an older version; a failure is retried at the next start. */
         suspend fun removeLegacyRootfs(context: Context, io: CoroutineDispatcher = Dispatchers.IO) =

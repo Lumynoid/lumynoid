@@ -463,6 +463,8 @@ internal class PackagePlans(
     private val shellTemp: ShellTempFolders? = null,
     /** The background process registry and its guest for the `shell_process_*` tools; null leaves them out. */
     private val background: BackgroundProcessSupport? = null,
+    /** The one HOME of `shell_exec` and background processes, next to the environment and shared like it. */
+    private val shellHome: ShellHome = ShellHome(environmentDirectory.resolveSibling(ShellHome.DIRECTORY)),
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     /**
@@ -483,10 +485,10 @@ internal class PackagePlans(
         val scope = context.scope?.takeIf { WorkspaceDirectories.isValid(it, needProject = true) } ?: return emptyList()
         // The base rootfs a first plan needs comes from shell_runtime_setup ([SETUP_REQUIRED]); there is no second setup tool.
         val tools = listOf(PlanTool(scope), InstallTool(scope))
-        val shell = shellGuest?.let { ShellExecTool(scope, this, directories, it, redact, skillCopies, shellTemp, io) }
+        val shell = shellGuest?.let { ShellExecTool(scope, this, directories, it, shellHome, redact, skillCopies, shellTemp, io) }
         if (!interactive) return tools + listOfNotNull(shell)
         val removal = listOf(RemovePlanTool(scope), RemoveTool(scope))
-        val processes = background?.let { BackgroundProcessTools.create(scope, this, directories, it, redact, io) }.orEmpty()
+        val processes = background?.let { BackgroundProcessTools.create(scope, this, directories, it, shellHome, redact, io) }.orEmpty()
         return tools + removal + listOfNotNull(shell) + processes
     }
 
@@ -520,7 +522,7 @@ internal class PackagePlans(
      * with the lock released and [block] not run.
      */
     suspend fun <T> withShellRoot(block: suspend (ShellRoot) -> T): T = lock.withLock {
-        block(withContext(io) { shellRoot() })
+        block(withContext(io) { shellRoot().also { if (it is ShellRoot.Ready) prepareShellRoot(it.root) } })
     }
 
     private suspend fun shellRoot(): ShellRoot {
@@ -999,7 +1001,7 @@ internal class PackagePlans(
             val source = targetOf(directory) ?: return failure(ENVIRONMENT_DAMAGED)
             val stage = Files.createTempDirectory(directory, STAGE_PREFIX)
             try {
-                copyRootfsTree(source.rootfs, stage)
+                copyPreparedRoot(source.rootfs, stage)
                 if (stateOf(stage) != plan.stateSha256) {
                     throw MutationFailure("The installed packages changed while the environment was copied. Request a new plan.")
                 }
@@ -1076,7 +1078,7 @@ internal class PackagePlans(
             val stage = Files.createTempDirectory(directory, STAGE_PREFIX)
             val scratch = Files.createTempDirectory(directory, STAGE_PREFIX)
             try {
-                copyRootfsTree(source.rootfs, stage)
+                copyPreparedRoot(source.rootfs, stage)
                 if (stateOf(stage) != plan.stateSha256) {
                     throw MutationFailure("The installed packages changed while the environment was copied. Request a new plan.")
                 }
@@ -1430,7 +1432,7 @@ internal class PackagePlans(
             val stage = Files.createTempDirectory(directory, STAGE_PREFIX)
             val scratch = if (plan.ecosystem == Ecosystem.PIP) Files.createTempDirectory(directory, STAGE_PREFIX) else null
             try {
-                copyRootfsTree(root, stage)
+                copyPreparedRoot(root, stage)
                 if (stateOf(stage) != plan.stateSha256) {
                     throw MutationFailure("The installed packages changed while the environment was copied. Request a new plan.")
                 }

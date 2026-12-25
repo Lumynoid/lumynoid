@@ -22,9 +22,10 @@ import dev.lusalhi.lumynoid.userland.ProcessResult
 import dev.lusalhi.lumynoid.userland.RootfsInstaller
 import dev.lusalhi.lumynoid.userland.RootfsSource
 import dev.lusalhi.lumynoid.userland.RootfsSpec
-import dev.lusalhi.lumynoid.userland.ShellExecTool
 import dev.lusalhi.lumynoid.userland.ShellGuest
+import dev.lusalhi.lumynoid.userland.ShellHome
 import dev.lusalhi.lumynoid.userland.ShellTempFolders
+import dev.lusalhi.lumynoid.userland.ShellUser
 import dev.lusalhi.lumynoid.userland.UserlandProcesses
 import dev.lusalhi.lumynoid.userland.WorkspaceDirectories
 import dev.lusalhi.lumynoid.userland.forceDeleteTree
@@ -201,10 +202,12 @@ internal class ReplayEngine(
         }
         task.check.command?.let { command ->
             val tmp = Files.createDirectories(attempt.resolve("check-tmp"))
+            // The HOME the task's own commands had, so a check finds what they installed.
+            val home = ShellHome(attempt.resolve(ShellHome.DIRECTORY)).prepare()
             val result = docker.run(
-                listOf("/bin/bash", "--noprofile", "--norc", "-c", command), "/workspace",
-                mapOf(files.absolutePath() to "/workspace", tmp.absolutePath() to "/tmp"),
-                mapOf("HOME" to ShellExecTool.HOME_GUEST), checkTimeoutSeconds * 1_000L,
+                ShellUser.ARGV_PREFIX + command, "/workspace",
+                mapOf(files.absolutePath() to "/workspace", home.toString() to ShellUser.HOME_GUEST, tmp.absolutePath() to "/tmp"),
+                ShellUser.ENVIRONMENT, checkTimeoutSeconds * 1_000L,
             )
             when (result) {
                 ProcessResult.Deadline -> failed += "command timed out: $command"

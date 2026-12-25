@@ -276,13 +276,7 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
         return existingFiles(scope)?.let { existingChild(it, PREFIX_ROOT) }?.let { existingChild(it, ecosystem.wire) }
     }
 
-    /**
-     * The `HOME` of shell commands (`.lumynoid/home` in the scope's workspace, AD-29), created on first use with the same
-     * real-folder rule as [prefix]: a program can change the workspace, so a link is never followed.
-     */
-    fun home(scope: WorkspaceScope): Path = realChild(realChild(files(scope), PREFIX_ROOT), HOME_DIRECTORY)
-
-    /** The folder of one chat's large outputs (`.lumynoid/output/<conversationId>`, AD-31), created on first use like [home]. */
+    /** The folder of one chat's large outputs (`.lumynoid/output/<conversationId>`, AD-31), created on first use like [prefix]. */
     fun outputs(scope: WorkspaceScope, conversationId: String): Path =
         realChild(realChild(realChild(files(scope), PREFIX_ROOT), OUTPUT_DIRECTORY), conversationId)
 
@@ -336,9 +330,6 @@ internal class WorkspaceDirectories(projectWorkspaces: Path, projectPlans: Path,
 
         /** Inside a workspace: the app-made folder holding the pip and npm prefixes. */
         const val PREFIX_ROOT = ".lumynoid"
-
-        /** Inside [PREFIX_ROOT]: the shell commands' `HOME`. */
-        const val HOME_DIRECTORY = "home"
 
         /** Inside [PREFIX_ROOT]: the large tool outputs, one folder per chat. */
         const val OUTPUT_DIRECTORY = "output"

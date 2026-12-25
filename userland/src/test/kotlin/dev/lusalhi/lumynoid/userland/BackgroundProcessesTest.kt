@@ -226,14 +226,16 @@ class BackgroundProcessesTest {
         assertNull(outcome.exitCode)
 
         val call = launched.single()
-        assertEquals(listOf("/bin/bash", "--noprofile", "--norc", "-c", "npm run dev"), call.argv)
+        assertEquals(ShellUser.ARGV_PREFIX + "npm run dev", call.argv)
         assertEquals("/workspace", call.cwd)
         assertEquals(root, call.root)
-        assertEquals("/workspace/.lumynoid/home", call.environment.getValue("HOME"))
-        assertEquals(ShellExecTool.runEnvironment(root) + ("HOME" to ShellExecTool.HOME_GUEST), call.environment)
+        // The same user, HOME and shared root as shell_exec.
+        assertEquals(ShellUser.ENVIRONMENT, call.environment)
+        assertTrue(Files.exists(root.resolve(SHELL_ROOT_STAMP)))
         assertEquals(
             mapOf(
                 workspaceFiles.toString() to "/workspace",
+                files.root.toPath().resolve("shell-home").toString() to "/home/lumynoid",
                 processSkills.resolve(id).toString() to "/skills",
                 processTemp.resolve(id).toString() to "/tmp",
             ),

@@ -32,6 +32,7 @@ import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
 
 /**
  * Story 6.18: pip and npm packages per workspace or global (AD-28), with a fake guest that does on the host what pip and npm do
@@ -676,13 +677,44 @@ class LanguagePackagesTest {
         val environment = calls.last().environment
         assertTrue(environment.getValue("PATH").startsWith("$PIP_PREFIX_GUEST/bin:$NPM_PREFIX_GUEST/node_modules/.bin:"))
         assertTrue(environment.getValue("PATH").indexOf(NPM_PREFIX_GUEST) < environment.getValue("PATH").indexOf("/usr/local/bin"))
-        assertEquals("$PIP_PREFIX_GUEST:/usr/local/lib/python3.13/dist-packages", environment.getValue("PYTHONPATH"))
         assertTrue(environment.getValue("NODE_PATH").startsWith("$NPM_PREFIX_GUEST/node_modules:"))
         assertTrue(environment.getValue("NODE_PATH").endsWith("$GLOBAL_NPM_GUEST/node_modules"))
         assertEquals(ESM_NODE_OPTIONS, environment.getValue("NODE_OPTIONS"))
-        assertEquals(PIP_PREFIX_GUEST, environment.getValue("PIP_TARGET"))
-        assertEquals(NPM_PREFIX_GUEST, environment.getValue("NPM_CONFIG_PREFIX"))
         assertFalse("PIP_BREAK_SYSTEM_PACKAGES" in environment)
+    }
+
+    @Test
+    fun aCommandBetweenAPlanAndItsInstallKeepsThePlanAndTheInstallGetsAWritableCopyThatIsPreparedAgain() {
+        installRoot()
+        Files.createDirectories(sharedRoot.resolve("usr/lib/python3.13"))
+        val plans = plans()
+        val digest = planned(plans, project(), request("six", ecosystem = "pip", location = "global"))
+        val command = tool(plans, "shell_exec", project())
+        fun shell() = assertEquals(true, run { command.execute(buildJsonObject { put("command", "pip list") }, project()) }.succeeded)
+        fun writable(root: Path) = OWNER_WRITE in Files.getPosixFilePermissions(root.resolve("usr/local/lib/python3.13/dist-packages"))
+        shell()
+        assertFalse(writable(sharedRoot))
+
+        // The plan from before the command is still current: the shell user's files are no packages.
+        assertEquals(true, install(plans, project(), digest).succeeded)
+        assertTrue(writable(sharedRoot))
+        assertFalse(Files.exists(sharedRoot.resolve(SHELL_ROOT_STAMP)))
+        val pip = calls.last { it.argv.take(4) == LanguageOperations.PIP }
+        // The app's own pip and npm read none of the shell user's defaults, and never its HOME.
+        assertEquals("/dev/null", pip.environment.getValue("PIP_CONFIG_FILE"))
+        assertTrue(pip.environment.getValue("npm_config_globalconfig").startsWith("/tmp/"))
+        assertTrue(pip.environment.getValue("HOME").startsWith("/tmp/"))
+        assertFalse(ShellUser.HOME_GUEST in pip.binds.values)
+        planned(plans, project(), request("cowsay", ecosystem = "npm", location = "global"))
+        val npm = calls.last { it.argv.first() == LanguageOperations.NPM.first() }
+        assertTrue(npm.environment.getValue("npm_config_globalconfig").startsWith("/tmp/"))
+        assertTrue(npm.environment.getValue("npm_config_userconfig").startsWith("/tmp/"))
+        assertTrue(npm.environment.getValue("HOME").startsWith("/tmp/"))
+        assertFalse(ShellUser.HOME_GUEST in npm.binds.values)
+
+        shell()
+        assertFalse(writable(sharedRoot))
+        assertTrue(Files.isRegularFile(sharedRoot.resolve("usr/local/lib/python3.13/dist-packages/$WORKSPACE_PTH")))
     }
 
     @Test
@@ -740,7 +772,7 @@ class LanguagePackagesTest {
             assertTrue(run { tool(restarted, "shell_exec", context).execute(buildJsonObject { put("command", "cowsay") }, context) }.succeeded == true)
         }
         assertEquals(2, calls.size)
-        assertTrue(calls.all { it.root == sharedRoot && it.argv == listOf("/bin/bash", "--noprofile", "--norc", "-c", "cowsay") })
+        assertTrue(calls.all { it.root == sharedRoot && it.argv == ShellUser.ARGV_PREFIX + "cowsay" })
         assertEquals(true, calls.all { "$GLOBAL_NPM_GUEST/node_modules" in it.environment.getValue("NODE_PATH") })
     }
 

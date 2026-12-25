@@ -1021,6 +1021,7 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         fun importRun(module: String, expression: String) = listOf(
             Call("shell_exec", """{"command":"node --input-type=module -e \"import m from '$module'; console.log($expression)\""}"""),
         )
+        fun shell(command: String) = listOf(Call("shell_exec", buildJsonObject { put("command", command); put("timeoutSeconds", 600) }.toString()))
         val calls = ConcurrentHashMap(
             mapOf(
                 "install" to listOf(setup),
@@ -1041,6 +1042,16 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
                 "plan-npm-global-declined" to listOf(Call("shell_package_plan", """{"packages":["is-number@7.0.0"],"ecosystem":"npm","location":"global"}""")),
                 "remove-plan-idna" to listOf(Call("shell_package_remove_plan", """{"packages":["idna"],"ecosystem":"pip","location":"global"}""")),
                 "run-idna-a" to pythonRun("idna"),
+                // The shell's own installs, as on a laptop: with -g for every chat and project, without it for the folder.
+                "shell-user-a" to shell(
+                    "id -u; touch /usr/lumynoid-probe || echo no-new-file; (echo >> /etc/hosts) || echo no-write; echo hi > ~/probe; " +
+                        "ln ~/probe /workspace/probe 2>&1 | grep -qF 'Invalid cross-device link' && echo two-mounts",
+                ),
+                "shell-npx-a" to shell("npx --yes mkdirp@3.0.1 --version"),
+                "shell-global-a" to shell("npm install -g mkdirp@3.0.1 && pip install toml==0.10.2 && echo 'export LUMYNOID_PROBE=profile' >> ~/.bashrc"),
+                "shell-local-a" to shell("mkdir -p local && cd local && npm init -y && npm install ms@2.1.3 && node -e \"require('ms')\""),
+                "shell-global-b" to shell("mkdirp --version && python3 -c 'import toml; print(toml.__file__)' && echo \$LUMYNOID_PROBE"),
+                "shell-local-b" to shell("node -e \"require('ms')\""),
             ),
         )
         val runner = fixture.runner(calls)
@@ -1142,6 +1153,25 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
         assertEquals("pip", removeCard.args.getValue("ecosystem").jsonPrimitive.content)
         val (_, idnaA) = approved("run-idna-a", workspaceA, projectA, RiskAssessment.DESTRUCTIVE, "shell_exec")
         assertTrue(idnaA.output, idnaA.succeeded != true && "ModuleNotFoundError" in idnaA.output)
+
+        // The shell is one ordinary user: it cannot change the shared root, and its global installs are there in every project.
+        val stateBeforeShell = environmentStateOf(sharedRoot)
+        suspend fun ran(message: String, workspace: String, project: String) =
+            approved(message, workspace, project, RiskAssessment.DESTRUCTIVE, "shell_exec").second
+        val userA = ran("shell-user-a", workspaceA, projectA)
+        assertTrue(userA.output, listOf("${ShellUser.ID}", "no-new-file", "no-write", "two-mounts").all { it in userA.output.lines() })
+        val npxA = ran("shell-npx-a", workspaceA, projectA)
+        assertTrue(tail(npxA.output, 20), npxA.succeeded == true && "3.0.1" in npxA.output)
+        for (message in listOf("shell-global-a", "shell-local-a")) {
+            val outcome = ran(message, workspaceA, projectA)
+            assertEquals(tail(outcome.output, 30), true, outcome.succeeded)
+        }
+        val globalB = ran("shell-global-b", workspaceB, projectB)
+        assertEquals(tail(globalB.output, 20), true, globalB.succeeded)
+        assertTrue(globalB.output, listOf("3.0.1", "${ShellUser.HOME_GUEST}/.local/lib/python3", "profile").all { it in globalB.output })
+        val localB = ran("shell-local-b", workspaceB, projectB)
+        assertTrue(localB.output, localB.succeeded != true && "Cannot find module" in localB.output)
+        assertEquals(stateBeforeShell, environmentStateOf(sharedRoot))
         fixture.assertScratchEmpty()
 
         buildString {
@@ -1149,7 +1179,8 @@ internal class UserlandChecks(private val target: Context, private val fixtureAs
             appendLine("npm semver di workspace B: modul dan perintahnya jalan di B; di A modul itu tidak dari workspace (hanya salinan sistem Debian).")
             appendLine("npm cowsay global dari A: perintahnya jalan di B tanpa unduh ulang.")
             appendLine("pip idna global dari A: jalan di B tanpa unduh ulang; pemasangan npm global ditolak di kartu pasang tanpa perubahan.")
-            append("idna dihapus dari B: A tidak bisa mengimpornya lagi.")
+            appendLine("idna dihapus dari B: A tidak bisa mengimpornya lagi.")
+            append("Shell sebagai user biasa: npm install -g dan pip install di A ada di B, npm install tanpa -g tetap di folder A, sistem tidak bisa ditulis.")
         }
     }
 

@@ -33,6 +33,8 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
+import java.nio.file.attribute.PosixFilePermissions
 
 class ShellExecTest {
     @get:Rule val files = TemporaryFolder()
@@ -61,6 +63,7 @@ class ShellExecTest {
     private val rootfsDirectory: Path get() = files.root.toPath().resolve("userland-glibc")
     private val taskTemp: Path get() = files.root.toPath().resolve("shell-tmp")
 
+    private val shellHome: Path get() = files.root.toPath().resolve("shell-home")
     private val chats: Path get() = files.root.toPath().resolve("chat-workspaces")
 
     private fun plans(withRun: Boolean = true, skillCopies: SkillWorkingCopies? = null): PackagePlans = PackagePlans(
@@ -124,7 +127,7 @@ class ShellExecTest {
 
     private fun names(directory: Path): Set<String> = Files.list(directory).use { it.map { p -> p.fileName.toString() }.toList().toSet() }
 
-    private fun bash(command: String) = listOf("/bin/bash", "--noprofile", "--norc", "-c", command)
+    private fun bash(command: String) = ShellUser.ARGV_PREFIX + command
 
     // --- success and failure results
 
@@ -147,46 +150,77 @@ class ShellExecTest {
         assertEquals(root, call.root)
         assertEquals(30_000L, call.timeoutMillis)
         assertEquals("workspace-a", call.workspaceId)
-        // Without a skill store the workspace and the task's own /tmp are bound, and nothing else.
+        // Without a skill store the workspace, the shared HOME and the task's own /tmp are bound, and nothing else.
         assertEquals(
-            mapOf(workspaceFiles.toString() to "/workspace", taskTemp.resolve("task").toString() to "/tmp"),
+            mapOf(workspaceFiles.toString() to "/workspace", shellHome.toString() to "/home/lumynoid", taskTemp.resolve("task").toString() to "/tmp"),
             call.binds,
         )
     }
 
     @Test
-    fun theEnvironmentHasTheWorkspacePrefixesAndAHomeInTheWorkspaceThatExistsBeforeTheRun() {
+    fun everyProjectAndChatRunsAsOneUserWithOneHomeOutsideTheirWorkspaces() {
         installRoot()
-        var homeSeen = false
+        val seen = mutableListOf<Boolean>()
         handler = { call ->
-            homeSeen = Files.isDirectory(workspaceFiles.resolve(".lumynoid/home"))
+            seen += Files.isDirectory(Path.of(call.binds.entries.single { it.value == ShellUser.HOME_GUEST }.key).resolve(".local/lib"))
+            ProcessResult.Exited(0, "")
+        }
+        val plans = plans()
+        run(plans, args("npm install -g cowsay"))
+        run(plans, args("cowsay hi"), contextB())
+        run(plans, args("cowsay hi"), chatContext())
+        assertEquals(listOf(true, true, true), seen)
+        assertEquals(setOf(shellHome.toString()), calls.map { call -> call.binds.entries.single { it.value == ShellUser.HOME_GUEST }.key }.toSet())
+        assertEquals(3, calls.map { call -> call.binds.entries.single { it.value == "/workspace" }.key }.toSet().size)
+        assertFalse(Files.exists(workspaceFiles.resolve(".lumynoid")))
+
+        val environment = calls.map { it.environment }.toSet().single()
+        assertEquals(ShellUser.ENVIRONMENT, environment)
+        assertEquals("/home/lumynoid", environment.getValue("HOME"))
+        assertTrue(environment.getValue("PATH").startsWith("$PIP_PREFIX_GUEST/bin:$NPM_PREFIX_GUEST/node_modules/.bin:"))
+        assertTrue(":/home/lumynoid/.local/bin:/usr/local/sbin:" in environment.getValue("PATH"))
+        // A variable would beat the config files a command writes, and reach into its virtual environments.
+        assertEquals(emptyList<String>(), environment.keys.filter { it.startsWith("PIP_") || it.startsWith("PYTHON") || it.startsWith("NPM_", ignoreCase = true) })
+    }
+
+    @Test
+    fun theSharedRootIsReadyForTheOrdinaryUserBeforeTheCommandRuns() {
+        installRoot()
+        Files.createDirectories(root.resolve("usr/bin"))
+        Files.setPosixFilePermissions(root.resolve("tmp"), PosixFilePermissions.fromString("rwxrwxrwx"))
+        var writable = emptyList<Boolean>()
+        handler = { call ->
+            writable = listOf("", "usr", "usr/bin", "tmp").map { OWNER_WRITE in Files.getPosixFilePermissions(call.root.resolve(it)) }
             ProcessResult.Exited(0, "")
         }
         run(plans(), args())
-        assertTrue(homeSeen)
-        val environment = calls.single().environment
-        assertEquals("/workspace/.lumynoid/home", environment.getValue("HOME"))
-        assertEquals(ShellExecTool.runEnvironment(root) + ("HOME" to "/workspace/.lumynoid/home"), environment)
-        assertTrue(environment.getValue("PATH").startsWith("$PIP_PREFIX_GUEST/bin:$NPM_PREFIX_GUEST/node_modules/.bin:"))
-        assertFalse("PIP_BREAK_SYSTEM_PACKAGES" in environment)
+        assertEquals(listOf(false, false, false, true), writable)
+        assertEquals(NPM_DEFAULTS, Files.readString(root.resolve("etc/npmrc")))
+    }
+
+    @Test
+    fun theModelIsToldWhoseShellItIsAndWherePackagesGo() {
+        val description = tool(plans()).description
+        for (text in listOf("ordinary user", "/home/lumynoid", "npm install -g", "virtual environment", "~/.bashrc", "shell_package_plan")) assertTrue(text, text in description)
     }
 
     @Test
     fun everyGuestLaunchEnvironmentCarriesOneLibuvWorkerSetOnlyByTheBaseMap() {
-        // shell_exec and shell_process_start launch with the base map plus guestEnvironment; the package tools plus environment().
-        assertEquals("1", (GlibcGuest.ENVIRONMENT + ShellExecTool.guestEnvironment(root))["UV_THREADPOOL_SIZE"])
+        // shell_exec and shell_process_start launch with the base map plus the shell user's; the package tools plus environment().
+        assertEquals("1", (GlibcGuest.ENVIRONMENT + ShellUser.ENVIRONMENT)["UV_THREADPOOL_SIZE"])
         assertEquals("1", (GlibcGuest.ENVIRONMENT + LanguageOperations.environment())["UV_THREADPOOL_SIZE"])
-        assertFalse("UV_THREADPOOL_SIZE" in ShellExecTool.guestEnvironment(root))
+        assertFalse("UV_THREADPOOL_SIZE" in ShellUser.ENVIRONMENT)
         assertFalse("UV_THREADPOOL_SIZE" in LanguageOperations.environment())
     }
 
     @Test
-    fun aLinkedHomeFolderInTheWorkspaceIsRefusedInsteadOfFollowed() {
+    fun aLinkInPlaceOfTheHomeIsRefusedInsteadOfFollowed() {
         installRoot()
         val outside = Files.createDirectories(files.root.toPath().resolve("outside"))
-        Files.createSymbolicLink(workspaceFiles.resolve(".lumynoid"), outside)
+        Files.createSymbolicLink(shellHome, outside)
         val outcome = run(plans(), args())
         assertEquals(false, outcome.succeeded)
+        assertEquals(ShellExecTool.NOT_RUN, outcome.output)
         assertTrue(calls.isEmpty())
         assertEquals(emptySet<String>(), names(outside))
     }
@@ -232,6 +266,7 @@ class ShellExecTest {
         assertEquals(
             mapOf(
                 workspaceFiles.toString() to "/workspace",
+                shellHome.toString() to "/home/lumynoid",
                 files.root.toPath().resolve("skill-copies/task").toString() to "/skills",
                 taskTemp.resolve("task").toString() to "/tmp",
             ),
@@ -498,10 +533,9 @@ class ShellExecTest {
         assertTrue(outcome.output, "may have run" in outcome.output && "Nothing was run" !in outcome.output)
         assertNull(outcome.exitCode)
         // A failure before the guest starts (here: HOME cannot be made) still says that nothing ran.
-        val outside = Files.createDirectories(files.root.toPath().resolve("outside"))
-        Files.createDirectories(workspaces.resolve("workspace-b"))
-        Files.createSymbolicLink(workspaces.resolve("workspace-b/.lumynoid"), outside)
-        assertEquals(ShellExecTool.NOT_RUN, run(plans, args(), contextB()).output)
+        forceDeleteTree(shellHome)
+        Files.writeString(shellHome, "in the way")
+        assertEquals(ShellExecTool.NOT_RUN, run(plans, args()).output)
     }
 
     @Test
