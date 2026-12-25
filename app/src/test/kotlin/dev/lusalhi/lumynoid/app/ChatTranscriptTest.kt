@@ -163,6 +163,9 @@ class ChatTranscriptTest {
             "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\nafter" to "[hidden]\nafter",
             "-----BEGIN PRIVATE KEY-----\nabc" to "[hidden]",
             "password: hunter2hunter2" to "password: [hidden]",
+            "password=1234" to "password=[hidden]",
+            """{"client_secret":"abc"}""" to """{"client_secret":"[hidden]"}""",
+            "Authorization: Basic YTpi" to "Authorization: Basic [hidden]",
             """{"api_key":"a1b2c3d4e5"}""" to """{"api_key":"[hidden]"}""",
             """{"content":"{\"token\": \"a1b2c3d4e5\"}"}""" to """{"content":"{\"token\": \"[hidden]\"}"}""",
             "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG" to "AWS_SECRET_ACCESS_KEY=[hidden]",
@@ -185,6 +188,8 @@ class ChatTranscriptTest {
             "npm install --save-dev typescript, then ask-the-docs-about-something-long",
             "https://example.com:8080/path?keyboard=querty12345",
             "The token was rejected. Your password is wrong.",
+            "SyntaxError: Unexpected token: }",
+            """{"password":""}""",
             "2026-12-25T13:00:00Z E/AndroidRuntime: java.lang.IllegalStateException",
         )
         for (text in texts) assertEquals(text, hideKeys(text))
@@ -203,5 +208,24 @@ class ChatTranscriptTest {
         assertEquals(0, out.size())
         assertEquals(3L, (textSource("abc").copyTo("", 10L, out) as ExportCopy.Copied).bytes)
         assertEquals("abc", out.toString(Charsets.UTF_8.name()))
+    }
+
+    @Test
+    fun aLongTextIsWrittenWholeWithItsRealSize() {
+        // The odd start puts an emoji on every border between two parts.
+        val text = "a" + "😀".repeat(20_000) + "é€".repeat(10_000)
+        val bytes = text.encodeToByteArray()
+        val out = ByteArrayOutputStream()
+        assertEquals(ExportRejection.TOO_BIG, (textSource(text).copyTo("", bytes.size - 1L, out) as ExportCopy.Refused).reason)
+        assertEquals(0, out.size())
+        assertEquals(bytes.size.toLong(), (textSource(text).copyTo("", bytes.size.toLong(), out) as ExportCopy.Copied).bytes)
+        assertEquals(text, out.toByteArray().decodeToString())
+    }
+
+    @Test
+    fun allTokenCountsAreNamed() {
+        val usage = TaskEvent.LlmUsage("e1", "t1", 1L, 1, "p1", "some/model", 900, 20, cacheReadTokens = 700, cacheWriteTokens = 100)
+        val text = chatTranscript(info, listOf(usage))
+        assertTrue("some/model (OpenRouter, 900 tokens in, 700 cached, 100 written to the cache, 20 out)" in text)
     }
 }

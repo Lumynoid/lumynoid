@@ -113,6 +113,7 @@ internal fun chatTranscript(info: TranscriptInfo, events: List<TaskEvent>): Stri
                     event.providerId?.let { info.providerNames[it] ?: "removed provider" },
                     event.inputTokens?.let { "$it tokens in" },
                     event.cacheReadTokens?.let { "$it cached" },
+                    event.cacheWriteTokens?.let { "$it written to the cache" },
                     event.outputTokens?.let { "$it out" },
                 ),
             )
@@ -135,7 +136,10 @@ internal fun chatTranscript(info: TranscriptInfo, events: List<TaskEvent>): Stri
             is TaskEvent.Unknown -> entry(event, "An event that this version of the app cannot read")
         }
     }
-    if (events.lastOrNull()?.needsRecovery == true) append("\nThe last task had not ended when this file was made.\n")
+    if (events.lastOrNull()?.needsRecovery == true) {
+        append("\nThe last task had not ended when this file was made. ")
+        append("An answer that was still being written is not included.\n")
+    }
 }
 
 private fun Origin.label(): String = when (this) {
@@ -189,8 +193,11 @@ private val KEY_FORMATS = listOf(
 
 /** Only what follows the first group is hidden: a value that its name gives away. A quote may be escaped, as in tool arguments. */
 private val NAMED_VALUES = listOf(
-    """((?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|token|password|passwd)\\?["']?\s*[:=]\s*\\?["']?)[^\s"'\\,;&]{8,}""",
-    """(authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:bearer|basic|token)\s+)?)[^\s"'\\,;]{8,}""",
+    // A password can be short, so any length counts.
+    """((?:secret(?:[_-]?key)?|password|passwd)\\?["']?\s*[:=]\s*\\?["']?)[^\s"'\\,;&]+""",
+    """(authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:bearer|basic|token)\s+)?)[^\s"'\\,;]+""",
+    // A key or token is long. Without a minimum, an error such as "Unexpected token: }" would lose the part that explains it.
+    """((?:api[_-]?key|access[_-]?key|token)\\?["']?\s*[:=]\s*\\?["']?)[^\s"'\\,;&]{8,}""",
     """(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}""",
     """([?&]key=)[^\s"'\\&#]{8,}""",
     // The name and password in an address: https://name:password@host

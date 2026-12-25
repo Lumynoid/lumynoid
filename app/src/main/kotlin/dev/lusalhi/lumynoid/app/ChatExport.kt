@@ -42,16 +42,28 @@ private val FILE_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd
 /** The name of an exported chat: a time and never the title, which can say what the chat is about. */
 internal fun chatExportName(atMillis: Long): String = "lumynoid-chat-${FILE_TIME.format(Instant.ofEpochMilli(atMillis))}.txt"
 
-/** Gives [text] as a file. Null, a chat that is gone or cannot be read, is refused. */
+private const val WRITE_CHARS = 8 * 1024
+
+/**
+ * Gives [text] as a file. Null, a chat that is gone or cannot be read, is refused. The text is measured and written in parts, so a
+ * long chat is not in memory a second time as bytes.
+ */
 internal fun textSource(text: String?) = ExportSource { _, limit, out ->
-    val bytes = text?.encodeToByteArray()
+    if (text == null) return@ExportSource ExportCopy.Refused(ExportRejection.UNAVAILABLE)
+    val size = text.utf8Size()
+    if (size > limit) return@ExportSource ExportCopy.Refused(ExportRejection.TOO_BIG)
+    val writer = out.writer()
+    text.chunkedSequence(WRITE_CHARS).forEach(writer::write)
+    writer.flush()
+    ExportCopy.Copied(size)
+}
+
+private fun String.utf8Size(): Long = sumOf { char ->
     when {
-        bytes == null -> ExportCopy.Refused(ExportRejection.UNAVAILABLE)
-        bytes.size > limit -> ExportCopy.Refused(ExportRejection.TOO_BIG)
-        else -> {
-            out.write(bytes)
-            ExportCopy.Copied(bytes.size.toLong())
-        }
+        char.code < 0x80 -> 1L
+        // Each half of a surrogate pair stands for two of its four bytes.
+        char.code < 0x800 || char.isSurrogate() -> 2L
+        else -> 3L
     }
 }
 
