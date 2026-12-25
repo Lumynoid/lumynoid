@@ -53,6 +53,11 @@ body:
     validations:
       required: true
   - type: textarea
+    id: chat
+    attributes:
+      label: Exported chat
+      description: If the bug happened in a chat, open **More options → Export chat**, save the file, and attach it here. It has your messages and the output of commands, so read it first.
+  - type: textarea
     id: crash
     attributes:
       label: Crash report

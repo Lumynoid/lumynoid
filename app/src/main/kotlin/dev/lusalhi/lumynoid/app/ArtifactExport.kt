@@ -169,7 +169,7 @@ internal fun shareIntent(context: Context, copy: File): Intent {
 }
 
 /** The system "save to" screen for one name and type: the chosen document is empty until the app writes the file. */
-private class CreateDocumentOfType : ActivityResultContract<Pair<String, String>, Uri?>() {
+internal class CreateDocumentOfType : ActivityResultContract<Pair<String, String>, Uri?>() {
     override fun createIntent(context: Context, input: Pair<String, String>): Intent =
         Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
@@ -179,7 +179,7 @@ private class CreateDocumentOfType : ActivityResultContract<Pair<String, String>
     override fun parseResult(resultCode: Int, intent: Intent?): Uri? = intent?.data.takeIf { resultCode == Activity.RESULT_OK }
 }
 
-private suspend fun toast(context: Context, @StringRes message: Int, vararg args: Any) = withContext(Dispatchers.Main) {
+internal suspend fun toast(context: Context, @StringRes message: Int, vararg args: Any) = withContext(Dispatchers.Main) {
     Toast.makeText(context, context.getString(message, *args), Toast.LENGTH_LONG).show()
 }
 
@@ -194,9 +194,13 @@ private suspend fun published(graph: AppGraph, artifact: ArtifactIdentity, index
 private suspend fun share(context: Context, graph: AppGraph, artifact: ArtifactIdentity, index: Int?) {
     val file = published(graph, artifact, index)
     if (file == null) return toast(context, R.string.export_unavailable)
-    val source = ExportSource { path, limit, out -> file.workspace.copyTo(path, limit, out) }
+    shareCopy(context, graph, artifact.path) { path, limit, out -> file.workspace.copyTo(path, limit, out) }
+}
+
+/** Copies what [source] gives for [path] and opens the share sheet for the copy; tells the user when that is not possible. */
+internal suspend fun shareCopy(context: Context, graph: AppGraph, path: String, source: ExportSource) {
     val shared = withContext(graph.io) {
-        copyForShare(source, artifact.path, File(context.cacheDir, EXPORT_FOLDER), UUID.randomUUID().toString())
+        copyForShare(source, path, File(context.cacheDir, EXPORT_FOLDER), UUID.randomUUID().toString())
     }
     val copy = when (shared) {
         is ShareCopy.Shared -> shared.file
@@ -225,15 +229,20 @@ private class PendingSave(val artifact: ArtifactIdentity, val index: Int) {
 
 private suspend fun save(context: Context, graph: AppGraph, pending: PendingSave, uri: Uri) {
     val file = published(graph, pending.artifact, pending.index)
+    saveCopy(context, graph, pending.artifact.path, uri, isAvailable = { file?.workspace?.size(pending.artifact.path) != null }) { path, limit, out ->
+        file?.workspace?.copyTo(path, limit, out) ?: ExportCopy.Refused(ExportRejection.UNAVAILABLE)
+    }
+}
+
+/** Writes what [source] gives for [path] to the document [uri] the user chose, and tells the user how it ended. */
+internal suspend fun saveCopy(context: Context, graph: AppGraph, path: String, uri: Uri, isAvailable: () -> Boolean, source: ExportSource) {
     val resolver = context.contentResolver
     val outcome = withContext(graph.io) {
         val isNew = isNewDocument(resolver, uri)
         saveToDocument(
-            source = { path, limit, out ->
-                file?.workspace?.copyTo(path, limit, out) ?: ExportCopy.Refused(ExportRejection.UNAVAILABLE)
-            },
-            path = pending.artifact.path,
-            isAvailable = { file?.workspace?.size(pending.artifact.path) != null },
+            source = source,
+            path = path,
+            isAvailable = isAvailable,
             open = { openEmptied(resolver, uri, isNew) },
             discard = { if (isNew) runCatching { DocumentsContract.deleteDocument(resolver, uri) } },
         )

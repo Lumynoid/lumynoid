@@ -12,9 +12,10 @@ Ask in [Discussions](https://github.com/Lumynoid/lumynoid/discussions). It is al
 
 - the Lumynoid version from **Settings → About Lumynoid**, your phone model, and its Android version
 - the steps that cause the bug, what you expected, and what happened instead
+- the exported chat, if the bug happened in a chat: open **More options → Export chat** and save the file
 - the crash report, if the app crashed: on the next start, Lumynoid offers it with a **Share** button
 
-Leave API keys, passwords, and private files out of the issue, and crop screenshots that show them.
+Leave API keys, passwords, and private files out of the issue, and crop screenshots that show them. An exported chat holds your messages and the output of commands, so read it before you attach it.
 
 Report a security problem privately with [Report a vulnerability](https://github.com/Lumynoid/lumynoid/security/advisories/new), not in a public issue.
 

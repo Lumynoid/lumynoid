@@ -37,7 +37,8 @@ object CrashHandler {
         }
     }
 
-    private fun environment(context: Context): CrashEnv {
+    /** The app version, Android version and phone model, as the crash report and an exported chat name them. */
+    internal fun environment(context: Context): CrashEnv {
         val version = try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             "${info.versionName} (${info.longVersionCode})"
