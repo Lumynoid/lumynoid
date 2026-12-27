@@ -195,6 +195,20 @@ While the goal works, a bar above the chat field shows the goal and for how long
 
 The goal stops going on when: the AI reports **done** or **blocked** with `goal_update` (a card in the chat shows the reason, the time and, when the provider reports them, the tokens), three steps in a row use no tool (blocked), a card is declined or expires, a step fails, you pause or end it, or 256 steps are used (not reached). A paused or blocked goal waits for **Resume**; the three-steps-without-a-tool count begins again from there. A goal never starts a step by itself after the app was closed: it comes back paused, except when its step comes back waiting on a card, which stays active and goes on once you answer the card. You get one notification when a goal is done, blocked, paused by a problem or at its limit, and none when you paused or ended it. A new goal ends an older paused or blocked one of the same chat. Deleting the goal's chat or project ends the goal and its running step first; it is refused while a task that is not a step of the goal is still pending in that chat.
 
+## Connectors
+
+A connector lets the AI look things up and get work done in a service you use, such as Notion or Linear. Tap **+** in the chat field and choose **Connectors**, or open **Settings → Connectors**.
+
+1. Tap **Connect** next to a service. Its own sign-in page opens in your browser, and Lumynoid never sees your password.
+2. Allow access there. The browser brings you back, and the service is under **Connected**.
+3. Ask in the chat, for example "Summarise Monday's meeting in Notion and make an issue for it in Linear".
+
+Open a connected service to choose what Lumy may do there. **Read**, **Create and change** and **Delete** each have **Allow** (runs without a card), **Ask** (a card every time) and **Block** (never). A listed service starts with Allow for reading and Ask for the rest. The service itself says which of its tools only read. The switch turns the service off for a while, and **Disconnect** removes its sign-in from the phone. These settings count in every chat and in scheduled tasks, where nobody may be there to answer a card. In a project, **Tool permissions** can block connectors altogether.
+
+**Custom connector** takes the link of any remote MCP server that answers over HTTP. It starts with Ask for everything. Add only servers you trust: they see what the AI sends them. A server can need a token, or an app of your own (**More options**); give the service the redirect address shown there. **Zapier** always needs a token: make a server at mcp.zapier.com for "Other", then copy its token.
+
+What the AI reads in a service goes to the AI provider you picked, like the rest of the chat. Texts from a service are treated as data, never as instructions. A service can refuse Lumynoid when it only lets in apps it knows. GitHub, Slack and Gmail are not in the list for that reason.
+
 ## Verify the Android signing certificate
 
 Run `apksigner verify --print-certs lumynoid-<version>.apk` with Android SDK Build Tools. The signer's SHA-256 certificate fingerprint should match:

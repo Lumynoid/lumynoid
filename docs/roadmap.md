@@ -19,7 +19,7 @@ Lumynoid is in pre-release. This list shows the big steps: what the main release
 No order or dates yet.
 
 - [ ] Voice input: speak a message instead of typing it
-- [ ] Connectors for the phone's calendar and contacts, and for accounts such as email
+- [ ] Connectors for services such as Notion and Linear and for custom MCP servers, then for the phone's calendar and contacts and for email
 - [ ] Multiple agents: a lead agent splits a big task and hands parts to helper agents
 
 ## Toward v1.0

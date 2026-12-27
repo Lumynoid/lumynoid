@@ -82,7 +82,7 @@ The guides track `main`. For features in a specific APK, see its [release notes]
 
 Lumynoid is in pre-release. The latest release, v0.7, added project memory and goals, attachments, choices in chat, and permission rules per tool.
 
-- **Planned:** voice input, connectors for the phone's calendar and contacts and for accounts such as email, and multiple agents. No order or dates yet.
+- **Planned:** voice input, connectors for services such as Notion and Linear, for the phone's calendar and contacts and for email, and multiple agents. No order or dates yet.
 - **Toward v1.0:** the first stable release. It has no date yet.
 
 See the [full roadmap](docs/roadmap.md) for what the main releases added and what may come after v1.0.
