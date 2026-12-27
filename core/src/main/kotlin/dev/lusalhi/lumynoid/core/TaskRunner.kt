@@ -1247,32 +1247,13 @@ class TaskRunner(
         if (!recovered.isCompleted) return
         val (goalId, round) = goalOf(completed.origin, completed.taskId) ?: return
         try {
-            val goal = goals.goal(goalId)
-            // A stopped or moved-on goal is not touched: the round that ended was cancelled by it, or is not its current one.
-            if (goal == null || goal.status != GoalStatus.ACTIVE || goal.round != round) return
-            val log = events.history(completed.conversationId)
-            var step = GoalDecision.after(log, goal, completed.taskId)
-            if (step is GoalStep.Next && (completed.cancelled || completed.failureReason != null)) {
-                step = GoalStep.End(GoalStatus.PAUSED, GoalCause.TASK_FAILED)
+            repeat(GOAL_CAS_ATTEMPTS) {
+                val goal = goals.goal(goalId)
+                // A stopped or moved-on goal is not touched: the round that ended was cancelled by it, or is not its current one.
+                if (goal == null || goal.status != GoalStatus.ACTIVE || goal.round != round) return
+                if (takeGoalStep(goals, goal, completed)) return
             }
-            // A Stop accepted while the round closes: only what the round itself reported stays (AD-35).
-            val ownTask = synchronized(stateLock) { tasks[completed.taskId] }
-            val stopped = ownTask != null && isCancelled(ownTask)
-            if (stopped && (step is GoalStep.Next || (step is GoalStep.End && step.cause in IDLE_OR_LIMIT))) {
-                step = GoalStep.End(GoalStatus.PAUSED, GoalCause.CANCELLED)
-            }
-            when (step) {
-                GoalStep.Next -> {
-                    startNextRound(goal)
-                    // A Stop that came after the check above and before this point; later ones see goalStepDone and act themselves.
-                    val late = synchronized(stateLock) { ownTask?.let { it.goalStepDone = true; it.cancelled } == true }
-                    if (late) pauseGoalAfterCancel(goal.id)
-                }
-                is GoalStep.End -> {
-                    val move = GoalMove(step.status, goal.round, step.cause, step.reason)
-                    if (goals.transitionGoal(goal.id, GoalStatus.ACTIVE, goal.round, move)) announce(goal.id, step.cause)
-                }
-            }
+            pauseGoal(goalId, round, GoalCause.TASK_FAILED)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1280,17 +1261,51 @@ class TaskRunner(
         }
     }
 
-    /** Moves an active goal to its next round and queues that round. A round that cannot be queued pauses the goal. */
+    /** Decides on [goal] as it was just read and does it. Returns false when the goal changed meanwhile, so it must be read again. */
+    private suspend fun takeGoalStep(goals: ProjectGoalPort, goal: ProjectGoal, completed: CompletedTask): Boolean {
+        val log = events.history(completed.conversationId)
+        var step = GoalDecision.after(log, goal, completed.taskId)
+        if (step is GoalStep.Next && (completed.cancelled || completed.failureReason != null)) {
+            step = GoalStep.End(GoalStatus.PAUSED, GoalCause.TASK_FAILED)
+        }
+        // A Stop accepted while the round closes: only what the round itself reported stays (AD-35).
+        val ownTask = synchronized(stateLock) { tasks[completed.taskId] }
+        val stopped = ownTask != null && isCancelled(ownTask)
+        if (stopped && (step is GoalStep.Next || (step is GoalStep.End && step.cause in IDLE_OR_LIMIT))) {
+            step = GoalStep.End(GoalStatus.PAUSED, GoalCause.CANCELLED)
+        }
+        when (step) {
+            GoalStep.Next -> {
+                startNextRound(goal)
+                // A Stop that came after the check above and before this point; later ones see goalStepDone and act themselves.
+                val late = synchronized(stateLock) { ownTask?.let { it.goalStepDone = true; it.cancelled } == true }
+                if (late) pauseGoalAfterCancel(goal.id)
+            }
+            is GoalStep.End -> {
+                val move = GoalMove(step.status, goal.round, step.cause, step.reason)
+                if (!goals.transitionGoal(goal.id, GoalStatus.ACTIVE, goal.round, move, expectedText = goal.text)) return false
+                announce(goal.id, step.cause)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Moves an active goal to its next round and queues that round. A round that cannot be queued pauses the goal; with
+     * [attachments] the failure is thrown instead, so the caller knows that its files were not taken.
+     */
     private suspend fun startNextRound(goal: ProjectGoal, attachments: List<StagedAttachment> = emptyList()) {
         val goals = projectGoals ?: return
         val moved = try {
             goals.transitionGoal(goal.id, GoalStatus.ACTIVE, goal.round, GoalMove(GoalStatus.ACTIVE, goal.round + 1))
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (attachments.isNotEmpty()) throw e
             pauseGoal(goal.id, goal.round, GoalCause.NOT_STARTED)
             return
         }
+        check(moved || attachments.isEmpty()) { "The goal was stopped before its first round" }
         // Stopped between the end of the round and now: nothing more runs.
         if (moved) submitRound(goal.copy(round = goal.round + 1), attachments)
     }
@@ -1512,10 +1527,14 @@ class TaskRunner(
         return false
     }
 
-    /** Cancels what runs or waits for the user in [conversationId]; a task that has not started stays in the queue. */
+    /**
+     * Cancels what runs, waits for the user or was just answered in [conversationId]; a task that has not started stays in the
+     * queue. A task counts as running from the moment it leaves the queue, which is before it has a job.
+     */
     private fun cancelStartedTasks(conversationId: String) {
         val ids = synchronized(stateLock) {
-            tasks.values.filter { it.request.conversationId == conversationId && (it.job != null || it.waiting != null) }.map { it.taskId }
+            val started = approved.map { it.task.taskId } + listOfNotNull(_active.value?.taskId)
+            tasks.values.filter { it.request.conversationId == conversationId && (it.taskId in started || it.waiting != null) }.map { it.taskId }
         }
         ids.forEach(::cancel)
     }

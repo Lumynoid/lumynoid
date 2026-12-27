@@ -332,11 +332,12 @@ internal class RoomProjectPort(
 
     override suspend fun setGoalText(goalId: String, text: String): Boolean = dao.setGoalText(goalId, text) == 1
 
-    override suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean =
-        dao.transitionGoalAtomically(
-            goalId, expectedStatus.wireName, expectedRound,
-            next.status.wireName, next.round, next.cause?.wireName, next.reason, next.countFromRound,
-        )
+    override suspend fun transitionGoal(
+        goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove, expectedText: String?,
+    ): Boolean = dao.transitionGoalAtomically(
+        goalId, expectedStatus.wireName, expectedRound,
+        next.status.wireName, next.round, next.cause?.wireName, next.reason, next.countFromRound, expectedText,
+    )
 
     private fun ProjectGoalEntity.toGoal(): ProjectGoal? {
         val parsed = GoalStatus.fromWireName(status) ?: return null

@@ -216,8 +216,9 @@ internal fun ChatScreen(
     val goalActive = goal?.status == GoalStatus.ACTIVE
     val openGoal = goal?.takeIf { it.isOpen }
     var goalMode by key(state.composerKey) { rememberSaveable { mutableStateOf(false) } }
-    // A goal that arrived meanwhile, such as one the agent proposed, takes the place of the one being written.
+    // A goal that arrived meanwhile, such as one the agent proposed, takes the place of the one being written; the text stays as a message.
     val writingGoal = goalMode && openGoal == null
+    LaunchedEffect(state.composerKey, openGoal != null) { if (openGoal != null) goalMode = false }
     var showGoal by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     if (showGoal && openGoal != null) {
         GoalSheet(

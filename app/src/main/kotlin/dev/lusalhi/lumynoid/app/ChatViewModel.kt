@@ -1519,13 +1519,16 @@ class ChatViewModel internal constructor(
                         selection.savedId = it
                     }
                     if (!maySubmit()) {
-                        if (existingId == null && conversation.value.id != id && graph.data.conversations.delete(id)) {
-                            selection.savedId = null
-                        }
+                        if (existingId == null) discardNewChat(selection, id)
                         return@withLock onComplete(false)
                     }
                     if (conversation.value.id == id) approvalFocus.value = null
-                    submit(runner, id)
+                    try {
+                        submit(runner, id)
+                    } catch (e: GoalRefused) {
+                        if (existingId == null) discardNewChat(selection, id)
+                        throw e
+                    }
                     if (conversation.value === selection && selection.id == null) {
                         // Only the current composer's text is saveable; retain its draft key
                         // in case startup selects this same saved chat after state restoration.
@@ -1551,6 +1554,11 @@ class ChatViewModel internal constructor(
                 onComplete(accepted)
             }
         }
+    }
+
+    /** Deletes the chat [id] that was just made for [selection] and stayed empty, unless the user is in it by now. */
+    private suspend fun discardNewChat(selection: ChatSelection, id: String) {
+        if (conversation.value.id != id && graph.data.conversations.delete(id)) selection.savedId = null
     }
 
     private fun attachmentFailureMessage(failure: AttachmentFailure): Int = when (failure) {

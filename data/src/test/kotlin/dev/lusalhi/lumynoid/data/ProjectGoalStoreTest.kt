@@ -127,6 +127,28 @@ class ProjectGoalStoreTest {
     }
 
     @Test
+    fun anOldChatWhoseWorkspaceIsNotSettledYetGetsNoGoal() = runTest {
+        val db = open()
+        val projects = projects(db.dao(), chats(db.dao()))
+        db.dao().insertConversation(ConversationEntity("old", 1L, "Old chat", legacyWorkspacePending = true))
+        assertEquals(GoalCreation.Unavailable, projects.createGoal("old", "x"))
+        db.dao().adoptLegacyWorkspace("old", hasData = true, untitledProject = "Untitled")
+        assertEquals("old", assertIs<GoalCreation.Created>(projects.createGoal("old", "x")).goal.projectId)
+    }
+
+    @Test
+    fun aMoveThatExpectsATextFailsOnceTheUserChangedIt() = runTest {
+        val db = open()
+        val projects = projects(db.dao(), chats(db.dao()))
+        val goal = projects.newGoal(db.dao(), null, "Old text")
+        assertTrue(projects.setGoalText(goal.id, "New text"))
+        val done = GoalMove(GoalStatus.DONE, 0, GoalCause.AGENT_REPORT, "ok")
+        assertFalse(projects.transitionGoal(goal.id, GoalStatus.ACTIVE, 0, done, expectedText = "Old text"))
+        assertEquals(GoalStatus.ACTIVE, projects.goal(goal.id)?.status)
+        assertTrue(projects.transitionGoal(goal.id, GoalStatus.ACTIVE, 0, done, expectedText = "New text"))
+    }
+
+    @Test
     fun theOpenGoalOfAProjectIsItsActiveOneElseTheNewestThatCanGoOn() = runTest {
         val db = open()
         val projects = projects(db.dao(), chats(db.dao()))

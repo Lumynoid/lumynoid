@@ -103,8 +103,10 @@ class GoalRowsTest {
         assertEquals(emptyList<GoalStatus>(), ends(listOf(start(1)), done, listOf(TaskEvent.TaskFailed(id(), "t1", at, FailureReason.NETWORK))))
         val declined = TaskEvent.ApprovalResolved(id(), "t1", at, "ap", "x", ApprovalResolution.DENIED)
         assertEquals(emptyList<GoalStatus>(), ends(listOf(start(1)), listOf(declined), done, listOf(finished("t1"))))
-        // The goal went on: a blocked one was resumed and stays history, a done one was changed meanwhile and was not done.
-        assertEquals(listOf(GoalStatus.BLOCKED), ends(listOf(start(1)), report("t1", GoalStatus.BLOCKED), listOf(finished("t1")), round(2)))
+        // The goal went on: one that was blocked and resumed keeps its card, a report on a text that was changed meanwhile has none.
+        val blocked = report("t1", GoalStatus.BLOCKED)
+        assertEquals(listOf(GoalStatus.BLOCKED), ends(listOf(start(1)), blocked, listOf(finished("t1")), round(2)))
+        assertEquals(emptyList<GoalStatus>(), ends(listOf(start(1)), blocked, listOf(finished("t1")), round(2, "More")))
         assertEquals(emptyList<GoalStatus>(), ends(listOf(start(1)), done, listOf(finished("t1")), round(2, "More")))
     }
 

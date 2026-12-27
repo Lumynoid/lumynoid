@@ -22,6 +22,9 @@ internal class FakeProjectGoals : ProjectGoalPort {
     var frozen = false
     var failMoves = false
 
+    /** Runs right before a move is checked, as another caller acting just after the goal was read would. */
+    var beforeMove: suspend (GoalMove) -> Unit = {}
+
     /** Runs right after a successful move, inside the call, as another caller acting at that very moment would. */
     var afterMove: suspend (ProjectGoal, GoalMove) -> Unit = { _, _ -> }
     val moves = mutableListOf<GoalMove>()
@@ -86,11 +89,15 @@ internal class FakeProjectGoals : ProjectGoalPort {
         return true
     }
 
-    override suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean {
+    override suspend fun transitionGoal(
+        goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove, expectedText: String?,
+    ): Boolean {
         if (failMoves) throw IOException("write failed")
         if (frozen) return false
+        beforeMove(next)
         val current = goals.firstOrNull { it.id == goalId } ?: return false
         if (current.status != expectedStatus || current.round != expectedRound) return false
+        if (expectedText != null && current.text != expectedText) return false
         if (next.status == GoalStatus.ACTIVE && current.status != GoalStatus.ACTIVE &&
             hasOtherActive(current.conversationId, current.projectId, goalId)
         ) {

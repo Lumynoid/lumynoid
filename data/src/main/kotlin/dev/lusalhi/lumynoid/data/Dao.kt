@@ -135,6 +135,8 @@ internal interface LumynoidDao {
     @Transaction
     suspend fun createGoalAtomically(goal: ProjectGoalEntity): GoalCreateResult {
         val chat = conversationWorkspace(goal.conversationId) ?: return GoalCreateResult.Unavailable
+        // An old chat may still become a project's: its goal would miss that project.
+        if (chat.legacyWorkspacePending) return GoalCreateResult.Unavailable
         val stored = goal.copy(projectId = chat.projectId)
         if (!isGoalProjectActive(stored)) return GoalCreateResult.Unavailable
         if (hasOtherActiveGoal(stored.conversationId, stored.projectId, stored.id)) return GoalCreateResult.ActiveExists
@@ -147,16 +149,17 @@ internal interface LumynoidDao {
     suspend fun isGoalProjectActive(goal: ProjectGoalEntity): Boolean = goal.projectId == null || isProjectActive(goal.projectId)
 
     /**
-     * Compare-and-set on status and round. A goal becomes active again only while its project is not being deleted and no other
-     * goal of its chat or project is active (AD-35).
+     * Compare-and-set on status, round and, when given, text. A goal becomes active again only while its project is not being
+     * deleted and no other goal of its chat or project is active (AD-35).
      */
     @Transaction
     suspend fun transitionGoalAtomically(
         id: String, expectedStatus: String, expectedRound: Int,
-        status: String, round: Int, cause: String?, reason: String?, countFromRound: Int?,
+        status: String, round: Int, cause: String?, reason: String?, countFromRound: Int?, expectedText: String?,
     ): Boolean {
         val current = goal(id) ?: return false
         if (current.status != expectedStatus || current.round != expectedRound) return false
+        if (expectedText != null && current.text != expectedText) return false
         if (status == "active" && expectedStatus != "active") {
             if (!isGoalProjectActive(current) || hasOtherActiveGoal(current.conversationId, current.projectId, id)) return false
         }

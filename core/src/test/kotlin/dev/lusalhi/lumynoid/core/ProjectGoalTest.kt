@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -851,6 +852,38 @@ class ProjectGoalRunnerTest {
     }
 
     @Test
+    fun pauseStopsAMessageThatJustLeftTheQueue() = runnerTest { scope ->
+        val rig = rig(scope, plan = { round, step, _ -> if (step == 0 && round != null) listOf(WORK) else emptyList() })
+        val firstRound = CompletableDeferred<Unit>()
+        rig.work.gate = firstRound
+        val goal = rig.start()
+        runCurrent()
+        val mine = rig.runner.submit(TaskRequest(Origin.User, "chat", "one more thing"))
+        // Runs inside the very step that takes the message from the queue, before it has a job.
+        scope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            rig.runner.active.first { it?.taskId == mine }
+            rig.runner.pauseGoal(goal.id)
+        }
+        firstRound.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(GoalStatus.PAUSED, rig.goal().status)
+        assertIs<TaskEvent.TaskCancelled>(rig.log.eventsOf(mine).last())
+    }
+
+    @Test
+    fun aTextChangedWhileTheReportIsBeingStoredKeepsTheGoalGoing() = runnerTest { scope ->
+        val rig = rig(scope, plan = { _, step, _ -> if (step == 0) listOf(report("done", "All done.")) else emptyList() })
+        val goal = rig.start("Old text")
+        rig.goals.beforeMove = { move ->
+            if (move.status == GoalStatus.DONE && rig.goal().text == "Old text") rig.goals.setGoalText(goal.id, "New text")
+        }
+        advanceUntilIdle()
+        assertEquals(listOf<String?>("Old text", "New text"), rig.log.all<TaskEvent.UserMessage>().map { GoalRound.goalText(it.text) })
+        assertEquals(listOf(GoalStatus.DONE, 2), rig.goal().let { listOf(it.status, it.round) })
+    }
+
+    @Test
     fun anEditedTextReachesTheNextRoundAndAReportAboutTheOldOneDoesNotEndTheGoal() = runnerTest { scope ->
         val rig = rig(scope, plan = { _, step, _ -> if (step == 0) listOf(WORK, report("done", "All done.")) else emptyList() })
         val gate = CompletableDeferred<Unit>()
@@ -922,6 +955,17 @@ class ProjectGoalRunnerTest {
         assertEquals(GoalStatus.STOPPED, rig.goal().status)
         assertEquals(2, rig.log.rounds().size)
         assertFalse(rig.runner.busy.value)
+    }
+
+    @Test
+    fun filesOfAGoalThatCannotBeStoredAsStartedAreNotTakenAndTheGoalEnds() = runnerTest { scope ->
+        val rig = rig(scope, attachments = FakeAttachments())
+        rig.goals.beforeMove = { if (it.status == GoalStatus.ACTIVE) throw IOException("write failed") }
+        val file = StagedAttachment("plan.pdf", "application/pdf", 3, "staged/plan.pdf")
+        assertFailsWith<IOException> { rig.runner.startGoal("plain", "Follow the plan", listOf(file)) }
+        advanceUntilIdle()
+        assertEquals(GoalStatus.STOPPED, rig.goal().status)
+        assertTrue(rig.log.rounds().isEmpty())
     }
 
     // ---- Resume, blocked, the limit ----

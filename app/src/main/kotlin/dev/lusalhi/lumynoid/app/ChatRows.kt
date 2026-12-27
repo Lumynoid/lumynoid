@@ -210,8 +210,8 @@ internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): Lis
             else -> Unit
         }
     }
-    // A goal that went on after a round reported it done was changed by the user meanwhile: it was not done.
-    removeAll { it is ChatRow.GoalEnd && it.status == GoalStatus.DONE && goals.wentOnAfter(it) }
+    // The goal went on with another text, so what a round reported about the old one is over.
+    removeAll { it is ChatRow.GoalEnd && goals.isOutdated(it) }
     // While the goal of the chat works, the next round starts by itself, so there is nothing to continue by hand (AD-35).
     if (!goalActive) continueOffer(events)?.let { add(ChatRow.Continue(it)) }
 }
@@ -222,7 +222,9 @@ private class GoalRows {
         var text: String? = null
         val clock = GoalClock()
         var tokens: Long? = null
-        var lastTaskId: String? = null
+
+        /** The rounds in order, with the text each worked on. */
+        val texts = linkedMapOf<String, String?>()
     }
 
     private val tallies = mutableMapOf<String, Tally>()
@@ -235,13 +237,18 @@ private class GoalRows {
 
     fun isRound(taskId: String) = taskId in rounds
 
-    fun wentOnAfter(end: ChatRow.GoalEnd) = tallies[end.goalId]?.lastTaskId != end.taskId
+    /** The round after [end] worked on another text. A blocked goal that the user resumed as it was keeps its card. */
+    fun isOutdated(end: ChatRow.GoalEnd): Boolean {
+        val texts = tally(end.goalId).texts
+        val next = texts.keys.dropWhile { it != end.taskId }.drop(1).firstOrNull() ?: return false
+        return texts[next] != texts[end.taskId]
+    }
 
     fun read(event: TaskEvent) {
-        val origin = (event as? TaskEvent.UserMessage)?.origin as? Origin.Goal
-        if (origin != null) {
+        if (event is TaskEvent.UserMessage && event.origin is Origin.Goal) {
+            val origin = event.origin as Origin.Goal
             rounds[event.taskId] = origin
-            tally(origin.goalId).lastTaskId = event.taskId
+            tally(origin.goalId).texts[event.taskId] = GoalRound.goalText(event.text)
         }
         val round = rounds[event.taskId]
         if (round == null) return readProposal(event)

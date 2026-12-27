@@ -311,7 +311,7 @@ enum class GoalStatus(val wireName: String) {
     /** The runner starts a round after each round, in the goal's chat. A chat has at most one active goal, and so has a project. */
     @SerialName("active") ACTIVE("active"),
 
-    /** Stopped by a problem or by the user's Pause; only the user's Resume goes on. */
+    /** Stopped by a problem, by the user's Pause, or by Stop on a round; only the user's Resume goes on. */
     @SerialName("paused") PAUSED("paused"),
 
     /** The agent reported the goal reached. */
@@ -437,9 +437,12 @@ interface ProjectGoalPort {
 
     /**
      * Compare-and-set: changes the goal only while it has [expectedStatus] and [expectedRound], and returns whether it did. A move
-     * to [GoalStatus.ACTIVE] from another status is refused while the chat or its project has another active goal.
+     * to [GoalStatus.ACTIVE] from another status is refused while the chat or its project has another active goal. With
+     * [expectedText] the goal must also still say that: a decision about one text must not end a goal the user just changed.
      */
-    suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean
+    suspend fun transitionGoal(
+        goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove, expectedText: String? = null,
+    ): Boolean
 }
 
 /** The limits of goals (AD-35). */
