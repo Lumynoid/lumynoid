@@ -17,7 +17,7 @@ import androidx.room3.RoomDatabase
         ScheduledTaskEntity::class,
         ProjectGoalEntity::class,
     ],
-    version = 17,
+    version = 18,
     exportSchema = true,
 )
 internal abstract class LumynoidDatabase : RoomDatabase() {

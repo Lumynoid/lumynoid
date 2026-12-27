@@ -25,14 +25,15 @@ internal data class ProjectToolRuleEntity(
     @ColumnInfo(name = "created_at") val createdAt: Long,
 )
 
-/** One goal of a project (AD-35). Rows are kept after the goal ends; they go with the chat or the project. */
+/** One goal of a chat (AD-35). Rows are kept after the goal ends; they go with the chat or its project. */
 @Entity(
     tableName = "project_goal",
     indices = [Index("project_id"), Index("conversation_id")],
 )
 internal data class ProjectGoalEntity(
     @PrimaryKey val id: String,
-    @ColumnInfo(name = "project_id") val projectId: String,
+    /** The project of the goal's chat, or null for a plain chat. */
+    @ColumnInfo(name = "project_id") val projectId: String?,
     @ColumnInfo(name = "conversation_id") val conversationId: String,
     val text: String,
     /** The [dev.lusalhi.lumynoid.core.GoalStatus] wire name. */
@@ -46,7 +47,11 @@ internal data class ProjectGoalEntity(
 )
 
 /** What [LumynoidDao.createGoalAtomically] did. */
-internal enum class GoalCreateResult { CREATED, ACTIVE_EXISTS, UNAVAILABLE }
+internal sealed interface GoalCreateResult {
+    data class Created(val goal: ProjectGoalEntity) : GoalCreateResult
+    data object ActiveExists : GoalCreateResult
+    data object Unavailable : GoalCreateResult
+}
 
 @Entity(
     tableName = "conversation",

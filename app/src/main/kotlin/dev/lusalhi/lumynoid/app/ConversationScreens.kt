@@ -57,7 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.lusalhi.lumynoid.core.GoalStart
 import dev.lusalhi.lumynoid.core.ProjectGoal
 import dev.lusalhi.lumynoid.core.Conversation
 import dev.lusalhi.lumynoid.core.MemoryFile
@@ -332,11 +331,8 @@ internal fun ProjectScreen(
     /** Saves an edited note against the file as the editor opened it. */
     onSaveMemory: (MemoryFile, String, MemoryFileState, (MemoryOutcome) -> Unit) -> Unit,
     onRefreshMemory: () -> Unit,
-    /** The newest goal of the project (AD-35); null when it has none or it cannot be read. */
+    /** The goal a chat of the project works on or can go on with (AD-35); null when there is none or it cannot be read. */
     goal: ProjectGoal?,
-    onStartGoal: (String, (GoalStart?) -> Unit) -> Unit,
-    onResumeGoal: (String) -> Unit,
-    onStopGoal: (String) -> Unit,
     onDeleteProject: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -352,11 +348,6 @@ internal fun ProjectScreen(
                 onSave = { draft, openedState, onResult -> onSaveMemory(shown.file, draft, openedState, onResult) },
                 onClose = showOverview,
             )
-            ProjectView.Goal -> GoalEditor(
-                onStart = { text, onResult -> onStartGoal(text, onResult) },
-                onStarted = { showOverview(); onOpen(it.goal.conversationId) },
-                onClose = showOverview,
-            )
             ProjectView.Instructions -> InstructionsEditor(project.instructions, onSaveInstructions, onClose = showOverview)
             ProjectView.Rules -> ProjectRulesScreen(project.name, rules, onSetRule, onBack = showOverview)
             ProjectView.Overview -> ProjectPage(
@@ -364,7 +355,7 @@ internal fun ProjectScreen(
                 onRename, onDelete, onEditInstructions = { view = ProjectView.Instructions }, ruleCount = rules?.size,
                 onOpenRules = { view = ProjectView.Rules }, chatList, memoryTab, onMemoryTab = { memoryTab = it }, memory, onRefreshMemory,
                 onEditMemory = { file, state -> view = ProjectView.Memory(file, state) },
-                goal, onSetGoal = { view = ProjectView.Goal }, onResumeGoal, onStopGoal, onDeleteProject, onBack,
+                goal, onDeleteProject, onBack,
             )
         }
     }
@@ -374,7 +365,6 @@ internal fun ProjectScreen(
 private sealed interface ProjectView {
     data object Overview : ProjectView
     data object Instructions : ProjectView
-    data object Goal : ProjectView
     data object Rules : ProjectView
     data class Memory(val file: MemoryFile, val opened: MemoryFileState) : ProjectView
 }
@@ -401,9 +391,6 @@ private fun ProjectPage(
     onRefreshMemory: () -> Unit,
     onEditMemory: (MemoryFile, MemoryFileState) -> Unit,
     goal: ProjectGoal?,
-    onSetGoal: () -> Unit,
-    onResumeGoal: (String) -> Unit,
-    onStopGoal: (String) -> Unit,
     onDeleteProject: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -488,12 +475,17 @@ private fun ProjectPage(
                             InstructionsCard(project.instructions, Modifier.padding(horizontal = 20.dp), onClick = onEditInstructions)
                         }
                     }
-                    item(key = "goal") {
-                        AnimatedRow {
-                            GoalCard(
-                                goal, canStart = providerConfigured, onSet = onSetGoal, onResume = onResumeGoal, onStop = onStopGoal,
-                                onOpenChat = onOpen, modifier = Modifier.padding(horizontal = 20.dp).padding(top = 12.dp),
-                            )
+                    if (goal != null) {
+                        item(key = "goal") {
+                            AnimatedRow {
+                                BannerCard(
+                                    R.drawable.ic_lucide_target,
+                                    goalStatusTitle(goal.status),
+                                    resultPreview(goal.text),
+                                    onClick = { onOpen(goal.conversationId) },
+                                    modifier = Modifier.padding(horizontal = 20.dp).padding(top = 12.dp),
+                                )
+                            }
                         }
                     }
                     item(key = "rules") {

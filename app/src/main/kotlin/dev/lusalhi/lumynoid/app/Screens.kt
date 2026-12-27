@@ -71,6 +71,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -97,6 +99,7 @@ import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
+import dev.lusalhi.lumynoid.core.ProjectGoals
 import dev.lusalhi.lumynoid.core.ProviderSummary
 import dev.lusalhi.lumynoid.core.ProviderSwitchReason
 import dev.lusalhi.lumynoid.core.StagedAttachment
@@ -187,10 +190,11 @@ internal fun ChatScreen(
     /** Opens the system photo picker, or the document picker for images only where there is none (AD-33). */
     onAttachPhotos: () -> Unit = {},
     onRemoveAttachment: (StagedAttachment) -> Unit = {},
-    /** The goal of the open chat's project when this chat is the goal's chat (AD-35); null otherwise. */
+    /** The newest goal of the open chat (AD-35); null while it has none. */
     goal: ProjectGoal? = null,
-    onStopGoal: (String) -> Unit = {},
-    onResumeGoal: (String) -> Unit = {},
+    /** The goal the chat's project is busy with, in this chat or another one; null in a plain chat. */
+    projectGoal: ProjectGoal? = null,
+    goalControls: GoalControls = GoalControls(),
     /** The notes of the chat's project, for the Undo on the card of an update of them (AD-35); null in a plain chat. */
     memory: MemoryUi? = null,
     /** Picks a saved model for this chat from the next message on. */
@@ -210,6 +214,22 @@ internal fun ChatScreen(
     val listState = rememberLazyListState()
     val liveText = state.live?.text.orEmpty()
     val goalActive = goal?.status == GoalStatus.ACTIVE
+    val openGoal = goal?.takeIf { it.isOpen }
+    var goalMode by key(state.composerKey) { rememberSaveable { mutableStateOf(false) } }
+    // A goal that arrived meanwhile, such as one the agent proposed, takes the place of the one being written.
+    val writingGoal = goalMode && openGoal == null
+    var showGoal by rememberSaveable(state.conversationId) { mutableStateOf(false) }
+    if (showGoal && openGoal != null) {
+        GoalSheet(
+            openGoal, state.events,
+            onEdit = { text, onResult -> goalControls.onEdit(openGoal.id, text, onResult) },
+            onEnd = {
+                showGoal = false
+                goalControls.onEnd(openGoal.id)
+            },
+            onDismiss = { showGoal = false },
+        )
+    }
     val rows = remember(state.events, goalActive) { chatRows(state.events, goalActive) }
     val itemCount = rows.size + if (state.live != null) 1 else 0
     val focus = state.approvalFocus
@@ -387,6 +407,8 @@ internal fun ChatScreen(
                                     follow = ChatFollow.NEWEST
                                     onSendForm(formId, json)
                                 }
+                                is ChatRow.Goal -> GoalBubble(row)
+                                is ChatRow.GoalEnd -> GoalEndCard(row)
                                 is ChatRow.TextOnlyFallback -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_text_only_fallback))
                                 is ChatRow.ImagesLeftOut -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_images_left_out))
                                 is ChatRow.Activity -> ActivityCard(row, state.conversationId, state.runningTaskId, onOpenArtifact, memory)
@@ -438,25 +460,41 @@ internal fun ChatScreen(
         ExpandableStrip(strip) { ProcessStripRow(it, onClick = { showProcesses = true }) }
         // Below the process strip when both show. Only while the grant is active (AD-29).
         ExpandableSection(state.shellGrant) { ShellGrantStrip(onRevoke = onRevokeShellGrant) }
-        ExpandableStrip(goal) { GoalStrip(it, onStop = { onStopGoal(it.id) }, onResume = { onResumeGoal(it.id) }) }
+        ExpandableStrip(openGoal) {
+            GoalBar(
+                it, state.events, waiting = goalActive && status == StatusLine.WAITING,
+                onOpen = { showGoal = true },
+                onPause = { goalControls.onPause(it.id) },
+                onResume = { goalControls.onResume(it.id) },
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
+            )
+        }
         if (!state.providerConfigured) {
             // An empty chat already shows the prompt and its button above.
             if (itemCount > 0) SetupBanner(onOpenProvider, Modifier.padding(16.dp))
         } else {
-            StatusRow(status)
+            // The goal's bar says the same while the goal works.
+            StatusRow(if (goalActive) StatusLine.NONE else status)
             state.withdrawnModel?.let { ModelWithdrawnNotice(it) }
-            val canSend = (draft.isNotBlank() || state.attachments.isNotEmpty()) && !sending && !state.addingFiles
+            val hasContent = if (writingGoal) goalDraftValid(draft) else draft.isNotBlank() || state.attachments.isNotEmpty()
+            val canSend = hasContent && !sending && !state.addingFiles
             Composer(
                 draft = draft,
                 onDraft = { draft = it },
-                running = composerShowsStop(state.runningTaskId != null, goalActive, canSend),
+                // While the goal works, its bar has the one button that stops Lumy (AD-35).
+                running = state.runningTaskId != null && !goalActive,
                 canSend = canSend,
                 attachments = state.attachments,
                 addingFiles = state.addingFiles,
                 // Files cannot change while a message is being accepted: the runner is moving them.
                 onAttach = onAttach.takeIf { state.canAttach },
                 onAttachPhotos = onAttachPhotos,
-                attachEnabled = !sending,
+                writingGoal = writingGoal,
+                goalWorking = goalActive,
+                goalElsewhere = projectGoal?.status == GoalStatus.ACTIVE && projectGoal.conversationId != state.conversationId,
+                onGoal = { if (openGoal != null) showGoal = true else goalMode = true },
+                onLeaveGoal = { goalMode = false },
+                controlsEnabled = !sending,
                 onRemoveAttachment = onRemoveAttachment.takeIf { !sending },
                 modelLabel = activeModel?.modelId,
                 onOpenModelPicker = if (activeModel != null && pickerProviders.isNotEmpty()) {
@@ -468,10 +506,14 @@ internal fun ChatScreen(
                     val submitted = draft
                     sending = true
                     follow = ChatFollow.NEWEST
-                    onSend(submitted) { accepted ->
-                        if (accepted && draft == submitted) draft = ""
+                    val onResult: (Boolean) -> Unit = { accepted ->
+                        if (accepted) {
+                            goalMode = false
+                            if (draft == submitted) draft = ""
+                        }
                         sending = false
                     }
+                    if (writingGoal) goalControls.onStart(submitted, onResult) else onSend(submitted, onResult)
                 },
                 onStop = onStop,
             )
@@ -791,10 +833,18 @@ private fun Composer(
     canSend: Boolean,
     attachments: List<StagedAttachment>,
     addingFiles: Boolean,
-    /** Null hides the button: without the Linux runtime the agent cannot read a file. */
+    /** Null leaves Photos and Files out of the menu: without the Linux runtime the agent cannot read a file. */
     onAttach: (() -> Unit)?,
     onAttachPhotos: () -> Unit,
-    attachEnabled: Boolean,
+    /** The text will be sent as a goal (AD-35). */
+    writingGoal: Boolean,
+    /** The chat's goal works now, so a message is something to add to it. */
+    goalWorking: Boolean,
+    /** Another chat of the project works on a goal, so this one cannot start its own. */
+    goalElsewhere: Boolean,
+    onGoal: () -> Unit,
+    onLeaveGoal: () -> Unit,
+    controlsEnabled: Boolean,
     onRemoveAttachment: ((StagedAttachment) -> Unit)?,
     /** The model the next message uses; null hides the picker trigger. */
     modelLabel: String?,
@@ -805,10 +855,20 @@ private fun Composer(
     val colors = LumynoidTheme.colors
     val dark = LumynoidTheme.isDark
     val shape = LumynoidShapes.composer
-    val hint = stringResource(R.string.chat_input_hint)
+    val hint = stringResource(
+        when {
+            writingGoal -> R.string.goal_input_hint
+            goalWorking -> R.string.goal_input_hint_working
+            else -> R.string.chat_input_hint
+        },
+    )
+    val focus = remember { FocusRequester() }
+    // Only a tap in the menu brings up the keyboard, not a composer that comes back with a goal in it.
+    var goalChosen by remember { mutableStateOf(false) }
+    LaunchedEffect(writingGoal) { if (writingGoal && goalChosen) focus.requestFocus() }
     val stopLabel = stringResource(R.string.chat_stop)
     val bodyStyle = MaterialTheme.typography.bodyLarge
-    val attachLabel = stringResource(R.string.chat_attach)
+    val addLabel = stringResource(R.string.chat_add)
     Column {
         ExpandableStrip(attachments.ifEmpty { null }) { files ->
             // About three rows, then it scrolls: ten long names must not push the field and Send off a short screen.
@@ -829,11 +889,19 @@ private fun Composer(
                 modifier = Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp),
             )
         }
+        ExpandableSection(writingGoal && ProjectGoals.isOverLimit(draft.trim())) {
+            Text(
+                stringResource(R.string.goal_too_long, ProjectGoals.MAX_TEXT_CODE_POINTS),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.error,
+                modifier = Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp),
+            )
+        }
         // The hint lives in the field's decoration, so TalkBack reads it with the field. The button keeps its own focus.
         BasicTextField(
             value = draft,
             onValueChange = onDraft,
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp).focusRequester(focus),
             textStyle = bodyStyle.copy(color = colors.text),
             cursorBrush = SolidColor(colors.signal),
             maxLines = 5,
@@ -847,10 +915,11 @@ private fun Composer(
                             else Modifier.shadow(6.dp, shape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000)),
                         )
                         .background(if (dark) colors.fill else colors.bg, shape)
-                        .border(1.dp, colors.borderStrong, shape)
+                        .border(1.dp, if (writingGoal) colors.signal else colors.borderStrong, shape)
                         .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (writingGoal) GoalChip(controlsEnabled, onLeaveGoal, Modifier.padding(vertical = 2.dp))
                     Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
                         if (draft.isEmpty()) Text(hint, style = bodyStyle, color = colors.text3)
                         inner()
@@ -860,24 +929,24 @@ private fun Composer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                    if (onAttach != null) {
-                        var attachMenu by remember { mutableStateOf(false) }
-                        Box {
-                            Box(
-                                Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        enabled = attachEnabled, role = Role.Button, onClickLabel = attachLabel,
-                                        onClick = { attachMenu = true },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) { LucideIcon(R.drawable.ic_lucide_paperclip, attachLabel, size = 20.dp, tint = colors.text2) }
-                            LumynoidMenu(expanded = attachMenu, onDismiss = { attachMenu = false }) {
+                    var addMenu by remember { mutableStateOf(false) }
+                    Box {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    enabled = controlsEnabled, role = Role.Button, onClickLabel = addLabel,
+                                    onClick = { addMenu = true },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) { LucideIcon(R.drawable.ic_lucide_plus, addLabel, size = 20.dp, tint = colors.text2) }
+                        LumynoidMenu(expanded = addMenu, onDismiss = { addMenu = false }) {
+                            if (onAttach != null) {
                                 LumynoidMenuItem(
                                     stringResource(R.string.chat_attach_photos),
                                     onClick = {
-                                        attachMenu = false
+                                        addMenu = false
                                         onAttachPhotos()
                                     },
                                     icon = R.drawable.ic_lucide_image,
@@ -885,16 +954,28 @@ private fun Composer(
                                 LumynoidMenuItem(
                                     stringResource(R.string.chat_attach_files),
                                     onClick = {
-                                        attachMenu = false
+                                        addMenu = false
                                         onAttach()
                                     },
                                     icon = R.drawable.ic_lucide_files,
                                 )
                             }
+                            LumynoidMenuItem(
+                                stringResource(R.string.goal_title),
+                                onClick = {
+                                    addMenu = false
+                                    goalChosen = true
+                                    onGoal()
+                                },
+                                icon = R.drawable.ic_lucide_target,
+                                enabled = !goalElsewhere,
+                                disabledReason = stringResource(R.string.goal_menu_elsewhere),
+                                detail = stringResource(R.string.goal_menu_detail),
+                            )
                         }
                     }
                     if (modelLabel != null && onOpenModelPicker != null) {
-                        ModelTrigger(modelLabel, enabled = attachEnabled, onClick = onOpenModelPicker)
+                        ModelTrigger(modelLabel, enabled = controlsEnabled, onClick = onOpenModelPicker)
                     }
                     Spacer(Modifier.weight(1f))
                     val sendContainer by animateColorAsState(
@@ -1081,10 +1162,10 @@ private fun EventRow(
     when (event) {
         // The Continue text is the app's own, so it is a small note and never a bubble the user seems to have written.
         is TaskEvent.UserMessage ->
-            when (val origin = event.origin) {
+            when (event.origin) {
                 is Origin.Continue -> CenteredNote(R.drawable.ic_lucide_info, stringResource(R.string.chat_continued_note))
-                // The round's text is the app's own, with the goal in it: a small note, never a bubble the user seems to have written (AD-35).
-                is Origin.Goal -> CenteredNote(R.drawable.ic_lucide_rotate_cw, stringResource(R.string.chat_goal_round_note, origin.round))
+                // The chat's rows show the goal itself instead (AD-35).
+                is Origin.Goal -> Unit
                 is Origin.Canvas -> CanvasAnswerBubble(event, canvasTitle)
                 is Origin.Form -> FormAnswerBubble(event, form)
                 Origin.User, is Origin.Scheduled -> UserBubble(event.text, event.attachments.map { it.name })

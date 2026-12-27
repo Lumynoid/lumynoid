@@ -85,9 +85,13 @@ internal object BasePrompt {
         }
         if (GOAL_UPDATE in toolNames) {
             append(
-                "\nThis task is one round of a goal of this project. The app starts the next round by itself when this one ends. " +
-                    "Record what you did and what comes next in PROGRESS.md with memory_update before you finish. When the goal is " +
-                    "reached, call goal_update with status done; when you cannot go on without the user, call it with status blocked " +
+                "\nThis task is one round of this chat's goal. The app starts the next round by itself when this one ends. " +
+                    (if (MEMORY_UPDATE in toolNames) {
+                        "Record what you did and what comes next in PROGRESS.md with memory_update before you finish. "
+                    } else {
+                        "End your answer with what you did and what comes next. "
+                    }) +
+                    "When the goal is reached, call goal_update with status done; when you cannot go on without the user, call it with status blocked " +
                     "and say what you need. Do not ask questions and wait: the user is not watching.",
             )
         }

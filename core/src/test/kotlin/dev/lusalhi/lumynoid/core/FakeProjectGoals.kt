@@ -6,14 +6,10 @@ import kotlinx.coroutines.flow.map
 import java.io.IOException
 
 /**
- * The goals of projects in memory, with the checks of the real port (one active goal per project, a new goal stops a paused or
- * blocked one, a chat made with the goal) and switches for the failures a phone can have.
+ * The goals of chats in memory, with the checks of the real port (one active goal per chat and per project, a new goal stops the
+ * paused or blocked one of its chat) and switches for the failures a phone can have.
  */
-internal class FakeProjectGoals(
-    private val projects: Set<String> = setOf("p1"),
-    /** Called with the chat this port made for a goal, so the runner's workspace lookup can know it. */
-    private val onNewChat: (conversationId: String, projectId: String) -> Unit = { _, _ -> },
-) : ProjectGoalPort {
+internal class FakeProjectGoals : ProjectGoalPort {
     private val state = MutableStateFlow<List<ProjectGoal>>(emptyList())
     val goals: List<ProjectGoal> get() = state.value
 
@@ -44,7 +40,13 @@ internal class FakeProjectGoals(
         state.value = state.value.filterNot { it.id == goal.id } + goal
     }
 
-    override fun observeGoal(projectId: String): Flow<ProjectGoal?> = state.map { all -> all.lastOrNull { it.projectId == projectId } }
+    override fun observeGoal(conversationId: String): Flow<ProjectGoal?> =
+        state.map { all -> all.lastOrNull { it.conversationId == conversationId } }
+
+    override fun observeOpenGoal(projectId: String): Flow<ProjectGoal?> = state.map { all ->
+        val own = all.filter { it.projectId == projectId }
+        own.lastOrNull { it.status == GoalStatus.ACTIVE } ?: own.lastOrNull { it.status.isResumable }
+    }
 
     override suspend fun goal(goalId: String): ProjectGoal? {
         if (failReads) throw IOException("read failed")
@@ -59,20 +61,29 @@ internal class FakeProjectGoals(
     override suspend fun goalsOfConversations(conversationIds: Set<String>): List<ProjectGoal> =
         goals.filter { it.conversationId in conversationIds }
 
-    override suspend fun createGoal(projectId: String, text: String, conversationId: String?): GoalCreation {
-        if (frozen || projectId !in projects || projectId in deleting) return GoalCreation.Unavailable
-        if (conversationId != null && chats[conversationId] != projectId) return GoalCreation.Unavailable
-        if (goals.any { it.projectId == projectId && it.status == GoalStatus.ACTIVE }) return GoalCreation.AlreadyActive
+    /** Another goal is active in the same chat or, in a project, in any chat of it. */
+    private fun hasOtherActive(conversationId: String, projectId: String?, exceptId: String? = null) = goals.any {
+        it.id != exceptId && it.status == GoalStatus.ACTIVE &&
+            (it.conversationId == conversationId || (projectId != null && it.projectId == projectId))
+    }
+
+    override suspend fun createGoal(conversationId: String, text: String): GoalCreation {
+        val projectId = chats[conversationId]
+        if (frozen || conversationId !in chats || projectId in deleting) return GoalCreation.Unavailable
+        if (hasOtherActive(conversationId, projectId)) return GoalCreation.AlreadyActive
         state.value = state.value.map {
-            if (it.projectId == projectId && it.status.isResumable) it.copy(status = GoalStatus.STOPPED, cause = GoalCause.USER_STOPPED) else it
+            if (it.conversationId == conversationId && it.status.isResumable) it.copy(status = GoalStatus.STOPPED, cause = GoalCause.USER_STOPPED) else it
         }
-        val chat = conversationId ?: "goal-chat-${++counter}".also {
-            chats[it] = projectId
-            onNewChat(it, projectId)
-        }
-        val goal = ProjectGoal("goal-${++counter}", projectId, text, chat, GoalStatus.ACTIVE, round = 0, countFromRound = 1)
+        val goal = ProjectGoal("goal-${++counter}", projectId, text, conversationId, GoalStatus.ACTIVE, round = 0, countFromRound = 1)
         state.value += goal
         return GoalCreation.Created(goal)
+    }
+
+    override suspend fun setGoalText(goalId: String, text: String): Boolean {
+        val current = goals.firstOrNull { it.id == goalId } ?: return false
+        if (frozen || (current.status != GoalStatus.ACTIVE && !current.status.isResumable)) return false
+        state.value = state.value.map { if (it.id == goalId) it.copy(text = text) else it }
+        return true
     }
 
     override suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean {
@@ -81,7 +92,7 @@ internal class FakeProjectGoals(
         val current = goals.firstOrNull { it.id == goalId } ?: return false
         if (current.status != expectedStatus || current.round != expectedRound) return false
         if (next.status == GoalStatus.ACTIVE && current.status != GoalStatus.ACTIVE &&
-            goals.any { it.id != goalId && it.projectId == current.projectId && it.status == GoalStatus.ACTIVE }
+            hasOtherActive(current.conversationId, current.projectId, goalId)
         ) {
             return false
         }

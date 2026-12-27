@@ -1045,8 +1045,8 @@ private class MenuPosition(val side: Int, val top: Int, val bottom: Int) : Popup
 }
 
 /**
- * One row of a [LumynoidMenu]: 15 dp icon and 15 sp text, 42 dp tall. A disabled row turns text-3 and shows
- * [disabledReason] under it. [divider] draws a border line above the row and gives it 10 dp of room above and below.
+ * One row of a [LumynoidMenu]: 15 dp icon and 15 sp text, 42 dp tall, with an optional [detail] line under it. A disabled row turns
+ * text-3 and shows [disabledReason] there instead. [divider] draws a border line above the row and gives it 10 dp of room above and below.
  * Close the menu in [onClick] before acting.
  */
 @Composable
@@ -1057,11 +1057,12 @@ internal fun LumynoidMenuItem(
     enabled: Boolean = true,
     disabledReason: String? = null,
     divider: Boolean = false,
+    detail: String? = null,
 ) {
     val colors = LumynoidTheme.colors
     val tint = if (enabled) colors.text else colors.text3
-    val reason = disabledReason?.takeIf { !enabled }
-    val sectioned = divider || reason != null
+    val note = disabledReason?.takeIf { !enabled } ?: detail
+    val sectioned = divider || note != null
     if (divider) HorizontalDivider(thickness = 1.dp, color = colors.border)
     Column(
         Modifier
@@ -1083,9 +1084,9 @@ internal fun LumynoidMenuItem(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (reason != null) {
+        if (note != null) {
             Text(
-                reason,
+                note,
                 Modifier.padding(start = if (icon != null) 25.dp else 0.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.text2,
