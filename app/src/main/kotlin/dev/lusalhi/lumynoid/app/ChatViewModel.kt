@@ -11,6 +11,9 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import dev.lusalhi.lumynoid.app.connector.ConnectState
+import dev.lusalhi.lumynoid.app.connector.Connector
+import dev.lusalhi.lumynoid.app.connector.ConnectorDraft
 import dev.lusalhi.lumynoid.app.skill.withSkillDocument
 import dev.lusalhi.lumynoid.core.ActiveModel
 import dev.lusalhi.lumynoid.core.ApprovalDecision
@@ -58,7 +61,9 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -89,7 +94,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECT, SCHEDULES, ACTION_LOG, WEB_SEARCH_SETTINGS, SETTINGS, SKILLS }
+enum class Screen { LOADING, CHAT, PROVIDER, CONVERSATIONS, PROJECT, SCHEDULES, ACTION_LOG, WEB_SEARCH_SETTINGS, SETTINGS, SKILLS, CONNECTORS }
 
 /** Each notification tap requests a fresh scroll, even when its target has not changed. */
 class ApprovalFocus(val eventId: String)
@@ -243,7 +248,7 @@ class ChatViewModel internal constructor(
     private val modelListLoads = mutableListOf<Job>()
     /** The model picked in each unsaved draft composer, by composer key; saved chats keep theirs in storage. */
     private val draftPicks = MutableStateFlow<Map<String, ModelRef>>(emptyMap())
-    /** Where Back from the provider and Web Search screens goes: Settings when it opened them, the chat otherwise. */
+    /** Where Back from the provider, Web Search and Connectors screens goes: Settings when it opened them, the chat otherwise. */
     private var settingsReturn = Screen.CHAT
 
     private data class HeaderSelection(
@@ -453,6 +458,7 @@ class ChatViewModel internal constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     private val initialized = viewModelScope.launch {
+        launch { graph.connectors.load() }
         graph.data.conversations.latest()?.let { selectChat(savedChat(it.id)) }
         screen.value = if (refreshConfigured()) Screen.CHAT else Screen.PROVIDER
         reloadModelChoices()
@@ -689,6 +695,62 @@ class ChatViewModel internal constructor(
     internal fun closeWebSearchSettings() {
         screen.value = settingsReturn
         if (settingsReturn == Screen.SETTINGS) loadSettingsData()
+    }
+
+    /** The services the user connected (AD-38); null until they are read. */
+    internal val connectors: StateFlow<List<Connector>?> get() = graph.connectors.list
+    internal val connectState: StateFlow<ConnectState?> get() = graph.connectors.state
+
+    /** Pages of services to sign in on. The activity opens each one once. */
+    private val _signInPages = Channel<String>(Channel.CONFLATED)
+    internal val signInPages: Flow<String> = _signInPages.receiveAsFlow()
+
+    internal val connectorActions = ConnectorActions(
+        connect = { draft -> connectService { draft } },
+        signInAgain = { connector -> connectService { graph.connectors.draftOf(connector) } },
+        setEnabled = { id, enabled -> changeConnector { graph.connectors.setEnabled(id, enabled) } },
+        setAccess = { id, group, access -> changeConnector { graph.connectors.setAccess(id, group, access) } },
+        disconnect = { id -> changeConnector { graph.connectors.disconnect(id) } },
+        refresh = { id ->
+            viewModelScope.launch {
+                try {
+                    graph.connectors.refreshed(id)
+                } catch (_: IOException) {
+                    // The page shows what the service offered last time, or that it needs a sign-in.
+                }
+            }
+        },
+        clearState = { graph.connectors.clearState() },
+    )
+
+    private fun connectService(draft: suspend () -> ConnectorDraft) {
+        viewModelScope.launch { graph.connectors.connect(draft())?.let { _signInPages.send(it) } }
+    }
+
+    private fun changeConnector(change: suspend () -> Boolean) {
+        viewModelScope.launch {
+            if (!change()) Toast.makeText(getApplication<Application>(), R.string.connector_save_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    internal fun openConnectors() {
+        settingsReturn = if (screen.value == Screen.SETTINGS) Screen.SETTINGS else Screen.CHAT
+        screen.value = Screen.CONNECTORS
+    }
+
+    internal fun closeConnectors() {
+        screen.value = settingsReturn
+        if (settingsReturn == Screen.SETTINGS) loadSettingsData()
+    }
+
+    /** After a sign-in in the browser: Android may have stopped the app meanwhile, so the screen is opened again if need be. */
+    internal fun openConnectorReturn() {
+        if (!graph.connectorReturned) return
+        graph.connectorReturned = false
+        viewModelScope.launch {
+            initialized.join()
+            if (screen.value != Screen.CONNECTORS && screen.value != Screen.PROVIDER) openConnectors()
+        }
     }
 
     /** Leaves the provider screen, once the app has a provider and model to chat with. Back returns to where it was opened. */

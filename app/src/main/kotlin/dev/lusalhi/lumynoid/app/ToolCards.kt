@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -53,8 +54,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.lusalhi.lumynoid.app.connector.CONNECTOR_NAME_FIELD
+import dev.lusalhi.lumynoid.app.connector.CONNECTOR_TITLE_FIELD
+import dev.lusalhi.lumynoid.app.connector.CONNECTOR_TOOL_FIELD
 import dev.lusalhi.lumynoid.core.ApprovalDecision
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.CONNECTOR_CALL
+import dev.lusalhi.lumynoid.core.CONNECTOR_TOOLS
 import dev.lusalhi.lumynoid.core.MemoryChange
 import dev.lusalhi.lumynoid.core.PermissionSource
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
@@ -86,6 +92,31 @@ internal const val CANVAS_SHOW_CARD = "canvas_show"
 
 /** The card of the runner's `form_show` (AD-37). */
 internal const val FORM_SHOW_CARD = "form_show"
+
+/** The connected service a call goes to (AD-38); null for every other tool and for a call that names none. */
+private fun connectorName(description: UiText): String? =
+    description.args[CONNECTOR_NAME_FIELD]?.content?.takeIf { description.key == CONNECTOR_CALL && it.isNotBlank() }
+
+/** The title of a call: a tool of a connected service has the service's own name for it (AD-38), every other tool one of the app's. */
+internal fun toolTitleText(description: UiText, resolve: (Int) -> String): String =
+    description.args[CONNECTOR_TITLE_FIELD]?.content?.takeIf { description.key == CONNECTOR_CALL && it.isNotBlank() }
+        ?: resolve(toolTitle(description))
+
+@Composable
+internal fun toolTitleText(description: UiText): String {
+    val resources = LocalResources.current
+    return toolTitleText(description, resources::getString)
+}
+
+/** [toolTitleText] with the service in front, for a place where nothing else names it: "Notion: Create page". */
+internal fun fullToolTitle(description: UiText, resolve: (Int) -> String): String =
+    listOfNotNull(connectorName(description), toolTitleText(description, resolve)).joinToString(": ")
+
+@Composable
+internal fun fullToolTitle(description: UiText): String {
+    val resources = LocalResources.current
+    return fullToolTitle(description, resources::getString)
+}
 
 @StringRes
 internal fun toolTitle(description: UiText): Int = when (description.key) {
@@ -127,6 +158,8 @@ internal fun toolTitle(description: UiText): Int = when (description.key) {
     "web_read" -> R.string.tool_web_read
     "skill_install" -> R.string.tool_skill_install
     "skill_read" -> R.string.tool_skill_read
+    CONNECTOR_TOOLS -> R.string.tool_connector_tools
+    CONNECTOR_CALL -> R.string.tool_connector_call
     "skill_search" -> R.string.tool_skill_search
     "skill_install_plan" -> R.string.tool_skill_install_plan
     "skill_marketplace" -> R.string.tool_skill_marketplace
@@ -322,7 +355,7 @@ internal val TOOL_CARD_KEYS = listOf(
     PACKAGE_CARD_PLAN_REGISTRY, PACKAGE_CARD_INSTALL_WORKSPACE,
     ScheduleToolProvider.CARD_CREATE, ScheduleToolProvider.CARD_LIST, ScheduleToolProvider.CARD_UPDATE,
     ScheduleToolProvider.CARD_DELETE, SCHEDULE_REPORT_CARD, CANVAS_SHOW_CARD, FORM_SHOW_CARD,
-    "web_search", "web_read",
+    "web_search", "web_read", CONNECTOR_TOOLS, CONNECTOR_CALL,
     "skill_install", "skill_read", "skill_search", "skill_install_plan", "skill_marketplace",
     // History only: the isolated skill runtime was removed in 6.12.
     "skill_run", "skill_account_pair", "skill_account_read",
@@ -341,6 +374,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     "shell_show_file" -> R.drawable.ic_lucide_eye
     MEMORY_UPDATE_CARD -> R.drawable.ic_lucide_scroll_text
     GOAL_PROPOSE_CARD, GOAL_UPDATE_CARD -> R.drawable.ic_lucide_target
+    CONNECTOR_TOOLS, CONNECTOR_CALL -> R.drawable.ic_lucide_plug
     // shell_npm_install and shell_run_script are history only (removed in 9.11).
     "shell_npm_install", "package_install", PACKAGE_CARD_INSTALL_WORKSPACE -> R.drawable.ic_lucide_package
     "shell_run_script", "package_run", SHELL_EXEC_CARD, SHELL_PROCESS_START_CARD -> R.drawable.ic_lucide_square_terminal
@@ -414,6 +448,7 @@ internal fun permissionNoteRes(source: PermissionSource?): Int? = when (source) 
     PermissionSource.CONVERSATION -> R.string.action_log_via_grant
     PermissionSource.PROJECT_RULE -> R.string.action_log_via_project_rule
     PermissionSource.SCHEDULE -> R.string.action_log_via_schedule
+    PermissionSource.CONNECTOR -> R.string.action_log_via_connector
     null -> null
 }
 
@@ -431,6 +466,17 @@ internal fun riskLabelRes(risk: RiskAssessment, descriptionKey: String): Int? = 
     RiskAssessment.FINANCIAL -> R.string.tool_risk_financial
     RiskAssessment.PERSISTENT -> R.string.tool_risk_persistent
     else -> null
+}
+
+/** [riskLabelRes] as text. For a connected service it names the service, which is where the data goes (AD-38). */
+@Composable
+internal fun riskLabelText(risk: RiskAssessment, description: UiText): String? {
+    val service = connectorName(description)
+    return when {
+        service != null && risk == RiskAssessment.EGRESS -> stringResource(R.string.tool_risk_connector, service)
+        service != null && risk == RiskAssessment.DESTRUCTIVE -> stringResource(R.string.tool_risk_connector_delete, service)
+        else -> riskLabelRes(risk, description.key)?.let { stringResource(it) }
+    }
 }
 
 @DrawableRes
@@ -457,6 +503,7 @@ internal fun ActivityCard(
     val colors = LumynoidTheme.colors
     val context = LocalContext.current
     val scheduleSummary = scheduleCardSummary(context, description)
+    val service = connectorName(description)
     val status = activityStatus(row, runningTaskId)
     var expanded by rememberSaveable { mutableStateOf(false) }
     // The row shows one line of the target; the full value is in the details.
@@ -491,10 +538,15 @@ internal fun ActivityCard(
             when (status) {
                 ActivityStatus.RUNNING -> Spinner(14.dp, colors.text)
                 ActivityStatus.FAILED -> LucideIcon(R.drawable.ic_lucide_x, null, size = 14.dp, tint = colors.error)
-                else -> LucideIcon(toolIcon(description.key), null, size = 14.dp, tint = colors.text2)
+                else -> if (service != null) {
+                    LetterTile(service, size = 20.dp)
+                } else {
+                    LucideIcon(toolIcon(description.key), null, size = 14.dp, tint = colors.text2)
+                }
             }
             Text(
-                stringResource(toolTitle(description)),
+                // The service names the row; what was done there is its target.
+                service ?: stringResource(toolTitle(description)),
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (status == ActivityStatus.RUNNING) FontWeight.Medium else FontWeight.Normal,
                 color = labelColor,
@@ -634,9 +686,9 @@ private fun ApprovalCardContent(
             if (proposed != null) add(FieldItem(stringResource(R.string.tool_field_new_content), proposed, maxHeight = 240.dp))
         }
     }
-    val title = stringResource(toolTitle(description))
+    val title = toolTitleText(description)
+    val riskText = riskLabelText(approval.risk, description)
     if (pending) {
-        val riskRes = riskLabelRes(approval.risk, description.key)
         val riskIcon = riskIcon(approval.risk)
         LumynoidCard(Modifier.fillMaxWidth(), LumynoidCardStyle.Approval) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -649,12 +701,12 @@ private fun ApprovalCardContent(
                         modifier = Modifier.weight(1f),
                     )
                     if (riskIcon != null) {
-                        LucideIcon(riskIcon, riskRes?.let { stringResource(it) }, size = 13.dp, tint = colors.signalText)
+                        LucideIcon(riskIcon, riskText, size = 13.dp, tint = colors.signalText)
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(title, style = MaterialTheme.typography.titleLarge, color = colors.text)
-                    if (riskRes != null) Text(stringResource(riskRes), style = MaterialTheme.typography.bodyMedium, color = colors.text2)
+                    if (riskText != null) Text(riskText, style = MaterialTheme.typography.bodyMedium, color = colors.text2)
                 }
                 FieldGroup(faceItems)
                 if (detailItems.isNotEmpty()) {
@@ -729,10 +781,7 @@ private fun ApprovalCardContent(
             ExpandableSection(expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FieldGroup(faceItems)
-                    val riskRes = riskLabelRes(approval.risk, description.key)
-                    val riskItems = if (riskRes == null) emptyList() else {
-                        listOf(FieldItem(stringResource(R.string.tool_field_risk), stringResource(riskRes)))
-                    }
+                    val riskItems = listOfNotNull(riskText?.let { FieldItem(stringResource(R.string.tool_field_risk), it) })
                     FieldGroup(detailItems + riskItems)
                 }
             }
@@ -754,8 +803,8 @@ private fun CallField(key: String, value: JsonPrimitive) {
     val text = callFieldText(key, value)
     val scrollHeight = callFieldScrollHeight(key, value)
     when {
-        scrollHeight != null -> ToolText(label, text, maxHeight = scrollHeight)
-        label == 0 -> LabeledValue(key, text)
+        scrollHeight != null -> ToolText(callFieldLabel(key), text, maxHeight = scrollHeight)
+        label == 0 -> LabeledValue(callFieldLabel(key), text)
         else -> ToolField(label, text)
     }
 }
@@ -769,8 +818,8 @@ private fun LabeledValue(label: String, value: String) {
 }
 
 @Composable
-private fun ToolText(@StringRes label: Int, value: String, maxHeight: Dp = 240.dp) {
-    Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
+private fun ToolText(label: String, value: String, maxHeight: Dp = 240.dp) {
+    Text(label, style = MaterialTheme.typography.labelMedium)
     SelectionContainer(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
         Text(value, style = MaterialTheme.typography.bodySmall, fontFamily = LumynoidTheme.monoFamily)
     }
@@ -858,6 +907,9 @@ internal fun fieldLabel(key: String): Int = when (key) {
     "query" -> R.string.tool_field_query
     "destination" -> R.string.tool_field_search_destination
     "url" -> R.string.tool_field_url
+    CONNECTOR_NAME_FIELD -> R.string.tool_field_connector
+    CONNECTOR_TOOL_FIELD -> R.string.tool_field_connector_tool
+    CONNECTOR_TITLE_FIELD -> R.string.tool_field_connector_title
     ScheduleToolProvider.UI_PROMPT -> R.string.tool_field_schedule_prompt
     ScheduleToolProvider.UI_KIND -> R.string.tool_field_schedule_kind
     ScheduleToolProvider.UI_TRIGGER_AT_MILLIS -> R.string.tool_field_schedule_run_at

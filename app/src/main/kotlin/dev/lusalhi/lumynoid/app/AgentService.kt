@@ -34,7 +34,8 @@ import kotlinx.coroutines.withContext
  *
  * The service is a bound service while idle. Only while the runner is busy (a task queued or
  * running), an incoming scheduled-task handoff is in flight, pending approval notifications
- * have not yet settled, or a background process is RUNNING (AD-29) does it start foreground
+ * have not yet settled, a background process is RUNNING (AD-29), or a connector's sign-in waits
+ * for the browser (AD-38) does it start foreground
  * with its single notification and hold a partial wake lock; when all clear it drops the
  * foreground state, wake lock, and started service (C5). The notification is the `task_running`
  * one while a task is active, with a line for the process count, otherwise the `background_process`
@@ -69,7 +70,8 @@ class AgentService : Service() {
                 runner.pendingApprovals,
                 graph.approvalNotifications.settledApprovals,
                 graph.backgroundProcesses.processes,
-            ) { _, _, _, _ -> }.collect { updateForeground() }
+                graph.connectors.signingIn,
+            ) { _, _, _, _, _ -> }.collect { updateForeground() }
         }
     }
 
@@ -163,6 +165,7 @@ class AgentService : Service() {
         activeHandoffs, runner.busy.value,
         hasUnsettledApprovals(runner.pendingApprovals.value.keys, graph.approvalNotifications.settledApprovals.value),
         runningCount(graph.backgroundProcesses.processes.value),
+        graph.connectors.signingIn.value,
     )
 
     private fun acquireWakeLock() {
@@ -224,7 +227,8 @@ class AgentService : Service() {
         } else {
             null
         }
-        val builder = NotificationCompat.Builder(this, if (plan.taskActive) CHANNEL_ID else PROCESS_CHANNEL_ID)
+        val onlySignIn = plan.signingIn && !plan.taskActive && processes == null
+        val builder = NotificationCompat.Builder(this, if (plan.taskActive || onlySignIn) CHANNEL_ID else PROCESS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_task)
             .setOngoing(true)
             .setContentIntent(open)
@@ -232,6 +236,9 @@ class AgentService : Service() {
             builder.setContentTitle(getString(R.string.notification_task_running_title))
                 .setContentText(getString(R.string.notification_task_running_text))
             if (processes != null) builder.setSubText(processes)
+        } else if (onlySignIn) {
+            builder.setContentTitle(getString(R.string.notification_task_running_title))
+                .setContentText(getString(R.string.notification_sign_in_text))
         } else {
             builder.setContentTitle(getString(R.string.notification_background_process_title)).setContentText(processes)
         }

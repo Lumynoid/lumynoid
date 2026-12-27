@@ -1,6 +1,9 @@
 package dev.lusalhi.lumynoid.app
 
+import dev.lusalhi.lumynoid.app.connector.CONNECTOR_ARGUMENT_PREFIX
+import dev.lusalhi.lumynoid.app.connector.CONNECTOR_TITLE_FIELD
 import dev.lusalhi.lumynoid.core.ApprovalResolution
+import dev.lusalhi.lumynoid.core.CONNECTOR_CALL
 import dev.lusalhi.lumynoid.core.FailureReason
 import dev.lusalhi.lumynoid.core.GoalCreated
 import dev.lusalhi.lumynoid.core.GoalReport
@@ -463,8 +466,9 @@ internal fun ArtifactIdentity.isHtml(): Boolean =
         (mediaType == "text/plain" && (path.endsWith(".html", ignoreCase = true) || path.endsWith(".htm", ignoreCase = true)))
 
 /** The entry summary's target: the recorded result target, else the request's own subject. */
-internal fun actionTarget(call: TaskEvent.RequestedToolCall, outcome: ToolOutcome?): String? =
-    outcome?.target
+internal fun actionTarget(call: TaskEvent.RequestedToolCall, outcome: ToolOutcome?): String? {
+    if (call.description.key == CONNECTOR_CALL) return connectorTarget(call.description)
+    return outcome?.target
         ?: call.description.args["path"]?.content
         ?: call.description.args["input"]?.content
         ?: call.description.args["output"]?.content
@@ -475,6 +479,20 @@ internal fun actionTarget(call: TaskEvent.RequestedToolCall, outcome: ToolOutcom
         ?: call.description.args[ScheduleToolProvider.UI_PROMPT]?.content
         ?: call.description.args[ScheduleToolProvider.UI_SCHEDULE_ID]?.content
         ?: call.description.args["destination"]?.content
+}
+
+/**
+ * What a call of a connected service was about, in one line (AD-38): what it looked for or named, else what the tool does. An ID or an
+ * address says little to a person, so those do not count.
+ */
+internal fun connectorTarget(description: UiText): String? {
+    val named = CONNECTOR_TARGET_ARGUMENTS.firstNotNullOfOrNull { name ->
+        description.args[CONNECTOR_ARGUMENT_PREFIX + name]?.takeIf { it.isString }?.content?.lineSequence()?.firstOrNull { it.isNotBlank() }
+    }
+    return named?.let { escapeInvisibleCharacters(it.trim()) } ?: description.args[CONNECTOR_TITLE_FIELD]?.content
+}
+
+private val CONNECTOR_TARGET_ARGUMENTS = listOf("query", "q", "search", "title", "name", "content", "text")
 
 /**
  * The read-only action log: every requested call keeps its request position, joined to its result,

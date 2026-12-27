@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.sp
 internal class SettingsInfo(
     val webSearch: String,
     val skillCount: Int?,
+    /** Names of the connected services; null until they are read. */
+    val connectors: List<String>?,
     val taskLimit: Int?,
     val notificationsGranted: Boolean,
     val setupStepsDone: Int,
@@ -52,6 +54,7 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
     onProviders: () -> Unit,
     onWebSearch: () -> Unit,
+    onConnectors: () -> Unit,
     onSkills: () -> Unit,
     onTaskLimit: () -> Unit,
     onNotifications: () -> Unit,
@@ -80,6 +83,10 @@ internal fun SettingsScreen(
                 SettingsRow(
                     R.drawable.ic_lucide_globe, stringResource(R.string.web_search_settings_title),
                     info.webSearch, onClick = onWebSearch,
+                )
+                SettingsRow(
+                    R.drawable.ic_lucide_plug, stringResource(R.string.connectors_title),
+                    info.connectors?.let { connectorNames(it) }.orEmpty(), onClick = onConnectors,
                 )
                 SettingsRow(
                     R.drawable.ic_lucide_puzzle, stringResource(R.string.skills_title),
@@ -173,7 +180,7 @@ private fun AppearanceSheet(selected: ThemeMode, onSelect: (ThemeMode) -> Unit, 
     }
 }
 
-private fun appVersionName(context: Context): String = try {
+internal fun appVersionName(context: Context): String = try {
     context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
 } catch (_: Exception) {
     "unknown"

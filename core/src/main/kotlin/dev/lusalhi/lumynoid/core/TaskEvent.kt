@@ -99,12 +99,13 @@ enum class FailureReason {
     @SerialName("skill_catalog_unreadable") SKILL_CATALOG_UNREADABLE,
 }
 
-/** Why a call ran without a card of its own (AD-7). [SCHEDULE] is a schedule's shell permission (AD-34). */
+/** Why a call ran without a card of its own (AD-7). [SCHEDULE] is a schedule's shell permission (AD-34), [CONNECTOR] a connector's own setting (AD-38). */
 @Serializable
 enum class PermissionSource {
     @SerialName("conversation") CONVERSATION,
     @SerialName("project_rule") PROJECT_RULE,
     @SerialName("schedule") SCHEDULE,
+    @SerialName("connector") CONNECTOR,
 }
 
 @Serializable

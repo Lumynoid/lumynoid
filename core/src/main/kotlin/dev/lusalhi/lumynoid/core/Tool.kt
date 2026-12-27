@@ -16,6 +16,12 @@ internal const val SHELL_EXEC = "shell_exec"
 /** The `shell_process_start` tool's name; it shares the shell rule key with [SHELL_EXEC] (AD-32). */
 internal const val SHELL_PROCESS_START = "shell_process_start"
 
+/** The tool that reaches a service the user connected (AD-38). Its card always shows unless the connector's own settings allow the call. */
+const val CONNECTOR_CALL = "connector_call"
+
+/** The tool that lists what a connected service offers (AD-38). */
+const val CONNECTOR_TOOLS = "connector_tools"
+
 data class ToolDefinition(val name: String, val description: String, val inputSchema: JsonObject)
 
 @Serializable
@@ -195,6 +201,12 @@ interface Tool {
      * it is read where the call is checked, with the same state as [assess].
      */
     fun deniedText(args: JsonObject): String? = null
+
+    /**
+     * True when the user's own setting for what [args] does lets it run without a card (AD-38). Only a connector has such a setting.
+     * A project's block still wins. No I/O, with the same state as [assess].
+     */
+    fun allowedBySetting(args: JsonObject): Boolean = false
 }
 
 interface SearchAttemptTool : Tool {
@@ -257,7 +269,7 @@ class ToolRegistry(private val providers: List<ToolProvider> = emptyList()) {
     }
 
     private companion object {
-        val ownerPrefixes = listOf("shell_", "web_", "skill_", SCHEDULE_PREFIX)
+        val ownerPrefixes = listOf("shell_", "web_", "skill_", "connector_", SCHEDULE_PREFIX)
         const val SCHEDULE_PREFIX = "schedule_"
         const val SHELL_PROCESS_PREFIX = "shell_process_"
     }

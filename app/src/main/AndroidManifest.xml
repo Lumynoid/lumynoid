@@ -67,6 +67,21 @@
             android:exported="false"
             android:theme="@android:style/Theme.NoDisplay" />
 
+        <!-- Brings the app back after a connected service's sign-in in the browser (AD-38). A debug build has a scheme of its own. -->
+        <activity
+            android:name=".connector.ConnectorLinkActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="connectors"
+                    android:scheme="${applicationId}" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".ScheduleAlarmReceiver"
             android:exported="false" />
@@ -111,7 +126,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Finishes user-requested and scheduled AI answers, and keeps running the background processes (such as a dev server) that the user approved the agent to start, while the app is in the background." />
+                android:value="Finishes user-requested and scheduled AI answers, and keeps running the background processes (such as a dev server) that the user approved the agent to start, and waits for the end of a sign-in the user started in the browser, while the app is in the background." />
         </service>
     </application>
 </manifest>

@@ -10,6 +10,11 @@ import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import dev.lusalhi.lumynoid.app.connector.ConnectorHttp
+import dev.lusalhi.lumynoid.app.connector.ConnectorStore
+import dev.lusalhi.lumynoid.app.connector.ConnectorTools
+import dev.lusalhi.lumynoid.app.connector.Connectors
+import dev.lusalhi.lumynoid.app.connector.signInReturnPage
 import dev.lusalhi.lumynoid.app.skill.SkillSourceTools
 import dev.lusalhi.lumynoid.app.skill.SkillSources
 import dev.lusalhi.lumynoid.app.web.PublicWebTransport
@@ -145,6 +150,21 @@ class AppGraph(private val application: Application) {
             SkillSourceTools(SkillSources(transport), data.skillPlans),
         )
     }
+
+    /** The services the user connected (AD-38). */
+    internal val connectors: Connectors by lazy {
+        Connectors(
+            ConnectorStore(File(application.filesDir, "connectors.json"), data.secrets),
+            ConnectorHttp(),
+            appVersionName(application),
+            agentScope,
+            { signInReturnPage(application) },
+            io,
+        )
+    }
+
+    /** The browser came back from a service's sign-in, so the app should show how it went. */
+    internal var connectorReturned = false
 
     internal val themeMode = ThemeModeSetting(application)
     // Kept as a handle so the preview provider can read the registry only if the runtime already exists (it never builds it).
@@ -282,7 +302,9 @@ class AppGraph(private val application: Application) {
     private val runnerHandle: Lazy<TaskRunner> = lazy {
         TaskRunner(
             llm, data.events, agentScope,
-            tools = ToolRegistry(listOfNotNull(userland, ScheduleToolProvider(scheduleManager), webTools, SkillTools(data.skills))),
+            tools = ToolRegistry(
+                listOfNotNull(userland, ScheduleToolProvider(scheduleManager), webTools, SkillTools(data.skills), ConnectorTools(connectors)),
+            ),
             toolSessions = userland ?: ToolSessionRelease {},
             elapsedMillis = SystemClock::elapsedRealtime,
             maxLlmCalls = data.taskSettings::maxLlmCalls,
