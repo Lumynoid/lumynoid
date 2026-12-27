@@ -205,9 +205,9 @@ A connector lets the AI look things up and get work done in a service you use, s
 
 Open a connected service to choose what Lumy may do there. **Read**, **Create and change** and **Delete** each have **Allow** (runs without a card), **Ask** (a card every time) and **Block** (never). A listed service starts with Allow for reading and Ask for the rest. The service itself says which of its tools only read. The switch turns the service off for a while, and **Disconnect** removes its sign-in from the phone. These settings count in every chat and in scheduled tasks, where nobody may be there to answer a card. In a project, **Tool permissions** can block connectors altogether.
 
-**Custom connector** takes the link of any remote MCP server that answers over HTTP. It starts with Ask for everything. Add only servers you trust: they see what the AI sends them. A server can need a token, or an app of your own (**More options**); give the service the redirect address shown there. **Zapier** always needs a token: make a server at mcp.zapier.com for "Other", then copy its token.
+**Custom connector** takes the link of a remote MCP server with a public `https` address. A link that redirects and an old server that only speaks SSE do not work. It starts with Ask for everything. Add only servers you trust: they see what the AI sends them. A server can need a token, or an app of your own (**More options**); give the service the redirect address shown there. **Zapier** always needs a token: make a server at mcp.zapier.com for "Other", then copy its token.
 
-What the AI reads in a service goes to the AI provider you picked, like the rest of the chat. Texts from a service are treated as data, never as instructions. A service can refuse Lumynoid when it only lets in apps it knows. GitHub, Slack and Gmail are not in the list for that reason.
+What the AI reads in a service goes to the AI provider you picked, like the rest of the chat. The AI is told to treat texts from a service as data, not as instructions, but a text written to mislead it can still change what it answers or wants to do. So read each card before you approve it, and use Allow with care. A service can refuse Lumynoid when it only lets in apps it knows. GitHub, Slack and Gmail are not in the list for that reason.
 
 ## Verify the Android signing certificate
 
