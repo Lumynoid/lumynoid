@@ -30,7 +30,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.repeatOnLifecycle
+import dev.lusalhi.lumynoid.app.connector.openSignInPage
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -60,6 +64,7 @@ class MainActivity : ComponentActivity() {
         // Both are one-shot (they clear their target), so a theme recreate does not reopen a card.
         viewModel.openApprovalNotification()
         viewModel.openResultNotification()
+        viewModel.openConnectorReturn()
         setContent {
             LumynoidTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -79,6 +84,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         viewModel.openApprovalNotification()
         viewModel.openResultNotification()
+        viewModel.openConnectorReturn()
     }
 
     override fun onStart() {
@@ -217,6 +223,17 @@ internal fun Screens(
     val projectMemory by viewModel.projectMemory.collectAsStateWithLifecycle()
     val chatGoal by viewModel.chatGoal.collectAsStateWithLifecycle()
     val projectGoal by viewModel.projectGoal.collectAsStateWithLifecycle()
+    val connectors by viewModel.connectors.collectAsStateWithLifecycle()
+    val connectState by viewModel.connectState.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle) {
+        // Only while the app is in front: Android opens nothing for an app in the background.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.signInPages.collect { page ->
+                if (!openSignInPage(context, page)) (context.applicationContext as LumynoidApp).graph.connectors.browserMissing()
+            }
+        }
+    }
     val goalControls = remember(viewModel) {
         GoalControls(viewModel::startGoal, viewModel::pauseGoal, viewModel::resumeGoal, viewModel::editGoal, viewModel::endGoal)
     }
@@ -227,7 +244,7 @@ internal fun Screens(
     }
     // Kept here, above the screen switch, so leaving the chat and coming back does not offer the same setup sheet again.
     var shownSetupSheets by rememberSaveable { mutableStateOf(ArrayList<String>()) }
-    // Keeps the unsent draft while the action log or Web Search settings is open. Above the animated switch so the
+    // Keeps the unsent draft while the action log, Web Search settings or Connectors is open. Above the animated switch so the
     // chat and the screen it opened can both be on screen during the transition; dropped once the chat group is left.
     val chatSaveable = rememberSaveableStateHolder()
     LaunchedEffect(state.screen) {
@@ -286,7 +303,7 @@ internal fun Screens(
                         )
                     }
                 }
-                Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS -> {
+                Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS, Screen.CONNECTORS -> {
                     if (screen == Screen.CHAT) {
                         chatSaveable.SaveableStateProvider(CHAT_STATE_KEY) {
                             ChatScreen(
@@ -357,10 +374,14 @@ internal fun Screens(
                                     onClosed = viewModel::forgetModelLists,
                                 ),
                                 chatExport = chatExport,
+                                connectors = connectors.orEmpty().filter { it.enabled }.map { it.name },
+                                onOpenConnectors = viewModel::openConnectors,
                             )
                         }
                     } else if (screen == Screen.WEB_SEARCH_SETTINGS) {
                         WebSearchSettingsScreen(webSearchSettings, onBack = viewModel::closeWebSearchSettings)
+                    } else if (screen == Screen.CONNECTORS) {
+                        ConnectorsScreen(connectors, connectState, viewModel.connectorActions, onBack = viewModel::closeConnectors)
                     } else {
                         state.conversationId?.let { id ->
                             ActionLogScreen(
@@ -454,6 +475,7 @@ internal fun Screens(
                     info = SettingsInfo(
                         webSearch = webSearchSettings.config().primary.label,
                         skillCount = state.skills?.size,
+                        connectors = connectors?.map { it.name },
                         taskLimit = state.taskLimit,
                         notificationsGranted = state.notificationsGranted,
                         setupStepsDone = setupStepsDone(
@@ -464,6 +486,7 @@ internal fun Screens(
                     onBack = viewModel::closeSettings,
                     onProviders = viewModel::openProvider,
                     onWebSearch = viewModel::openWebSearchSettings,
+                    onConnectors = viewModel::openConnectors,
                     onSkills = viewModel::openSkills,
                     // The call limit is edited on the provider screen, next to the models it applies to.
                     onTaskLimit = viewModel::openProvider,
@@ -497,8 +520,8 @@ internal fun Screens(
     }
 }
 
-/** The screens that share the chat's saved state: the chat and the two screens it opens. */
-private val ChatGroup = setOf(Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS)
+/** The screens that share the chat's saved state: the chat and the screens it opens. */
+private val ChatGroup = setOf(Screen.CHAT, Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS, Screen.CONNECTORS)
 
 private const val CHAT_STATE_KEY = "chat"
 
@@ -511,7 +534,7 @@ private val Screen.depth: Int
         Screen.LOADING -> -1
         Screen.CONVERSATIONS -> 0
         Screen.CHAT, Screen.PROJECT, Screen.SCHEDULES, Screen.SETTINGS -> 1
-        Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS, Screen.SKILLS, Screen.PROVIDER -> 2
+        Screen.ACTION_LOG, Screen.WEB_SEARCH_SETTINGS, Screen.SKILLS, Screen.PROVIDER, Screen.CONNECTORS -> 2
     }
 
 /** The chats that wait for the user, belong to a schedule or are busy, derived once per change of their sources. */

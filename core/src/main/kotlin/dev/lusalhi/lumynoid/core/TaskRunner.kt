@@ -889,10 +889,11 @@ class TaskRunner(
 
     /**
      * A call whose card must always show, whatever a rule says (AD-32, AD-34): a goal, a schedule that may run shell commands, and
-     * an update that takes that permission away, because only the user changes it.
+     * an update that takes that permission away, because only the user changes it. A connector call too: one project rule would cover
+     * every service at once, so what runs without a card is set per connector instead (AD-38).
      */
     private suspend fun alwaysAsksCard(call: ToolCall): Boolean {
-        if (call.name == GOAL_PROPOSE) return true
+        if (call.name == GOAL_PROPOSE || call.name == CONNECTOR_CALL) return true
         if (call.name != SCHEDULE_CREATE && call.name != SCHEDULE_UPDATE) return false
         val args = parseToolArguments(call.argsJson) ?: return true
         val allowShell = args["allow_shell"] as? JsonPrimitive
@@ -945,9 +946,9 @@ class TaskRunner(
 
     /**
      * The one check of every call, fresh or resumed (AD-7): `DENIED`, then the project's `BLOCK`, then this call's own card,
-     * then the schedule's shell permission, the project's `ALLOW` or the chat permission, then the risk class. The rule is read
-     * now, never remembered, and only for a call that would need a card, so `READ_ONLY` calls run under a block. A rule that
-     * cannot be read lets nothing run: a fresh call asks, a call with its own card gets an error result.
+     * then the schedule's shell permission, the connector's own setting, the project's `ALLOW` or the chat permission, then the
+     * risk class. The rule is read now, never remembered, and only for a call that would need a card, so `READ_ONLY` calls run
+     * under a block. A rule that cannot be read lets nothing run: a fresh call asks, a call with its own card gets an error result.
      */
     private suspend fun checkCall(
         task: Task,
@@ -957,6 +958,8 @@ class TaskRunner(
         fresh: Boolean,
         /** What the tool itself tells the model about a call it denies; the general text when it has none. */
         deniedText: String? = null,
+        /** The user's own setting for this tool lets the call run without a card (AD-38). */
+        allowedBySetting: Boolean = false,
     ): Gate {
         if (risk == RiskAssessment.DENIED) return Gate.Refuse(deniedText ?: DENIED_TEXT)
         // The card's own block counts even when its rule could not be stored, and whatever the call has become since.
@@ -988,6 +991,7 @@ class TaskRunner(
         ) {
             return Gate.Run(PermissionSource.SCHEDULE)
         }
+        if (allowedBySetting) return Gate.Run(PermissionSource.CONNECTOR)
         val offered = offeredDecisions(task, call)
         if (rule == ProjectRuleEffect.ALLOW && ApprovalDecision.APPROVE_FOR_PROJECT in offered) {
             return Gate.Run(PermissionSource.PROJECT_RULE)
@@ -2153,7 +2157,10 @@ class TaskRunner(
                         return SliceResult.Failed(FailureReason.TOOL_DENIED)
                     }
                     // A backup search that no rule allows asks here, like the search before it; one a rule allows runs.
-                    checkCall(task, call.call, risk, null, fresh = model != null, deniedText = tool.deniedText(call.args))
+                    checkCall(
+                        task, call.call, risk, null, fresh = model != null, deniedText = tool.deniedText(call.args),
+                        allowedBySetting = tool.allowedBySetting(call.args),
+                    )
                 }
                 when (gate) {
                     is Gate.Refuse -> refusal = gate.text

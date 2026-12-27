@@ -28,14 +28,22 @@ internal fun memoryKillDecision(exits: List<ExitRecord>, lastHandled: Long): Mem
 
 /** What the foreground service must do for the current state of tasks and background processes (AD-29). */
 internal data class ForegroundPlan(
-    /** Foreground with a wake lock: a task, a handoff or a settling approval is active, or a process is RUNNING. */
+    /** Foreground with a wake lock: a task, a handoff or a settling approval is active, a process is RUNNING, or a sign-in waits. */
     val foreground: Boolean,
     /** The notification is the task one (channel `task_running`); otherwise it is the `background_process` one. */
     val taskActive: Boolean,
     val runningProcesses: Int,
+    /** A connector's sign-in waits for the browser, which brings its answer to this process (AD-38). */
+    val signingIn: Boolean = false,
 )
 
-internal fun foregroundPlan(activeHandoffs: Int, busy: Boolean, hasUnsettledApprovals: Boolean, runningProcesses: Int): ForegroundPlan {
+internal fun foregroundPlan(
+    activeHandoffs: Int,
+    busy: Boolean,
+    hasUnsettledApprovals: Boolean,
+    runningProcesses: Int,
+    signingIn: Boolean = false,
+): ForegroundPlan {
     val taskActive = activeHandoffs > 0 || busy || hasUnsettledApprovals
-    return ForegroundPlan(taskActive || runningProcesses > 0, taskActive, runningProcesses)
+    return ForegroundPlan(taskActive || runningProcesses > 0 || signingIn, taskActive, runningProcesses, signingIn)
 }

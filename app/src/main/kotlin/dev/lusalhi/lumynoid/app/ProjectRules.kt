@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.core.CONNECTOR_CALL
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.ProjectRulePort
 import dev.lusalhi.lumynoid.core.ProjectToolRule
@@ -65,6 +66,8 @@ internal val RULE_TOOLS = listOf(
     RuleTool(ScheduleToolProvider.TOOL_DELETE, R.string.tool_schedule_delete, ScheduleToolProvider.CARD_DELETE),
     // A goal always shows its card, so Always allow is not offered (AD-35); Block keeps the agent from proposing one.
     RuleTool("goal_propose", R.string.rule_tool_goal_propose, GOAL_PROPOSE_CARD, canAllow = false),
+    // One rule would cover every service, so what runs without a card is set per connector (AD-38); Block keeps them all out of a project.
+    RuleTool(CONNECTOR_CALL, R.string.rule_tool_connector_call, CONNECTOR_CALL, canAllow = false),
 )
 
 /** One row of the list: a known tool, or a stored key this build has no name for, which still shows so it can be removed. */

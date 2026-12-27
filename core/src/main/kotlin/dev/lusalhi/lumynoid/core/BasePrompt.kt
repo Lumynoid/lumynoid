@@ -77,6 +77,12 @@ internal object BasePrompt {
             )
             append("\n- Keep each file short, at most 16 KiB. Never put secrets such as keys, passwords or tokens in them.")
         }
+        if (CONNECTOR_CALL in toolNames) {
+            append(
+                "\n- The user connected outside services, named in connector_tools. When the task is about one of them, look up its tools " +
+                    "with connector_tools, then use them with connector_call. Do not guess a tool's name or arguments.",
+            )
+        }
         if (GOAL_PROPOSE in toolNames) {
             append(
                 "\n- Propose a goal with goal_propose only when the user wants work that takes many rounds. The user decides on a card " +

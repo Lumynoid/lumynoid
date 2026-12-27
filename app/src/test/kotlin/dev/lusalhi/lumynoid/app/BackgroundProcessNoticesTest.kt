@@ -63,6 +63,8 @@ class BackgroundProcessNoticesTest {
         }
         // A task and processes: the task notification carries the count.
         assertEquals(ForegroundPlan(true, true, 3), foregroundPlan(0, true, false, 3))
+        // A sign-in in the browser needs the process too, but is no task (AD-38).
+        assertEquals(ForegroundPlan(true, false, 0, signingIn = true), foregroundPlan(0, false, false, 0, signingIn = true))
         // The notification must be posted again when only the count changes.
         assertFalse(foregroundPlan(0, false, false, 1) == foregroundPlan(0, false, false, 2))
     }

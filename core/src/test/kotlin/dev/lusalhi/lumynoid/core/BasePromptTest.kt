@@ -124,4 +124,11 @@ class BasePromptTest {
         assertEquals(listOf("one", "A1", "two"), messages.subList(3, 6).map { it.content })
         assertEquals(notice, messages.last())
     }
+
+    @Test
+    fun connectorsAreMentionedOnlyWhenTheUserConnectedOne() {
+        val with = BasePrompt.render(listOf(CONNECTOR_CALL, CONNECTOR_TOOLS), plain)
+        assertTrue("look up its tools with connector_tools, then use them with connector_call" in with, with)
+        assertFalse("connector" in BasePrompt.render(names, plain))
+    }
 }

@@ -115,7 +115,9 @@ private class CardTool(
     private val ran: MutableList<String>,
     private val failWith: Exception? = null,
     private val onRun: () -> Unit = {},
+    private val allowed: () -> Boolean = { false },
 ) : Tool {
+    override fun allowedBySetting(args: JsonObject) = allowed()
     override val description = "A tool"
     override val inputSchema = JsonObject(emptyMap())
     override val workspaceNeed = WorkspaceNeed.ANY
@@ -654,6 +656,63 @@ class ProjectRuleRunnerTest {
         runCurrent()
         assertEquals(listOf("web_read@a1"), rig.ran)
         assertEquals(0, rules.reads)
+    }
+
+    private fun connector(risk: RiskAssessment = RiskAssessment.EGRESS, allowed: () -> Boolean): (MutableList<String>) -> List<Tool> =
+        { ran -> listOf(CardTool(CONNECTOR_CALL, risk, ran, allowed = allowed)) }
+
+    @Test
+    fun aConnectorsOwnSettingRunsItsCallWithoutACardEverywhereAndTheLogSaysWhy() = runnerTest { scope ->
+        for (request in listOf(user("a1"), user("plain"), TaskRequest(Origin.Scheduled("s1"), "a1", "run"))) {
+            val rig = rig(scope, listOf(CONNECTOR_CALL to "{}"), tools = connector { true })
+            if (request.origin is Origin.Scheduled) rig.runner.submit(request, "k") else rig.runner.submit(request)
+            runCurrent()
+            assertTrue(rig.cards().isEmpty())
+            assertEquals(1, rig.ran.size)
+            assertEquals(PermissionSource.CONNECTOR, rig.results().single().source)
+            assertFalse(rig.results().single().viaConversationGrant)
+        }
+    }
+
+    @Test
+    fun aConnectorCallWithoutThatSettingAsksWhateverTheProjectRuleSaysAndOffersNoAlwaysAllow() = runnerTest { scope ->
+        val rules = FakeRules().also { it.put("proj-a", CONNECTOR_CALL, ProjectRuleEffect.ALLOW) }
+        val rig = rig(scope, listOf(CONNECTOR_CALL to "{}"), tools = connector { false }, rules = rules)
+        rig.runner.submit(user("a1"))
+        runCurrent()
+        assertEquals(listOf(ApprovalDecision.APPROVE, ApprovalDecision.DENY, ApprovalDecision.BLOCK_FOR_PROJECT), rig.cards().single().offered)
+        assertTrue(rig.ran.isEmpty())
+        answer(rig, ApprovalDecision.APPROVE)
+        assertEquals(1, rig.ran.size)
+        assertEquals(null, rig.results().single().source)
+    }
+
+    @Test
+    fun aProjectsBlockAndADeniedCallWinOverAConnectorsSetting() = runnerTest { scope ->
+        val rules = FakeRules().also { it.put("proj-a", CONNECTOR_CALL, ProjectRuleEffect.BLOCK) }
+        val blocked = rig(scope, listOf(CONNECTOR_CALL to "{}"), tools = connector { true }, rules = rules)
+        blocked.runner.submit(user("a1"))
+        val denied = rig(scope, listOf(CONNECTOR_CALL to "{}"), tools = connector(RiskAssessment.DENIED) { true })
+        denied.runner.submit(user("a1"))
+        runCurrent()
+        for (rig in listOf(blocked, denied)) {
+            assertTrue(rig.cards().isEmpty())
+            assertTrue(rig.ran.isEmpty())
+            assertEquals(false, rig.results().single().outcome.succeeded)
+        }
+    }
+
+    @Test
+    fun aSettingTakenAwayDuringTheTaskCountsFromTheNextCall() = runnerTest { scope ->
+        var allowed = true
+        val tools: (MutableList<String>) -> List<Tool> = { ran ->
+            listOf(CardTool(CONNECTOR_CALL, RiskAssessment.EGRESS, ran, onRun = { allowed = false }, allowed = { allowed }))
+        }
+        val rig = rig(scope, listOf(CONNECTOR_CALL to "{}", CONNECTOR_CALL to "{}"), tools = tools)
+        rig.runner.submit(user("plain"))
+        runCurrent()
+        assertEquals(1, rig.ran.size)
+        assertEquals(1, rig.cards().size)
     }
 
     @Test

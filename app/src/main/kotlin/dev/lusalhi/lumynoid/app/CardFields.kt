@@ -36,6 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lusalhi.lumynoid.app.connector.CONNECTOR_ARGUMENT_PREFIX
+import dev.lusalhi.lumynoid.app.connector.titleFromName
+import dev.lusalhi.lumynoid.core.CONNECTOR_CALL
 import dev.lusalhi.lumynoid.core.ScheduleOutcome
 import dev.lusalhi.lumynoid.core.SkillArtifact
 import dev.lusalhi.lumynoid.core.SkillPluginPart
@@ -81,8 +84,14 @@ internal fun approvalSummaryKeys(description: UiText, scheduleSummary: ScheduleC
     description.key == SHELL_EXEC_CARD -> SHELL_EXEC_SUMMARY_FIELDS
     description.key == SHELL_PROCESS_START_CARD -> SHELL_PROCESS_START_SUMMARY_FIELDS
     description.key == "package_remove" -> PACKAGE_REMOVE_SUMMARY_FIELDS
+    // The first arguments of a service's tool; its card's title and risk line already name the tool and the service.
+    description.key == CONNECTOR_CALL ->
+        description.args.keys.filter { it.startsWith(CONNECTOR_ARGUMENT_PREFIX) }.take(CONNECTOR_FACE_FIELDS).toSet()
     else -> APPROVAL_SUMMARY_FIELDS
 }
+
+private const val CONNECTOR_FACE_FIELDS = 4
+private const val CONNECTOR_SHORT_VALUE_CHARS = 300
 
 /** Face keys in summary order, then every other argument in call order. No argument is dropped (C9). */
 internal fun approvalFieldSplit(description: UiText, summaryKeys: Set<String>): ApprovalFieldSplit =
@@ -91,9 +100,16 @@ internal fun approvalFieldSplit(description: UiText, summaryKeys: Set<String>): 
         details = description.args.keys.filter { it !in summaryKeys },
     )
 
+/** The label of a call's field. An argument of a service's tool has no label of the app: its own name is made readable. */
 @Composable
-private fun callFieldLabel(key: String): String =
-    fieldLabel(key).let { if (it == 0) key else stringResource(it) }
+internal fun callFieldLabel(key: String): String {
+    val label = fieldLabel(key)
+    return when {
+        label != 0 -> stringResource(label)
+        key.startsWith(CONNECTOR_ARGUMENT_PREFIX) -> titleFromName(key.removePrefix(CONNECTOR_ARGUMENT_PREFIX))
+        else -> key
+    }
+}
 
 /**
  * [text] with every invisible format character (Unicode category Cf: zero-width, bidi overrides and isolates) and every
@@ -136,7 +152,7 @@ internal fun callFieldText(key: String, value: JsonPrimitive): String = when (ke
         SkillArtifact.LOCAL_SOURCE -> stringResource(R.string.tool_skill_source_local)
         else -> value.content
     }
-    else -> value.content
+    else -> if (key.startsWith(CONNECTOR_ARGUMENT_PREFIX)) escapeInvisibleCharacters(value.content) else value.content
 }
 
 /** A marketplace plan's skipped plugin parts (6.15): each known token by its label; an unknown token stays as recorded. */
@@ -162,6 +178,7 @@ internal fun callFieldScrollHeight(key: String, value: JsonPrimitive): Dp? = whe
     key == "source" && value.content.startsWith("https://") -> 112.dp
     key == "packages" || key == "dependencies" || key == "alsoRemoved" || key == "interpreterOrphans" -> 112.dp
     key == "arguments" || key == "stdin" || key == "command" || key == "skillFiles" -> 160.dp
+    key.startsWith(CONNECTOR_ARGUMENT_PREFIX) && value.content.length > CONNECTOR_SHORT_VALUE_CHARS -> 160.dp
     else -> null
 }
 

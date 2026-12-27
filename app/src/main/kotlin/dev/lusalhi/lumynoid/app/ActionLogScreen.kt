@@ -168,7 +168,7 @@ private fun ActionEntry(row: ActionLogRow.Action, zone: ZoneId, onOpen: () -> Un
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    stringResource(toolTitle(row.call.description)),
+                    toolTitleText(row.call.description),
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                     color = if (failed) colors.error else colors.text,
                 )
@@ -281,7 +281,7 @@ private fun ActionDetail(
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().navigationBarsPadding()) {
         LumynoidScreenHeader(
-            title = stringResource(toolTitle(row.call.description)),
+            title = toolTitleText(row.call.description),
             backDescription = stringResource(R.string.action_log_back),
             onBack = onBack,
         )

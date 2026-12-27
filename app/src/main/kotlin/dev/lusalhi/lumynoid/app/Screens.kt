@@ -195,6 +195,9 @@ internal fun ChatScreen(
     /** The goal the chat's project is busy with, in this chat or another one; null in a plain chat. */
     projectGoal: ProjectGoal? = null,
     goalControls: GoalControls = GoalControls(),
+    /** Names of the connected services that are on, for the + menu (AD-38). */
+    connectors: List<String> = emptyList(),
+    onOpenConnectors: () -> Unit = {},
     /** The notes of the chat's project, for the Undo on the card of an update of them (AD-35); null in a plain chat. */
     memory: MemoryUi? = null,
     /** Picks a saved model for this chat from the next message on. */
@@ -495,6 +498,8 @@ internal fun ChatScreen(
                 goalElsewhere = projectGoal?.status == GoalStatus.ACTIVE && projectGoal.conversationId != state.conversationId,
                 onGoal = { if (openGoal != null) showGoal = true else goalMode = true },
                 onLeaveGoal = { goalMode = false },
+                connectors = connectors,
+                onConnectors = onOpenConnectors,
                 controlsEnabled = !sending,
                 onRemoveAttachment = onRemoveAttachment.takeIf { !sending },
                 modelLabel = activeModel?.modelId,
@@ -845,6 +850,8 @@ private fun Composer(
     goalElsewhere: Boolean,
     onGoal: () -> Unit,
     onLeaveGoal: () -> Unit,
+    connectors: List<String>,
+    onConnectors: () -> Unit,
     controlsEnabled: Boolean,
     onRemoveAttachment: ((StagedAttachment) -> Unit)?,
     /** The model the next message uses; null hides the picker trigger. */
@@ -972,6 +979,15 @@ private fun Composer(
                                 enabled = !goalElsewhere,
                                 disabledReason = stringResource(R.string.goal_menu_elsewhere),
                                 detail = stringResource(R.string.goal_menu_detail),
+                            )
+                            LumynoidMenuItem(
+                                stringResource(R.string.connectors_title),
+                                onClick = {
+                                    addMenu = false
+                                    onConnectors()
+                                },
+                                icon = R.drawable.ic_lucide_plug,
+                                detail = connectorNames(connectors),
                             )
                         }
                     }

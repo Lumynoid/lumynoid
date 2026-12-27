@@ -24,6 +24,7 @@ class ProjectRulesTest {
                 "shell", "shell_replace_file", "shell_runtime_setup", "shell_package_plan", "shell_package_install",
                 "shell_package_remove", "web_search", "web_read", "skill_search", "skill_marketplace", "skill_install_plan",
                 "skill_install", "schedule_create", "schedule_update", "schedule_delete", "goal_propose",
+                "connector_call",
             ),
             RULE_TOOLS.map { it.key },
         )
@@ -130,10 +131,9 @@ class ProjectRulesTest {
     }
 
     @Test
-    fun aGoalProposalCanOnlyAskOrBeBlockedBecauseItsCardAlwaysShows() {
+    fun aGoalProposalAndAConnectorCallCanOnlyAskOrBeBlocked() {
         assertEquals(listOf(null, ProjectRuleEffect.BLOCK), ruleChoices(canAllow = false))
         assertEquals(listOf(null, ProjectRuleEffect.ALLOW, ProjectRuleEffect.BLOCK), ruleChoices(canAllow = true))
-        assertEquals(false, RULE_TOOLS.single { it.key == "goal_propose" }.canAllow)
-        assertTrue(RULE_TOOLS.filter { it.key != "goal_propose" }.all { it.canAllow })
+        assertEquals(setOf("goal_propose", "connector_call"), RULE_TOOLS.filterNot { it.canAllow }.map { it.key }.toSet())
     }
 }
