@@ -548,6 +548,38 @@ class MigrationTest {
     }
 
     @Test
+    fun v18KeepsEveryGoalInItsOrderAndLetsAPlainChatHaveOne() = runTest {
+        fun insert(id: String, project: String, chat: String, status: String) =
+            "INSERT INTO project_goal (id, project_id, conversation_id, text, status, round, count_from_round, cause, reason, created_at) " +
+                "VALUES ('$id', $project, '$chat', 'Goal $id', '$status', 4, 2, 'agent_report', 'Why $id', 5)"
+        helper.createDatabase(17).use { v17 ->
+            v17.execSQL(insert("z", "'p1'", "c1", "done"))
+            v17.execSQL(insert("a", "'p1'", "c1", "paused"))
+            v17.execSQL("DELETE FROM project_goal WHERE id = 'z'")
+            v17.execSQL(insert("m", "'p1'", "c2", "done"))
+            v17.execSQL(insert("b", "'p1'", "c1", "active"))
+        }
+
+        helper.runMigrationsAndValidate(18, listOf(MIGRATION_17_18)).use { v18 ->
+            // The newest goal is read by rowid, so the order is part of what must survive.
+            assertEquals(
+                listOf(
+                    listOf<String?>("a", "p1", "c1", "Goal a", "paused", "4", "2", "agent_report", "Why a", "5"),
+                    listOf<String?>("m", "p1", "c2", "Goal m", "done", "4", "2", "agent_report", "Why m", "5"),
+                    listOf<String?>("b", "p1", "c1", "Goal b", "active", "4", "2", "agent_report", "Why b", "5"),
+                ),
+                v18.rows(
+                    "SELECT id, project_id, conversation_id, text, status, round, count_from_round, cause, reason, created_at " +
+                        "FROM project_goal ORDER BY rowid",
+                ),
+            )
+            v18.execSQL(insert("plain", "NULL", "c3", "active"))
+            assertEquals(listOf(listOf<String?>("plain")), v18.rows("SELECT id FROM project_goal WHERE project_id IS NULL"))
+            assertEquals(emptyList(), v18.rows("SELECT name FROM sqlite_master WHERE name LIKE '%goal_old%'"))
+        }
+    }
+
+    @Test
     fun theCatalogOutputLimitSurvivesASaveAndACatalogWithNoWordAndNotANewConnection() = runTest {
         val db = Room.databaseBuilder<LumynoidDatabase>(databasePath.toString()) { LumynoidDatabase_Impl() }
             .setDriver(BundledSQLiteDriver())

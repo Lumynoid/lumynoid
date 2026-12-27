@@ -1,7 +1,6 @@
 package dev.lusalhi.lumynoid.app
 
 import dev.lusalhi.lumynoid.core.GoalCause
-import dev.lusalhi.lumynoid.core.GoalStart
 import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
@@ -22,15 +21,9 @@ class GoalViewsTest {
         ProjectGoal("g1", "p1", "Build the thing", "chat", status, round, cause = cause, reason = reason)
 
     @Test
-    fun theButtonsFollowTheStoredStatus() {
-        assertEquals(GoalActions(canResume = false, canStop = false, canStartNew = true), goalActions(null))
-        assertEquals(GoalActions(canResume = false, canStop = true, canStartNew = false), goalActions(goal(GoalStatus.ACTIVE)))
-        for (status in listOf(GoalStatus.PAUSED, GoalStatus.BLOCKED)) {
-            assertEquals(status.name, GoalActions(canResume = true, canStop = true, canStartNew = true), goalActions(goal(status)))
-        }
-        for (status in listOf(GoalStatus.DONE, GoalStatus.STOPPED, GoalStatus.LIMIT_REACHED)) {
-            assertEquals(status.name, GoalActions(canResume = false, canStop = false, canStartNew = true), goalActions(goal(status)))
-        }
+    fun onlyAGoalThatCanGoOnKeepsItsBar() {
+        val open = GoalStatus.entries.filter { goal(it).isOpen }
+        assertEquals(listOf(GoalStatus.ACTIVE, GoalStatus.PAUSED, GoalStatus.BLOCKED), open)
     }
 
     @Test
@@ -55,11 +48,11 @@ class GoalViewsTest {
     }
 
     @Test
-    fun aStartThatDidNotWorkSaysWhyAndAStartedGoalSaysNothing() {
-        assertNull(goalStartFailureRes(GoalStart.Started(goal(GoalStatus.ACTIVE, round = 1))))
-        assertEquals(R.string.project_goal_already_active, goalStartFailureRes(GoalStart.AlreadyActive))
-        assertEquals(R.string.project_goal_unavailable, goalStartFailureRes(GoalStart.Unavailable))
-        assertEquals(R.string.project_goal_start_failed, goalStartFailureRes(null))
+    fun aTimeIsShownInHoursAndMinutesAndNotBelowAMinute() {
+        assertNull(hoursAndMinutes(59_999))
+        assertEquals(0L to 1L, hoursAndMinutes(60_000))
+        assertEquals(0L to 59L, hoursAndMinutes(3_599_999))
+        assertEquals(2L to 5L, hoursAndMinutes(7_500_000))
     }
 
     @Test
@@ -72,8 +65,6 @@ class GoalViewsTest {
         )
         assertTrue(chatRows(events).any { it is ChatRow.Continue })
         assertTrue(chatRows(events, goalActive = true).none { it is ChatRow.Continue })
-        // The round's message stays a row of the chat, shown as a note by the screen and never as a bubble of the user.
-        assertTrue(chatRows(events, goalActive = true).first().let { it is ChatRow.Event && it.event is TaskEvent.UserMessage })
     }
 
     @Test
@@ -111,18 +102,5 @@ class GoalViewsTest {
             userTitle = "User", scheduledTitle = "Scheduled", scheduledNamedTitle = { "Named $it" },
         )
         assertEquals(ApprovalNotificationContent("User", "Run a command"), content)
-    }
-
-    @Test
-    fun theComposerShowsSendInTheChatOfAnActiveGoalOnlyWhenAMessageCanBeSent() {
-        // Chats without an active goal stay as they were: Stop for as long as a task runs.
-        for (canSend in listOf(false, true)) {
-            assertTrue(composerShowsStop(taskRunning = true, goalActive = false, canSend = canSend))
-            assertFalse(composerShowsStop(taskRunning = false, goalActive = false, canSend = canSend))
-            assertFalse(composerShowsStop(taskRunning = false, goalActive = true, canSend = canSend))
-        }
-        // An active goal: Stop with an empty composer, Send once there is something to send.
-        assertTrue(composerShowsStop(taskRunning = true, goalActive = true, canSend = false))
-        assertFalse(composerShowsStop(taskRunning = true, goalActive = true, canSend = true))
     }
 }

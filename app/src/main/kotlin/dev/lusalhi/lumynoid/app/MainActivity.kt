@@ -215,7 +215,11 @@ internal fun Screens(
     val scheduleRuns by viewModel.scheduleRuns.collectAsStateWithLifecycle()
     val projectRules by viewModel.projectRules.collectAsStateWithLifecycle()
     val projectMemory by viewModel.projectMemory.collectAsStateWithLifecycle()
+    val chatGoal by viewModel.chatGoal.collectAsStateWithLifecycle()
     val projectGoal by viewModel.projectGoal.collectAsStateWithLifecycle()
+    val goalControls = remember(viewModel) {
+        GoalControls(viewModel::startGoal, viewModel::pauseGoal, viewModel::resumeGoal, viewModel::editGoal, viewModel::endGoal)
+    }
     // The notes are read again whenever the app comes back: the shell may have changed them meanwhile (AD-35).
     LifecycleResumeEffect(Unit) {
         viewModel.refreshMemory()
@@ -342,11 +346,9 @@ internal fun Screens(
                                         viewModel.undoMemory(projectId, change)
                                     }
                                 },
-                                goal = projectGoal?.goal?.takeIf {
-                                    it.projectId == state.chatProjectId && it.conversationId == state.conversationId
-                                },
-                                onStopGoal = viewModel::stopGoal,
-                                onResumeGoal = viewModel::resumeGoal,
+                                goal = chatGoal?.takeIf { it.ownerId == state.conversationId }?.goal,
+                                projectGoal = projectGoal?.takeIf { it.ownerId == state.chatProjectId }?.goal,
+                                goalControls = goalControls,
                                 onSelectModel = viewModel::selectModel,
                                 onUseDefaultModel = viewModel::useDefaultModel,
                                 modelListActions = ModelListActions(
@@ -442,10 +444,7 @@ internal fun Screens(
                                 viewModel.saveMemory(project.id, file, draft, opened, onResult)
                             },
                             onRefreshMemory = viewModel::refreshMemory,
-                            goal = projectGoal?.takeIf { it.projectId == project.id }?.goal,
-                            onStartGoal = { text, onResult -> viewModel.startGoal(project.id, text, onResult) },
-                            onResumeGoal = viewModel::resumeGoal,
-                            onStopGoal = viewModel::stopGoal,
+                            goal = projectGoal?.takeIf { it.ownerId == project.id }?.goal,
                             onDeleteProject = { viewModel.deleteProject(project.id) },
                             onBack = viewModel::openConversations,
                         )

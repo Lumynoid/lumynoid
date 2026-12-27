@@ -32,7 +32,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Story 13.3: the goals of projects through the real Room graph (AD-35). */
+/** Story 13.3: the goals of chats through the real Room graph (AD-35). */
 class ProjectGoalStoreTest {
 
     @get:Rule
@@ -60,81 +60,127 @@ class ProjectGoalStoreTest {
         endGoals: suspend (Set<String>) -> Unit = {},
     ) = RoomProjectPort(dao, UuidV7, chats, withLifecycle, deleteWorkspace = {}, endGoals = endGoals)
 
-    private suspend fun RoomProjectPort.newGoal(projectId: String, text: String = "Build it", chat: String? = null): ProjectGoal =
-        assertIs<GoalCreation.Created>(createGoal(projectId, text, chat)).goal
+    /** A goal in the chat [chat], or in a new chat of [projectId]. */
+    private suspend fun RoomProjectPort.newGoal(
+        dao: LumynoidDao, projectId: String?, text: String = "Build it", chat: String? = null,
+    ): ProjectGoal = assertIs<GoalCreation.Created>(createGoal(chat ?: chats(dao).create(text, projectId).id, text)).goal
 
     @Test
-    fun aGoalIsStoredWithItsNewChatInOneStepAndTheChatIsTitledFromTheText() = runTest {
+    fun aGoalIsStoredForItsChatWithTheProjectOfThatChatOrNoneInAPlainOne() = runTest {
         val db = open()
         val chats = chats(db.dao())
         val projects = projects(db.dao(), chats)
         val project = assertNotNull(projects.create("App"))
+        val chat = chats.create("hello", project.id)
 
-        val goal = projects.newGoal(project.id, "Make the tests pass\nwith care")
+        val goal = projects.newGoal(db.dao(), project.id, "Make the tests pass\nwith care", chat.id)
 
         assertEquals(listOf(GoalStatus.ACTIVE, 0, 1, null), listOf(goal.status, goal.round, goal.countFromRound, goal.cause))
-        assertEquals(project.id, goal.projectId)
-        assertEquals("Make the tests pass\nwith care", goal.text)
-        assertEquals("Make the tests pass", chats.observeAll().first().single { it.id == goal.conversationId }.title)
-        assertEquals(goal, projects.observeGoal(project.id).first())
+        assertEquals(listOf(project.id, chat.id, "Make the tests pass\nwith care"), listOf(goal.projectId, goal.conversationId, goal.text))
+        assertEquals(goal, projects.observeGoal(chat.id).first())
         assertEquals(goal, projects.goal(goal.id))
         assertEquals(listOf(goal), projects.activeGoals())
         assertEquals(listOf(goal), projects.goalsOfConversations(setOf(goal.conversationId, "other")))
         assertEquals(emptyList(), projects.goalsOfConversations(emptySet()))
+
+        val plain = projects.newGoal(db.dao(), null, "In a plain chat")
+        assertNull(plain.projectId)
+        assertEquals(plain, projects.observeGoal(plain.conversationId).first())
+        assertEquals(listOf(goal, plain), projects.activeGoals())
     }
 
     @Test
-    fun aSecondActiveGoalIsRefusedWithNoChatLeftBehindAndAMissingOrDeletingProjectToo() = runTest {
+    fun aSecondActiveGoalIsRefusedInTheChatAndInItsProjectAndSoIsAMissingChatOrADeletingProject() = runTest {
         val db = open()
         val chats = chats(db.dao())
         val projects = projects(db.dao(), chats)
         val project = assertNotNull(projects.create("App"))
-        val first = projects.newGoal(project.id)
-        val chatsBefore = db.dao().projectConversationIds(project.id).size
+        val first = projects.newGoal(db.dao(), project.id)
+        val sibling = chats.create("sibling", project.id)
+        val plain = projects.newGoal(db.dao(), null)
 
-        assertEquals(GoalCreation.AlreadyActive, projects.createGoal(project.id, "Another", null))
-        assertEquals(GoalCreation.AlreadyActive, projects.createGoal(project.id, "Another", first.conversationId))
-        assertEquals(GoalCreation.Unavailable, projects.createGoal("nowhere", "x", null))
+        assertEquals(GoalCreation.AlreadyActive, projects.createGoal(first.conversationId, "Another"))
+        assertEquals(GoalCreation.AlreadyActive, projects.createGoal(sibling.id, "Another"))
+        assertEquals(GoalCreation.AlreadyActive, projects.createGoal(plain.conversationId, "Another"))
+        assertEquals(GoalCreation.Unavailable, projects.createGoal("missing", "x"))
         db.dao().markProjectDeleting(project.id)
-        assertEquals(GoalCreation.Unavailable, projects.createGoal(project.id, "x", null))
-        assertEquals(chatsBefore, db.dao().projectConversationIds(project.id).size)
-        assertEquals(listOf(first), projects.activeGoals())
+        assertEquals(GoalCreation.Unavailable, projects.createGoal(sibling.id, "x"))
+        assertEquals(listOf(first, plain), projects.activeGoals())
     }
 
     @Test
-    fun aGoalForAGivenChatNeedsTheChatToBelongToTheProject() = runTest {
-        val db = open()
-        val chats = chats(db.dao())
-        val projects = projects(db.dao(), chats)
-        val project = assertNotNull(projects.create("App"))
-        val other = assertNotNull(projects.create("Other"))
-        val inProject = chats.create("hello", project.id)
-        val plain = chats.create("plain", null)
-        val inOther = chats.create("other", other.id)
-
-        assertEquals(GoalCreation.Unavailable, projects.createGoal(project.id, "x", plain.id))
-        assertEquals(GoalCreation.Unavailable, projects.createGoal(project.id, "x", inOther.id))
-        assertEquals(GoalCreation.Unavailable, projects.createGoal(project.id, "x", "missing"))
-        assertEquals(inProject.id, projects.newGoal(project.id, chat = inProject.id).conversationId)
-    }
-
-    @Test
-    fun aNewGoalStopsEveryPausedOrBlockedGoalOfTheProjectAndOnlyOfThatProject() = runTest {
+    fun aNewGoalStopsThePausedOrBlockedGoalsOfItsChatAndOfNoOtherChat() = runTest {
         val db = open()
         val projects = projects(db.dao(), chats(db.dao()))
         val project = assertNotNull(projects.create("App"))
-        val other = assertNotNull(projects.create("Other"))
-        val paused = projects.newGoal(project.id, "one")
+        val paused = projects.newGoal(db.dao(), project.id, "one")
         assertTrue(projects.transitionGoal(paused.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.PAUSED, 0, GoalCause.CANCELLED)))
-        val elsewhere = projects.newGoal(other.id, "elsewhere")
+        val elsewhere = projects.newGoal(db.dao(), project.id, "elsewhere")
         assertTrue(projects.transitionGoal(elsewhere.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.BLOCKED, 0, GoalCause.NO_TOOL_CALLS)))
 
-        val fresh = projects.newGoal(project.id, "two")
+        val fresh = projects.newGoal(db.dao(), project.id, "two", paused.conversationId)
 
         assertEquals(GoalStatus.STOPPED, projects.goal(paused.id)?.status)
         assertEquals(GoalCause.USER_STOPPED, projects.goal(paused.id)?.cause)
         assertEquals(GoalStatus.BLOCKED, projects.goal(elsewhere.id)?.status)
-        assertEquals(fresh, projects.observeGoal(project.id).first())
+        assertEquals(fresh, projects.observeGoal(paused.conversationId).first())
+    }
+
+    @Test
+    fun anOldChatWhoseWorkspaceIsNotSettledYetGetsNoGoal() = runTest {
+        val db = open()
+        val projects = projects(db.dao(), chats(db.dao()))
+        db.dao().insertConversation(ConversationEntity("old", 1L, "Old chat", legacyWorkspacePending = true))
+        assertEquals(GoalCreation.Unavailable, projects.createGoal("old", "x"))
+        db.dao().adoptLegacyWorkspace("old", hasData = true, untitledProject = "Untitled")
+        assertEquals("old", assertIs<GoalCreation.Created>(projects.createGoal("old", "x")).goal.projectId)
+    }
+
+    @Test
+    fun aMoveThatExpectsATextFailsOnceTheUserChangedIt() = runTest {
+        val db = open()
+        val projects = projects(db.dao(), chats(db.dao()))
+        val goal = projects.newGoal(db.dao(), null, "Old text")
+        assertTrue(projects.setGoalText(goal.id, "New text"))
+        val done = GoalMove(GoalStatus.DONE, 0, GoalCause.AGENT_REPORT, "ok")
+        assertFalse(projects.transitionGoal(goal.id, GoalStatus.ACTIVE, 0, done, expectedText = "Old text"))
+        assertEquals(GoalStatus.ACTIVE, projects.goal(goal.id)?.status)
+        assertTrue(projects.transitionGoal(goal.id, GoalStatus.ACTIVE, 0, done, expectedText = "New text"))
+    }
+
+    @Test
+    fun theOpenGoalOfAProjectIsItsActiveOneElseTheNewestThatCanGoOn() = runTest {
+        val db = open()
+        val projects = projects(db.dao(), chats(db.dao()))
+        val project = assertNotNull(projects.create("App"))
+        assertNull(projects.observeOpenGoal(project.id).first())
+        val older = projects.newGoal(db.dao(), project.id, "older")
+        assertTrue(projects.transitionGoal(older.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.PAUSED, 0)))
+        val newer = projects.newGoal(db.dao(), project.id, "newer")
+        assertTrue(projects.transitionGoal(newer.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.BLOCKED, 0)))
+        projects.newGoal(db.dao(), null, "a plain chat")
+
+        assertEquals(newer.id, projects.observeOpenGoal(project.id).first()?.id)
+        assertTrue(projects.transitionGoal(older.id, GoalStatus.PAUSED, 0, GoalMove(GoalStatus.ACTIVE, 1)))
+        assertEquals(older.id, projects.observeOpenGoal(project.id).first()?.id)
+        assertTrue(projects.transitionGoal(older.id, GoalStatus.ACTIVE, 1, GoalMove(GoalStatus.DONE, 1)))
+        assertTrue(projects.transitionGoal(newer.id, GoalStatus.BLOCKED, 0, GoalMove(GoalStatus.STOPPED, 0)))
+        assertNull(projects.observeOpenGoal(project.id).first())
+    }
+
+    @Test
+    fun theTextOfAGoalChangesUntilTheGoalIsOver() = runTest {
+        val db = open()
+        val projects = projects(db.dao(), chats(db.dao()))
+        val goal = projects.newGoal(db.dao(), null, "old")
+        assertTrue(projects.setGoalText(goal.id, "new"))
+        assertEquals(goal.copy(text = "new"), projects.goal(goal.id))
+        assertTrue(projects.transitionGoal(goal.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.PAUSED, 0)))
+        assertTrue(projects.setGoalText(goal.id, "newer"))
+        assertTrue(projects.transitionGoal(goal.id, GoalStatus.PAUSED, 0, GoalMove(GoalStatus.STOPPED, 0)))
+        assertFalse(projects.setGoalText(goal.id, "too late"))
+        assertFalse(projects.setGoalText("missing", "x"))
+        assertEquals("newer", projects.goal(goal.id)?.text)
     }
 
     @Test
@@ -142,7 +188,7 @@ class ProjectGoalStoreTest {
         val db = open()
         val projects = projects(db.dao(), chats(db.dao()))
         val project = assertNotNull(projects.create("App"))
-        val goal = projects.newGoal(project.id)
+        val goal = projects.newGoal(db.dao(), project.id)
 
         assertFalse(projects.transitionGoal(goal.id, GoalStatus.ACTIVE, 5, GoalMove(GoalStatus.ACTIVE, 6)))
         assertFalse(projects.transitionGoal(goal.id, GoalStatus.PAUSED, 0, GoalMove(GoalStatus.ACTIVE, 1)))
@@ -168,11 +214,9 @@ class ProjectGoalStoreTest {
         val db = open()
         val projects = projects(db.dao(), chats(db.dao()))
         val project = assertNotNull(projects.create("App"))
-        val old = projects.newGoal(project.id, "old")
+        val old = projects.newGoal(db.dao(), project.id, "old")
         assertTrue(projects.transitionGoal(old.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.PAUSED, 0)))
-        // A second goal made next to a paused one stops it, so build the clash by hand.
-        val fresh = projects.newGoal(project.id, "fresh")
-        db.dao().updateGoal(old.id, "stopped", 0, "paused", 0, null, null, null)
+        val fresh = projects.newGoal(db.dao(), project.id, "fresh")
 
         assertFalse(projects.transitionGoal(old.id, GoalStatus.PAUSED, 0, GoalMove(GoalStatus.ACTIVE, 1)))
         assertEquals(GoalStatus.PAUSED, projects.goal(old.id)?.status)
@@ -190,7 +234,7 @@ class ProjectGoalStoreTest {
         val first = open()
         val projects = projects(first.dao(), chats(first.dao()))
         val project = assertNotNull(projects.create("App"))
-        val goal = projects.newGoal(project.id)
+        val goal = projects.newGoal(first.dao(), project.id)
         assertTrue(projects.transitionGoal(goal.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.ACTIVE, 3, countFromRound = 2)))
         first.close()
 
@@ -199,7 +243,7 @@ class ProjectGoalStoreTest {
         assertEquals(listOf(GoalStatus.ACTIVE, 3, 2), reopened.goal(goal.id)?.let { listOf(it.status, it.round, it.countFromRound) })
         second.dao().updateGoal(goal.id, "active", 3, "from_the_future", 3, null, null, null)
         assertNull(reopened.goal(goal.id))
-        assertNull(reopened.observeGoal(project.id).first())
+        assertNull(reopened.observeGoal(goal.conversationId).first())
         second.close()
     }
 
@@ -209,12 +253,12 @@ class ProjectGoalStoreTest {
         val chats = chats(db.dao())
         val projects = projects(db.dao(), chats)
         val project = assertNotNull(projects.create("App"))
-        val a = projects.newGoal(project.id, "a")
+        val a = projects.newGoal(db.dao(), project.id, "a")
         assertTrue(projects.transitionGoal(a.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.DONE, 0, GoalCause.AGENT_REPORT, "ok")))
-        val b = projects.newGoal(project.id, "b")
+        val b = projects.newGoal(db.dao(), project.id, "b")
         assertTrue(projects.transitionGoal(b.id, GoalStatus.ACTIVE, 0, GoalMove(GoalStatus.STOPPED, 0, GoalCause.USER_STOPPED)))
         val survivor = assertNotNull(projects.create("Survivor"))
-        val keep = projects.newGoal(survivor.id, "keep")
+        val keep = projects.newGoal(db.dao(), survivor.id, "keep")
 
         assertTrue(chats.delete(a.conversationId))
         assertNull(projects.goal(a.id))
@@ -262,7 +306,7 @@ class ProjectGoalStoreTest {
         val project = assertNotNull(projects.create("App"))
 
         // A goal chat with a running round is deleted: the goal stops, the round is awaited, the rows go.
-        val started = assertIs<GoalStart.Started>(runner.startGoal(project.id, "Build it")).goal
+        val started = assertIs<GoalStart.Started>(runner.startGoal(chats.create("goal", project.id).id, "Build it")).goal
         runner.active.first { it?.conversationId == started.conversationId }
         assertTrue(chats.delete(started.conversationId))
         assertNull(projects.goal(started.id))
@@ -270,7 +314,7 @@ class ProjectGoalStoreTest {
         assertEquals(emptyList(), db.dao().projectConversationIds(project.id))
 
         // With a message of the user waiting in the same chat the deletion is refused and the goal stays as it is.
-        val second = assertIs<GoalStart.Started>(runner.startGoal(project.id, "Again")).goal
+        val second = assertIs<GoalStart.Started>(runner.startGoal(chats.create("goal", project.id).id, "Again")).goal
         runner.active.first { it?.conversationId == second.conversationId }
         runner.submit(TaskRequest(Origin.User, second.conversationId, "hello"))
         assertFalse(chats.delete(second.conversationId))
@@ -304,7 +348,7 @@ class ProjectGoalStoreTest {
         )
         runner.pendingConversations.first { it != null }
         val project = assertNotNull(projects.create("App"))
-        val started = assertIs<GoalStart.Started>(runner.startGoal(project.id, "Build it")).goal
+        val started = assertIs<GoalStart.Started>(runner.startGoal(chats.create("goal", project.id).id, "Build it")).goal
         runner.active.first { it?.conversationId == started.conversationId }
 
         assertTrue(projects.delete(project.id))
@@ -322,7 +366,7 @@ class ProjectGoalStoreTest {
         val chats = chats(db.dao(), endGoals = { asked += it })
         val projects = projects(db.dao(), chats, endGoals = { asked += it })
         val project = assertNotNull(projects.create("App"))
-        val goal = projects.newGoal(project.id)
+        val goal = projects.newGoal(db.dao(), project.id)
         RoomScheduledTaskStore(db.dao()).insert(
             ScheduledTask(
                 id = "sched", prompt = "Daily", schedule = TaskSchedule.Daily(9, 0, "UTC"), conversationId = goal.conversationId,

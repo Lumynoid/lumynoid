@@ -305,13 +305,13 @@ interface ProjectRulePort {
     suspend fun removeRule(projectId: String, ruleKey: String)
 }
 
-/** Where a project's goal stands (AD-35). The stored names never change. */
+/** Where a goal stands (AD-35). The stored names never change. */
 @Serializable
 enum class GoalStatus(val wireName: String) {
-    /** The runner starts a round after each round, in the goal's chat. At most one goal of a project is active. */
+    /** The runner starts a round after each round, in the goal's chat. A chat has at most one active goal, and so has a project. */
     @SerialName("active") ACTIVE("active"),
 
-    /** Stopped by a problem or by the user's Stop on a round; only the user's Resume goes on. */
+    /** Stopped by a problem, by the user's Pause, or by Stop on a round; only the user's Resume goes on. */
     @SerialName("paused") PAUSED("paused"),
 
     /** The agent reported the goal reached. */
@@ -341,7 +341,7 @@ enum class GoalCause(val wireName: String) {
     /** The agent called `goal_update`. */
     AGENT_REPORT("agent_report"),
 
-    /** The user stopped the round with the chat's Stop. */
+    /** The user paused the goal, or stopped its round. */
     CANCELLED("cancelled"),
     APPROVAL_DECLINED("approval_declined"),
     APPROVAL_EXPIRED("approval_expired"),
@@ -359,7 +359,7 @@ enum class GoalCause(val wireName: String) {
     NO_TOOL_CALLS("no_tool_calls"),
     ROUND_LIMIT("round_limit"),
 
-    /** The user pressed Stop goal, or started another goal. */
+    /** The user ended the goal, or set another one in its chat. */
     USER_STOPPED("user_stopped"),
     ;
 
@@ -369,13 +369,14 @@ enum class GoalCause(val wireName: String) {
 }
 
 /**
- * The goal of a project (AD-35). [round] is the number of the round that ran last or is queued or running now; a goal starts at 0.
+ * The goal of a chat (AD-35), in a project or not. [round] is the number of the round that ran last or is queued or running now; a goal starts at 0.
  * The rule of three rounds without a tool call counts only from [countFromRound], the round of the last start or resume, so a
  * resumed goal gets three fresh rounds. [cause] and [reason] say why it is not active.
  */
 data class ProjectGoal(
     val id: String,
-    val projectId: String,
+    /** The project of the goal's chat; null in a plain chat. */
+    val projectId: String?,
     val text: String,
     val conversationId: String,
     val status: GoalStatus,
@@ -399,38 +400,49 @@ data class GoalMove(
 sealed interface GoalCreation {
     data class Created(val goal: ProjectGoal) : GoalCreation
 
-    /** The project has an active goal already; nothing was stored. */
+    /** The chat, or another chat of its project, has an active goal already; nothing was stored. */
     data object AlreadyActive : GoalCreation
 
-    /** The project or the chat is missing or being deleted, or the chat is not the project's; nothing was stored. */
+    /** The chat is missing, or its project is being deleted; nothing was stored. */
     data object Unavailable : GoalCreation
 }
 
-/** The goals of projects, read and written through here only (AD-5, AD-35). A project has at most one [GoalStatus.ACTIVE] goal. */
+/**
+ * The goals of chats, read and written through here only (AD-5, AD-35). A chat has at most one [GoalStatus.ACTIVE] goal, and so
+ * has a project: its chats share one workspace and one PROGRESS.md.
+ */
 interface ProjectGoalPort {
-    /** The newest goal of [projectId], or null while it has none. */
-    fun observeGoal(projectId: String): Flow<ProjectGoal?>
+    /** The newest goal of the chat [conversationId], or null while it has none. */
+    fun observeGoal(conversationId: String): Flow<ProjectGoal?>
+
+    /** The goal [projectId] is busy with: its active one, else its newest paused or blocked one, or null. */
+    fun observeOpenGoal(projectId: String): Flow<ProjectGoal?>
 
     suspend fun goal(goalId: String): ProjectGoal?
 
-    /** Every goal that is [GoalStatus.ACTIVE], in any project. */
+    /** Every goal that is [GoalStatus.ACTIVE], in any chat. */
     suspend fun activeGoals(): List<ProjectGoal>
 
     /** The goals whose chat is one of [conversationIds]. */
     suspend fun goalsOfConversations(conversationIds: Set<String>): List<ProjectGoal>
 
     /**
-     * Stores a new active goal at round 0 in one step with these checks: the project exists and is not being deleted, it has no
-     * active goal, and a paused or blocked goal of it becomes [GoalStatus.STOPPED]. A null [conversationId] creates the goal's chat
-     * in the same step, titled from [text], so a refusal leaves no empty chat; otherwise the chat must exist and belong to the project.
+     * Stores a new active goal of the chat [conversationId] at round 0 in one step with these checks: the chat exists, its project
+     * is not being deleted, and neither has an active goal. A paused or blocked goal of the same chat becomes [GoalStatus.STOPPED].
      */
-    suspend fun createGoal(projectId: String, text: String, conversationId: String?): GoalCreation
+    suspend fun createGoal(conversationId: String, text: String): GoalCreation
+
+    /** Changes the text of a goal that is active, paused or blocked, and returns whether it did. */
+    suspend fun setGoalText(goalId: String, text: String): Boolean
 
     /**
      * Compare-and-set: changes the goal only while it has [expectedStatus] and [expectedRound], and returns whether it did. A move
-     * to [GoalStatus.ACTIVE] from another status is refused while the project has another active goal.
+     * to [GoalStatus.ACTIVE] from another status is refused while the chat or its project has another active goal. With
+     * [expectedText] the goal must also still say that: a decision about one text must not end a goal the user just changed.
      */
-    suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean
+    suspend fun transitionGoal(
+        goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove, expectedText: String? = null,
+    ): Boolean
 }
 
 /** The limits of goals (AD-35). */

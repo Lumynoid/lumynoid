@@ -340,7 +340,7 @@ internal fun toolIcon(key: String): Int = when (key) {
     "shell_replace_file" -> R.drawable.ic_lucide_pencil
     "shell_show_file" -> R.drawable.ic_lucide_eye
     MEMORY_UPDATE_CARD -> R.drawable.ic_lucide_scroll_text
-    GOAL_PROPOSE_CARD, GOAL_UPDATE_CARD -> R.drawable.ic_lucide_rotate_cw
+    GOAL_PROPOSE_CARD, GOAL_UPDATE_CARD -> R.drawable.ic_lucide_target
     // shell_npm_install and shell_run_script are history only (removed in 9.11).
     "shell_npm_install", "package_install", PACKAGE_CARD_INSTALL_WORKSPACE -> R.drawable.ic_lucide_package
     "shell_run_script", "package_run", SHELL_EXEC_CARD, SHELL_PROCESS_START_CARD -> R.drawable.ic_lucide_square_terminal
@@ -530,7 +530,7 @@ internal fun ActivityCard(
                 val artifacts = remember(row, conversationId) { row.artifactIdentities(conversationId) }
                 for (artifact in artifacts) PreviewCard(artifact, onOpenArtifact)
             }
-            (outcome.effect as? MemoryChange)?.let { MemoryChangeBlock(it, memory) }
+            if (!row.inGoalRound) (outcome.effect as? MemoryChange)?.let { MemoryChangeBlock(it, memory) }
             // History only: shell_run_script was removed in 9.11; old rows keep their note.
             if (row.call.call.name == "shell_run_script" && outcome.artifacts.isEmpty()) {
                 NoteText(stringResource(R.string.tool_no_artifact))
@@ -538,6 +538,7 @@ internal fun ActivityCard(
         }
         ExpandableSection(expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (row.inGoalRound) (outcome?.effect as? MemoryChange)?.let { MemoryChangeBlock(it, memory) }
                 val exclude = scheduleSummary?.excludedCallFieldKeys().orEmpty()
                 val preview = remember(outcome?.output) { outcome?.output?.take(OUTPUT_PREVIEW_LENGTH).orEmpty() }
                 val items = buildList {

@@ -82,9 +82,16 @@ internal interface LumynoidDao {
     @Query("SELECT * FROM project_goal WHERE id = :id")
     suspend fun goal(id: String): ProjectGoalEntity?
 
-    /** The newest goal of the project, whatever its status; the page shows this one. */
-    @Query("SELECT * FROM project_goal WHERE project_id = :projectId ORDER BY rowid DESC LIMIT 1")
-    fun observeLatestGoal(projectId: String): Flow<ProjectGoalEntity?>
+    /** The newest goal of the chat, whatever its status. */
+    @Query("SELECT * FROM project_goal WHERE conversation_id = :conversationId ORDER BY rowid DESC LIMIT 1")
+    fun observeLatestGoal(conversationId: String): Flow<ProjectGoalEntity?>
+
+    /** The project's active goal, else its newest paused or blocked one. */
+    @Query(
+        "SELECT * FROM project_goal WHERE project_id = :projectId AND status IN ('active', 'paused', 'blocked') " +
+            "ORDER BY status = 'active' DESC, rowid DESC LIMIT 1",
+    )
+    fun observeOpenGoal(projectId: String): Flow<ProjectGoalEntity?>
 
     @Query("SELECT * FROM project_goal WHERE status = 'active' ORDER BY rowid")
     suspend fun activeGoals(): List<ProjectGoalEntity>
@@ -92,11 +99,18 @@ internal interface LumynoidDao {
     @Query("SELECT * FROM project_goal WHERE conversation_id IN (:conversationIds) ORDER BY rowid")
     suspend fun goalsOfConversations(conversationIds: List<String>): List<ProjectGoalEntity>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM project_goal WHERE project_id = :projectId AND status = 'active' AND id != :exceptId)")
-    suspend fun hasOtherActiveGoal(projectId: String, exceptId: String): Boolean
+    /** The chat or its project has another active goal. A null [projectId] matches no project. */
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM project_goal WHERE (conversation_id = :conversationId OR project_id = :projectId) " +
+            "AND status = 'active' AND id != :exceptId)",
+    )
+    suspend fun hasOtherActiveGoal(conversationId: String, projectId: String?, exceptId: String): Boolean
 
-    @Query("UPDATE project_goal SET status = 'stopped', cause = 'user_stopped', reason = NULL WHERE project_id = :projectId AND status IN ('paused', 'blocked')")
-    suspend fun stopResumableGoals(projectId: String)
+    @Query("UPDATE project_goal SET status = 'stopped', cause = 'user_stopped', reason = NULL WHERE conversation_id = :conversationId AND status IN ('paused', 'blocked')")
+    suspend fun stopResumableGoals(conversationId: String)
+
+    @Query("UPDATE project_goal SET text = :text WHERE id = :id AND status IN ('active', 'paused', 'blocked')")
+    suspend fun setGoalText(id: String, text: String): Int
 
     @Query(
         "UPDATE project_goal SET status = :status, round = :round, cause = :cause, reason = :reason, " +
@@ -108,9 +122,6 @@ internal interface LumynoidDao {
         status: String, round: Int, cause: String?, reason: String?, countFromRound: Int?,
     ): Int
 
-    @Query("SELECT EXISTS(SELECT 1 FROM conversation WHERE id = :conversationId AND project_id = :projectId)")
-    suspend fun conversationBelongsToProject(conversationId: String, projectId: String): Boolean
-
     @Query("DELETE FROM project_goal WHERE conversation_id = :conversationId")
     suspend fun deleteGoalsOfConversation(conversationId: String)
 
@@ -118,34 +129,39 @@ internal interface LumynoidDao {
     suspend fun deleteGoalsOfProject(projectId: String)
 
     /**
-     * Stores a goal while the project exists and is not being deleted, has no active goal, and the goal's chat is one of the
-     * project's (or [newChat] is made with it); a paused or blocked goal of the project becomes stopped. One transaction, so a
-     * refusal leaves no chat and no goal behind (AD-35).
+     * Stores [goal] with the project its chat belongs to, and returns it as stored, while the chat exists, its project is not being
+     * deleted, and neither has an active goal; a paused or blocked goal of the chat becomes stopped. One transaction (AD-35).
      */
     @Transaction
-    suspend fun createGoalAtomically(goal: ProjectGoalEntity, newChat: ConversationEntity?): GoalCreateResult {
-        if (!isProjectActive(goal.projectId)) return GoalCreateResult.UNAVAILABLE
-        if (newChat == null && !conversationBelongsToProject(goal.conversationId, goal.projectId)) return GoalCreateResult.UNAVAILABLE
-        if (hasOtherActiveGoal(goal.projectId, goal.id)) return GoalCreateResult.ACTIVE_EXISTS
-        stopResumableGoals(goal.projectId)
-        if (newChat != null) insertConversation(newChat)
-        insertGoal(goal)
-        return GoalCreateResult.CREATED
+    suspend fun createGoalAtomically(goal: ProjectGoalEntity): GoalCreateResult {
+        val chat = conversationWorkspace(goal.conversationId) ?: return GoalCreateResult.Unavailable
+        // An old chat may still become a project's: its goal would miss that project.
+        if (chat.legacyWorkspacePending) return GoalCreateResult.Unavailable
+        val stored = goal.copy(projectId = chat.projectId)
+        if (!isGoalProjectActive(stored)) return GoalCreateResult.Unavailable
+        if (hasOtherActiveGoal(stored.conversationId, stored.projectId, stored.id)) return GoalCreateResult.ActiveExists
+        stopResumableGoals(stored.conversationId)
+        insertGoal(stored)
+        return GoalCreateResult.Created(stored)
     }
 
+    /** True in a plain chat, and in a project that exists and is not being deleted. */
+    suspend fun isGoalProjectActive(goal: ProjectGoalEntity): Boolean = goal.projectId == null || isProjectActive(goal.projectId)
+
     /**
-     * Compare-and-set on status and round. A goal becomes active again only while its project is not being deleted and no other
-     * goal of the project is active (AD-35).
+     * Compare-and-set on status, round and, when given, text. A goal becomes active again only while its project is not being
+     * deleted and no other goal of its chat or project is active (AD-35).
      */
     @Transaction
     suspend fun transitionGoalAtomically(
         id: String, expectedStatus: String, expectedRound: Int,
-        status: String, round: Int, cause: String?, reason: String?, countFromRound: Int?,
+        status: String, round: Int, cause: String?, reason: String?, countFromRound: Int?, expectedText: String?,
     ): Boolean {
         val current = goal(id) ?: return false
         if (current.status != expectedStatus || current.round != expectedRound) return false
+        if (expectedText != null && current.text != expectedText) return false
         if (status == "active" && expectedStatus != "active") {
-            if (!isProjectActive(current.projectId) || hasOtherActiveGoal(current.projectId, id)) return false
+            if (!isGoalProjectActive(current) || hasOtherActiveGoal(current.conversationId, current.projectId, id)) return false
         }
         return updateGoal(id, expectedStatus, expectedRound, status, round, cause, reason, countFromRound) == 1
     }

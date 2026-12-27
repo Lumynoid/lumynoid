@@ -191,6 +191,26 @@ internal val MIGRATION_16_17 = Migration(16, 17) { connection ->
     connection.execSQL("ALTER TABLE `task` ADD COLUMN `model_id` TEXT")
 }
 
+/** v18 lets a goal belong to a chat without a project (AD-35). SQLite cannot drop NOT NULL, so the table is rebuilt in the same order. */
+internal val MIGRATION_17_18 = Migration(17, 18) { connection ->
+    connection.execSQL("ALTER TABLE `project_goal` RENAME TO `project_goal_old`")
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `project_goal` (`id` TEXT NOT NULL, `project_id` TEXT, `conversation_id` TEXT NOT NULL, " +
+            "`text` TEXT NOT NULL, `status` TEXT NOT NULL, `round` INTEGER NOT NULL, `count_from_round` INTEGER NOT NULL, " +
+            "`cause` TEXT, `reason` TEXT, `created_at` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+    )
+    // The newest goal is the one with the highest rowid, so the rows go over in that order.
+    connection.execSQL(
+        "INSERT INTO `project_goal` (`id`, `project_id`, `conversation_id`, `text`, `status`, `round`, `count_from_round`, `cause`, `reason`, `created_at`) " +
+            "SELECT `id`, `project_id`, `conversation_id`, `text`, `status`, `round`, `count_from_round`, `cause`, `reason`, `created_at` " +
+            "FROM `project_goal_old` ORDER BY rowid",
+    )
+    // The old table takes its indexes with it, which frees their names.
+    connection.execSQL("DROP TABLE `project_goal_old`")
+    connection.execSQL("CREATE INDEX IF NOT EXISTS `index_project_goal_project_id` ON `project_goal` (`project_id`)")
+    connection.execSQL("CREATE INDEX IF NOT EXISTS `index_project_goal_conversation_id` ON `project_goal` (`conversation_id`)")
+}
+
 /**
  * Opens the database with a rollback journal that Room pairs with `synchronous = FULL`, not with its default WAL and
  * `synchronous = NORMAL`. After a power loss WAL with NORMAL can lose a committed `ApprovalResolved` while the approved command
@@ -205,5 +225,5 @@ internal fun RoomDatabase.Builder<LumynoidDatabase>.withLumynoidMigrations(): Ro
         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
         MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
-        MIGRATION_16_17,
+        MIGRATION_16_17, MIGRATION_17_18,
     )

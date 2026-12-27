@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -173,10 +174,33 @@ class GoalDecisionTest {
 
     @Test
     fun theTextOfARoundCarriesTheGoalAsAppTextAndAsksForProgress() {
-        val text = GoalRound.text("Ship the app", 7)
+        val text = GoalRound.text("Ship the app", 7, hasNotes = true)
         assertTrue(text.startsWith(APP_MESSAGE_LABEL))
         assertTrue("Ship the app" in text && "round 7" in text && "PROGRESS.md" in text && "memory_update" in text && "goal_update" in text)
+        // A plain chat has no notes, so the text never names them.
+        val plain = GoalRound.text("Ship the app", 7, hasNotes = false)
+        assertTrue("Ship the app" in plain && "round 7" in plain && "goal_update" in plain)
+        assertFalse("PROGRESS.md" in plain || "memory_update" in plain || "project" in plain)
         assertEquals("goal:g1:7", GoalRound.runKey("g1", 7))
+    }
+
+    @Test
+    fun theGoalTextComesBackOutOfARoundsMessage() {
+        for (goal in listOf("Ship it", "two\nlines", "first\n-----\nsecond", "-----", "a\n-----\n\n-----\nb")) {
+            for (hasNotes in listOf(true, false)) assertEquals(goal, GoalRound.goalText(GoalRound.text(goal, 3, hasNotes)))
+        }
+        assertNull(GoalRound.goalText("hello"))
+        assertNull(GoalRound.goalText("one\n-----\nline"))
+    }
+
+    @Test
+    fun aReportAboutATextTheUserChangedMeanwhileDoesNotEndTheGoal() {
+        fun log(text: String) = listOf(
+            TaskEvent.UserMessage("u", "t2", 1L, Origin.Goal("g1", 2), GoalRound.text(text, 2, hasNotes = true)), calls("t2"),
+            result("t2", ToolOutcome("r", succeeded = true, effect = GoalReport(GoalStatus.DONE, "done"))), finished("t2"),
+        )
+        assertEquals(GoalStep.End(GoalStatus.DONE, GoalCause.AGENT_REPORT, "done"), decide(log(goal.text)))
+        assertEquals(GoalStep.Next, decide(log("The text before the edit")))
     }
 
     @Test
@@ -203,7 +227,7 @@ class GoalToolsTest {
 
     @Test
     fun goalProposeIsPersistentAndItsCardHasTheWholeText() {
-        val tool = GoalProposeTool(FakeProjectGoals(), "p1", "chat")
+        val tool = GoalProposeTool(FakeProjectGoals(), "chat")
         val text = "Build the thing\n" + "x".repeat(1_900)
         assertEquals(RiskAssessment.PERSISTENT, tool.assess(args("text" to text)))
         assertEquals(text.trim(), tool.describe(args("text" to text)).args["goal"]?.content)
@@ -212,7 +236,7 @@ class GoalToolsTest {
 
     @Test
     fun goalProposeDeniesBlankLongOrExtraArguments() {
-        val tool = GoalProposeTool(FakeProjectGoals(), "p1", "chat")
+        val tool = GoalProposeTool(FakeProjectGoals(), "chat")
         val tooLong = "界".repeat(ProjectGoals.MAX_TEXT_CODE_POINTS + 1)
         for (bad in listOf(args("text" to "  "), args("text" to tooLong), args(), args("text" to "x", "extra" to "y"), args("goal" to "x"))) {
             assertEquals(RiskAssessment.DENIED, tool.assess(bad), bad.toString())
@@ -226,7 +250,7 @@ class GoalToolsTest {
     @Test
     fun goalProposeStoresTheGoalInThisChatAndRecordsItsEffectOrSaysWhyNot() = runTest {
         val goals = FakeProjectGoals().also { it.chat("chat", "p1") }
-        val tool = GoalProposeTool(goals, "p1", "chat")
+        val tool = GoalProposeTool(goals, "chat")
         val created = tool.execute(args("text" to " Build it "), context)
         assertEquals(true, created.succeeded)
         val goal = goals.latest()
@@ -238,11 +262,11 @@ class GoalToolsTest {
         assertNull(second.effect)
         assertEquals(1, goals.goals.size)
 
-        val missing = GoalProposeTool(goals, "nowhere", "chat").execute(args("text" to "x"), context)
+        val missing = GoalProposeTool(goals, "nowhere").execute(args("text" to "x"), context)
         assertEquals(false, missing.succeeded)
         val broken = GoalProposeTool(object : ProjectGoalPort by goals {
-            override suspend fun createGoal(projectId: String, text: String, conversationId: String?): GoalCreation = throw IOException("down")
-        }, "p1", "chat").execute(args("text" to "x"), context)
+            override suspend fun createGoal(conversationId: String, text: String): GoalCreation = throw IOException("down")
+        }, "chat").execute(args("text" to "x"), context)
         assertEquals(false, broken.succeeded)
     }
 
@@ -361,6 +385,15 @@ private class CardedTool(private val ran: MutableList<String>) : Tool {
     }
 }
 
+/** Places every file, or refuses all of them. */
+private class FakeAttachments : AttachmentPort {
+    var refuse: AttachmentFailure? = null
+    override suspend fun place(scope: WorkspaceScope, files: List<StagedAttachment>): AttachmentPlacement =
+        refuse?.let { AttachmentPlacement.Refused(it) }
+            ?: AttachmentPlacement.Placed(files.map { PlacedAttachment(Attachment("attachments/${it.name}", it.mediaType, it.size), it) })
+    override suspend fun giveBack(scope: WorkspaceScope, placed: List<PlacedAttachment>) = Unit
+}
+
 private fun roundOf(request: LlmRequest): Int? =
     Regex("This is round (\\d+) of").find(request.messages.last { it.role == Role.USER }.content)?.groupValues?.get(1)?.toInt()
 
@@ -412,16 +445,18 @@ class ProjectGoalRunnerTest {
         previous: Rig? = null,
         /** Goals a process before left behind, in the store when the runner starts. */
         seed: List<ProjectGoal> = emptyList(),
+        attachments: FakeAttachments? = null,
         plan: (round: Int?, step: Int, input: String) -> List<Pair<String, String>> = { _, step, _ -> if (step == 0) listOf(WORK) else emptyList() },
     ): Rig {
         val ran = previous?.ran ?: mutableListOf()
         val requests = mutableListOf<LlmRequest>()
         val workspaces = previous?.workspaces ?: mutableMapOf<String, ConversationWorkspace>(
             "chat" to ConversationWorkspace.Project("ws-1", "p1"),
+            "second" to ConversationWorkspace.Project("ws-1", "p1"),
             "plain" to ConversationWorkspace.Plain,
         )
-        val goals = previous?.goals ?: FakeProjectGoals { chat, project -> workspaces[chat] = ConversationWorkspace.Project("ws-1", project) }
-            .also { it.chat("chat", "p1"); seed.forEach(it::seed) }
+        val goals = previous?.goals ?: FakeProjectGoals()
+            .also { it.chat("chat", "p1"); it.chat("second", "p1"); it.chat("plain", null); seed.forEach(it::seed) }
         val memory = previous?.memory ?: FakeProjectMemory()
         val rules = previous?.rules ?: FakeRules()
         val work = WorkTool(ran)
@@ -462,6 +497,7 @@ class ProjectGoalRunnerTest {
             projectRules = rules, projectMemory = memory,
             projectGoals = goals.takeIf { withGoals },
             onGoalEnded = { ended += it },
+            attachmentPort = attachments,
         )
         // Every change of `busy` is seen: a collector that is not conflated by the test dispatcher.
         val busy = mutableListOf<Boolean>()
@@ -470,8 +506,8 @@ class ProjectGoalRunnerTest {
         return Rig(runner, log, goals, memory, rules, work, requests, ran, ended, busyAtCompletion, busy, workspaces)
     }
 
-    private suspend fun Rig.start(text: String = "Build the thing"): ProjectGoal =
-        assertIs<GoalStart.Started>(runner.startGoal("p1", text)).goal
+    private suspend fun Rig.start(text: String = "Build the thing", chat: String = "chat"): ProjectGoal =
+        assertIs<GoalStart.Started>(runner.startGoal(chat, text)).goal
 
     // ---- Rounds follow each other ----
 
@@ -771,6 +807,167 @@ class ProjectGoalRunnerTest {
         assertEquals(listOf(1, 2, 3), rig.log.rounds().map { it.round }.take(3))
     }
 
+    @Test
+    fun pauseCancelsTheRoundWithoutANotificationAndLeavesAQueuedMessageAlone() = runnerTest { scope ->
+        val rig = rig(scope, plan = { round, step, _ -> if (step == 0 && round != null) listOf(WORK) else emptyList() })
+        rig.work.gate = CompletableDeferred()
+        val goal = rig.start()
+        runCurrent()
+        val mine = rig.runner.submit(TaskRequest(Origin.User, "chat", "one more thing"))
+
+        assertTrue(rig.runner.pauseGoal(goal.id))
+        advanceUntilIdle()
+
+        assertEquals(listOf<Any?>(GoalStatus.PAUSED, GoalCause.CANCELLED, 1), rig.goal().let { listOf(it.status, it.cause, it.round) })
+        assertIs<TaskEvent.TaskCancelled>(rig.log.eventsOf(rig.log.taskIdOf(1)).last())
+        assertIs<TaskEvent.TaskFinished>(rig.log.eventsOf(mine).last())
+        assertEquals(1, rig.log.rounds().size)
+        assertTrue(rig.ended.isEmpty())
+        // Pausing a paused goal is no change; one that is over cannot be paused.
+        assertTrue(rig.runner.pauseGoal(goal.id))
+        assertTrue(rig.runner.stopGoal(goal.id))
+        assertFalse(rig.runner.pauseGoal(goal.id))
+        assertFalse(rig.runner.pauseGoal("missing"))
+    }
+
+    @Test
+    fun pauseAlsoStopsTheAnswerToAMessageBetweenTwoRounds() = runnerTest { scope ->
+        val rig = rig(scope, plan = { _, step, _ -> if (step == 0) listOf(WORK) else emptyList() })
+        val firstRound = CompletableDeferred<Unit>()
+        rig.work.gate = firstRound
+        val goal = rig.start()
+        runCurrent()
+        val mine = rig.runner.submit(TaskRequest(Origin.User, "chat", "one more thing"))
+        rig.work.gate = CompletableDeferred()
+        firstRound.complete(Unit)
+        runCurrent()
+
+        assertTrue(rig.runner.pauseGoal(goal.id))
+        advanceUntilIdle()
+
+        assertEquals(GoalStatus.PAUSED, rig.goal().status)
+        assertIs<TaskEvent.TaskFinished>(rig.log.eventsOf(rig.log.taskIdOf(1)).last())
+        assertIs<TaskEvent.TaskCancelled>(rig.log.eventsOf(mine).last())
+        assertFalse(rig.runner.busy.value)
+    }
+
+    @Test
+    fun pauseStopsAMessageThatJustLeftTheQueue() = runnerTest { scope ->
+        val rig = rig(scope, plan = { round, step, _ -> if (step == 0 && round != null) listOf(WORK) else emptyList() })
+        val firstRound = CompletableDeferred<Unit>()
+        rig.work.gate = firstRound
+        val goal = rig.start()
+        runCurrent()
+        val mine = rig.runner.submit(TaskRequest(Origin.User, "chat", "one more thing"))
+        // Runs inside the very step that takes the message from the queue, before it has a job.
+        scope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            rig.runner.active.first { it?.taskId == mine }
+            rig.runner.pauseGoal(goal.id)
+        }
+        firstRound.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(GoalStatus.PAUSED, rig.goal().status)
+        assertIs<TaskEvent.TaskCancelled>(rig.log.eventsOf(mine).last())
+    }
+
+    @Test
+    fun aTextChangedWhileTheReportIsBeingStoredKeepsTheGoalGoing() = runnerTest { scope ->
+        val rig = rig(scope, plan = { _, step, _ -> if (step == 0) listOf(report("done", "All done.")) else emptyList() })
+        val goal = rig.start("Old text")
+        rig.goals.beforeMove = { move ->
+            if (move.status == GoalStatus.DONE && rig.goal().text == "Old text") rig.goals.setGoalText(goal.id, "New text")
+        }
+        advanceUntilIdle()
+        assertEquals(listOf<String?>("Old text", "New text"), rig.log.all<TaskEvent.UserMessage>().map { GoalRound.goalText(it.text) })
+        assertEquals(listOf(GoalStatus.DONE, 2), rig.goal().let { listOf(it.status, it.round) })
+    }
+
+    @Test
+    fun anEditedTextReachesTheNextRoundAndAReportAboutTheOldOneDoesNotEndTheGoal() = runnerTest { scope ->
+        val rig = rig(scope, plan = { _, step, _ -> if (step == 0) listOf(WORK, report("done", "All done.")) else emptyList() })
+        val gate = CompletableDeferred<Unit>()
+        rig.work.gate = gate
+        val goal = rig.start("Old text")
+        runCurrent()
+        assertFalse(rig.runner.editGoal(goal.id, "  "))
+        assertFalse(rig.runner.editGoal(goal.id, "x".repeat(ProjectGoals.MAX_TEXT_CODE_POINTS + 1)))
+        assertTrue(rig.runner.editGoal(goal.id, " New text "))
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val texts = rig.log.all<TaskEvent.UserMessage>().map { GoalRound.goalText(it.text) }
+        assertEquals(listOf<String?>("Old text", "New text"), texts)
+        assertEquals(GoalStatus.DONE, rig.goal().status)
+        assertEquals(2, rig.goal().round)
+        // A goal that is over keeps its words.
+        assertFalse(rig.runner.editGoal(goal.id, "Too late"))
+        assertEquals("New text", rig.goal().text)
+    }
+
+    @Test
+    fun aGoalInAPlainChatRunsWithoutProjectNotes() = runnerTest { scope ->
+        val rig = rig(scope, plan = { round, step, _ ->
+            when {
+                step > 0 -> emptyList()
+                round == 2 -> listOf(report("done", "ok"))
+                else -> listOf(WORK)
+            }
+        })
+        val goal = rig.start("Find the bug", chat = "plain")
+        advanceUntilIdle()
+
+        assertNull(goal.projectId)
+        assertEquals("plain", goal.conversationId)
+        assertEquals(GoalStatus.DONE, rig.goal().status)
+        val round = rig.requests.first { roundOf(it) == 1 }
+        assertTrue("goal_update" in round.tools.map { it.name } && "memory_update" !in round.tools.map { it.name })
+        assertTrue(round.messages.none { "PROGRESS.md" in it.content })
+    }
+
+    @Test
+    fun plainChatsHaveTheirOwnGoalsAndTheChatsOfAProjectShareOne() = runnerTest { scope ->
+        val rig = rig(scope)
+        rig.work.gate = CompletableDeferred()
+        rig.start(chat = "chat")
+        runCurrent()
+        assertEquals(GoalStart.AlreadyActive, rig.runner.startGoal("second", "Another chat of the project"))
+        val plain = rig.start(chat = "plain")
+        assertEquals(GoalStart.AlreadyActive, rig.runner.startGoal("plain", "The same chat"))
+        assertEquals(GoalStatus.ACTIVE, rig.goals.get(plain.id).status)
+    }
+
+    @Test
+    fun theFilesOfAGoalComeWithItsFirstRoundOnlyAndARefusedFileLeavesNoGoalBehind() = runnerTest { scope ->
+        val file = StagedAttachment("plan.pdf", "application/pdf", 3, "staged/plan.pdf")
+        val files = FakeAttachments()
+        val rig = rig(scope, attachments = files, plan = { round, step, _ ->
+            if (step > 0) emptyList() else if (round == 2) listOf(report("done", "ok")) else listOf(WORK)
+        })
+        rig.runner.startGoal("plain", "Follow the plan", listOf(file))
+        advanceUntilIdle()
+        assertEquals(listOf(listOf("plan.pdf"), emptyList()), rig.log.all<TaskEvent.UserMessage>().map { m -> m.attachments.map { it.name } })
+        assertEquals(GoalStatus.DONE, rig.goal().status)
+
+        files.refuse = AttachmentFailure.TOO_BIG
+        assertFailsWith<AttachmentException> { rig.runner.startGoal("plain", "Again", listOf(file)) }
+        advanceUntilIdle()
+        assertEquals(GoalStatus.STOPPED, rig.goal().status)
+        assertEquals(2, rig.log.rounds().size)
+        assertFalse(rig.runner.busy.value)
+    }
+
+    @Test
+    fun filesOfAGoalThatCannotBeStoredAsStartedAreNotTakenAndTheGoalEnds() = runnerTest { scope ->
+        val rig = rig(scope, attachments = FakeAttachments())
+        rig.goals.beforeMove = { if (it.status == GoalStatus.ACTIVE) throw IOException("write failed") }
+        val file = StagedAttachment("plan.pdf", "application/pdf", 3, "staged/plan.pdf")
+        assertFailsWith<IOException> { rig.runner.startGoal("plain", "Follow the plan", listOf(file)) }
+        advanceUntilIdle()
+        assertEquals(GoalStatus.STOPPED, rig.goal().status)
+        assertTrue(rig.log.rounds().isEmpty())
+    }
+
     // ---- Resume, blocked, the limit ----
 
     @Test
@@ -823,7 +1020,7 @@ class ProjectGoalRunnerTest {
         assertFalse(rig.runner.resumeGoal(goal.id))
         assertFalse(rig.runner.resumeGoal("missing"))
         // A paused goal of the same project cannot be made active beside an active one.
-        rig.goals.seed(ProjectGoal("g-old", "p1", "old", "chat", GoalStatus.PAUSED, round = 2))
+        rig.goals.seed(ProjectGoal("g-old", "p1", "old", "second", GoalStatus.PAUSED, round = 2))
         assertFalse(rig.runner.resumeGoal("g-old"))
         assertEquals(GoalStatus.PAUSED, rig.goals.get("g-old").status)
         assertEquals(1, rig.log.rounds().size)
@@ -832,29 +1029,29 @@ class ProjectGoalRunnerTest {
     // ---- Starting a goal ----
 
     @Test
-    fun startGoalRefusesWhenAGoalIsActiveOrTheProjectIsGoneAndLeavesNoChatBehind() = runnerTest { scope ->
+    fun startGoalRefusesWhenAGoalIsActiveTheTextDoesNotFitOrTheChatIsGone() = runnerTest { scope ->
         val rig = rig(scope)
         rig.work.gate = CompletableDeferred()
         rig.start()
         runCurrent()
-        val chats = rig.goals.chats.size
-        assertEquals(GoalStart.AlreadyActive, rig.runner.startGoal("p1", "Another goal"))
+        assertEquals(GoalStart.AlreadyActive, rig.runner.startGoal("chat", "Another goal"))
         assertEquals(GoalStart.Unavailable, rig.runner.startGoal("nowhere", "x"))
-        assertEquals(GoalStart.Unavailable, rig.runner.startGoal("p1", "   "))
-        assertEquals(GoalStart.Unavailable, rig.runner.startGoal("p1", "x".repeat(ProjectGoals.MAX_TEXT_CODE_POINTS + 1)))
+        assertEquals(GoalStart.Unavailable, rig.runner.startGoal("plain", "   "))
+        assertEquals(GoalStart.Unavailable, rig.runner.startGoal("plain", "x".repeat(ProjectGoals.MAX_TEXT_CODE_POINTS + 1)))
         rig.goals.deleting += "p1"
-        assertEquals(GoalStart.Unavailable, rig.runner.startGoal("p1", "x"))
-        assertEquals(chats, rig.goals.chats.size)
+        assertEquals(GoalStart.Unavailable, rig.runner.startGoal("second", "x"))
         assertEquals(1, rig.goals.goals.size)
     }
 
     @Test
-    fun aNewGoalStopsAPausedOrBlockedOneOfTheProjectAndTheNewGoalRuns() = runnerTest { scope ->
+    fun aNewGoalStopsThePausedOrBlockedOneOfItsChatAndLeavesThoseOfOtherChats() = runnerTest { scope ->
         val rig = rig(scope, plan = { round, step, _ -> if (step == 0 && round == 1) listOf(report("done", "d")) else emptyList() })
         rig.goals.seed(ProjectGoal("g-old", "p1", "old", "chat", GoalStatus.BLOCKED, round = 3))
+        rig.goals.seed(ProjectGoal("g-other", "p1", "other", "second", GoalStatus.PAUSED, round = 3))
         val fresh = rig.start("New goal")
         advanceUntilIdle()
         assertEquals(GoalStatus.STOPPED, rig.goals.get("g-old").status)
+        assertEquals(GoalStatus.PAUSED, rig.goals.get("g-other").status)
         assertEquals(GoalStatus.DONE, rig.goals.get(fresh.id).status)
         assertEquals(listOf(1), rig.log.rounds().map { it.round })
     }
@@ -862,7 +1059,7 @@ class ProjectGoalRunnerTest {
     @Test
     fun theFirstRoundThatCannotBeQueuedPausesTheGoalWithTheReasonAndNotifiesOnce() = runnerTest { scope ->
         val rig = rig(scope)
-        // The chat the goal made has no usable workspace, as a project that is being deleted.
+        // The chat has no usable workspace, as in a project that is being deleted.
         rig.goals.afterMove = { goal, move ->
             if (move.round == 1) rig.workspaces.remove(goal.conversationId)
         }
@@ -1009,8 +1206,8 @@ class ProjectGoalRunnerTest {
     }
 
     private fun TestScope.rigWithFailingModel(scope: CoroutineScope): Rig {
-        val workspaces = mutableMapOf<String, ConversationWorkspace>()
-        val goals = FakeProjectGoals { chat, project -> workspaces[chat] = ConversationWorkspace.Project("ws-1", project) }
+        val workspaces = mutableMapOf<String, ConversationWorkspace>("chat" to ConversationWorkspace.Project("ws-1", "p1"))
+        val goals = FakeProjectGoals().also { it.chat("chat", "p1") }
         val log = GoalLog()
         val ended = mutableListOf<ProjectGoal>()
         val work = WorkTool(mutableListOf())
@@ -1338,13 +1535,13 @@ class ProjectGoalRunnerTest {
         val continued = rig.requests.first { it.messages.last { m -> m.role == Role.USER }.content == "continue" }
         assertTrue("goal_propose" in names(continued))
         val plain = rig.requests.first { it.messages.last { m -> m.role == Role.USER }.content == "plain chat" }
-        assertTrue(names(plain).none { it.startsWith("goal_") } && "memory_update" !in names(plain))
+        assertTrue("goal_propose" in names(plain) && "goal_update" !in names(plain) && "memory_update" !in names(plain))
         val scheduled = rig.requests.first { it.messages.last { m -> m.role == Role.USER }.content == "scheduled" }
         assertTrue(names(scheduled).none { it.startsWith("goal_") })
         val round = rig.requests.first { roundOf(it) == 1 }
         assertTrue("goal_update" in names(round) && "goal_propose" !in names(round))
         assertTrue(round.messages.first().content.contains("goal_update"))
-        assertFalse(project.messages.first().content.contains("one round of a goal"))
+        assertFalse(project.messages.first().content.contains("one round of this chat's goal"))
     }
 
     @Test
@@ -1353,7 +1550,7 @@ class ProjectGoalRunnerTest {
         rig.runner.submit(TaskRequest(Origin.User, "chat", "hello"))
         advanceUntilIdle()
         assertTrue(rig.requests.all { r -> r.tools.none { it.name.startsWith("goal_") } })
-        assertFailsWith<IllegalStateException> { rig.runner.startGoal("p1", "x") }
+        assertFailsWith<IllegalStateException> { rig.runner.startGoal("chat", "x") }
     }
 
     @Test

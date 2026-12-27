@@ -304,7 +304,9 @@ internal class RoomProjectPort(
 
     override suspend fun removeRule(projectId: String, ruleKey: String) = dao.deleteToolRule(projectId, ruleKey)
 
-    override fun observeGoal(projectId: String): Flow<ProjectGoal?> = dao.observeLatestGoal(projectId).map { it?.toGoal() }
+    override fun observeGoal(conversationId: String): Flow<ProjectGoal?> = dao.observeLatestGoal(conversationId).map { it?.toGoal() }
+
+    override fun observeOpenGoal(projectId: String): Flow<ProjectGoal?> = dao.observeOpenGoal(projectId).map { it?.toGoal() }
 
     override suspend fun goal(goalId: String): ProjectGoal? = dao.goal(goalId)?.toGoal()
 
@@ -313,30 +315,29 @@ internal class RoomProjectPort(
     override suspend fun goalsOfConversations(conversationIds: Set<String>): List<ProjectGoal> =
         if (conversationIds.isEmpty()) emptyList() else dao.goalsOfConversations(conversationIds.toList()).mapNotNull { it.toGoal() }
 
-    override suspend fun createGoal(projectId: String, text: String, conversationId: String?): GoalCreation {
-        val now = clock.nowMillis()
-        val goalId = ids.next()
-        val chatId = conversationId ?: ids.next()
-        val newChat = if (conversationId == null) ConversationEntity(chatId, now, ConversationTitle.from(text), projectId) else null
+    override suspend fun createGoal(conversationId: String, text: String): GoalCreation {
         val entity = ProjectGoalEntity(
-            goalId, projectId, chatId, text, GoalStatus.ACTIVE.wireName, round = 0, countFromRound = 1,
-            cause = null, reason = null, createdAt = now,
+            ids.next(), projectId = null, conversationId, text, GoalStatus.ACTIVE.wireName, round = 0, countFromRound = 1,
+            cause = null, reason = null, createdAt = clock.nowMillis(),
         )
-        // Inside the admission gate, like any new chat of a project: a project being deleted is refused, never half filled.
-        var result = GoalCreateResult.UNAVAILABLE
-        withLifecycle { result = dao.createGoalAtomically(entity, newChat) }
-        return when (result) {
-            GoalCreateResult.CREATED -> GoalCreation.Created(entity.toGoal()!!)
-            GoalCreateResult.ACTIVE_EXISTS -> GoalCreation.AlreadyActive
-            GoalCreateResult.UNAVAILABLE -> GoalCreation.Unavailable
+        // Inside the admission gate, like the deletions: a goal of a chat or project that is being deleted is refused, never left behind.
+        var result: GoalCreateResult = GoalCreateResult.Unavailable
+        withLifecycle { result = dao.createGoalAtomically(entity) }
+        return when (val created = result) {
+            is GoalCreateResult.Created -> GoalCreation.Created(created.goal.toGoal()!!)
+            GoalCreateResult.ActiveExists -> GoalCreation.AlreadyActive
+            GoalCreateResult.Unavailable -> GoalCreation.Unavailable
         }
     }
 
-    override suspend fun transitionGoal(goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove): Boolean =
-        dao.transitionGoalAtomically(
-            goalId, expectedStatus.wireName, expectedRound,
-            next.status.wireName, next.round, next.cause?.wireName, next.reason, next.countFromRound,
-        )
+    override suspend fun setGoalText(goalId: String, text: String): Boolean = dao.setGoalText(goalId, text) == 1
+
+    override suspend fun transitionGoal(
+        goalId: String, expectedStatus: GoalStatus, expectedRound: Int, next: GoalMove, expectedText: String?,
+    ): Boolean = dao.transitionGoalAtomically(
+        goalId, expectedStatus.wireName, expectedRound,
+        next.status.wireName, next.round, next.cause?.wireName, next.reason, next.countFromRound, expectedText,
+    )
 
     private fun ProjectGoalEntity.toGoal(): ProjectGoal? {
         val parsed = GoalStatus.fromWireName(status) ?: return null

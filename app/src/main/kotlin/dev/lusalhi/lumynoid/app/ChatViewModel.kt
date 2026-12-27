@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -29,6 +30,7 @@ import dev.lusalhi.lumynoid.core.MemoryFileState
 import dev.lusalhi.lumynoid.core.MemoryRefusal
 import dev.lusalhi.lumynoid.core.ModelRef
 import dev.lusalhi.lumynoid.core.GoalStart
+import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.ProjectGoal
 import dev.lusalhi.lumynoid.core.ProjectMemory
@@ -62,6 +64,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -995,68 +998,67 @@ class ChatViewModel internal constructor(
         .mapLatest { id -> id?.let { MemoryView(it, readMemory(it)) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** The newest goal of one project as last read (AD-35); [goal] is null when it has none or cannot be read. */
-    internal class GoalView(val projectId: String, val goal: ProjectGoal?)
+    /** The goal of a chat or a project as last read (AD-35); [goal] is null when it has none or cannot be read. */
+    internal class GoalView(val ownerId: String, val goal: ProjectGoal?)
 
-    /** The goal of the open project page's or chat's project, kept current by the store (AD-35). */
-    internal val projectGoal: StateFlow<GoalView?> = watched.map { it.projectId }.distinctUntilChanged().flatMapLatest { id ->
-        if (id == null) {
-            flowOf<GoalView?>(null)
-        } else {
-            flow<GoalView?> {
-                emit(GoalView(id, null))
-                try {
-                    graph.data.projects.observeGoal(id).collect { emit(GoalView(id, it)) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
+    /** The newest goal of the open chat, kept current by the store (AD-35). */
+    internal val chatGoal: StateFlow<GoalView?> = goalFlow({ it.conversationId }, graph.data.projects::observeGoal)
+
+    /** The goal the open project page's or chat's project is busy with, in whichever of its chats (AD-35). */
+    internal val projectGoal: StateFlow<GoalView?> = goalFlow({ it.projectId }, graph.data.projects::observeOpenGoal)
+
+    private fun goalFlow(ownerId: (Watch) -> String?, observe: (String) -> Flow<ProjectGoal?>): StateFlow<GoalView?> =
+        watched.map(ownerId).distinctUntilChanged().flatMapLatest { id ->
+            if (id == null) {
+                flowOf<GoalView?>(null)
+            } else {
+                flow<GoalView?> {
                     emit(GoalView(id, null))
+                    try {
+                        observe(id).collect { emit(GoalView(id, it)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emit(GoalView(id, null))
+                    }
                 }
             }
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    private fun goalRunner(): TaskRunner = agent.runner.value ?: graph.runner
-
-    /** Starts a goal in a new chat of the project; [onResult] gets what came of it, or null when it failed (AD-35). */
-    internal fun startGoal(projectId: String, text: String, onResult: (GoalStart?) -> Unit) {
+    /** Runs a change of a goal; [onResult] gets its answer, or null after a failure. */
+    private fun changeGoal(change: suspend TaskRunner.() -> Boolean, onResult: (Boolean?) -> Unit) {
         viewModelScope.launch {
-            val result = try {
-                goalRunner().startGoal(projectId, text)
+            val changed = try {
+                (agent.runner.value ?: graph.runner).change()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
-            onResult(result)
+            onResult(changed)
         }
     }
 
-    /** Resume of a paused or blocked goal: the next round starts at once, or the goal says why it did not (AD-35). */
-    internal fun resumeGoal(goalId: String) {
-        viewModelScope.launch {
-            val resumed = try {
-                goalRunner().resumeGoal(goalId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
-            }
-            if (!resumed) Toast.makeText(getApplication(), R.string.project_goal_resume_failed, Toast.LENGTH_SHORT).show()
+    private fun goalToast(@StringRes message: Int) = Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
+
+    /** Resume of a paused or blocked goal: the next round starts at once, or the user is told why it did not (AD-35). */
+    internal fun resumeGoal(goalId: String) = changeGoal({ resumeGoal(goalId) }) { resumed ->
+        if (resumed != true) {
+            val other = projectGoal.value?.goal?.takeIf { it.status == GoalStatus.ACTIVE && it.id != goalId }
+            goalToast(if (other == null) R.string.goal_resume_failed else R.string.goal_already_active)
         }
     }
 
-    /** Stop goal: the goal ends and its round is cancelled; no later round runs (AD-35). */
-    internal fun stopGoal(goalId: String) {
-        viewModelScope.launch {
-            try {
-                goalRunner().stopGoal(goalId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                Toast.makeText(getApplication(), R.string.project_goal_stop_failed, Toast.LENGTH_SHORT).show()
-            }
-        }
+    /** Pause: what Lumy does in the goal's chat stops, and no later round starts until Resume (AD-35). A goal that just ended needs no word. */
+    internal fun pauseGoal(goalId: String) = changeGoal({ pauseGoal(goalId) }) { if (it == null) goalToast(R.string.goal_pause_failed) }
+
+    /** End goal: the goal is over and its round is cancelled; no later round runs (AD-35). */
+    internal fun endGoal(goalId: String) = changeGoal({ stopGoal(goalId) }) { if (it == null) goalToast(R.string.goal_end_failed) }
+
+    /** Changes the goal's text for the rounds from the next one on (AD-35). */
+    internal fun editGoal(goalId: String, text: String, onResult: (Boolean) -> Unit) = changeGoal({ editGoal(goalId, text) }) { changed ->
+        if (changed != true) goalToast(R.string.goal_edit_failed)
+        onResult(changed == true)
     }
 
     private suspend fun readMemory(projectId: String): ProjectMemory? = try {
@@ -1341,7 +1343,31 @@ class ChatViewModel internal constructor(
      * Sends the text with the files waiting in this composer. A message may be files only. The files are forgotten only when the
      * message is accepted; when it is not, the runner has put them back in the staging folder, so the chips stay valid.
      */
-    fun send(text: String, onComplete: (Boolean) -> Unit = {}) {
+    fun send(text: String, onComplete: (Boolean) -> Unit = {}) = sendComposer(text, R.string.chat_send_failed, onComplete) { id, input, files ->
+        submit(TaskRequest(Origin.User, id, input, attachments = files))
+    }
+
+    /** Sends the text as the goal of the open chat, or of the new chat it opens; the files go with its first round (AD-35). */
+    internal fun startGoal(text: String, onComplete: (Boolean) -> Unit) {
+        if (!goalDraftValid(text)) return onComplete(false)
+        sendComposer(text, R.string.goal_start_failed, onComplete) { id, input, files ->
+            when (startGoal(id, input, files)) {
+                is GoalStart.Started -> Unit
+                GoalStart.AlreadyActive -> throw GoalRefused(R.string.goal_already_active)
+                GoalStart.Unavailable -> throw GoalRefused(R.string.goal_unavailable)
+            }
+        }
+    }
+
+    /** The goal was not stored; [messageRes] tells the user why. */
+    private class GoalRefused(@param:StringRes val messageRes: Int) : Exception()
+
+    private fun sendComposer(
+        text: String,
+        failureMessage: Int,
+        onComplete: (Boolean) -> Unit,
+        submit: suspend TaskRunner.(conversationId: String, input: String, files: List<StagedAttachment>) -> Unit,
+    ) {
         val input = text.trim()
         val key = conversation.value.composerKey
         val files = stagedFiles.value[key].orEmpty()
@@ -1359,9 +1385,7 @@ class ChatViewModel internal constructor(
             }
             onComplete(accepted)
         }
-        submitConversationAction(title, R.string.chat_send_failed, onComplete = done) { runner, id ->
-            runner.submit(TaskRequest(Origin.User, id, input, attachments = files))
-        }
+        submitConversationAction(title, failureMessage, onComplete = done) { runner, id -> runner.submit(id, input, files) }
     }
 
     /** Takes [files] out of the composer [key]'s list, without deleting them: the runner moved them into the workspace. */
@@ -1495,13 +1519,16 @@ class ChatViewModel internal constructor(
                         selection.savedId = it
                     }
                     if (!maySubmit()) {
-                        if (existingId == null && conversation.value.id != id && graph.data.conversations.delete(id)) {
-                            selection.savedId = null
-                        }
+                        if (existingId == null) discardNewChat(selection, id)
                         return@withLock onComplete(false)
                     }
                     if (conversation.value.id == id) approvalFocus.value = null
-                    submit(runner, id)
+                    try {
+                        submit(runner, id)
+                    } catch (e: GoalRefused) {
+                        if (existingId == null) discardNewChat(selection, id)
+                        throw e
+                    }
                     if (conversation.value === selection && selection.id == null) {
                         // Only the current composer's text is saveable; retain its draft key
                         // in case startup selects this same saved chat after state restoration.
@@ -1516,13 +1543,22 @@ class ChatViewModel internal constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    val message = if (e is AttachmentException) attachmentFailureMessage(e.failure) else failureMessage
-                    Toast.makeText(getApplication(), message, if (e is AttachmentException) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+                    val message = when (e) {
+                        is AttachmentException -> attachmentFailureMessage(e.failure)
+                        is GoalRefused -> e.messageRes
+                        else -> failureMessage
+                    }
+                    Toast.makeText(getApplication(), message, if (message == failureMessage) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
                     false
                 }
                 onComplete(accepted)
             }
         }
+    }
+
+    /** Deletes the chat [id] that was just made for [selection] and stayed empty, unless the user is in it by now. */
+    private suspend fun discardNewChat(selection: ChatSelection, id: String) {
+        if (conversation.value.id != id && graph.data.conversations.delete(id)) selection.savedId = null
     }
 
     private fun attachmentFailureMessage(failure: AttachmentFailure): Int = when (failure) {

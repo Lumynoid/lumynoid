@@ -2,8 +2,13 @@ package dev.lusalhi.lumynoid.app
 
 import dev.lusalhi.lumynoid.core.ApprovalResolution
 import dev.lusalhi.lumynoid.core.FailureReason
+import dev.lusalhi.lumynoid.core.GoalCreated
+import dev.lusalhi.lumynoid.core.GoalReport
+import dev.lusalhi.lumynoid.core.GoalRound
+import dev.lusalhi.lumynoid.core.GoalStatus
 import dev.lusalhi.lumynoid.core.Origin
 import dev.lusalhi.lumynoid.core.PermissionSource
+import dev.lusalhi.lumynoid.core.ProjectGoals
 import dev.lusalhi.lumynoid.core.ProjectRuleEffect
 import dev.lusalhi.lumynoid.core.TaskEvent
 import dev.lusalhi.lumynoid.core.ToolCall
@@ -37,6 +42,25 @@ internal sealed interface ChatRow {
         val answered get() = answer != null
     }
 
+    /** The goal in the user's own words (AD-35), at the round that first worked on it and again where the user changed it. */
+    data class Goal(val event: TaskEvent.UserMessage, val text: String) : ChatRow {
+        override val key get() = event.id
+    }
+
+    /** The goal ended in this round: done, blocked by the agent, or out of rounds (AD-35). */
+    data class GoalEnd(
+        val goalId: String,
+        val taskId: String,
+        val status: GoalStatus,
+        /** The agent's own words; null when it reported nothing. */
+        val reason: String?,
+        val workedMillis: Long,
+        /** Input and output of all its rounds; null when no provider reported a count. */
+        val tokens: Long?,
+    ) : ChatRow {
+        override val key get() = "goal_end:$taskId"
+    }
+
     data class TextOnlyFallback(val assistantMessageId: String) : ChatRow {
         override val key get() = "$assistantMessageId:text_only_fallback"
     }
@@ -53,6 +77,8 @@ internal sealed interface ChatRow {
         val call: TaskEvent.RequestedToolCall,
         val outcome: ToolOutcome? = null,
         val resultEventId: String? = null,
+        /** A round of a goal made the call. Rounds update the project's notes again and again, so their diff waits behind a tap (AD-35). */
+        val inGoalRound: Boolean = false,
     ) : ChatRow {
         fun artifactIdentities(conversationId: String) =
             publishedArtifacts(conversationId, resultEventId, outcome)
@@ -106,9 +132,16 @@ internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): Lis
     val canvasRows = mutableMapOf<String, Int>()
     val formRows = mutableMapOf<String, Int>()
     val usage = mutableMapOf<String, UsageTotals>()
+    val goals = GoalRows()
     for (event in events) {
+        goals.read(event)
         when (event) {
             is TaskEvent.UserMessage -> {
+                // The round's message is the app's text with the goal in it: only the goal shows, and only when it is new to the chat (AD-35).
+                if (event.origin is Origin.Goal) {
+                    goals.newText(event)?.let { add(ChatRow.Goal(event, it)) }
+                    continue
+                }
                 val index = (event.origin as? Origin.Canvas)?.let { canvasRows[it.canvasId] }
                 val canvas = index?.let { get(it) as ChatRow.Canvas }
                 if (canvas != null) set(index, canvas.copy(answered = true))
@@ -136,16 +169,21 @@ internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): Lis
                     set(index, (get(index) as ChatRow.Approval).copy(closed = true))
                 }
                 if (event !is TaskEvent.TaskFinished) add(ChatRow.Event(event))
+                goals.end(event)?.let(::add)
                 usage.remove(event.taskId)?.row(event.taskId)?.takeIf { it.hasTokens }?.let { add(ChatRow.Usage(it)) }
             }
-            is TaskEvent.LlmUsage -> usage.getOrPut(event.taskId, ::UsageTotals).add(event)
+            // The tokens of a goal's rounds are counted together and show once, on the card that ends the goal.
+            is TaskEvent.LlmUsage -> if (!goals.isRound(event.taskId)) usage.getOrPut(event.taskId, ::UsageTotals).add(event)
             is TaskEvent.ToolCallRequested -> {
                 // Preflight-denied batches are audit-only: chat keeps its blocked error, not result-less cards.
                 if (event.deniedCallIds.isNotEmpty() && event.assistantText.isEmpty()) continue
                 if (!event.auditOnly && event.assistantText.isNotBlank()) add(ChatRow.Event(event))
+                val inGoalRound = goals.isRound(event.taskId)
                 for (call in event.calls) {
+                    // The report becomes the card that ends the goal, once the round has ended.
+                    if (inGoalRound && call.call.name == GOAL_UPDATE_CARD) continue
                     callRows[event.taskId to call.call.id] = size
-                    add(ChatRow.Activity("${event.id}:${call.call.id}", event.taskId, call))
+                    add(ChatRow.Activity("${event.id}:${call.call.id}", event.taskId, call, inGoalRound = inGoalRound))
                 }
             }
             is TaskEvent.ToolResult -> {
@@ -172,8 +210,133 @@ internal fun chatRows(events: List<TaskEvent>, goalActive: Boolean = false): Lis
             else -> Unit
         }
     }
+    // The goal went on with another text, so what a round reported about the old one is over.
+    removeAll { it is ChatRow.GoalEnd && goals.isOutdated(it) }
     // While the goal of the chat works, the next round starts by itself, so there is nothing to continue by hand (AD-35).
     if (!goalActive) continueOffer(events)?.let { add(ChatRow.Continue(it)) }
+}
+
+/** What the log says about the goals of one chat (AD-35), read event by event with [chatRows]. */
+private class GoalRows {
+    private class Tally {
+        var text: String? = null
+        val clock = GoalClock()
+        var tokens: Long? = null
+
+        /** The rounds in order, with the text each worked on. */
+        val texts = linkedMapOf<String, String?>()
+    }
+
+    private val tallies = mutableMapOf<String, Tally>()
+    private val rounds = mutableMapOf<String, Origin.Goal>()
+    private val reports = mutableMapOf<String, GoalReport>()
+    private val proposals = mutableMapOf<Pair<String, String>, String>()
+
+    /** Tasks where a card was declined or expired: that pauses the goal, whatever the round reported. */
+    private val refused = mutableSetOf<String>()
+
+    fun isRound(taskId: String) = taskId in rounds
+
+    /** The round after [end] worked on another text. A blocked goal that the user resumed as it was keeps its card. */
+    fun isOutdated(end: ChatRow.GoalEnd): Boolean {
+        val texts = tally(end.goalId).texts
+        val next = texts.keys.dropWhile { it != end.taskId }.drop(1).firstOrNull() ?: return false
+        return texts[next] != texts[end.taskId]
+    }
+
+    fun read(event: TaskEvent) {
+        if (event is TaskEvent.UserMessage && event.origin is Origin.Goal) {
+            val origin = event.origin as Origin.Goal
+            rounds[event.taskId] = origin
+            tally(origin.goalId).texts[event.taskId] = GoalRound.goalText(event.text)
+        }
+        val round = rounds[event.taskId]
+        if (round == null) return readProposal(event)
+        val tally = tally(round.goalId)
+        tally.clock.read(event)
+        when (event) {
+            is TaskEvent.LlmUsage -> {
+                val used = listOfNotNull(event.inputTokens, event.outputTokens)
+                if (used.isNotEmpty()) tally.tokens = (tally.tokens ?: 0L) + used.sumOf { it.toLong() }
+            }
+            is TaskEvent.ApprovalResolved ->
+                if (event.isDecline || event.decision == ApprovalResolution.EXPIRED) refused += event.taskId
+            is TaskEvent.ToolResult -> {
+                val report = event.outcome.effect as? GoalReport
+                if (report != null && event.outcome.succeeded == true) reports[event.taskId] = report
+            }
+            else -> Unit
+        }
+    }
+
+    /** The card of a goal the agent proposed already shows its text, so its first round adds no bubble. */
+    private fun readProposal(event: TaskEvent) {
+        if (event is TaskEvent.ToolCallRequested) {
+            for (call in event.calls) {
+                if (call.call.name != GOAL_PROPOSE_CARD) continue
+                call.description.args["goal"]?.content?.let { proposals[event.taskId to call.call.id] = it }
+            }
+        } else if (event is TaskEvent.ToolResult) {
+            val created = event.outcome.effect as? GoalCreated ?: return
+            tally(created.goalId).text = proposals[event.taskId to event.callId]
+        }
+    }
+
+    /** The goal's text in the message of a round, or null while the chat already shows it. */
+    fun newText(message: TaskEvent.UserMessage): String? {
+        val text = GoalRound.goalText(message.text) ?: return null
+        val tally = tally(rounds.getValue(message.taskId).goalId)
+        if (tally.text == text) return null
+        tally.text = text
+        return text
+    }
+
+    /** The card for a round after which the goal is over or needs the user, or null. */
+    fun end(event: TaskEvent): ChatRow.GoalEnd? {
+        val round = rounds[event.taskId] ?: return null
+        val report = reports.remove(event.taskId)
+        if (event !is TaskEvent.TaskFinished || event.taskId in refused) return null
+        val status = report?.status ?: GoalStatus.LIMIT_REACHED.takeIf { round.round >= ProjectGoals.MAX_ROUNDS } ?: return null
+        val tally = tally(round.goalId)
+        return ChatRow.GoalEnd(round.goalId, event.taskId, status, report?.reason, tally.clock.finishedMillis, tally.tokens)
+    }
+
+    private fun tally(goalId: String) = tallies.getOrPut(goalId, ::Tally)
+}
+
+/** How long the rounds of one goal have worked, from the times in the log. */
+internal class GoalClock {
+    private class Round(val startedAt: Long, var lastAt: Long)
+
+    private val running = mutableMapOf<String, Round>()
+    var finishedMillis = 0L
+        private set
+
+    /** Takes in an event of a task of the goal. */
+    fun read(event: TaskEvent) {
+        val round = running.getOrPut(event.taskId) { Round(event.at, event.at) }
+        // A round the app closed at its next start ended when it last wrote something, not when the app came back.
+        val interrupted = event is TaskEvent.TaskFailed && event.reason == FailureReason.INTERRUPTED
+        if (!interrupted) round.lastAt = event.at
+        if (event.isEnd) {
+            running.remove(event.taskId)
+            finishedMillis += (round.lastAt - round.startedAt).coerceAtLeast(0L)
+        }
+    }
+
+    /** The whole time at [now], the round that runs now included. */
+    fun workedMillis(now: Long): Long =
+        finishedMillis + (running.values.minOfOrNull { it.startedAt }?.let { (now - it).coerceAtLeast(0L) } ?: 0L)
+
+    companion object {
+        fun of(goalId: String, events: List<TaskEvent>) = GoalClock().apply {
+            val tasks = mutableSetOf<String>()
+            for (event in events) {
+                if (((event as? TaskEvent.UserMessage)?.origin as? Origin.Goal)?.goalId == goalId) tasks += event.taskId
+                if (event.taskId in tasks) read(event)
+            }
+        }
+    }
 }
 
 /**
