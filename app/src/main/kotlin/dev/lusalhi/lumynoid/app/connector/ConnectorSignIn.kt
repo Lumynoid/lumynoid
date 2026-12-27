@@ -121,6 +121,7 @@ internal class ConnectorSignIn(
             null -> origin(url)
             else -> (resource["authorization_servers"] as? JsonArray)?.firstNotNullOfOrNull { it.text() } ?: origin(url)
         }
+        if (connectorUri(issuer, local) == null) throw SignInException(ConnectProblem.SIGN_IN_FAILED, "Unusable sign-in addresses")
         val server = serverMetadata(issuer, local) ?: throw SignInException(ConnectProblem.NOT_A_SERVER, "No sign-in found")
         val authorize = server["authorization_endpoint"].text()?.takeIf { connectorUri(it, local) != null }
         val token = server["token_endpoint"].text()?.takeIf { connectorUri(it, local) != null }
@@ -251,7 +252,7 @@ internal class ConnectorSignIn(
         val token = json?.get("access_token").text()
         // The code of an error decides what happens next, so it goes first and alone.
         if (!reply.ok || token == null) throw SignInException(ConnectProblem.SIGN_IN_FAILED, json?.get("error").text() ?: reply.problem())
-        if (!isSendableToken(token) || json?.get("token_type").text()?.equals("Bearer", ignoreCase = true) == false) {
+        if (!isSendableToken(token) || !json?.get("token_type").text().equals("Bearer", ignoreCase = true)) {
             throw SignInException(ConnectProblem.SIGN_IN_FAILED, "A token this app cannot use")
         }
         val seconds = (json?.get("expires_in") as? JsonPrimitive)?.content?.toDoubleOrNull()?.toLong()?.takeIf { it > 0 }

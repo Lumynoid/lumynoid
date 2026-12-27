@@ -12,12 +12,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -158,6 +160,34 @@ class ConnectorsTest {
         assertEquals("ok", resultText(connectors.search()))
         assertEquals(1, ran)
         assertEquals(2, service.calls("initialize").size)
+    }
+
+    @Test
+    fun aRefusalThatDoesNotClearlyEndTheSessionIsNotFollowedByTheSameCall() = runBlocking {
+        val service = service(modern = false)
+        val connectors = connectors()
+        connectors.connect(draft(service))
+        service.dropSession()
+        service.droppedStatus = 400
+        assertEquals(McpException.Reason.REFUSED, (failure { connectors.search() } as McpException).reason)
+        assertEquals(1, service.calls("tools/call").size)
+        // The next call starts a new session, so the service works again.
+        connectors.search()
+        assertEquals(2, service.calls("initialize").size)
+
+        service.callStatus = 403
+        assertNotNull(failure { connectors.search() })
+        assertEquals(3, service.calls("tools/call").size)
+        assertEquals(2, service.calls("initialize").size)
+    }
+
+    @Test
+    fun anAnswerInAStreamIsLimitedByItsBytesNotItsLetters() {
+        val other = "data: {\"x\":\"${"é".repeat(45)}\"}\n\n"
+        // 240 bytes, but only 150 letters.
+        val stream = other + other + "data: {\"id\":1,\"result\":{}}\n\n"
+        assertNotNull(Buffer().writeUtf8(stream).readRpcReply(1, maxBytes = 400))
+        assertTrue(runCatching { Buffer().writeUtf8(stream).readRpcReply(1, maxBytes = 200) }.exceptionOrNull() is IOException)
     }
 
     @Test
@@ -346,6 +376,9 @@ class ConnectorsTest {
         // The metadata of another service or another issuer is not this one's.
         assertEquals(ConnectProblem.SIGN_IN_FAILED, problem { resource = "https://other.example/mcp" }?.problem)
         assertEquals(ConnectProblem.NOT_A_SERVER, problem { issuer = "https://other.example" }?.problem)
+        for (bad in listOf("nonsense", "", "mailto:a@example.com", "https://", "http://10.0.0.1")) {
+            assertEquals(bad, ConnectProblem.SIGN_IN_FAILED, problem { authorizationServer = bad }?.problem)
+        }
         assertTrue(secrets.values.isEmpty())
     }
 
@@ -395,6 +428,17 @@ class ConnectorsTest {
         assertFalse(connector.needsSignIn)
     }
 
+    @Test
+    fun aTokenOfAnUnknownKindIsNotUsed() = runBlocking {
+        for (kind in listOf(null, "mac")) {
+            val service = service(signIn = true).apply { tokenType = kind }
+            val connectors = connectors()
+            connectors.back(service.approve(checkNotNull(connectors.connect(draft(service)))))
+            assertEquals(ConnectProblem.SIGN_IN_FAILED, connectors.state.value?.problem)
+            assertTrue(secrets.values.isEmpty())
+        }
+    }
+
     // ---- Keeping the sign-in ----
 
     @Test
@@ -442,10 +486,12 @@ class ConnectorsTest {
 
         // Signing in again keeps what the user allowed.
         connectors.setAccess("notes", ConnectorGroup.READ, ConnectorAccess.ALLOW)
+        connectors.setEnabled("notes", false)
         service.refreshError = null
         connectors.back(service.approve(checkNotNull(connectors.connect(connectors.draftOf(connectors.current().single())))))
         assertFalse(connectors.current().single().needsSignIn)
         assertEquals(ConnectorAccess.ALLOW, connectors.current().single().permissions.read)
+        assertFalse(connectors.current().single().enabled)
     }
 
     @Test
@@ -462,6 +508,34 @@ class ConnectorsTest {
     }
 
     @Test
+    fun aSignInThatStillWaitsCannotBringADisconnectedServiceBack() = runBlocking {
+        val service = service(signIn = true)
+        val connectors = connectors()
+        connectors.signInTo(service)
+        val redirect = service.approve(checkNotNull(connectors.connect(connectors.draftOf(connectors.current().single()))))
+        assertTrue(connectors.disconnect("notes"))
+        assertNull(connectors.state.value)
+        assertFalse(connectors.signingIn.value)
+        assertNotNull(failure { open(redirect) })
+        assertTrue(connectors.current().isEmpty() && secrets.values.isEmpty())
+    }
+
+    @Test
+    fun aServiceThatCouldNotBeRemovedKeepsItsSignIn() = runBlocking {
+        val service = service(signIn = true)
+        val connectors = connectors()
+        connectors.signInTo(service)
+        // The list is written to this name first.
+        val blocked = File(file.path + ".new").also { assertTrue(it.mkdir()) }
+        assertFalse(connectors.disconnect("notes"))
+        assertEquals(1, connectors.current().size)
+        connectors.search()
+        assertTrue(blocked.delete())
+        assertTrue(connectors.disconnect("notes"))
+        assertEquals(1, service.seen.count { it.path == "/revoke" })
+    }
+
+    @Test
     fun aPhoneThatCannotStoreTheSecretConnectsNothing() = runBlocking {
         val service = service(signIn = true).apply { tokens += "right" }
         secrets.failPut = true
@@ -472,9 +546,23 @@ class ConnectorsTest {
     }
 
     @Test
-    fun aBrokenFileIsAnEmptyListAndNotACrash() {
+    fun aBrokenFileIsAnEmptyListAndIsPutAside() {
         file.writeText("{ not json")
         assertTrue(connectors().current().isEmpty())
+        assertEquals("{ not json", File(file.path + ".unreadable").readText())
+    }
+
+    @Test
+    fun aListThatCannotBeReadIsNotWrittenOver() = runBlocking {
+        file.writeText("the list")
+        file.setReadable(false)
+        assumeFalse("Runs as root, who can read everything", file.canRead())
+        val connectors = connectors()
+        assertTrue(connectors.current().isEmpty())
+        connectors.connect(draft(service()))
+        assertEquals(ConnectProblem.NOT_SAVED, connectors.state.value?.problem)
+        file.setReadable(true)
+        assertEquals("the list", file.readText())
     }
 
     private fun Json(text: String): JsonObject = checkNotNull(jsonObjectOrNull(text))

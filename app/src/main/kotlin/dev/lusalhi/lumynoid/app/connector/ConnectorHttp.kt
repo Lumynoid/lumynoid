@@ -17,6 +17,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.BufferedSource
+import okio.utf8Size
 import java.io.EOFException
 import java.io.IOException
 import java.net.InetAddress
@@ -37,7 +38,9 @@ internal fun isLocalConnector(url: String): Boolean =
  * plain HTTP to the phone itself. A public server can never send the app to an address on the phone or in the home network.
  */
 internal fun connectorUri(url: String, local: Boolean): URI? {
-    if (local && isLocalConnector(url)) return runCatching { URI(url) }.getOrNull()?.takeIf { it.rawUserInfo == null && it.rawFragment == null }
+    if (local && isLocalConnector(url)) {
+        return URI(url).takeIf { it.rawUserInfo == null && it.rawFragment == null && (it.port == -1 || it.port in 1..65535) }
+    }
     return webUri(url)?.takeIf { it.scheme.equals("https", true) && it.rawFragment == null }
 }
 
@@ -152,7 +155,7 @@ internal fun BufferedSource.readRpcReply(id: Long, maxBytes: Long = ConnectorHtt
         } catch (_: EOFException) {
             return answer() ?: throw IOException("The stream ended without an answer.")
         }
-        remaining -= line.length + 1
+        remaining -= line.utf8Size() + 1
         if (remaining <= 0) throw IOException("The answer is too large.")
         val text = line.removePrefix("\uFEFF")
         if (text.isEmpty()) {

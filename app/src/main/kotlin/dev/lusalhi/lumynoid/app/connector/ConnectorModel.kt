@@ -153,7 +153,7 @@ internal fun customDraft(
         permissions = same?.permissions ?: service?.permissions ?: ConnectorPermissions(),
         signInFirst = false,
         // Pasted text often brings a line break or the word before the token.
-        token = token.trim().removePrefix("Bearer ").trim().ifEmpty { null },
+        token = token.trim().replace(BEARER_WORD, "").ifEmpty { null },
         clientId = clientId.trim().ifEmpty { null },
         clientSecret = clientSecret.trim().ifEmpty { null },
     )
@@ -168,3 +168,4 @@ private fun freeId(name: String, taken: List<String>): String {
 }
 
 private const val MAX_ID_CHARS = 40
+private val BEARER_WORD = Regex("^bearer\\s+", RegexOption.IGNORE_CASE)

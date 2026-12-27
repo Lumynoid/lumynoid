@@ -204,7 +204,9 @@ private fun ConnectorList(
             HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = LumynoidTheme.colors.border)
             ConnectorRow(
                 stringResource(R.string.connector_custom), stringResource(R.string.connector_custom_detail),
-                onClick = { onCustom(null) }, icon = R.drawable.ic_lucide_link,
+                // One connection is made at a time, and its end would close the form.
+                onClick = if (state?.busy == true) null else ({ onCustom(null) }),
+                icon = R.drawable.ic_lucide_link,
             ) { Chevron() }
         }
     }

@@ -51,6 +51,11 @@ internal class FakeService(
     var expiresIn: Int? = 3600
     var issuer: String = origin
     var resource: String = url
+    var authorizationServer: String = origin
+    var tokenType: String? = "bearer"
+
+    /** What a request in a session the service has forgotten gets. */
+    var droppedStatus = 404
     var registers = true
     var registrationStatus = 201
     var pkceMethods = """["S256"]"""
@@ -58,7 +63,7 @@ internal class FakeService(
     var extraMetadata = ""
     private val challenges = HashMap<String, String>()
     private var issued = 0
-    private var session = 0
+    @Volatile private var session = 0
 
     init {
         server.executor = pool
@@ -103,7 +108,7 @@ internal class FakeService(
                 protocol(exchange, request)
             }
             "/.well-known/oauth-protected-resource/mcp" ->
-                exchange.answer(200, """{"resource":"$resource","authorization_servers":["$origin"],"scopes_supported":["read","write"]}""")
+                exchange.answer(200, """{"resource":"$resource","authorization_servers":["$authorizationServer"],"scopes_supported":["read","write"]}""")
             "/.well-known/oauth-authorization-server" -> exchange.answer(
                 200,
                 """{"issuer":"$issuer","authorization_endpoint":"$origin/authorize","token_endpoint":"$origin/token",""" +
@@ -138,7 +143,7 @@ internal class FakeService(
         refreshToken = "refresh-$number"
         exchange.answer(
             200,
-            """{"access_token":"access-$number","token_type":"bearer","refresh_token":"refresh-$number"${expiresIn?.let { ""","expires_in":$it""" }.orEmpty()}}""",
+            """{"access_token":"access-$number"${tokenType?.let { ""","token_type":"$it"""" }.orEmpty()},"refresh_token":"refresh-$number"${expiresIn?.let { ""","expires_in":$it""" }.orEmpty()}}""",
         )
     }
 
@@ -154,7 +159,7 @@ internal class FakeService(
                 exchange.responseHeaders.add("Mcp-Session-Id", "session-$session")
                 return exchange.answer(200, """{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"x","version":"1"}}}""")
             }
-            if (request.header("mcp-session-id") != "session-$session") return exchange.answer(if (request.header("mcp-session-id") == null) 400 else 404, "")
+            if (request.header("mcp-session-id") != "session-$session") return exchange.answer(if (request.header("mcp-session-id") == null) 400 else droppedStatus, "")
             if (id == null) return exchange.answer(202, "")
         }
         val result = when (method) {

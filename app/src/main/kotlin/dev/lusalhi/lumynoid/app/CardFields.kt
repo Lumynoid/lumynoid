@@ -178,7 +178,8 @@ internal fun callFieldScrollHeight(key: String, value: JsonPrimitive): Dp? = whe
     key == "source" && value.content.startsWith("https://") -> 112.dp
     key == "packages" || key == "dependencies" || key == "alsoRemoved" || key == "interpreterOrphans" -> 112.dp
     key == "arguments" || key == "stdin" || key == "command" || key == "skillFiles" -> 160.dp
-    key.startsWith(CONNECTOR_ARGUMENT_PREFIX) && value.content.length > CONNECTOR_SHORT_VALUE_CHARS -> 160.dp
+    // As it is shown: an invisible character written out is longer.
+    key.startsWith(CONNECTOR_ARGUMENT_PREFIX) && escapeInvisibleCharacters(value.content).length > CONNECTOR_SHORT_VALUE_CHARS -> 160.dp
     else -> null
 }
 

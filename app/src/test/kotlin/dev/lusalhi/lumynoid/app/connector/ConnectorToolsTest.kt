@@ -1,6 +1,9 @@
 package dev.lusalhi.lumynoid.app.connector
 
 import dev.lusalhi.lumynoid.app.R
+import dev.lusalhi.lumynoid.app.callFieldScrollHeight
+import dev.lusalhi.lumynoid.app.connectorTarget
+import dev.lusalhi.lumynoid.app.fullToolTitle
 import dev.lusalhi.lumynoid.core.CONNECTOR_CALL
 import dev.lusalhi.lumynoid.core.CONNECTOR_TOOLS
 import dev.lusalhi.lumynoid.core.Origin
@@ -10,6 +13,7 @@ import dev.lusalhi.lumynoid.core.Tool
 import dev.lusalhi.lumynoid.core.ToolContext
 import dev.lusalhi.lumynoid.core.ToolOutcome
 import dev.lusalhi.lumynoid.core.ToolTask
+import dev.lusalhi.lumynoid.core.UiText
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
@@ -22,6 +26,8 @@ import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -223,6 +229,25 @@ class ConnectorToolsTest {
         assertEquals("body", of("""{"content":[{"type":"resource","resource":{"uri":"x:1","text":"body"}}]}"""))
         assertEquals("Page: https://x.example", of("""{"content":[{"type":"resource_link","name":"Page","uri":"https://x.example"}]}"""))
         assertEquals("(no content)", of("{}"))
+        // A picture is no text, so the structured form is not left out with it.
+        val picture = """{"type":"image","mimeType":"image/png","data":"AAAA"}"""
+        assertEquals("[image left out: image/png]\n\n{\"a\":1}", of("""{"content":[$picture],"structuredContent":{"a":1}}"""))
+    }
+
+    @Test
+    fun whatTheChatAndTheLogShowOfACallNamesTheServiceAndHidesNothing() {
+        fun call(service: String, query: String) = UiText(
+            CONNECTOR_CALL,
+            mapOf(CONNECTOR_NAME_FIELD to service, CONNECTOR_TITLE_FIELD to "Search pages", "${CONNECTOR_ARGUMENT_PREFIX}query" to query)
+                .mapValues { JsonPrimitive(it.value) },
+        )
+        assertEquals("Notes: Search pages", fullToolTitle(call("Notes", "x")) { "" })
+        assertEquals("Search pages", fullToolTitle(call("", "x")) { "" })
+        assertEquals("pay \\u{202E}knab", connectorTarget(call("Notes", " pay \u202Eknab\nmore")))
+        // Three hundred is the limit of what is shown, not of what was sent.
+        val key = "${CONNECTOR_ARGUMENT_PREFIX}query"
+        assertNull(callFieldScrollHeight(key, JsonPrimitive("x".repeat(299))))
+        assertNotNull(callFieldScrollHeight(key, JsonPrimitive("\u007F".repeat(299))))
     }
 
     @Test
@@ -268,7 +293,7 @@ class ConnectorToolsTest {
         assertEquals("http://localhost/mcp", connectorLinkOrNull("http://localhost/mcp"))
         for (bad in listOf(
             "", "http://mcp.example.com/mcp", "https://192.168.1.2/mcp", "https://10.0.0.1/", "https://127.0.0.1/mcp", "https://user:pw@example.com/mcp",
-            "https://example.com/mcp#x", "ftp://example.com", "https://a b.com", "http://127.0.0.1.example.com/", "javascript:alert(1)", "file:///sdcard/x",
+            "http://localhost:99999/mcp", "http://localhost:0/mcp", "https://example.com/mcp#x", "ftp://example.com", "https://a b.com", "http://127.0.0.1.example.com/", "javascript:alert(1)", "file:///sdcard/x",
         )) assertEquals(bad, null, connectorLinkOrNull(bad))
         // A public server cannot name an address on this phone for its sign-in.
         assertEquals(null, connectorUri("http://127.0.0.1:8080/token", local = false))
@@ -285,6 +310,9 @@ class ConnectorToolsTest {
         assertEquals(known.id, draft(known.url, known = listOf(known)).id)
         assertEquals("my-notes-2", draft("https://other.example/mcp", "My notes", listOf(known)).id)
         assertEquals(ConnectorPermissions(), draft("https://other.example/mcp").permissions)
+        for (pasted in listOf("abc", " Bearer abc\n", "bearer  abc", "BEARER abc")) {
+            assertEquals("abc", customDraft("https://other.example/mcp", "", pasted, "", "", emptyList())?.token)
+        }
     }
 
     @Test

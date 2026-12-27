@@ -489,7 +489,7 @@ internal fun connectorTarget(description: UiText): String? {
     val named = CONNECTOR_TARGET_ARGUMENTS.firstNotNullOfOrNull { name ->
         description.args[CONNECTOR_ARGUMENT_PREFIX + name]?.takeIf { it.isString }?.content?.lineSequence()?.firstOrNull { it.isNotBlank() }
     }
-    return named?.trim() ?: description.args[CONNECTOR_TITLE_FIELD]?.content
+    return named?.let { escapeInvisibleCharacters(it.trim()) } ?: description.args[CONNECTOR_TITLE_FIELD]?.content
 }
 
 private val CONNECTOR_TARGET_ARGUMENTS = listOf("query", "q", "search", "title", "name", "content", "text")

@@ -262,18 +262,22 @@ internal fun problemText(connector: Connector, error: IOException, sent: Boolean
 
 /** The text of a tool's result. Pictures and sound are only named: the model gets no bytes. */
 internal fun resultText(result: JsonObject): String {
-    val blocks = (result["content"] as? JsonArray).orEmpty().mapNotNull { block ->
-        if (block !is JsonObject) return@mapNotNull null
-        when (val type = block["type"].text()) {
-            "text" -> block["text"].text()
-            "resource" -> (block["resource"] as? JsonObject)?.let { it["text"].text() ?: "[file left out: ${it["uri"].text().orEmpty()}]" }
-            "resource_link" -> listOfNotNull(block["name"].text(), block["uri"].text()).joinToString(": ")
-            else -> "[${type ?: "part"} left out: ${block["mimeType"].text() ?: "unknown type"}]"
-        }
-    }.filter { it.isNotBlank() }
+    val blocks = (result["content"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
     // The structured form repeats the text for most servers, so it counts only when there is no text.
-    return blocks.joinToString("\n\n").ifEmpty { result["structuredContent"]?.takeIf { it != JsonNull }?.toString() ?: "(no content)" }
+    val hasText = blocks.any { !it.ownText().isNullOrBlank() }
+    val structured = result["structuredContent"]?.takeIf { !hasText && it != JsonNull }?.toString()
+    return (blocks.map(::blockText) + structured.orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n").ifEmpty { "(no content)" }
 }
+
+private fun blockText(block: JsonObject): String = when (val type = block["type"].text()) {
+    "text" -> block.ownText().orEmpty()
+    "resource" -> block.ownText() ?: "[file left out: ${(block["resource"] as? JsonObject)?.get("uri").text().orEmpty()}]"
+    "resource_link" -> listOfNotNull(block["name"].text(), block["uri"].text()).joinToString(": ")
+    else -> "[${type ?: "part"} left out: ${block["mimeType"].text() ?: "unknown type"}]"
+}
+
+/** The text a block brings itself, or in the file it carries. */
+private fun JsonObject.ownText(): String? = this["text"].text() ?: (this["resource"] as? JsonObject)?.get("text").text()
 
 /** A value as a person reads it on a card: text as it is, lists and objects as indented lines. */
 internal fun readable(value: JsonElement): String = when (value) {

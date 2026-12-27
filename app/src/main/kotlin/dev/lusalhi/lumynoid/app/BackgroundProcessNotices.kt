@@ -30,7 +30,10 @@ internal fun memoryKillDecision(exits: List<ExitRecord>, lastHandled: Long): Mem
 internal data class ForegroundPlan(
     /** Foreground with a wake lock: a task, a handoff or a settling approval is active, a process is RUNNING, or a sign-in waits. */
     val foreground: Boolean,
-    /** The notification is the task one (channel `task_running`); otherwise it is the `background_process` one. */
+    /**
+     * A task, a handoff or a settling approval is active, so the notification is the task one (channel `task_running`). Otherwise it is
+     * the `background_process` one, or, when only a sign-in waits, one of its own on the task channel.
+     */
     val taskActive: Boolean,
     val runningProcesses: Int,
     /** A connector's sign-in waits for the browser, which brings its answer to this process (AD-38). */

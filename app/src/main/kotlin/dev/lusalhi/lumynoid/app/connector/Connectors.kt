@@ -162,10 +162,16 @@ internal class Connectors(
 
     /** Removes the connector and its sign-in from the phone, then tells the service. False when the phone could not store that. */
     suspend fun disconnect(id: String): Boolean = withContext(io + NonCancellable) {
+        // A sign-in to it that still waits, or ends just now, must not bring it back.
+        if (_state.value?.id == id) {
+            connecting.withLock {
+                waiting?.cancelAndJoin()
+                _state.value = null
+            }
+        }
         val secret = store.secret(id)
         try {
-            store.deleteSecret(id)
-            store.update { list -> list.filter { it.id != id } }
+            remove(id, secret)
         } catch (_: IOException) {
             return@withContext false
         }
@@ -178,6 +184,17 @@ internal class Connectors(
             }
         }
         true
+    }
+
+    /** Removes the connector and its [secret], or neither: one that stays needs its sign-in for the next try. */
+    private suspend fun remove(id: String, secret: ConnectorSecret?) {
+        store.deleteSecret(id)
+        try {
+            store.update { list -> list.filter { it.id != id } }
+        } catch (e: IOException) {
+            secret?.let { store.putSecret(id, it) }
+            throw e
+        }
     }
 
     /** The connector with its tools as the service offers them now, unless they were read a moment ago. */
@@ -262,7 +279,7 @@ internal class Connectors(
             val connector = Connector(
                 id = draft.id, name = draft.name, url = draft.url, auth = auth,
                 permissions = before?.permissions ?: draft.permissions,
-                enabled = true, tools = listed.tools, toolsAt = now(), protocol = listed.protocol,
+                enabled = before?.enabled ?: true, tools = listed.tools, toolsAt = now(), protocol = listed.protocol,
             )
             if (before == null) list + connector else list.map { if (it.id == draft.id) connector else it }
         }

@@ -93,9 +93,9 @@ internal const val CANVAS_SHOW_CARD = "canvas_show"
 /** The card of the runner's `form_show` (AD-37). */
 internal const val FORM_SHOW_CARD = "form_show"
 
-/** The connected service a call goes to (AD-38); null for every other tool. */
+/** The connected service a call goes to (AD-38); null for every other tool and for a call that names none. */
 private fun connectorName(description: UiText): String? =
-    description.args[CONNECTOR_NAME_FIELD]?.content?.takeIf { description.key == CONNECTOR_CALL }
+    description.args[CONNECTOR_NAME_FIELD]?.content?.takeIf { description.key == CONNECTOR_CALL && it.isNotBlank() }
 
 /** The title of a call: a tool of a connected service has the service's own name for it (AD-38), every other tool one of the app's. */
 internal fun toolTitleText(description: UiText, resolve: (Int) -> String): String =
@@ -106,6 +106,16 @@ internal fun toolTitleText(description: UiText, resolve: (Int) -> String): Strin
 internal fun toolTitleText(description: UiText): String {
     val resources = LocalResources.current
     return toolTitleText(description, resources::getString)
+}
+
+/** [toolTitleText] with the service in front, for a place where nothing else names it: "Notion: Create page". */
+internal fun fullToolTitle(description: UiText, resolve: (Int) -> String): String =
+    listOfNotNull(connectorName(description), toolTitleText(description, resolve)).joinToString(": ")
+
+@Composable
+internal fun fullToolTitle(description: UiText): String {
+    val resources = LocalResources.current
+    return fullToolTitle(description, resources::getString)
 }
 
 @StringRes

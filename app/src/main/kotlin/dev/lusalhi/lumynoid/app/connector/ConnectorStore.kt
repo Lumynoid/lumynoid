@@ -29,11 +29,17 @@ internal class ConnectorStore(private val file: File, private val secrets: Secre
     private val lock = Any()
     private val _connectors = MutableStateFlow<List<Connector>?>(null)
 
-    /** Null until the first [current]. */
+    /** Null until the list has been read. */
     val connectors: StateFlow<List<Connector>?> = _connectors.asStateFlow()
 
-    /** The connectors, read from the file the first time. Not for the main thread before that. */
-    fun current(): List<Connector> = _connectors.value ?: synchronized(lock) {
+    /** The connectors, read from the file the first time; none while it cannot be read. Not for the main thread before that. */
+    fun current(): List<Connector> = _connectors.value ?: try {
+        load()
+    } catch (_: IOException) {
+        emptyList()
+    }
+
+    private fun load(): List<Connector> = synchronized(lock) {
         _connectors.value ?: read().also { _connectors.value = it }
     }
 
@@ -42,15 +48,16 @@ internal class ConnectorStore(private val file: File, private val secrets: Secre
     /** Stores what [change] makes of the list. Throws [ConnectorStoreException] when it could not, and then nothing has changed. */
     fun update(change: (List<Connector>) -> List<Connector>) {
         synchronized(lock) {
-            val before = current()
-            val after = change(before)
-            if (after == before) return
             try {
+                // Not [current]: a list that could not be read must not be written over as an empty one.
+                val before = load()
+                val after = change(before)
+                if (after == before) return
                 write(after)
+                _connectors.value = after
             } catch (e: IOException) {
                 throw ConnectorStoreException(e)
             }
-            _connectors.value = after
         }
     }
 
@@ -78,12 +85,16 @@ internal class ConnectorStore(private val file: File, private val secrets: Secre
         }
     }
 
-    private fun read(): List<Connector> = try {
-        json.decodeFromString(Saved.serializer(), file.readText()).connectors
-    } catch (_: IOException) {
-        emptyList()
-    } catch (_: SerializationException) {
-        emptyList()
+    /** A file that makes no sense is put aside, so the user can connect again and nothing is lost for good. */
+    private fun read(): List<Connector> {
+        if (!file.exists()) return emptyList()
+        val text = file.readText()
+        return try {
+            json.decodeFromString(Saved.serializer(), text).connectors
+        } catch (_: SerializationException) {
+            Files.move(file.toPath(), File(file.path + ".unreadable").toPath(), StandardCopyOption.REPLACE_EXISTING)
+            emptyList()
+        }
     }
 
     private fun write(connectors: List<Connector>) {

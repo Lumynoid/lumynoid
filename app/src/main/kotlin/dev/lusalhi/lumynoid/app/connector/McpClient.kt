@@ -138,15 +138,19 @@ internal class McpClient(private val http: ConnectorHttp, private val appVersion
         return result
     }
 
-    /** One request of a session. A session the server has dropped is started again once; the dropped request was not carried out. */
+    /**
+     * One request of a session. A 404 says that the server has dropped the session and did not carry the request out, so it is sent once
+     * more in a new one. Some servers answer 400 then, which can mean anything: only the next request starts a new session.
+     */
     private suspend fun legacy(server: McpServer, method: String, params: JsonObject): JsonObject {
         val existing = sessions[server.key]
         val session = existing ?: startSession(server)
         return try {
             request(server, method, params, session.headers()).result()
         } catch (e: McpException) {
-            if (existing == null || existing.id == null || e.reason != McpException.Reason.REFUSED) throw e
+            if (existing?.id == null || (e.status != 404 && e.status != 400)) throw e
             sessions.remove(server.key, existing)
+            if (e.status != 404) throw e
             request(server, method, params, startSession(server).headers()).result()
         }
     }

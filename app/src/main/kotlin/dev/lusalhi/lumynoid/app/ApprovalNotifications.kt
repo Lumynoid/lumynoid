@@ -192,7 +192,7 @@ internal class ApprovalNotifications(
         val content = approvalNotificationContent(
             origin = approval.origin,
             scheduleTitle = resolvedScheduleTitle,
-            toolTitleText = toolTitleText(event.approval.call.description, context::getString),
+            toolTitleText = fullToolTitle(event.approval.call.description, context::getString),
             userTitle = context.getString(R.string.notification_approval_title),
             scheduledTitle = context.getString(R.string.notification_approval_scheduled_title),
             scheduledNamedTitle = { name ->
